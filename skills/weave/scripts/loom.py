@@ -689,6 +689,8 @@ def detect_suite(root: Path) -> list[str]:
     return cmds
 
 
+# Adapted from issue-tracker-local.md in github.com/mattpocock/skills
+# (MIT, Copyright (c) 2026 Matt Pocock); see README "Acknowledgements".
 ISSUE_TRACKER_DOC = """\
 # Issue tracker: Local Markdown (weave)
 
