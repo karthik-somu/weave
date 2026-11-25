@@ -1,0 +1,3 @@
+# Ticket files and the event log are canonical; STATE.json is a derived index
+
+The draft spec made `STATE.json` the canonical machine state. We instead treat each Ticket file (current state, in Matt Pocock's local-tracker format rooted at `.orchestrator/features/<slug>/issues/`) plus the append-only `events.jsonl` (history) as the only sources of truth, and have `loom` rebuild `STATE.json` and the dashboard from them; both are gitignored. This avoids storing the same fact twice, lets Matt's `to-tickets`/`wayfinder`/`implement` read and write tickets unmodified, and means a corrupted or conflicting index is fixed by regenerating it rather than by repair.

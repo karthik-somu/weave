@@ -1,0 +1,3 @@
+# Matt Pocock skills are fetched from GitHub and followed inline, not invoked
+
+Most of the skills the Orchestrator relies on (`to-spec`, `to-tickets`, `implement`, `handoff`, `wayfinder`, `triage`, `grill-with-docs`) set `disable-model-invocation: true`, so a model cannot call them through a Harness's skill tool. The Orchestrator therefore downloads the needed skill's folder from `mattpocock/skills@main` on demand, caches it by commit SHA (refreshed at most every 24h), reads its `SKILL.md` and follows it as instructions, falling back to the locally installed copy when offline. This keeps them current, works in any Harness, and loads only the one skill a phase needs.

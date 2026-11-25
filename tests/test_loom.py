@@ -1,0 +1,408 @@
+"""Tests for loom. Run: python3 -m unittest discover -s tests -v"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+LOOM = Path(__file__).resolve().parent.parent / "skills" / "weave" / "scripts" / "loom.py"
+sys.path.insert(0, str(LOOM.parent))
+import loom as L  # noqa: E402
+
+
+def sh(cmd: str, cwd: Path) -> str:
+    return subprocess.run(cmd, shell=True, cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+
+TICKET = """\
+# {num}: {title}
+
+**What to build:** {title}.
+
+**Blocked by:** {blocked}
+
+**Status:** ready-for-agent
+
+**Owns:** {owns}
+
+**Size:** {size}
+
+**Risk:** {risk}
+
+**Tier:** standard
+
+**Verify:**
+- `{verify}`
+
+- [ ] {title} works
+
+## Test contract
+
+- `test_{slug}`: asserts {title} works.
+"""
+
+
+class LoomTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / "proj"
+        self.repo.mkdir()
+        sh("git init -q -b main && git config user.email t@t && git config user.name t "
+           "&& echo hi > README.md && git add . && git commit -qm init", self.repo)
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_"))}
+        self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
+        self.loom("warp")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def loom(self, *args, role="orchestrator", agent=None, cwd=None, ok=True, stdin=None):
+        env = dict(self.env, WEAVE_ROLE=role, WEAVE_AGENT=agent or role)
+        r = subprocess.run([sys.executable, str(LOOM), *args], cwd=cwd or self.repo, env=env,
+                           capture_output=True, text=True, input=stdin)
+        if ok and r.returncode != 0:
+            self.fail(f"loom {' '.join(args)} failed:\n{r.stdout}\n{r.stderr}")
+        if not ok and r.returncode == 0:
+            self.fail(f"loom {' '.join(args)} unexpectedly succeeded:\n{r.stdout}")
+        return r.stdout + r.stderr
+
+    def ticket(self, feature, num, title, blocked="None (can start immediately)", owns=None,
+               size="S", risk="low", verify=None):
+        slug = title.lower().replace(" ", "_")
+        d = self.repo / ".orchestrator" / "features" / feature / "issues"
+        d.mkdir(parents=True, exist_ok=True)
+        owns = owns or f"src/{slug}.py, tests/test_{slug}.py"
+        verify = verify or f"test -f src/{slug}.py"
+        (d / f"{num:02d}-{slug}.md").write_text(TICKET.format(
+            num=f"{num:02d}", title=title, blocked=blocked, owns=owns, size=size, risk=risk,
+            verify=verify, slug=slug))
+
+    def state(self, tid):
+        s = json.loads((self.repo / ".orchestrator" / "STATE.json").read_text())
+        return s["tickets"][tid]
+
+    def set_config(self, old, new):
+        p = self.repo / ".orchestrator" / "config.toml"
+        p.write_text(p.read_text().replace(old, new))
+
+    def wt(self, tid):
+        f, n = tid.split("/")
+        return self.base / "proj.weave" / f"{f}-{n}"
+
+    def implement(self, tid, files: dict[str, str], role="implementer"):
+        """Act as an Implementer: pick, write files, commit, hand over done."""
+        agent = f"{role}-{tid}"
+        self.loom("pick", tid, role=role, agent=agent)
+        wt = self.wt(tid)
+        for rel, content in files.items():
+            p = wt / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+        sh("git add -A && git commit -qm work", wt)
+        self.loom("splice", tid, "--note", "-", "--done", role=role, agent=agent, stdin="All done.")
+
+    def plan_two(self):
+        self.ticket("auth", 1, "Login form")
+        self.ticket("auth", 2, "Session cookie", blocked="01")
+        self.loom("thread", "auth", "--approve")
+
+
+class WarpTests(LoomTestCase):
+    def test_warp_creates_layout_and_agent_files(self):
+        o = self.repo / ".orchestrator"
+        for d in ("features", "checkpoints", "handovers", "verification", "config.toml", "events.jsonl"):
+            self.assertTrue((o / d).exists(), d)
+        self.assertIn("STATE.json", (o / ".gitignore").read_text())
+        self.assertIn("<!-- weave:start -->", (self.repo / "AGENTS.md").read_text())
+        self.assertIn("## Agent skills", (self.repo / "AGENTS.md").read_text())
+        self.assertEqual((self.repo / "CLAUDE.md").read_text().strip(), "@AGENTS.md")
+        self.assertIn(".orchestrator/features", (self.repo / "docs/agents/issue-tracker.md").read_text())
+
+    def test_warp_is_idempotent(self):
+        self.loom("warp")
+        self.assertEqual((self.repo / "AGENTS.md").read_text().count("weave:start"), 1)
+        self.assertEqual((self.repo / "AGENTS.md").read_text().count("## Agent skills"), 1)
+
+    def test_warp_edits_existing_claude_md_only(self):
+        repo2 = self.base / "p2"
+        repo2.mkdir()
+        sh("git init -q -b main && git config user.email t@t && git config user.name t && "
+           "echo '# Mine' > CLAUDE.md && git add . && git commit -qm i", repo2)
+        self.loom("warp", cwd=repo2)
+        self.assertFalse((repo2 / "AGENTS.md").exists())
+        self.assertIn("weave:start", (repo2 / "CLAUDE.md").read_text())
+        self.assertIn("# Mine", (repo2 / "CLAUDE.md").read_text())
+
+
+class ThreadTests(LoomTestCase):
+    def test_validation_rejects_bad_tickets(self):
+        self.ticket("auth", 1, "Big thing", size="L")
+        self.ticket("auth", 2, "No owner", owns=" ")
+        self.ticket("auth", 3, "Ghost dep", blocked="09")
+        out = self.loom("thread", "auth", ok=False)
+        self.assertIn("Size L must be split", out)
+        self.assertIn("Owns is empty", out)
+        self.assertIn("auth/09, which does not exist", out)
+
+    def test_cycle_detected(self):
+        self.ticket("auth", 1, "A", blocked="02")
+        self.ticket("auth", 2, "B", blocked="01")
+        self.assertIn("cycle", self.loom("thread", "auth", ok=False))
+
+    def test_approve_promotes_only_unblocked(self):
+        self.plan_two()
+        self.assertEqual(self.state("auth/01")["state"], "READY")
+        self.assertEqual(self.state("auth/02")["state"], "PLANNED")
+
+    def test_unapproved_feature_is_not_dispatchable(self):
+        self.ticket("auth", 1, "Login form")
+        self.loom("thread", "auth")
+        self.assertEqual(self.state("auth/01")["state"], "PLANNED")
+        self.assertIn("approve plan", self.loom("pattern"))
+
+    def test_autonomous_skips_plan_gate(self):
+        self.set_config('autonomy = "supervised"', 'autonomy = "autonomous"')
+        self.ticket("auth", 1, "Login form")
+        self.loom("thread", "auth")
+        self.assertEqual(self.state("auth/01")["state"], "READY")
+
+
+class TicketParsingTests(unittest.TestCase):
+    def test_fields_verify_criteria_and_set_field(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "03-x.md"
+            p.write_text(textwrap.dedent("""\
+                # 03: Thing
+
+                **Blocked by:** 01, other/2
+
+                **Status:** ready-for-agent
+
+                **Owns:** `src/a/**`, tests/a.py
+
+                **Verify:**
+                - `npm test -- a`
+                - `npm run lint`
+
+                - [x] one
+                - [ ] two
+
+                ## Test contract
+
+                - t
+                """))
+            t = L.Ticket(p, "feat")
+            self.assertEqual(t.id, "feat/03")
+            self.assertEqual(t.deps, ["feat/01", "other/02"])
+            self.assertEqual(t.owns, ["src/a/**", "tests/a.py"])
+            self.assertEqual(t.verify, ["npm test -- a", "npm run lint"])
+            self.assertEqual([c["done"] for c in t.criteria], [True, False])
+            self.assertTrue(t.has_test_contract)
+            t.set_field("State", "READY")
+            t.set_field("State", "IN_PROGRESS")
+            self.assertEqual(t.state, "IN_PROGRESS")
+            self.assertEqual(p.read_text().count("**State:**"), 1)
+            self.assertIn("- [x] one", p.read_text())
+            t.set_field("State", None)
+            self.assertNotIn("**State:**", p.read_text())
+
+    def test_glob_overlap(self):
+        self.assertTrue(L.owns_overlap(["src/**"], ["src/a.py"]))
+        self.assertTrue(L.owns_overlap(["src/auth/*"], ["src/auth/login.py"]))
+        self.assertFalse(L.owns_overlap(["src/auth/**"], ["src/billing/**"]))
+        self.assertFalse(L.owns_overlap(["a.py"], ["ab.py"]))
+        self.assertTrue(L.owns_overlap(["a.py"], ["a.py"]))
+
+
+class LifecycleTests(LoomTestCase):
+    def test_happy_path_to_integrated_promotes_dependent(self):
+        self.plan_two()
+        out = self.loom("shuttle", "auth/01")
+        self.assertIn("implementer for Ticket auth/01", out)
+        self.assertTrue(self.wt("auth/01").exists())
+        self.implement("auth/01", {"src/login_form.py": "x=1\n", "tests/test_login_form.py": "pass\n"})
+        self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")
+        out = self.loom("inspect", "auth/01")
+        self.assertIn("needs Reviewer", out)
+        self.assertIn("independent Reviewer", self.loom("inspect", "auth/01", "--brief"))
+        out = self.loom("inspect", "auth/01", "--review", "pass")
+        self.assertIn("VERIFIED", out)
+        out = self.loom("bind", "auth/01")
+        self.assertIn("INTEGRATED", out)
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+        self.assertEqual(self.state("auth/02")["state"], "READY")
+        self.assertFalse(self.wt("auth/01").exists())
+        self.assertIn("src/login_form.py", sh("git ls-tree -r --name-only weave/auth", self.repo))
+        self.assertIn("transition", (self.repo / ".orchestrator/events.jsonl").read_text())
+
+    def test_brief_begin_line_runs_in_a_shell(self):
+        # the skill's own path contains a space ("Project Orchestrator"); the brief must survive that
+        self.plan_two()
+        begin = [l for l in self.loom("shuttle", "auth/01").splitlines() if l.startswith("Begin: ")][0]
+        r = subprocess.run(begin[len("Begin: "):], shell=True, env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.state("auth/01")["state"], "IN_PROGRESS")
+
+    def test_roles_are_enforced(self):
+        self.plan_two()
+        self.loom("shuttle", "auth/01")
+        self.loom("pick", "auth/01", ok=False)  # orchestrator may not pick
+        self.loom("pick", "auth/01", role="implementer", agent="i1")
+        self.loom("inspect", "auth/01", role="implementer", ok=False)
+        self.loom("bind", "auth/01", role="implementer", ok=False)
+        self.loom("pick", "auth/01", role="implementer", agent="i2", ok=False)  # live claim held by i1
+
+    def test_illegal_transition_rejected(self):
+        self.plan_two()
+        self.loom("inspect", "auth/01", ok=False)
+        self.loom("bind", "auth/01", ok=False)
+
+    def test_done_requires_committed_work(self):
+        self.plan_two()
+        self.loom("shuttle", "auth/01")
+        self.loom("pick", "auth/01", role="implementer", agent="i")
+        (self.wt("auth/01") / "src").mkdir()
+        (self.wt("auth/01") / "src/login_form.py").write_text("x")
+        self.loom("splice", "auth/01", "--note", "-", "--done", role="implementer", agent="i",
+                  stdin="done", ok=False)
+
+    def test_out_of_scope_fails_and_rework_escalates(self):
+        self.plan_two()
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "x\n", "src/unrelated.py": "y\n"})
+        out = self.loom("inspect", "auth/01")
+        self.assertIn("outside Owns: src/unrelated.py", out)
+        self.assertIn("FAILED machine checks", out)
+        for attempt in (1, 2):
+            self.loom("darn", "auth/01", "--note", "-", stdin="Remove src/unrelated.py")
+            self.assertEqual(self.state("auth/01")["state"], "REWORK")
+            self.assertEqual(self.state("auth/01")["attempts"], attempt)
+            self.loom("shuttle", "auth/01")
+            self.loom("pick", "auth/01", role="implementer", agent=f"i{attempt}")
+            self.loom("splice", "auth/01", "--note", "-", "--done", role="implementer",
+                      agent=f"i{attempt}", stdin="tried")
+            self.loom("inspect", "auth/01")
+        out = self.loom("darn", "auth/01", "--note", "-", stdin="still wrong")
+        self.assertIn("Escalate", out)
+        self.assertEqual(self.state("auth/01")["state"], "BLOCKED")
+        self.loom("snag", "auth/01", "--clear", "--reason", "human fixed scope")
+        self.assertEqual(self.state("auth/01")["state"], "REWORK")
+
+    def test_rework_drops_stale_review(self):
+        self.plan_two()
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "x\n"})
+        self.loom("inspect", "auth/01")
+        self.loom("inspect", "auth/01", "--review", "fail", "--note", "-", stdin="weak test")
+        self.loom("darn", "auth/01", "--note", "-", stdin="strengthen test")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"tests/test_login_form.py": "assert True\n"})
+        out = self.loom("inspect", "auth/01")
+        self.assertIn("needs Reviewer", out)
+
+    def test_bind_conflict_goes_to_rework_without_penalty(self):
+        self.ticket("auth", 1, "A", owns="src/shared.py", verify="test -f src/shared.py")
+        self.ticket("auth", 2, "B", owns="src/shared.py", verify="test -f src/shared.py")
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        self.assertNotIn("auth/02", self.loom("shuttle", "--frontier"))  # same file: serialised
+        self.loom("shuttle", "auth/02", "--force")
+        self.implement("auth/01", {"src/shared.py": "one\n"})
+        self.implement("auth/02", {"src/shared.py": "two\n"})
+        for tid in ("auth/01", "auth/02"):
+            self.loom("inspect", tid)
+            self.loom("inspect", tid, "--review", "pass")
+        self.loom("bind", "auth/01")
+        self.assertIn("merge conflict", self.loom("bind", "auth/02"))
+        self.assertEqual(self.state("auth/02")["state"], "REWORK")
+        self.assertEqual(self.state("auth/02")["attempts"], 0)
+
+
+class SchedulingTests(LoomTestCase):
+    def test_frontier_respects_concurrency_and_ownership(self):
+        self.set_config("concurrency = 3", "concurrency = 2")
+        self.ticket("ui", 1, "A", owns="src/a/**")
+        self.ticket("ui", 2, "B", owns="src/a/b.py")
+        self.ticket("ui", 3, "C", owns="src/c/**")
+        self.ticket("ui", 4, "D", owns="src/d/**")
+        self.loom("thread", "ui", "--approve")
+        ids = [l.split("\t")[0] for l in self.loom("shuttle", "--frontier").splitlines()]
+        self.assertEqual(ids, ["ui/01", "ui/03"])
+
+    def test_high_risk_gets_test_author_then_human_gate(self):
+        self.ticket("pay", 1, "Charge card", risk="high")
+        self.loom("thread", "pay", "--approve")
+        self.assertIn("test-author for Ticket", self.loom("shuttle", "pay/01"))
+        self.implement("pay/01", {"tests/test_charge_card.py": "fail\n"}, role="test-author")
+        self.assertEqual(self.state("pay/01")["state"], "READY")
+        self.assertTrue(self.state("pay/01")["tests_by"])
+        self.assertIn("implementer for Ticket", self.loom("shuttle", "pay/01"))
+        self.implement("pay/01", {"src/charge_card.py": "ok\n"})
+        self.loom("inspect", "pay/01")
+        self.assertIn("needs human review", self.loom("inspect", "pay/01", "--review", "pass"))
+        self.assertIn("VERIFIED", self.loom("inspect", "pay/01", "--human", "pass"))
+
+
+class RecoveryTests(LoomTestCase):
+    def test_stale_claim_is_paused_not_failed_and_resumable(self):
+        self.plan_two()
+        self.loom("shuttle", "auth/01")
+        self.loom("pick", "auth/01", role="implementer", agent="gone")
+        self.loom("knot", "auth/01", "--note", "-", role="implementer", agent="gone", stdin="half way")
+        self.set_config("stale_minutes = 30", "stale_minutes = 0")
+        out = self.loom("rethread")
+        self.assertIn("auth/01: paused", out)
+        self.assertIn("checkpoint yes", out)
+        self.assertEqual(self.state("auth/01")["state"], "PAUSED")
+        brief = self.loom("shuttle", "auth/01")
+        self.assertIn("checkpoints/auth/01/", brief)
+        self.assertIn("WEAVE_AGENT=implementer-auth-01-d2", brief)  # resumed agent is distinguishable
+        self.set_config("stale_minutes = 0", "stale_minutes = 30")
+        self.loom("pick", "auth/01", role="implementer", agent="new")
+        self.assertEqual(self.state("auth/01")["state"], "IN_PROGRESS")
+
+    def test_checkpoint_captures_git_state(self):
+        self.plan_two()
+        self.loom("shuttle", "auth/01")
+        self.loom("pick", "auth/01", role="implementer", agent="i")
+        (self.wt("auth/01") / "wip.txt").write_text("x")
+        out = self.loom("knot", "auth/01", "--note", "-", role="implementer", agent="i", stdin="Next: tests")
+        cp = Path(out.split(" ", 1)[1].strip())
+        text = cp.read_text()
+        self.assertIn("weave/auth-01", text)
+        self.assertIn("wip.txt", text)
+        self.assertIn("Next: tests", text)
+
+    def test_corrupt_event_line_tolerated(self):
+        with open(self.repo / ".orchestrator/events.jsonl", "a") as fh:
+            fh.write("{not json\n")
+        self.assertIn("unreadable", self.loom("pattern"))
+        self.assertIn("unreadable", self.loom("rethread"))
+
+    def test_state_is_derived_and_rebuildable(self):
+        self.plan_two()
+        (self.repo / ".orchestrator/STATE.json").unlink()
+        (self.repo / ".orchestrator/dashboard.html").unlink()
+        self.loom("rethread")
+        self.assertEqual(self.state("auth/01")["state"], "READY")
+        self.assertTrue((self.repo / ".orchestrator/dashboard.html").exists())
+
+
+class DashboardTests(LoomTestCase):
+    def test_dashboard_embeds_state_and_is_offline(self):
+        self.plan_two()
+        html = (self.repo / ".orchestrator/dashboard.html").read_text()
+        self.assertIn('"auth/01"', html)
+        self.assertNotIn("http://", html.replace("http://www.w3.org", ""))
+        self.assertNotIn("https://", html)
+        self.assertIn("location.reload", html)
+
+
+if __name__ == "__main__":
+    unittest.main()
