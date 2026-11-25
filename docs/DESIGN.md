@@ -1,4 +1,4 @@
-# dev-orchestrate — v1 design
+# weave — v1 design
 
 Settled through a `grill-with-docs` session on 2026-11-25. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
 
@@ -89,4 +89,4 @@ Single self-contained HTML (vanilla JS, inline SVG graph, no network): Roadmap, 
 
 ## Packaging
 
-Private repo `karthik-somu/dev-orchestrate`, skill folders symlinked into `~/.claude/skills/`.
+Private repo `karthik-somu/weave`, skill folders symlinked into `~/.claude/skills/`.

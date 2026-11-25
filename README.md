@@ -1,4 +1,4 @@
-# dev-orchestrate
+# weave
 
 Weave is a persistent multi-agent development orchestrator, packaged as three agent skills plus `loom`, a state engine written in Python using only the standard library. You give it an objective. It turns that into small Tickets that each fit in one session, and every Ticket has its tests defined before any code is written. Sub-agents carry out the Tickets in parallel git worktrees. Their work is verified independently, then merged into a feature branch. Everything is recorded in the repo, so any session in any harness can pick up where the last one stopped.
 
