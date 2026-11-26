@@ -28,6 +28,7 @@ Requires git and Python 3.11+.
 - **Any harness**: if the harness has no native sub-agents, `loom shuttle <ID>` prints a self-contained brief you can paste into a new session in Codex, Cursor, OpenCode, Hermes or anything else that can run a shell command.
 - **Weave map**: `.orchestrator/weave-map.md` describes the repo's architecture as Components (name, purpose, paths, built or planned) and the edges between them, plus a Mermaid diagram that renders on GitHub and in IDE previews. One sub-agent draws it, and it's committed, so later Sessions reuse it instead of re-reading the code. `loom` notices for free when new code falls outside it and offers a refresh.
 - **Existing plans**: weave shows plans it didn't create, read-only, and never edits them (ADR-0007). Matt Pocock's local tracker (`.scratch/<effort>/map.md` and `issues/`) is parsed directly, for free. Free-form progress docs (handovers, session tables, roadmaps) are summarised once into `.orchestrator/PROGRESS.md`, with each milestone citing its source line. That summary is refreshed when those docs change. `/weave` can take over chosen issues as weave Tickets that link back to the original.
+- **Plans on the Weave map**: `loom` links each plan item to the Components it touches, for free. It checks commits that name the item (`S10: …`, `Ticket 41: …`) and the files they changed, then file paths the item mentions, then Component names and their **Also called** terms. Components then take the colour of their most urgent work. Items that touch no code are listed as "not tied to code". `loom pattern` prints one summary line; `loom pattern --component "<name>"` lists one Component's work.
 - **Dashboard**: `.orchestrator/dashboard.html` has Weave map, Roadmap, Board, Graph, Agents and Verification tabs. Existing plans appear on Roadmap, Board and Graph. On the Weave map, each Component lights up with the state of the Tickets working on it. It runs without a server. An open tab checks for changes every 30 seconds and shows a banner listing what moved. Click **Show** to apply it without losing your place. `/weave-status` opens it for you (a link over SSH or headless) and won't pile up tabs.
 
 `python3 skills/weave/scripts/loom.py help` lists the `loom` verbs, with the plain meaning of each.
@@ -41,7 +42,8 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | Typing a skill | Size of that one `SKILL.md` (~1k tokens); nothing until then | Each use |
 | First pass (Weave map + progress digest), `standard` detail | One sub-agent pass at the `standard` tier, typically ~20–60k tokens, up to ~1.5× that on doc-heavy repos | Once per repo |
 | First pass, `full` detail | Roughly 2–3× `standard` | Once per repo |
-| Refreshing either file | The old file plus what changed, usually a few thousand tokens at the `fast` tier | When code or progress docs change |
+| Refreshing either file | One `fast`-tier sub-agent pass. In trials, adding a column to an existing Weave map cost 75–90k tokens in total, most of it rereading docs. A refresh driven by a small diff reads less | When code or progress docs change |
+| Linking plan items to Components | None: `loom` matches commits, paths and names | Always |
 | Matt Pocock tracker issues | None: `loom` parses them | Always |
 | Reading the Weave map and digest | About one line per Component or milestone | Each plan |
 | Dashboard | None: loom writes it and the model never reads it | Always |

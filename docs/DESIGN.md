@@ -93,6 +93,7 @@ Weave shows plans it didn't create, read-only.
 - **Progress digest.** `.orchestrator/PROGRESS.md` (committed) summarises free-form progress docs (handovers, session tables, roadmaps) as milestones (`done`, `in progress`, `next`, `later`, `blocked`), each citing `file:line`. The same sub-agent pass writes it. `loom draft --progress` validates and stamps it with the source files, and loom flags it stale when a stamped source changes (git only).
 - **On the dashboard.** Roadmap shows a card per External plan and the progress table. Board has a read-only section with open, in progress, done and other columns. Graph shows one dependency graph per External plan.
 - **Taking over.** `/weave` can take over External Tickets: the new weave Ticket carries `**Source:**` and the original is never edited.
+- **Linking to Components.** On every rebuild, loom links each plan item (External Ticket or milestone) to Components. It tries commits whose subject names the item, mapped through the files they changed, then file paths in the item's text, then whole-word Component names and **Also called** terms. A bare issue number that exists in two plans links only when the commit names the plan. Links are derived, never stored, and cost no tokens. They colour the Weave map with the same priority as weave Tickets: blocked, needs attention, in progress, queued, done. The pulse is kept for a live weave agent. `pattern` prints one summary line, and `pattern --component` gives the detail.
 - **Leaving trackers alone.** `loom warp` doesn't repoint an existing tracker, so a repo still works with Matt's skills alone.
 
 ## Dashboard
@@ -110,6 +111,7 @@ There is no server (ADR-0006).
 - **v1:** spec phases 1–6 on Claude Code + tier-3 for any harness.
 - **v0.2:** the Weave map and the live dashboard.
 - **v0.3:** External plans, the progress digest, planned Components.
+- **v0.4:** plan items linked to Components and coloured on the Weave map.
 - **v2:** Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when

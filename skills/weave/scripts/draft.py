@@ -40,8 +40,8 @@ TEMPLATE = """\
 
 ## Components
 
-| Component | Purpose | Paths | Status |
-|---|---|---|---|
+| Component | Purpose | Paths | Status | Also called |
+|---|---|---|---|---|
 {components}
 
 ## Edges
@@ -103,12 +103,13 @@ def parse(text: str) -> dict:
     attrs = dict(ATTR_RE.findall(stamp.group("attrs"))) if stamp else {}
     comps = []
     for row in table(text, "Components"):
-        row += [""] * (4 - len(row))
+        row += [""] * (5 - len(row))
         name, purpose, paths = row[0].strip("`* "), row[1], row[2]
         status = "planned" if row[3].strip("`* ").lower().startswith("plan") else "built"
         globs = re.findall(r"`([^`]+)`", paths) or paths.split(",")
         globs = [g.strip() for g in globs if g.strip()]
-        comps.append({"name": name, "purpose": purpose, "paths": globs, "status": status})
+        aliases = [x.strip(" `*") for x in row[4].split(",") if x.strip(" `*") and not x.strip().startswith("<")]
+        comps.append({"name": name, "purpose": purpose, "paths": globs, "status": status, "aliases": aliases})
     edges = []
     for row in table(text, "Edges"):
         row += [""] * (3 - len(row))
@@ -218,7 +219,7 @@ def with_diagram(text: str, m: dict) -> str:
 def template(repo: str, detail: str) -> str:
     return TEMPLATE.format(repo=repo, detail=detail, diagram_head=DIAGRAM_HEAD,
                            overview="<One paragraph: what this repo is and how a request or command flows through it.>",
-                           components="| <Name> | <one-line purpose> | `<path/glob>`, `<path/glob>` | built |",
+                           components="| <Name> | <one-line purpose> | `<path/glob>`, `<path/glob>` | built | <2-5 other names the docs use, comma-separated> |",
                            edges="| <From> | <To> | <optional short label, e.g. HTTP> |")
 
 

@@ -247,19 +247,26 @@ function show() {
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (h in TABS) { TAB = h; show(); } });
 
 /* ---------- the Map ---------- */
-const RANK = {BLOCKED: 5, REWORK: 4, AWAITING_VERIFICATION: 4, PAUSED: 4, IN_PROGRESS: 3, VERIFIED: 3, READY: 2, PLANNED: 2, INTEGRATED: 1};
-function overlay(c) {
-  const ts = c.tickets.map(i => S.tickets[i]).filter(Boolean);
-  if (!ts.length) return c.status === "planned" ? {c: "var(--m-planned)", cls: "", dash: true, key: "planned", label: "planned, not built yet"}
-                                                 : {c: "var(--m-idle)", cls: "", key: "idle", label: "built, no Tickets running"};
-  const top = ts.reduce((a, t) => (RANK[t.state]||0) > (RANK[a.state]||0) ? t : a, ts[0]).state;
-  if (top === "BLOCKED") return {c: "var(--m-blocked)", cls: "", key: "blocked", label: "blocked"};
-  if (RANK[top] === 4) return {c: "var(--m-attention)", cls: "", key: "attention", label: "needs attention"};
-  if (RANK[top] === 3) return {c: "var(--m-active)", cls: top === "IN_PROGRESS" ? "active" : "", key: "active", label: "in flight"};
-  if (RANK[top] === 2) return {c: "var(--m-active)", cls: "", dash: true, key: "queued", label: "Tickets planned"};
-  return {c: "var(--m-done)", cls: "", key: "done", label: "all integrated"};
+const WKIND = {BLOCKED: "blocked", REWORK: "attention", AWAITING_VERIFICATION: "attention", PAUSED: "attention",
+  IN_PROGRESS: "active", VERIFIED: "active", READY: "queued", PLANNED: "queued", INTEGRATED: "done"};
+const KRANK = {blocked: 5, attention: 4, active: 3, queued: 2, done: 1};
+const KLOOK = {blocked: ["var(--m-blocked)", "blocked"], attention: ["var(--m-attention)", "needs attention"],
+  active: ["var(--m-active)", "in progress"], queued: ["var(--m-active)", "queued"], done: ["var(--m-done)", "all done"]};
+function work(c) {  // weave Tickets and linked plan items, as {kind, line}
+  const w = c.tickets.map(i => S.tickets[i]).filter(t => t && WKIND[t.state])
+    .map(t => ({kind: WKIND[t.state], live: t.state === "IN_PROGRESS", line: `weave ${t.id}: ${t.state.replace(/_/g," ").toLowerCase()}`}));
+  const p = (c.plan_items || []).map(i => ({kind: i.kind, live: false, line: `${i.id}: ${i.status} (linked by ${i.how})`}));
+  return w.concat(p);
 }
-const active = c => c.tickets.filter(i => S.tickets[i] && !["INTEGRATED","CANCELLED"].includes(S.tickets[i].state)).length;
+function overlay(c) {
+  const ws = work(c);
+  if (!ws.length) return c.status === "planned" ? {c: "var(--m-planned)", cls: "", dash: true, key: "planned", label: "planned, not built yet"}
+                                                 : {c: "var(--m-idle)", cls: "", key: "idle", label: "built, nothing in flight"};
+  const top = ws.reduce((a, x) => KRANK[x.kind] > KRANK[a.kind] ? x : a, ws[0]).kind;
+  const [col, label] = KLOOK[top];
+  return {c: col, key: top, label, dash: top === "queued", cls: top === "active" && ws.some(x => x.live) ? "active" : ""};
+}
+const active = c => work(c).filter(x => x.kind === "active").length;
 let VIEW = null, QUERY = "";
 function mapLayout(M) {
   const names = M.components.map(c => c.name), out = {}, indeg = {};
@@ -289,30 +296,34 @@ function mapView() {
     edges += `<g data-e="${esc(e.from)}|${esc(e.to)}"><path d="${d}" fill="none" stroke="var(--muted)" stroke-width="1.4" marker-end="url(#arrow)"/>
       ${e.label ? `<text class="elabel" x="${back ? (a.x+b.x+L.W)/2 : (x1+x2)/2}" y="${back ? Math.max(a.y,b.y)+L.H+36 : (y1+y2)/2 - 5}" text-anchor="middle">${esc(e.label)}</text>` : ""}</g>`; });
   M.components.forEach(c => { const p = L.pos[c.name], o = overlay(c);
-    const tl = c.tickets.map(i => `${i} ${(S.tickets[i]||{}).state||""}`).join("\n");
+    const tl = work(c).map(x => x.line).join("\n");
     nodes += `<g data-n="${esc(c.name)}"><rect class="${o.cls}" x="${p.x}" y="${p.y}" width="${L.W}" height="${L.H}" rx="9" fill="var(--panel)"
         stroke="${o.c}" stroke-width="${o.c === "var(--m-idle)" ? 1.5 : 2.5}" ${o.dash ? 'stroke-dasharray="5 4"' : ""}/>
-      <text x="${p.x+12}" y="${p.y+22}" font-weight="600">${esc(c.name.length > 26 ? c.name.slice(0,25) + "…" : c.name)}${active(c) ? ` · ${active(c)} active` : ""}</text>
+      <text x="${p.x+12}" y="${p.y+22}" font-weight="600">${esc(c.name.length > 26 ? c.name.slice(0,25) + "…" : c.name)}${active(c) ? ` · ${active(c)} in progress` : ""}</text>
       <text class="sub" x="${p.x+12}" y="${p.y+40}">${c.status === "planned" ? "planned · " : ""}${esc(c.purpose.length > 32 ? c.purpose.slice(0,31) + "…" : c.purpose)}</text>
       <title>${esc(c.name)}: ${esc(c.purpose)}\n${c.paths.map(esc).join(", ")} · ${c.files} files\n${o.label}${tl ? "\n" + esc(tl) : ""}</title></g>`; });
   const sw = (c, l, dash) => `<span><span class="swatch" style="--c:${c}${dash ? ";border-style:dashed" : ""}"></span>${l}</span>`;
-  const KEYS = {active: ["var(--m-active)", "weave Ticket in progress (pulses)"], queued: ["var(--m-active)", "weave Tickets queued", 1],
+  const KEYS = {active: ["var(--m-active)", "in progress (pulses while a weave agent works on it)"], queued: ["var(--m-active)", "queued: open, next or later", 1],
     attention: ["var(--m-attention)", "rework / awaiting verification"], blocked: ["var(--m-blocked)", "blocked"],
-    done: ["var(--m-done)", "all its Tickets integrated"], idle: ["var(--m-idle)", "built"], planned: ["var(--m-planned)", "planned, not built yet", 1]};
+    done: ["var(--m-done)", "all its work done"], idle: ["var(--m-idle)", "built, nothing in flight"], planned: ["var(--m-planned)", "planned, not built yet", 1]};
   const present = new Set(M.components.map(c => overlay(c).key));
   const legend = Object.entries(KEYS).filter(([k]) => present.has(k)).map(([, v]) => sw(v[0], v[1], v[2])).join(" ");
-  const quiet = !M.components.some(c => c.tickets.length);
+  const quiet = !M.components.some(c => work(c).length);
+  const loose = (M.unlinked || []).filter(i => i.kind !== "done");
   const d = M.drift || {};
   return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/weave-status</code> to refresh it.</div>` : ""}
     <div class="card"><div class="legend">${legend}</div>
-    ${quiet ? `<p class="muted">Outlines turn blue, amber, red or green as weave Tickets work on a Component; none are running yet.</p>` : ""}
+    ${quiet ? `<p class="muted">Outlines turn blue, amber, red or green as weave Tickets or the repo's plans touch a Component; nothing does yet.</p>` : ""}
     <p class="muted">${M.components.length} Components · ${M.edges.length} edges · drawn at <code>${esc(M.commit || "?")}</code> · detail ${esc(M.detail)}
       ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover a Component for its paths and Tickets.</p>
     ${big ? `<div class="mapctl"><input id="mapq" type="search" placeholder="Find a Component…" value="${esc(QUERY)}">
       <button data-z="1.25">+</button><button data-z="0.8">−</button><button data-z="fit">Fit</button></div>` : ""}
     <div class="mapwrap${big ? " zoomable" : ""}" id="mapwrap"><svg id="mapsvg" width="${big ? "100%" : L.width}" height="${big ? "100%" : L.height}" ${big ? "" : `style="max-width:100%;height:auto;min-width:${Math.min(L.width, 760)}px"`} viewBox="0 0 ${L.width} ${L.height}">
       <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-        <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>${edges}${nodes}</svg></div></div>`;
+        <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>${edges}${nodes}</svg></div>
+    ${(M.linked || M.unlinked && M.unlinked.length) ? `<p class="muted">${M.linked} of ${M.linked + M.unlinked.length} plan items are linked to Components (by commits, paths or names).</p>` : ""}
+    ${loose.length ? `<details><summary class="muted">${loose.length} open plan items not tied to code</summary><ul>${loose.map(i =>
+      `<li>${esc(i.title)} <span class="muted">· ${esc(i.status)} · <code>${esc(i.source)}</code></span></li>`).join("")}</ul></details>` : ""}</div>`;
 }
 function wireMap() {
   const svg = document.getElementById('mapsvg'), wrap = document.getElementById('mapwrap');

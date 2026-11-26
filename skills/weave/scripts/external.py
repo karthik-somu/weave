@@ -218,3 +218,94 @@ def progress_candidates(root: Path, files: list[str]) -> list[str]:
                      r"design|blueprint|spec|architecture|adr)", re.I)
     return [f for f in files if f.lower().endswith(".md") and f.count("/") <= 2 and pat.search(Path(f).name)
             and not f.startswith((".scratch/", ".orchestrator/", ".claude/"))][:60]
+
+
+# ---------------------------------------------------------------- linking plan items to Components
+
+# How an item's status shows on the Weave map (same priority as weave Tickets; ADR-free, derived every rebuild)
+KIND = {"open": "queued", "other": "queued", "in progress": "active", "done": "done",
+        "next": "queued", "later": "queued", "blocked": "blocked"}
+CODE_RE = re.compile(r"^([A-Z]{1,3}\d+[a-z]?)\b")
+
+
+def commit_log(root: Path, limit: int = 2000) -> list[tuple[str, list[str]]]:
+    """(subject, changed files) for recent commits, from one git call."""
+    out = subprocess.run(["git", "log", f"-n{limit}", "--name-only", "--format=%x1e%s"],
+                         cwd=root, capture_output=True, text=True).stdout
+    log = []
+    for chunk in out.split("\x1e")[1:]:
+        lines = [l for l in chunk.splitlines() if l.strip()]
+        if lines:
+            log.append((lines[0], lines[1:]))
+    return log
+
+
+def plan_items(plans: list[dict], progress: dict | None, root: Path) -> list[dict]:
+    items = []
+    for xp in plans:
+        for t in xp["tickets"]:
+            body = ""
+            with contextlib.suppress(OSError):
+                body = (root / t["path"]).read_text(errors="ignore")[:1500]
+            items.append({"id": t["id"], "plan": xp["slug"], "num": t["num"], "title": t["title"], "text": body,
+                          "kind": KIND.get(t["bucket"], "queued"), "status": t["bucket"], "source": t["path"]})
+    for m in (progress or {}).get("milestones", []):
+        items.append({"id": f"progress: {m['name']}", "plan": None, "num": None, "title": m["name"],
+                      "text": f"{m['name']} {m['note']}", "kind": KIND.get(m["status"], "queued"),
+                      "status": m["status"], "source": m["source"]})
+    return items
+
+
+def link(root: Path, comps: list[dict], items: list[dict], files: list[str],
+         log: list[tuple[str, list[str]]] | None = None, bookkeeping: list[str] | None = None) -> None:
+    """Set item['components'] and item['how'] in place: commits, then paths, then names. Free: git and text only."""
+    from draft import match, norm_glob  # sibling module
+    globs = [(c["name"], [norm_glob(g, root) for g in c["paths"]]) for c in comps]
+
+    def comp_for(path: str) -> str | None:
+        return next((n for n, gs in globs if any(match(path, g) for g in gs)), None)
+
+    log = commit_log(root) if log is None else log
+    # files that record plans rather than do the work: a commit touching only these links nothing
+    skip = tuple(str(d.relative_to(root)) + "/" for d in tracker_dirs(root)) + (".orchestrator/",)
+    skip_files = set(bookkeeping or [])
+    nums: dict[str, set[str]] = {}
+    for it in items:
+        if it["num"]:
+            nums.setdefault(str(int(it["num"])), set()).add(it["plan"])
+    words = [(c["name"], [w for w in [c["name"], *c.get("aliases", [])] if len(w) >= 3]) for c in comps]
+    for it in items:
+        hits: set[str] = set()
+        how = None
+        code = CODE_RE.match(it["title"]) if it["plan"] is None else None
+        n = str(int(it["num"])) if it["num"] else None
+        for subj, changed in log:
+            if code:
+                ok = re.match(rf"{re.escape(code.group(1))}\b[:\s]", subj)
+            elif n:
+                ok = re.search(rf"(?:\b(?:ticket|issue)\s*#?|#)0*{n}\b", subj, re.I)
+                if ok and len(nums.get(n, ())) > 1:  # the same number in two plans: only when the plan is named
+                    ok = it["plan"].lower() in subj.lower()
+            else:
+                ok = False
+            if ok:
+                hits |= {c for c in map(comp_for, (f for f in changed if not f.startswith(skip) and f not in skip_files)) if c}
+        if hits:
+            how = "commit"
+        if not hits:
+            for tok in re.findall(r"[\w.-]+/[\w./*-]*", it["text"]):
+                tok = tok.strip("./*")
+                if not tok or tok.startswith(("http", "www")):
+                    continue
+                c = comp_for(tok) or next((comp_for(f) for f in files if f.startswith(tok + "/") or f == tok), None)
+                if c:
+                    hits.add(c)
+            how = "path" if hits else None
+        if not hits:
+            text = f"{it['title']} {it['text']}".lower()
+            for name, ws in words:
+                if any(re.search(rf"(?<![\w-]){re.escape(w.lower())}(?![\w-])", text) for w in ws):
+                    hits.add(name)
+            how = "name" if hits else None
+        it["components"], it["how"] = sorted(hits), how
+        it.pop("text", None)

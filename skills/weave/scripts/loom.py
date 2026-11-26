@@ -55,7 +55,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
 
   warp                         set up .orchestrator/ in this repo           (init)
   thread <feature> [--approve] validate a Feature's Tickets / approve plan  (lint, approve)
-  pattern [--json]             status of every Feature and Ticket           (status)
+  pattern [--json | --component C]  status / one Component's work       (status)
   tapestry [--show | --open]   write the dashboard / show it in a browser   (dashboard)
   draft [--outline | --new] [--progress]
                                validate the Weave map or PROGRESS.md        (architecture map, progress)
@@ -456,7 +456,7 @@ class Loom:
         taken = {t.get("source").strip("` "): t.id for t in tickets.values() if t.get("source")}
         return external.tracker_plans(self.root, taken)
 
-    def map_state(self, tix: dict) -> dict | None:
+    def map_state(self, tix: dict, ext: list[dict] | None = None, prog: dict | None = None) -> dict | None:
         if not self.map_path.exists():
             return None
         m = draft.parse(self.map_path.read_text())
@@ -467,6 +467,12 @@ class Loom:
             c["files"] = len(owned.get(c["name"], []))
             c["tickets"] = [t["id"] for t in tix.values()
                             if t["state"] != "CANCELLED" and owns_overlap(t["owns"], globs)]
+        items = external.plan_items(ext or [], prog, self.root)
+        external.link(self.root, m["components"], items, files, bookkeeping=(prog or {}).get("sources", []))
+        for c in m["components"]:
+            c["plan_items"] = [i for i in items if c["name"] in i["components"]]
+        m["unlinked"] = [i for i in items if not i["components"]]
+        m["linked"] = len(items) - len(m["unlinked"])
         m["drift"] = draft.drift(self.root, m, files)
         m["unmapped"] = len(unmapped)
         return m
@@ -681,9 +687,9 @@ class Loom:
         last_seen: dict[str, dict] = {}
         for e in evs:
             last_seen[e.get("agent", "?")] = e
-        mp = self.map_state(tix)
         ext = self.external_plans(tickets)
         prog = self.progress_state()
+        mp = self.map_state(tix, ext, prog)
         if any(t["state"] == "IN_PROGRESS" for t in tix.values()):
             tab = "board"
         elif any(not f["approved"] and f["tickets"] for f in feats) and self.gate("plan_approval"):
@@ -976,6 +982,8 @@ def cmd_thread(loom: Loom, a) -> None:
 def cmd_pattern(loom: Loom, a) -> None:
     loom.require_orch()
     s = loom.snapshot()
+    if a.component:
+        return print_component(s, a.component)
     if a.json:
         print(json.dumps(s, indent=2))
         return
@@ -984,6 +992,10 @@ def cmd_pattern(loom: Loom, a) -> None:
         print("not set up for planning yet: run `loom warp` before planning a Feature")
     if s["map"]:
         m = s["map"]
+        n_items = m["linked"] + len(m["unlinked"])
+        if n_items:
+            print(f"plan items · {m['linked']} of {n_items} linked to Components, {len(m['unlinked'])} not tied to code"
+                  f" (details: loom pattern --component \"<name>\")")
         print(f"weave map · {len(m['components'])} Components, {len(m['edges'])} edges · drawn at {m['commit'] or '?'}"
               + (f" · STALE: {m['drift']['reason']}" if m["drift"]["stale"] else ""))
     for f in s["features"]:
@@ -1017,6 +1029,23 @@ def cmd_pattern(loom: Loom, a) -> None:
     print("\nnext:")
     for n in s["next"] or ["nothing to do: plan a Feature with /weave <objective>"]:
         print(f"  - {n}")
+
+
+def print_component(s: dict, name: str) -> None:
+    comps = (s["map"] or {}).get("components", [])
+    c = next((c for c in comps if c["name"].lower() == name.lower()), None)
+    if not c:
+        raise LoomError(f"no Component '{name}'; Components: {', '.join(x['name'] for x in comps) or 'none (no Weave map)'}")
+    print(f"{c['name']} ({c['status']}) · {c['purpose']}\n  paths: {', '.join(c['paths']) or 'none yet'}")
+    if c.get("aliases"):
+        print(f"  also called: {', '.join(c['aliases'])}")
+    for tid in c["tickets"]:
+        t = s["tickets"][tid]
+        print(f"  weave {tid:<14} {t['state']:<22} {t['title'][:60]}")
+    for it in c["plan_items"]:
+        print(f"  plan  {it['id'][:40]:<40} {it['status']:<12} {it['title'][:50]}  [{it['how']}: {it['source']}]")
+    if not c["tickets"] and not c["plan_items"]:
+        print("  no weave Tickets or plan items touch it")
 
 
 def cmd_tapestry(loom: Loom, a) -> None:
@@ -1710,7 +1739,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("help")
     sp.add_parser("warp")
     p = sp.add_parser("thread"); p.add_argument("feature"); p.add_argument("--approve", action="store_true")
-    p = sp.add_parser("pattern"); p.add_argument("--json", action="store_true")
+    p = sp.add_parser("pattern"); p.add_argument("--json", action="store_true"); p.add_argument("--component")
     p = sp.add_parser("tapestry"); p.add_argument("--open", action="store_true")
     p.add_argument("--show", action="store_true"); p.add_argument("--no-launch", action="store_true")
     p = sp.add_parser("draft"); p.add_argument("--outline", action="store_true")

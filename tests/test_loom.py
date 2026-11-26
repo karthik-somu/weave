@@ -727,5 +727,67 @@ class ProgressTests(LoomTestCase):
             self.assertIn(marker, html)
 
 
+
+class LinkTests(LoomTestCase):
+    fresh = MapTests.fresh
+    write_map = MapTests.write_map
+
+    def build(self) -> Path:
+        r = self.fresh()
+        def commit(path, msg):
+            f = r / path
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(msg)
+            sh(f"git add -A && git commit -qm '{msg}'", r)
+        commit("src/api/v1.py", "S1: api skeleton")
+        commit("src/store/y.py", "Ticket 2: store work")  # #2 exists in two plans: ambiguous
+        commit("web/z.ts", "fix #3 energy: frontend")
+        for plan, num, title, status, body in [
+                ("energy", "02", "Decide the pricing", "open", ""),
+                ("energy", "03", "Wire it up", "claimed", ""),
+                ("energy", "04", "Hook up FCM notifications", "open", "Reroutes nothing."),
+                ("content", "02", "Index the content", "resolved", "Lives in `src/store/db.py`.")]:
+            d = r / ".scratch" / plan / "issues"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"{num}-x.md").write_text(f"# {title}\n\nStatus: {status}\n\n{body}\n")
+        self.write_map(r, "# Weave map: r\n\n## Components\n\n| Component | Purpose | Paths | Status | Also called |\n"
+                          "|---|---|---|---|---|\n| API | routes | `src/api/**` | built | routes, endpoint |\n"
+                          "| Store | db | `src/store/**` | built | |\n| Web | ui | `web/**`, `README.md` | built | frontend |\n"
+                          "| Push | notifications | `push/**` | planned | FCM, push |\n\n## Edges\n\n| From | To | Label |\n|---|---|---|\n")
+        self.loom("draft", cwd=r)
+        (r / ".orchestrator/PROGRESS.md").write_text(
+            "# Progress: r\n\n## Milestones\n\n| Milestone | Status | Source | Note |\n|---|---|---|---|\n"
+            "| S1 skeleton | done | `README.md:1` | |\n| Pricing decision | next | `README.md:1` | |\n")
+        self.loom("draft", "--progress", cwd=r)
+        return r
+
+    def test_links_by_commit_path_and_name(self):
+        r = self.build()
+        self.loom("tapestry", cwd=r)
+        js = (r / ".orchestrator/state.js").read_text()
+        st = json.loads(js[len("weaveState("):js.rstrip().rindex(")")])
+        comps = {c["name"]: c for c in st["map"]["components"]}
+        got = {c: sorted((i["id"], i["how"]) for i in comps[c]["plan_items"]) for c in comps}
+        self.assertEqual(got["API"], [("progress: S1 skeleton", "commit")])  # S1 code in a commit subject
+        self.assertEqual(got["Store"], [("content#02", "path")])  # path in the text; ambiguous #2 commit skipped
+        self.assertEqual(got["Web"], [("energy#03", "commit")])  # '#3' plus the plan named
+        self.assertEqual(got["Push"], [("energy#04", "name")])  # 'FCM' alias, whole word; 'Reroutes' is not 'routes'
+        self.assertEqual(sorted(i["id"] for i in st["map"]["unlinked"]), ["energy#02", "progress: Pricing decision"])
+        self.assertEqual(comps["Web"]["plan_items"][0]["kind"], "active")  # claimed → in progress
+        self.assertEqual(comps["API"]["plan_items"][0]["kind"], "done")
+
+    def test_pattern_stays_short_and_component_query_has_detail(self):
+        r = self.build()
+        out = self.loom("pattern", cwd=r)
+        self.assertIn("plan items · 4 of 6 linked to Components, 2 not tied to code", out)
+        self.assertNotIn("[commit:", out)  # no per-item links in the always-read summary
+        out = self.loom("pattern", "--component", "push", cwd=r)
+        self.assertIn("Push (planned)", out)
+        self.assertIn("also called: FCM, push", out)
+        self.assertIn("energy#04", out)
+        self.assertIn("[name: .scratch/energy/issues/04-x.md]", out)
+        self.assertIn("no Component 'Nope'", self.loom("pattern", "--component", "Nope", cwd=r, ok=False))
+
+
 if __name__ == "__main__":
     unittest.main()
