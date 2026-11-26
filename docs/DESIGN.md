@@ -1,6 +1,6 @@
 # weave — design
 
-v1 was settled through a `grill-with-docs` session on 2026-11-25, and the Map and live dashboard (v0.2) in a second one on 2026-11-27. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
+v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map and live dashboard (v0.2) in a second one on 2026-11-27, and External plans and the progress digest (v0.3) in a third the same day. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
 
 ## Shape
 
@@ -13,13 +13,13 @@ v1 was settled through a `grill-with-docs` session on 2026-11-25, and the Map an
 
 | Command | Does |
 |---|---|
-| `/weave <objective>` | Plan: read or draw the Map, show the dashboard → `grill-with-docs` → `to-spec` → `to-tickets` → Test contracts → human approval. With no objective, behaves as `/weave-status`. |
-| `/weave-status` | Offer to draw the Map if there is none (works on a repo weave has never touched), `loom rethread`, open the dashboard, show status and what should happen next, offer to do it. |
+| `/weave <objective>` | Plan: read or draw the Weave map and progress digest, read External plans, show the dashboard → `grill-with-docs` → `to-spec` → `to-tickets` → Test contracts → human approval. With no objective, behaves as `/weave-status`. |
+| `/weave-status` | Offer one first pass (Weave map + progress digest) if there is no Weave map, which works on a repo weave has never touched, `loom rethread`, open the dashboard, show status and what should happen next, offer to do it. |
 | `/weave-run` | Dispatch the ready frontier, then verify (`inspect`) and integrate (`bind`). |
 
 ## `loom` commands
 
-`warp` (init) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft` (validate the Map, redraw its diagram, print the outline a mapper reads) · `fibre <skill>` (fetch Matt Pocock skill). `loom help` shows plain meanings.
+`warp` (init) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill>` (fetch Matt Pocock skill). `loom help` shows plain meanings.
 
 ## Matt Pocock skills
 
@@ -74,15 +74,26 @@ Plan approval · scope change · escalation after 2 reworks · human review of `
 
 Tiers `deep` / `standard` / `fast`, mapped per Harness. Orchestrator `deep`, Implementer per Ticket (default `standard`), Reviewer `standard` and preferably a different model.
 
-## Map
+## Weave map
 
-`.orchestrator/MAP.md` is committed and canonical. It contains a Components table (name, purpose, path globs) and an Edges table (from, to, label), which agents write and `loom draft` validates. `loom draft` regenerates the Mermaid diagram from those tables, so GitHub and IDE previews show the picture without the dashboard (ADR-0006).
+`.orchestrator/weave-map.md` (named `MAP.md` in v0.2; loom renames it) is committed and canonical. It contains a Components table (name, purpose, path globs, `built` or `planned`) and an Edges table (from, to, label), which agents write and `loom draft` validates. `loom draft` regenerates the Mermaid diagram from those tables, so GitHub and IDE previews show the picture without the dashboard (ADR-0006).
 
-- **Drawing.** One sub-agent draws the Map: `standard` tier the first time, `fast` for refreshes. It reads `loom draft --outline`, a capped summary of folders, entry points and imports between folders, so it never needs the whole repo. Procedure: `skills/weave/reference/mapper.md`.
-- **When.** `/weave-status` asks once on a repo with no Map, and creates only the Map, no other setup. `/weave` draws it during Ground without asking, since it explores the repo anyway.
+- **Planned Components.** Parts the design docs describe but no code implements yet. They may have no paths, are drawn dashed, and are exempt from the "matches no files" check.
+- **Drawing.** One sub-agent draws the Weave map, together with the progress digest: `standard` tier the first time, `fast` for refreshes. It reads `loom draft --outline`, a capped summary of folders, entry points and imports between folders, so it never needs the whole repo. Procedure: `skills/weave/reference/mapper.md`.
+- **When.** `/weave-status` asks once on a repo with no Weave map, and creates only these two files, no other setup. `/weave` draws it during Ground without asking, since it explores the repo anyway.
 - **Detail.** `map.detail`: `standard` allows at most 12 Components and a ~2k-line outline; `full` has no limit and a ~6k-line outline. The dashboard adds pan, zoom and search above 12 Components.
 - **Validation.** Errors: too many Components, an edge naming an unknown Component, a path matching no files. Warnings: unmapped files, overlapping paths (the first Component in table order wins).
-- **Drift.** The stamp records the commit the Map was drawn at. Each rebuild checks for free, with git alone, for new files no Component covers and for folders added or removed. A stale Map becomes a `next` item, and the refresh sends only the old Map plus what changed.
+- **Drift.** The stamp records the commit the Weave map was drawn at. Each rebuild checks for free, with git alone, for new files no Component covers and for folders added or removed. A stale Weave map becomes a `next` item, and the refresh sends only the old Weave map plus what changed.
+
+## External plans and the progress digest (ADR-0007)
+
+Weave shows plans it didn't create, read-only.
+
+- **Tracker plans.** `loom` parses Matt Pocock's local tracker for free. Each `.scratch/<effort>/` (or the folder `docs/agents/issue-tracker.md` names) with a wayfinder `map.md` or `issues/` becomes an External plan. Each `issues/NN-*.md` is an External Ticket: `Status:` is sorted by its first word into open, in progress, done or other, and `Blocked by:` / `Builds on:` become graph edges.
+- **Progress digest.** `.orchestrator/PROGRESS.md` (committed) summarises free-form progress docs (handovers, session tables, roadmaps) as milestones (`done`, `in progress`, `next`, `later`, `blocked`), each citing `file:line`. The same sub-agent pass writes it. `loom draft --progress` validates and stamps it with the source files, and loom flags it stale when a stamped source changes (git only).
+- **On the dashboard.** Roadmap shows a card per External plan and the progress table. Board has a read-only section with open, in progress, done and other columns. Graph shows one dependency graph per External plan.
+- **Taking over.** `/weave` can take over External Tickets: the new weave Ticket carries `**Source:**` and the original is never edited.
+- **Leaving trackers alone.** `loom warp` doesn't repoint an existing tracker, so a repo still works with Matt's skills alone.
 
 ## Dashboard
 
@@ -97,7 +108,8 @@ There is no server (ADR-0006).
 ## Scope
 
 - **v1:** spec phases 1–6 on Claude Code + tier-3 for any harness.
-- **v0.2:** the Map and the live dashboard.
+- **v0.2:** the Weave map and the live dashboard.
+- **v0.3:** External plans, the progress digest, planned Components.
 - **v2:** Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when

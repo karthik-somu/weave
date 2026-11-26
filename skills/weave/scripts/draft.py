@@ -1,6 +1,6 @@
-"""draft: the Map, an architecture picture of the repo kept in .orchestrator/MAP.md.
+"""draft: the Weave map (.orchestrator/weave-map.md) and the progress digest (.orchestrator/PROGRESS.md).
 
-MAP.md is canonical and committed. It holds a Components table and an Edges table, which
+weave-map.md is canonical and committed. It holds a Components table and an Edges table, which
 agents write and loom parses, plus a Mermaid diagram that loom regenerates from those tables.
 This module is pure: it parses, validates, renders Mermaid, outlines a repo and measures drift.
 """
@@ -32,7 +32,7 @@ NOTABLE = re.compile(
 SKIP_PARTS = {"node_modules", "vendor", "dist", "build", ".git", ".venv", "venv", "__pycache__", ".next", "target"}
 
 TEMPLATE = """\
-# Map: {repo}
+# Weave map: {repo}
 
 <!-- weave:map commit=none detail={detail} -->
 
@@ -40,8 +40,8 @@ TEMPLATE = """\
 
 ## Components
 
-| Component | Purpose | Paths |
-|---|---|---|
+| Component | Purpose | Paths | Status |
+|---|---|---|---|
 {components}
 
 ## Edges
@@ -80,7 +80,7 @@ def match(path: str, glob: str) -> bool:
     return fnmatch.fnmatch(path, glob) or (glob.endswith("/**") and path == glob[:-3])
 
 
-# ---------------------------------------------------------------- MAP.md
+# ---------------------------------------------------------------- weave-map.md
 
 def table(text: str, heading: str) -> list[list[str]]:
     m = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, re.M | re.I)
@@ -103,11 +103,12 @@ def parse(text: str) -> dict:
     attrs = dict(ATTR_RE.findall(stamp.group("attrs"))) if stamp else {}
     comps = []
     for row in table(text, "Components"):
-        row += [""] * (3 - len(row))
+        row += [""] * (4 - len(row))
         name, purpose, paths = row[0].strip("`* "), row[1], row[2]
+        status = "planned" if row[3].strip("`* ").lower().startswith("plan") else "built"
         globs = re.findall(r"`([^`]+)`", paths) or paths.split(",")
         globs = [g.strip() for g in globs if g.strip()]
-        comps.append({"name": name, "purpose": purpose, "paths": globs})
+        comps.append({"name": name, "purpose": purpose, "paths": globs, "status": status})
     edges = []
     for row in table(text, "Edges"):
         row += [""] * (3 - len(row))
@@ -151,18 +152,24 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None) -
     for c in comps:
         if not c["name"]:
             errors.append("a Component row has no name")
-        if not c["paths"]:
-            errors.append(f"Component '{c['name']}' has no Paths")
+        planned = c.get("status") == "planned"
+        if not c["paths"] and not planned:
+            errors.append(f"Component '{c['name']}' has no Paths (mark it `planned` if it isn't built yet)")
         for g in c["paths"]:
             ng = norm_glob(g, root)
-            if not any(match(f, ng) for f in files):
+            if not planned and not any(match(f, ng) for f in files):
                 errors.append(f"Component '{c['name']}': path `{g}` matches no files")
     known = set(names)
     for e in m["edges"]:
         for end in ("from", "to"):
             if e[end] not in known:
                 errors.append(f"edge {e['from']} → {e['to']}: unknown Component '{e[end]}'")
-    _, unmapped, overlapping = assign(files, comps, root)
+    owned, unmapped, overlapping = assign(files, comps, root)
+    docs = (".md", ".txt", ".rst", ".pdf", ".docx", ".png", ".jpg", ".svg")
+    for c in comps:
+        code = [f for f in owned.get(c["name"], []) if not f.lower().endswith(docs)]  # a spec alone isn't a build
+        if c.get("status") == "planned" and code:
+            warnings.append(f"Component '{c['name']}' is marked planned but already has {len(code)} code files; mark it built")
     if unmapped:
         shown = ", ".join(unmapped[:8]) + (f" … (+{len(unmapped) - 8})" if len(unmapped) > 8 else "")
         warnings.append(f"{len(unmapped)} files belong to no Component: {shown}")
@@ -183,6 +190,10 @@ def mermaid(m: dict) -> str:
         if e["from"] in ids and e["to"] in ids:
             lbl = f'|"{q(e["label"])}"|' if e["label"] else ""
             out.append(f"  {ids[e['from']]} -->{lbl} {ids[e['to']]}")
+    planned = [ids[c["name"]] for c in m["components"] if c.get("status") == "planned"]
+    if planned:
+        out.append("  classDef planned stroke-dasharray: 5 5")
+        out.append(f"  class {','.join(planned)} planned")
     return "\n".join(out)
 
 
@@ -207,7 +218,7 @@ def with_diagram(text: str, m: dict) -> str:
 def template(repo: str, detail: str) -> str:
     return TEMPLATE.format(repo=repo, detail=detail, diagram_head=DIAGRAM_HEAD,
                            overview="<One paragraph: what this repo is and how a request or command flows through it.>",
-                           components="| <Name> | <one-line purpose> | `<path/glob>`, `<path/glob>` |",
+                           components="| <Name> | <one-line purpose> | `<path/glob>`, `<path/glob>` | built |",
                            edges="| <From> | <To> | <optional short label, e.g. HTTP> |")
 
 
@@ -329,7 +340,7 @@ def outline(root: Path, detail: str) -> str:
 # ---------------------------------------------------------------- drift
 
 def drift(root: Path, m: dict, files: list[str]) -> dict:
-    """Cheap check (git only, no model) of whether the Map has fallen behind the code."""
+    """Cheap check (git only, no model) of whether the Weave map has fallen behind the code."""
     commit = m.get("commit")
     if not commit:
         return {"stale": True, "reason": "never stamped by `loom draft`", "new_unmapped": [], "dirs_added": [], "dirs_removed": []}
@@ -346,7 +357,7 @@ def drift(root: Path, m: dict, files: list[str]) -> dict:
         with contextlib.suppress(ValueError):
             drawn = dt.datetime.strptime(m["drawn"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
 
-    def appeared_later(f: str) -> bool:  # untracked files already there when the Map was drawn were accepted then
+    def appeared_later(f: str) -> bool:  # untracked files already there when the Weave map was drawn were accepted then
         with contextlib.suppress(OSError):
             return drawn is None or (root / f).stat().st_mtime > drawn + 1  # stamp has 1s resolution
         return False
@@ -360,8 +371,8 @@ def drift(root: Path, m: dict, files: list[str]) -> dict:
     loose = {f.split("/")[0] for f in all_unmapped if "/" in f}
     referenced = {norm_glob(g).split("/")[0] for c in m["components"] for g in c["paths"]}
     loose &= {f.split("/")[0] for f in fresh if "/" in f}
-    dirs_added = sorted((now_dirs - then - {".orchestrator"}) & loose)  # only folders the Map doesn't cover
-    dirs_removed = sorted((then - now_dirs - {".orchestrator"}) & referenced)  # only folders the Map points at
+    dirs_added = sorted((now_dirs - then - {".orchestrator"}) & loose)  # only folders the Weave map doesn't cover
+    dirs_removed = sorted((then - now_dirs - {".orchestrator"}) & referenced)  # only folders the Weave map points at
     reasons = []
     if unmapped:
         reasons.append(f"{len(unmapped)} new files unmapped")

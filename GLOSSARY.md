@@ -52,10 +52,18 @@ _Avoid_: worker, sub-agent (as a role name), coder
 An independent sub-agent, with a fresh context, that checks an Implementer's work against the Ticket.
 _Avoid_: verifier, checker, QA agent
 
-**Map**:
-The architecture picture of a repo: its Components and how they connect. Tickets in flight are shown on the Components they touch.
-_Avoid_: diagram, architecture graph (the Graph is the Ticket dependency picture)
+**Weave map**:
+The architecture picture of a repo: its Components, built or planned, and how they connect. Tickets in flight are shown on the Components they touch.
+_Avoid_: map (on its own; a wayfinder map is a plan), diagram, architecture graph (the Graph is the Ticket dependency picture)
 
 **Component**:
-One named part of the codebase on the Map, with a one-line purpose and the paths it covers.
+One named part of the codebase on the Weave map, with a one-line purpose and the paths it covers (none yet if it is only planned).
 _Avoid_: module, service, layer, box
+
+**External plan**:
+A plan that lives outside weave and that weave only displays, such as a wayfinder effort in Matt Pocock's local tracker or a repo's own progress docs. Weave never edits it.
+_Avoid_: imported plan, legacy plan, Feature (a Feature is weave's own)
+
+**External Ticket**:
+One issue in an External plan. It keeps the status its source gives it; weave can take it over by creating a Ticket that links back to it.
+_Avoid_: imported ticket, issue (on its own)

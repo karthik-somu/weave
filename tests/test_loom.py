@@ -478,7 +478,7 @@ class MapTests(LoomTestCase):
 
     def write_map(self, root: Path, text: str) -> None:
         (root / ".orchestrator").mkdir(exist_ok=True)
-        (root / ".orchestrator/MAP.md").write_text(text)
+        (root / ".orchestrator/weave-map.md").write_text(text)
 
     def test_fresh_repo_gets_a_map_without_full_setup(self):
         r = self.fresh()
@@ -487,24 +487,24 @@ class MapTests(LoomTestCase):
         self.assertIn("src/api → src/store", out)  # python import resolved to a folder edge
         self.assertIn("README.md", out)
         self.loom("draft", "--new", cwd=r)
-        self.assertIn("## Components", (r / ".orchestrator/MAP.md").read_text())
+        self.assertIn("## Components", (r / ".orchestrator/weave-map.md").read_text())
         self.write_map(r, map_md([("API", "HTTP routes", ["src/api/**"]), ("Store", "persistence", ["src/store/"]),
                                   ("Web", "browser UI", ["web/**"])],
                                  [("Web", "API", "HTTP"), ("API", "Store", "SQL")]))
         out = self.loom("draft", cwd=r)
         self.assertIn("3 Components, 2 edges", out)
-        text = (r / ".orchestrator/MAP.md").read_text()
+        text = (r / ".orchestrator/weave-map.md").read_text()
         self.assertIn("```mermaid", text)
         self.assertIn('c3 -->|"HTTP"| c1', text)
         self.assertRegex(text, r"<!-- weave:map commit=[0-9a-f]{7,} drawn=\S+ detail=standard -->")
         self.assertIn("A test repo.", text)  # prose kept
         self.loom("draft", cwd=r)  # idempotent: one diagram, not two
-        self.assertEqual((r / ".orchestrator/MAP.md").read_text().count("```mermaid"), 1)
+        self.assertEqual((r / ".orchestrator/weave-map.md").read_text().count("```mermaid"), 1)
         # only the Map: no config, no agent-file edits
         self.assertFalse((r / ".orchestrator/config.toml").exists())
         self.assertFalse((r / "AGENTS.md").exists())
         self.assertIn("state.js", (r / ".orchestrator/.gitignore").read_text())
-        self.assertIn("map · 3 Components", self.loom("pattern", cwd=r))
+        self.assertIn("weave map · 3 Components", self.loom("pattern", cwd=r))
         self.assertIn("nothing to recover", self.loom("rethread", cwd=r))
         js = (r / ".orchestrator/state.js").read_text()
         self.assertIn('"default_tab": "map"', js)
@@ -521,7 +521,7 @@ class MapTests(LoomTestCase):
         self.assertIn("detail 'standard' allows 12", self.loom("draft", cwd=r, ok=False))
         out = self.loom("draft", "--detail", "full", cwd=r)
         self.assertIn("more than one Component", out)  # overlaps warn, first wins
-        self.assertIn("detail=full", (r / ".orchestrator/MAP.md").read_text())
+        self.assertIn("detail=full", (r / ".orchestrator/weave-map.md").read_text())
         self.loom("draft", cwd=r)  # the stamped detail is remembered
 
     def test_drift_detects_new_unmapped_folders(self):
@@ -539,7 +539,7 @@ class MapTests(LoomTestCase):
         out = self.loom("pattern", cwd=r)
         self.assertIn("STALE", out)
         self.assertIn("new folders worker", out)
-        self.assertIn("map: stale", out)
+        self.assertIn("weave map: stale", out)
         self.write_map(r, map_md([("App", "", ["src/**", "web/**", "README.md"]), ("Worker", "jobs", ["worker/**"])]))
         self.loom("draft", cwd=r)
         self.assertNotIn("STALE", self.loom("pattern", cwd=r))
@@ -557,7 +557,7 @@ class MapTests(LoomTestCase):
         self.assertEqual(s["default_tab"], "map")  # approved, nothing in flight
 
     def test_warped_repo_without_map_suggests_one(self):
-        self.assertIn("map: none yet", self.loom("pattern"))
+        self.assertIn("weave map: none yet", self.loom("pattern"))
 
     def test_mermaid_and_parse_round_trip(self):
         m = D.parse(map_md([("A \"x\"", "does A", ["a/**", "b.py"]), ("B", "", ["c/"])], [("A \"x\"", "B", "calls")]))
@@ -566,6 +566,165 @@ class MapTests(LoomTestCase):
         self.assertIn('c1["A #quot;x#quot;<br/><small>does A</small>"]', mm)
         self.assertIn('c1 -->|"calls"| c2', mm)
         self.assertTrue(D.match("c/d/e.py", D.norm_glob("c/")))
+
+
+
+import external as X  # noqa: E402
+
+
+class ExternalPlanTests(LoomTestCase):
+    def scratch(self, root: Path) -> Path:
+        e = root / ".scratch" / "energy"
+        (e / "issues").mkdir(parents=True)
+        (e / "map.md").write_text("Label: wayfinder:map\n\n# Map — Energy business plan\n\n## Destination\n\n"
+                                  "A **prioritised** list of every task.\n\n## Notes\n\n- x\n")
+        issues = {
+            "01-offer-ladder.md": "# Define the offer ladder\n\nType: grilling\nStatus: resolved (23 Nov 2026, grilling rounds 1–2)\nBlocked by: —\n",
+            "02-sample-inputs.md": "# Collect sample inputs\n\nType: research\nStatus: claimed\nBlocked by: — (layout resolved 23 Nov 2026)\n",
+            "03-ecosystem-spec.md": "# Ecosystem spec\n\nType: grilling\nStatus: rounds 1–3 answered 25 Nov 2026; trial 1–5 Dec\nBuilds on: 01 (offer ladder), 02 (inputs)\n",
+            "04-calculator.md": "# 04: Prototype a calculator\n\n**Status:** ready-for-agent\n\n**Blocked by:** 01, 03\n",
+            "notes.md": "not an issue",
+        }
+        for name, body in issues.items():
+            (e / "issues" / name).write_text(body)
+        return e
+
+    def test_tracker_issues_become_an_external_plan(self):
+        self.scratch(self.repo)
+        out = self.loom("pattern")
+        self.assertIn("external plan energy", out)
+        self.assertIn("1 done · 1 in progress · 1 open · 1 other", out)
+        self.loom("tapestry")
+        js = (self.repo / ".orchestrator/state.js").read_text()
+        st = json.loads(js[len("weaveState("):js.rstrip().rindex(")")])
+        (plan,) = st["external"]
+        self.assertEqual(plan["title"], "Energy business plan")
+        self.assertEqual(plan["destination"], "A prioritised list of every task.")
+        t = {x["num"]: x for x in plan["tickets"]}
+        self.assertEqual(sorted(t), ["01", "02", "03", "04"])
+        self.assertEqual(t["01"]["bucket"], "done")
+        self.assertEqual(t["02"]["deps"], [])  # dates in a note are not Ticket numbers
+        self.assertEqual(t["03"]["deps"], ["energy#01", "energy#02"])  # Builds on
+        self.assertEqual(t["03"]["bucket"], "other")
+        self.assertEqual(t["04"]["title"], "Prototype a calculator")
+        self.assertEqual(t["04"]["deps"], ["energy#01", "energy#03"])
+        self.assertEqual(st["default_tab"], "roadmap")  # plans but no weave Tickets
+
+    def test_buckets(self):
+        for status, b in [("open", "open"), ("ready-for-human", "open"), ("claimed", "in progress"),
+                          ("In progress since Monday", "in progress"), ("Resolved.", "done"), ("closed", "done"),
+                          ("needs-triage", "other"), ("design settled 20 Nov", "other"), ("", "other")]:
+            self.assertEqual(X.bucket(status), b, status)
+
+    def test_taken_over_ticket_links_back_and_source_is_untouched(self):
+        e = self.scratch(self.repo)
+        before = (e / "issues/04-calculator.md").read_text()
+        self.ticket("calc", 1, "Savings calculator")
+        t = self.repo / ".orchestrator/features/calc/issues/01-savings_calculator.md"
+        t.write_text(t.read_text().replace("**Status:**", "**Source:** .scratch/energy/issues/04-calculator.md\n\n**Status:**"))
+        self.loom("thread", "calc")
+        self.assertIn("→ calc/01", self.loom("pattern"))
+        self.assertEqual((e / "issues/04-calculator.md").read_text(), before)
+
+    def test_warp_leaves_an_existing_tracker_alone(self):
+        r = self.base / "tracked"
+        r.mkdir()
+        sh("git init -q -b main && git config user.email t@t && git config user.name t "
+           "&& echo hi > README.md && git add . && git commit -qm init", r)
+        self.scratch(r)
+        out = self.loom("warp", cwd=r)
+        self.assertIn("already has an issue tracker", out)
+        self.assertFalse((r / "docs/agents/issue-tracker.md").exists())  # Matt's skills keep using .scratch/
+        self.assertIn("Unchanged: Matt Pocock's skills keep publishing", (r / "AGENTS.md").read_text())
+        self.assertIn("external plan energy", self.loom("pattern", cwd=r))
+
+
+class PlannedAndRenameTests(LoomTestCase):
+    fresh = MapTests.fresh
+    write_map = MapTests.write_map
+
+    def test_planned_components_need_no_files(self):
+        r = self.fresh()
+        self.write_map(r, "# Weave map: r\n\n## Components\n\n| Component | Purpose | Paths | Status |\n|---|---|---|---|\n"
+                          "| App | all | `src/**`, `web/**`, `README.md` | built |\n| Push | FCM push | `push/**` | planned |\n"
+                          "| Bridge | n8n bridge |  | planned |\n\n## Edges\n\n| From | To | Label |\n|---|---|---|\n| App | Push | |\n")
+        self.loom("draft", cwd=r)
+        text = (r / ".orchestrator/weave-map.md").read_text()
+        self.assertIn("classDef planned stroke-dasharray: 5 5", text)
+        self.assertIn("class c2,c3 planned", text)
+        (r / "push").mkdir()
+        (r / "push/SPEC.md").write_text("# spec")
+        self.assertNotIn("marked planned", self.loom("draft", cwd=r))  # a spec alone is still planned
+        (r / "push/fcm.py").write_text("")
+        self.assertIn("marked planned but already has 1 code files", self.loom("draft", cwd=r))
+        self.write_map(r, map_md([("App", "", ["src/**"]), ("Ghost", "", ["nope/**"])]))
+        self.assertIn("matches no files", self.loom("draft", cwd=r, ok=False))  # built still checked
+
+    def test_v02_map_file_is_renamed_keeping_history(self):
+        r = self.fresh()
+        (r / ".orchestrator").mkdir()
+        (r / ".orchestrator/MAP.md").write_text(map_md([("App", "", ["src/**", "web/**", "README.md"])]))
+        sh("git add -A && git commit -qm v02", r)
+        out = self.loom("pattern", cwd=r)
+        self.assertIn("renamed MAP.md to weave-map.md", out)
+        self.assertIn("weave map · 1 Components", out)
+        self.assertFalse((r / ".orchestrator/MAP.md").exists())
+        self.assertIn("R  .orchestrator/MAP.md -> .orchestrator/weave-map.md", sh("git status --short", r))
+
+
+class ProgressTests(LoomTestCase):
+    fresh = MapTests.fresh
+    write_map = MapTests.write_map
+
+    def setup_progress(self) -> Path:
+        r = self.fresh()
+        (r / "HANDOFF.md").write_text("# Handoff\n\n## Done\n- S1 skeleton\n\n## Next\n- S2 schemas\n")
+        (r / "SESSIONS.md").write_text("| S | Scope | Done |\n|---|---|---|\n| S1 | skeleton | ☑ |\n| S2 | schemas | ☐ |\n")
+        sh("git add -A && git commit -qm docs", r)
+        self.write_map(r, map_md([("App", "", ["src/**", "web/**", "*.md"])]))
+        self.loom("draft", cwd=r)
+        return r
+
+    def write_progress(self, r: Path, rows: str) -> None:
+        (r / ".orchestrator/PROGRESS.md").write_text(
+            f"# Progress: r\n\nS1 done, S2 next.\n\n## Milestones\n\n| Milestone | Status | Source | Note |\n|---|---|---|---|\n{rows}\n"
+            "## Next\n\n- S2 schemas\n")
+
+    def test_progress_digest_validates_stamps_and_drifts(self):
+        r = self.setup_progress()
+        self.assertIn("SESSIONS.md", self.loom("draft", "--outline", cwd=r))  # listed as a progress doc
+        self.loom("draft", "--progress", "--new", cwd=r)
+        self.assertIn("## Milestones", (r / ".orchestrator/PROGRESS.md").read_text())
+        self.write_progress(r, "| S1 skeleton | finished | `SESSIONS.md:3` | |\n| S2 | next | `NOPE.md:1` | |\n")
+        out = self.loom("draft", "--progress", cwd=r, ok=False)
+        self.assertIn("status 'finished' must be one of", out)
+        self.assertIn("source `NOPE.md` is not a file", out)
+        self.write_progress(r, "| S1 skeleton | done | `SESSIONS.md:3` | built |\n| S2 schemas | next | `HANDOFF.md:7` | |\n")
+        self.assertIn("2 milestones from HANDOFF.md, SESSIONS.md", self.loom("draft", "--progress", cwd=r))
+        self.assertRegex((r / ".orchestrator/PROGRESS.md").read_text(), r"sources=HANDOFF.md,SESSIONS.md")
+        out = self.loom("pattern", cwd=r)
+        self.assertIn("progress · 2 milestones (1 done, 0 in progress, 1 next, 0 blocked)", out)
+        self.assertNotIn("STALE", out)
+        time.sleep(1.1)
+        (r / "SESSIONS.md").write_text((r / "SESSIONS.md").read_text().replace("| S2 | schemas | ☐ |", "| S2 | schemas | ☑ |"))
+        out = self.loom("pattern", cwd=r)
+        self.assertIn("STALE: changed: SESSIONS.md", out)
+        self.assertIn("progress: stale", out)
+        self.assertIn("☑", self.loom("draft", "--progress", "--outline", cwd=r))  # the refresh sees the diff
+        sh("git add SESSIONS.md && git commit -qm s2", r)
+        self.assertIn("STALE", self.loom("pattern", cwd=r))  # committed after the stamp: still stale
+        self.loom("draft", "--progress", cwd=r)
+        self.assertNotIn("STALE", self.loom("pattern", cwd=r))
+
+    def test_dashboard_carries_progress_and_externals(self):
+        r = self.setup_progress()
+        self.write_progress(r, "| S1 skeleton | done | `SESSIONS.md:3` | |\n")
+        self.loom("draft", "--progress", cwd=r)
+        js = (r / ".orchestrator/state.js").read_text()
+        self.assertIn('"milestones": [{"name": "S1 skeleton", "status": "done"', js)
+        html = (r / ".orchestrator/dashboard.html").read_text()
+        for marker in ("externalBoard", "Weave map", "Progress digest added"):
+            self.assertIn(marker, html)
 
 
 if __name__ == "__main__":

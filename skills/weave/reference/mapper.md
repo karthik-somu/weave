@@ -1,23 +1,39 @@
-# Drawing the Map
+# Drawing the Weave map and the progress digest
 
-The Map is `.orchestrator/MAP.md`. It describes the repo's architecture as Components and the edges between them. It is committed, so one drawing serves every later Session.
+One pass writes two committed files:
+- `.orchestrator/weave-map.md`: the repo's architecture, as built and as planned.
+- `.orchestrator/PROGRESS.md`: where the project stands, according to its own progress docs.
 
-## Orchestrator: who draws it
+Loom already shows Matt Pocock tracker issues (`.scratch/…/issues/`) as External plans, so leave those out of both files.
 
-- **native tier**: dispatch one sub-agent. Use the `standard` tier for a first drawing and `fast` for a refresh. Its prompt is: "Follow `<this file's path>`. `loom` is `python3 <loom path>`. Detail: `<standard|full>`." When it reports back, run `loom draft` yourself to confirm the Map passes.
+## Orchestrator: who does the pass
+
+- **native tier**: dispatch one sub-agent. Use the `standard` tier for a first pass and `fast` for a refresh. Its prompt is: "Follow `<this file's path>`. `loom` is `python3 <loom path>`. Detail: `<standard|full>`. Write: `<weave map, progress, or both>`." When it reports back, run `loom draft` and `loom draft --progress` yourself to confirm both pass.
 - **sequential or manual tier**: follow the steps below yourself.
 
 ## Mapper: steps
 
-Write only `.orchestrator/MAP.md`. Read everything else, change nothing else.
+Write only the two files above. Read everything else, change nothing else.
 
-1. **Outline.** Run `loom draft --outline` (add `--detail full` when asked for full detail). It prints folders with file counts, entry points and manifests, and imports between folders. When a Map already exists, it also prints the Map's drift and the new files nothing covers.
-2. **Read sparingly.** Read the README, the manifests and the entry points the outline names. Open other files only when a folder's role is unclear from its name and its imports. **Refresh**: read the existing Map, then only the new and unmapped files.
-3. **Write.** On a first drawing, run `loom draft --new` to get the template, then fill it in:
+1. **Outline.** Run `loom draft --outline` (add `--detail full` when asked). It prints:
+   - folders, entry points and imports between folders;
+   - the progress and planning docs it found;
+   - the External plans it already shows;
+   - when a Weave map exists, its drift.
+
+   For a progress refresh, also run `loom draft --progress --outline`, which prints the diff of each changed source doc.
+2. **Read sparingly.** Read the README, manifests and entry points, and the design and planning docs the outline lists (design, blueprint, spec, architecture). For progress, read the handover, session, roadmap and tracker docs. Open code only when a folder's role is unclear from its name and imports.
+   - **Refresh:** read the existing file plus only what changed.
+3. **Weave map.** On a first pass, run `loom draft --new` and fill in the template:
    - **Overview**: one paragraph on what the repo is and how a request or command flows through it.
-   - **Components**: group code by responsibility, not by folder. Use the repo's own names, from `GLOSSARY.md` when it exists. Give each a one-line purpose and backticked path globs (`src/api/**`). At `standard` detail, keep to at most 12. Put tests with the code they test.
-   - **Edges**: `From` depends on `To` (it calls it, imports it, or reads its data). Label an edge only when the mechanism matters: `HTTP`, `SQL`, `queue`, `CLI`.
-   - **Refresh**: keep the Components that still fit. Add or extend Components to cover new code, and remove the ones whose code is gone.
-4. **Validate.** Run `loom draft`, fix every error it lists, and run it again until it passes. It regenerates the Mermaid diagram itself, so edit the tables only. Resolve any "belong to no Component" warning that names source code. Config files, assets and other incidental files may stay unmapped.
+   - **Components**: group by responsibility, not by folder. Use the repo's own names. Give each a one-line purpose and backticked path globs (`*` also matches inside subfolders, so `src/*.kt` covers `src/a/b.kt`), and mark it `built` or `planned`. A **planned** Component is one the design docs describe but no code implements yet. Give it the paths it will live in, or none. At `standard` detail, keep to at most 12 Components. Tests go with the code they test.
+   - **Edges**: `From` depends on `To`. Label an edge only when the mechanism matters (`HTTP`, `SQL`, `queue`).
+4. **Progress.** Write this only when the repo has progress docs. On a first pass, run `loom draft --progress --new` and fill in the template:
+   - **Summary**: one paragraph on where things stand.
+   - **Milestones**: one row per milestone, phase or session the docs track. Status is `done`, `in progress`, `next`, `later` or `blocked`. Source is the `file:line` that says so, and Note is one line.
+   - **Next**: the next steps the docs name.
 
-Done when `loom draft` passes and every source folder belongs to a Component. Reply in one line: the number of Components, plus anything you were unsure how to group.
+   Use the docs' own words and judgement; record what they say, not your assessment.
+5. **Validate.** Run `loom draft`, then `loom draft --progress`. Fix every error each lists and run it again until both pass. Resolve any "belong to no Component" warning that names source code.
+
+Done when both commands pass, every source folder belongs to a Component, and every milestone in the docs has a row. Reply in one line: Components (built and planned), milestones by status, and anything you were unsure about.

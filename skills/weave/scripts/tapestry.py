@@ -57,7 +57,7 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .graphwrap { overflow: auto; }
 .ok { color: var(--s-verified); } .bad { color: var(--s-rework); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
-:root { --m-blocked: #c62f26; --m-attention: #d18a1f; --m-active: #2f7fd1; --m-done: #2f8a4a; --m-idle: var(--line); }
+:root { --m-blocked: #c62f26; --m-attention: #d18a1f; --m-active: #2f7fd1; --m-done: #2f8a4a; --m-idle: var(--muted); --m-planned: #9b6fe0; }
 #toast { position: fixed; right: 16px; bottom: 16px; max-width: min(420px, calc(100vw - 32px)); z-index: 10;
   background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px;
   padding: 10px 12px; box-shadow: 0 6px 24px rgba(0,0,0,.18); display: none; }
@@ -82,7 +82,7 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 </head>
 <body>
 <header>
-  <h1>Weave Tapestry</h1>
+  <h1><span id="proj">weave</span> <span class="muted" style="font-weight:400">· weave dashboard</span></h1>
   <span class="meta" id="meta"></span>
 </header>
 <nav id="tabs"></nav>
@@ -102,8 +102,9 @@ const TABS = {
   map() { return mapView(); },
   roadmap() {
     const total = T.length, done = T.filter(t => t.state === "INTEGRATED").length;
-    let h = `<div class="card"><b>${done}/${total}</b> Tickets integrated across ${S.features.length} Features
-      ${bar(T)}<div class="next"><b>Next</b><ul>${(S.next.length?S.next:["nothing to do"]).map(n=>`<li>${esc(n)}</li>`).join("")}</ul></div></div>`;
+    let h = total ? `<div class="card"><b>${done}/${total}</b> Tickets integrated across ${S.features.length} Features
+      ${bar(T)}<div class="next"><b>Next</b><ul>${(S.next.length?S.next:["nothing to do"]).map(n=>`<li>${esc(n)}</li>`).join("")}</ul></div></div>`
+      : (S.next.length ? `<div class="card next"><b>Next</b><ul>${S.next.map(n=>`<li>${esc(n)}</li>`).join("")}</ul></div>` : "");
     for (const f of S.features) {
       const ts = f.tickets.map(i => S.tickets[i]);
       const blocked = ts.filter(t => t.state === "BLOCKED");
@@ -115,42 +116,47 @@ const TABS = {
         ${ts.map(t => `<tr><td><code>${t.id}</code> ${esc(t.title)}</td><td>${pill(t.state)}</td><td>${t.size||"?"}</td><td>${t.risk||"?"}</td><td>${t.deps.map(d=>`<code>${d}</code>`).join(" ")||'<span class="muted">none</span>'}</td></tr>`).join("")}
         </table>${blocked.map(t => `<p class="bad">⚠ ${t.id}: ${esc(t.snag)}</p>`).join("")}</div>`;
     }
+    const P = S.progress;
+    if (P) {
+      const k = {}; P.milestones.forEach(m => k[m.status] = (k[m.status] || 0) + 1);
+      h += `<div class="card"><b>Progress</b> <span class="muted">· read-only digest of ${P.sources.map(x => `<code>${esc(x)}</code>`).join(", ") || "the repo's docs"} · stamped at <code>${esc(P.commit || "?")}</code></span>
+        ${P.drift.stale ? `<p class="bad">Out of date (${esc(P.drift.reason)}). Run <code>/weave-status</code> to refresh it.</p>` : ""}
+        ${xbar(k, MCOL)}<table><tr><th>Milestone</th><th>Status</th><th>Note</th><th>Source</th></tr>
+        ${P.milestones.map(m => `<tr><td>${esc(m.name)}</td><td>${xpill(m.status, MCOL[m.status] || "var(--s-planned)")}</td><td>${esc(m.note)}</td><td><code>${esc(m.source)}</code></td></tr>`).join("")}
+        </table>${P.next.length ? `<div class="next"><b>Next, per the docs</b><ul>${P.next.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}</div>`;
+    }
+    for (const x of EXT()) {
+      const live = x.tickets.filter(t => t.bucket !== "done");
+      h += `<div class="card"><b>${esc(x.title)}</b> <span class="muted">· External plan · <code>${esc(x.path)}</code> · read-only</span>
+        ${x.destination ? `<p class="muted">${esc(x.destination.length > 280 ? x.destination.slice(0, 279) + "…" : x.destination)}</p>` : ""}
+        ${xbar(x.counts, BCOL)}<p class="muted">${Object.entries(x.counts).map(([k, v]) => `${v} ${k}`).join(" · ")}</p>
+        <table><tr><th>Issue</th><th>Status</th><th>Type</th><th>Builds on / blocked by</th></tr>
+        ${live.map(t => `<tr><td><code>${esc(t.num)}</code> ${esc(t.title)}${t.taken_over ? ` <span class="muted">→ ${esc(t.taken_over)}</span>` : ""}</td>
+          <td>${xpill(t.bucket, BCOL[t.bucket])}${t.bucket === "other" || t.bucket === "in progress" ? `<br><span class="muted">${esc(t.status.length > 90 ? t.status.slice(0, 89) + "…" : t.status)}</span>` : ""}</td>
+          <td>${esc(t.type)}</td><td>${t.deps.map(d => `<code>${esc(d.split("#")[1])}</code>`).join(" ") || '<span class="muted">none</span>'}</td></tr>`).join("")}
+        </table>${x.counts.done ? `<details><summary class="muted">${x.counts.done} done</summary><ul>${x.tickets.filter(t => t.bucket === "done").map(t => `<li><code>${esc(t.num)}</code> ${esc(t.title)}</li>`).join("")}</ul></details>` : ""}</div>`;
+    }
+    if (!T.length && !P && !EXT().length) h += `<p class="muted">No plans yet. Plan with <code>/weave &lt;objective&gt;</code>.</p>`;
     return h;
   },
   board() {
+    if (!T.length) return externalBoard() || '<p class="muted">No Tickets yet.</p>';
     const cols = ORDER.filter(s => s !== "CANCELLED" || T.some(t => t.state === s));
     return `<div class="board">${cols.map(s => `<div class="col"><h3>${s.replace(/_/g," ").toLowerCase()} · ${T.filter(t=>t.state===s).length}</h3>
       ${T.filter(t => t.state === s).map(t => `<div class="tk" style="--c:${col(s)}"><b><code>${t.id}</code></b>
         <div class="t">${esc(t.title)}</div><div class="muted">${t.size||"?"} · ${t.risk||"?"} risk · ${t.tier}
         ${t.attempts ? ` · rework ×${t.attempts}` : ""}${t.claim ? `<br>${t.claim_live ? "⟳" : "✗ stale"} ${esc(t.claim.agent)} · ${ago(t.claim.beat)}` : ""}</div></div>`).join("")}
-      </div>`).join("")}</div>`;
+      </div>`).join("")}</div>${externalBoard()}`;
   },
   graph() {
-    const depth = {}; const get = id => {
-      if (depth[id] !== undefined) return depth[id];
-      depth[id] = 0; const t = S.tickets[id]; if (!t) return 0;
-      depth[id] = t.deps.length ? 1 + Math.max(...t.deps.map(get)) : 0; return depth[id]; };
-    T.forEach(t => get(t.id));
-    const layers = {}; T.forEach(t => (layers[depth[t.id]] ||= []).push(t));
-    const W = 190, H = 46, GX = 70, GY = 18, pos = {};
-    let maxRows = 0;
-    Object.entries(layers).forEach(([d, ts]) => { ts.sort((a,b)=>a.id.localeCompare(b.id)); maxRows = Math.max(maxRows, ts.length);
-      ts.forEach((t, r) => pos[t.id] = {x: 10 + d * (W + GX), y: 10 + r * (H + GY)}); });
-    const width = 20 + (Object.keys(layers).length) * (W + GX), height = 20 + maxRows * (H + GY);
-    let edges = "", nodes = "";
-    T.forEach(t => t.deps.forEach(d => { const a = pos[d], b = pos[t.id]; if (!a || !b) return;
-      const crit = S.tickets[d].state !== "INTEGRATED";
-      edges += `<path d="M${a.x+W},${a.y+H/2} C${a.x+W+GX/2},${a.y+H/2} ${b.x-GX/2},${b.y+H/2} ${b.x},${b.y+H/2}" fill="none"
-        stroke="${crit ? "var(--s-rework)" : "var(--line)"}" stroke-width="${crit?2:1.5}" ${crit?"":'stroke-dasharray="4 3"'}/>`; }));
-    T.forEach(t => { const p = pos[t.id];
-      nodes += `<g><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="8" fill="var(--panel)" stroke="${col(t.state)}" stroke-width="2"/>
-        <rect x="${p.x}" y="${p.y}" width="6" height="${H}" rx="3" fill="${col(t.state)}"/>
-        <text x="${p.x+14}" y="${p.y+18}" font-weight="600">${esc(t.id)} · ${t.state.replace(/_/g," ").toLowerCase()}</text>
-        <text x="${p.x+14}" y="${p.y+34}">${esc(t.title.length > 26 ? t.title.slice(0,25) + "…" : t.title)}</text><title>${esc(t.title)}</title></g>`; });
-    const legend = ORDER.map(s => pill(s)).join("");
-    return `<div class="card"><div class="legend">${legend}</div><p class="muted">Columns are dependency depth: Tickets in the same column can run in parallel.
-      Solid red edges are prerequisites not yet integrated (the critical path); dashed edges are satisfied.</p>
-      <div class="graphwrap"><svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${edges}${nodes}</svg></div></div>`;
+    let h = "";
+    if (T.length) h += `<div class="card"><b>weave Tickets</b><div class="legend">${ORDER.map(s => pill(s)).join("")}</div>` + depGraph(
+      T.map(t => ({id: t.id, label: `${t.id} · ${t.state.replace(/_/g," ").toLowerCase()}`, sub: t.title, title: t.title, color: col(t.state), deps: t.deps, done: t.state === "INTEGRATED"})),
+      "Columns are dependency depth: Tickets in the same column can run in parallel. Solid red edges are prerequisites not yet integrated (the critical path); dashed edges are satisfied.") + `</div>`;
+    for (const x of EXT()) h += `<div class="card"><b>${esc(x.title)}</b> <span class="muted">· External plan</span><div class="legend">${Object.keys(BCOL).map(k => xpill(k, BCOL[k])).join("")}</div>` + depGraph(
+      x.tickets.map(t => ({id: t.id, label: `${t.num} · ${t.bucket}`, sub: t.title, title: `${t.title}\n${t.status}`, color: BCOL[t.bucket], deps: t.deps, done: t.bucket === "done"})),
+      "From each issue's Blocked by / Builds on lines. Solid red edges point from issues not yet resolved.") + `</div>`;
+    return h || '<p class="muted">No Tickets yet.</p>';
   },
   agents() {
     const claims = T.filter(t => t.claim);
@@ -179,6 +185,46 @@ const TABS = {
         </tr></table></div>`; }).join("") || '<p class="muted">No Tickets yet.</p>';
   },
 };
+const BCOL = {"open": "var(--s-ready)", "in progress": "var(--s-progress)", "done": "var(--s-integrated)", "other": "var(--s-planned)"};
+const MCOL = {"done": "var(--s-integrated)", "in progress": "var(--s-progress)", "next": "var(--s-ready)", "later": "var(--s-planned)", "blocked": "var(--s-blocked)"};
+const MBUCKET = {"done": "done", "in progress": "in progress", "next": "open", "later": "open", "blocked": "other"};
+const xpill = (label, c) => `<span class="pill" style="background:${c}">${esc(label)}</span>`;
+const EXT = () => S.external || [];
+function xbar(counts, cols) { const n = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
+  return `<div class="bar">${Object.entries(counts).map(([k, v]) => v ? `<span title="${esc(k)}: ${v}" style="width:${100*v/n}%;background:${cols[k]}"></span>` : "").join("")}</div>`; }
+function depGraph(items, note) {
+  const byId = Object.fromEntries(items.map(i => [i.id, i])), depth = {};
+  const get = (id, seen = new Set()) => { if (depth[id] !== undefined) return depth[id]; if (seen.has(id) || !byId[id]) return 0;
+    seen.add(id); const ds = byId[id].deps.filter(d => byId[d]); depth[id] = ds.length ? 1 + Math.max(...ds.map(d => get(d, seen))) : 0; return depth[id]; };
+  items.forEach(i => get(i.id));
+  const layers = {}; items.forEach(i => (layers[depth[i.id]] ||= []).push(i));
+  const W = 190, H = 46, GX = 70, GY = 18, pos = {}; let maxRows = 0;
+  Object.entries(layers).forEach(([d, is]) => { is.sort((a,b) => a.id.localeCompare(b.id)); maxRows = Math.max(maxRows, is.length);
+    is.forEach((i, r) => pos[i.id] = {x: 10 + d * (W + GX), y: 10 + r * (H + GY)}); });
+  const width = 20 + Object.keys(layers).length * (W + GX), height = 20 + maxRows * (H + GY);
+  let edges = "", nodes = "";
+  items.forEach(i => i.deps.forEach(d => { const a = pos[d], b = pos[i.id]; if (!a || !b) return; const crit = !byId[d].done;
+    edges += `<path d="M${a.x+W},${a.y+H/2} C${a.x+W+GX/2},${a.y+H/2} ${b.x-GX/2},${b.y+H/2} ${b.x},${b.y+H/2}" fill="none"
+      stroke="${crit ? "var(--s-rework)" : "var(--line)"}" stroke-width="${crit?2:1.5}" ${crit?"":'stroke-dasharray="4 3"'}/>`; }));
+  items.forEach(i => { const p = pos[i.id];
+    nodes += `<g><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="8" fill="var(--panel)" stroke="${i.color}" stroke-width="2"/>
+      <rect x="${p.x}" y="${p.y}" width="6" height="${H}" rx="3" fill="${i.color}"/>
+      <text x="${p.x+14}" y="${p.y+18}" font-weight="600">${esc(i.label.length > 28 ? i.label.slice(0,27) + "…" : i.label)}</text>
+      <text x="${p.x+14}" y="${p.y+34}">${esc(i.sub.length > 26 ? i.sub.slice(0,25) + "…" : i.sub)}</text><title>${esc(i.title)}</title></g>`; });
+  return `<p class="muted">${note}</p><div class="graphwrap"><svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${edges}${nodes}</svg></div>`;
+}
+function externalBoard() {
+  const cards = [];
+  EXT().forEach(x => x.tickets.forEach(t => cards.push({b: t.bucket, head: `${x.slug} · ${t.num}`, title: t.title,
+    sub: [t.type, t.bucket === "done" ? "" : t.status].filter(Boolean).join(" · "), extra: t.taken_over ? `→ ${t.taken_over}` : ""})));
+  if (S.progress) S.progress.milestones.forEach(m => cards.push({b: MBUCKET[m.status] || "other", head: `progress · ${m.status}`, title: m.name, sub: m.note, extra: m.source}));
+  if (!cards.length) return "";
+  return `<h3 class="muted" style="margin:20px 0 8px">External plans and progress <span style="font-weight:400">· read-only, from the repo's own trackers and docs</span></h3>
+    <div class="board">${Object.keys(BCOL).map(b => { const cs = cards.filter(c => c.b === b);
+      return `<div class="col"><h3>${b} · ${cs.length}</h3>${(b === "done" ? cs.slice(-12) : cs).map(c => `<div class="tk" style="--c:${BCOL[b]}"><b><code>${esc(c.head)}</code></b>
+        <div class="t">${esc(c.title)}</div><div class="muted">${esc(c.sub.length > 120 ? c.sub.slice(0, 119) + "…" : c.sub)}${c.extra ? `<br>${esc(c.extra)}` : ""}</div></div>`).join("")}
+        ${b === "done" && cs.length > 12 ? `<p class="muted">…and ${cs.length - 12} more (see Roadmap)</p>` : ""}</div>`; }).join("")}</div>`;
+}
 function bar(ts) { const n = ts.length || 1;
   return `<div class="bar">${ORDER.map(s => { const k = ts.filter(t => t.state === s).length;
     return k ? `<span title="${s}: ${k}" style="width:${100*k/n}%;background:${col(s)}"></span>` : ""; }).join("")}</div>`; }
@@ -186,10 +232,13 @@ function show() {
   T = Object.values(S.tickets);
   if (!TAB) { TAB = (location.hash.slice(1) in TABS) ? location.hash.slice(1) : (S.default_tab in TABS ? S.default_tab : "roadmap");
     try { history.replaceState(null, "", "#" + TAB); } catch {} }
+  document.getElementById('proj').textContent = S.project || "weave";
+  document.getElementById('proj').title = S.root || "";
+  if (!PENDING) document.title = baseTitle();
   document.getElementById('meta').textContent =
-    `${S.harness} · ${S.tier} dispatch · ${S.autonomy} · concurrency ${S.concurrency} · data from ${new Date(S.generated).toLocaleTimeString()}`;
+    `last updated ${new Date(S.generated).toLocaleTimeString()} from ${S.harness} · ${S.tier} dispatch · ${S.autonomy} · concurrency ${S.concurrency}`;
   document.getElementById('tabs').innerHTML = Object.keys(TABS).map(k =>
-    `<a href="#${k}" class="${k===TAB?"on":""}">${k[0].toUpperCase()+k.slice(1)}</a>`).join("");
+    `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
   const y = window.scrollY;
   document.getElementById('view').innerHTML = TABS[TAB]();
   if (TAB === "map") wireMap();
@@ -201,13 +250,14 @@ window.addEventListener('hashchange', () => { const h = location.hash.slice(1); 
 const RANK = {BLOCKED: 5, REWORK: 4, AWAITING_VERIFICATION: 4, PAUSED: 4, IN_PROGRESS: 3, VERIFIED: 3, READY: 2, PLANNED: 2, INTEGRATED: 1};
 function overlay(c) {
   const ts = c.tickets.map(i => S.tickets[i]).filter(Boolean);
-  if (!ts.length) return {c: "var(--m-idle)", cls: "", label: "no Tickets"};
+  if (!ts.length) return c.status === "planned" ? {c: "var(--m-planned)", cls: "", dash: true, key: "planned", label: "planned, not built yet"}
+                                                 : {c: "var(--m-idle)", cls: "", key: "idle", label: "built, no Tickets running"};
   const top = ts.reduce((a, t) => (RANK[t.state]||0) > (RANK[a.state]||0) ? t : a, ts[0]).state;
-  if (top === "BLOCKED") return {c: "var(--m-blocked)", cls: "", label: "blocked"};
-  if (RANK[top] === 4) return {c: "var(--m-attention)", cls: "", label: "needs attention"};
-  if (RANK[top] === 3) return {c: "var(--m-active)", cls: top === "IN_PROGRESS" ? "active" : "", label: "in flight"};
-  if (RANK[top] === 2) return {c: "var(--m-active)", cls: "", dash: true, label: "planned"};
-  return {c: "var(--m-done)", cls: "", label: "all integrated"};
+  if (top === "BLOCKED") return {c: "var(--m-blocked)", cls: "", key: "blocked", label: "blocked"};
+  if (RANK[top] === 4) return {c: "var(--m-attention)", cls: "", key: "attention", label: "needs attention"};
+  if (RANK[top] === 3) return {c: "var(--m-active)", cls: top === "IN_PROGRESS" ? "active" : "", key: "active", label: "in flight"};
+  if (RANK[top] === 2) return {c: "var(--m-active)", cls: "", dash: true, key: "queued", label: "Tickets planned"};
+  return {c: "var(--m-done)", cls: "", key: "done", label: "all integrated"};
 }
 const active = c => c.tickets.filter(i => S.tickets[i] && !["INTEGRATED","CANCELLED"].includes(S.tickets[i].state)).length;
 let VIEW = null, QUERY = "";
@@ -228,8 +278,8 @@ function mapLayout(M) {
 }
 function mapView() {
   const M = S.map;
-  if (!M) return `<div class="card"><b>No Map yet.</b><p class="muted">Run <code>/weave-status</code> in your agent to draw one.
-    It reads the repo once (one sub-agent pass) and writes <code>.orchestrator/MAP.md</code>, which is committed so every later Session reuses it.</p></div>`;
+  if (!M) return `<div class="card"><b>No Weave map yet.</b><p class="muted">Run <code>/weave-status</code> in your agent to draw one.
+    It reads the repo once (one sub-agent pass) and writes <code>.orchestrator/weave-map.md</code>, which is committed so every later Session reuses it.</p></div>`;
   const L = mapLayout(M), big = M.components.length > 12;
   let edges = "", nodes = "";
   M.edges.forEach(e => { const a = L.pos[e.from], b = L.pos[e.to]; if (!a || !b) return;
@@ -243,18 +293,24 @@ function mapView() {
     nodes += `<g data-n="${esc(c.name)}"><rect class="${o.cls}" x="${p.x}" y="${p.y}" width="${L.W}" height="${L.H}" rx="9" fill="var(--panel)"
         stroke="${o.c}" stroke-width="${o.c === "var(--m-idle)" ? 1.5 : 2.5}" ${o.dash ? 'stroke-dasharray="5 4"' : ""}/>
       <text x="${p.x+12}" y="${p.y+22}" font-weight="600">${esc(c.name.length > 26 ? c.name.slice(0,25) + "…" : c.name)}${active(c) ? ` · ${active(c)} active` : ""}</text>
-      <text class="sub" x="${p.x+12}" y="${p.y+40}">${esc(c.purpose.length > 32 ? c.purpose.slice(0,31) + "…" : c.purpose)}</text>
+      <text class="sub" x="${p.x+12}" y="${p.y+40}">${c.status === "planned" ? "planned · " : ""}${esc(c.purpose.length > 32 ? c.purpose.slice(0,31) + "…" : c.purpose)}</text>
       <title>${esc(c.name)}: ${esc(c.purpose)}\n${c.paths.map(esc).join(", ")} · ${c.files} files\n${o.label}${tl ? "\n" + esc(tl) : ""}</title></g>`; });
-  const sw = (c, l) => `<span><span class="swatch" style="--c:${c}"></span>${l}</span>`;
+  const sw = (c, l, dash) => `<span><span class="swatch" style="--c:${c}${dash ? ";border-style:dashed" : ""}"></span>${l}</span>`;
+  const KEYS = {active: ["var(--m-active)", "weave Ticket in progress (pulses)"], queued: ["var(--m-active)", "weave Tickets queued", 1],
+    attention: ["var(--m-attention)", "rework / awaiting verification"], blocked: ["var(--m-blocked)", "blocked"],
+    done: ["var(--m-done)", "all its Tickets integrated"], idle: ["var(--m-idle)", "built"], planned: ["var(--m-planned)", "planned, not built yet", 1]};
+  const present = new Set(M.components.map(c => overlay(c).key));
+  const legend = Object.entries(KEYS).filter(([k]) => present.has(k)).map(([, v]) => sw(v[0], v[1], v[2])).join(" ");
+  const quiet = !M.components.some(c => c.tickets.length);
   const d = M.drift || {};
-  return `${d.stale ? `<div class="card bad">Map is stale: ${esc(d.reason)}. Run <code>/weave-status</code> to refresh it.</div>` : ""}
-    <div class="card"><div class="legend">${sw("var(--m-active)","in progress (pulses)")} ${sw("var(--m-attention)","rework / awaiting verification")}
-      ${sw("var(--m-blocked)","blocked")} ${sw("var(--m-done)","all integrated")} ${sw("var(--m-idle)","no Tickets")}</div>
+  return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/weave-status</code> to refresh it.</div>` : ""}
+    <div class="card"><div class="legend">${legend}</div>
+    ${quiet ? `<p class="muted">Outlines turn blue, amber, red or green as weave Tickets work on a Component; none are running yet.</p>` : ""}
     <p class="muted">${M.components.length} Components · ${M.edges.length} edges · drawn at <code>${esc(M.commit || "?")}</code> · detail ${esc(M.detail)}
       ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover a Component for its paths and Tickets.</p>
     ${big ? `<div class="mapctl"><input id="mapq" type="search" placeholder="Find a Component…" value="${esc(QUERY)}">
       <button data-z="1.25">+</button><button data-z="0.8">−</button><button data-z="fit">Fit</button></div>` : ""}
-    <div class="mapwrap${big ? " zoomable" : ""}" id="mapwrap"><svg id="mapsvg" width="${big ? "100%" : L.width}" height="${big ? "100%" : L.height}" ${big ? "" : 'style="max-width:100%;height:auto"'} viewBox="0 0 ${L.width} ${L.height}">
+    <div class="mapwrap${big ? " zoomable" : ""}" id="mapwrap"><svg id="mapsvg" width="${big ? "100%" : L.width}" height="${big ? "100%" : L.height}" ${big ? "" : `style="max-width:100%;height:auto;min-width:${Math.min(L.width, 760)}px"`} viewBox="0 0 ${L.width} ${L.height}">
       <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
         <path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>${edges}${nodes}</svg></div></div>`;
 }
@@ -292,18 +348,26 @@ function changes(a, b) {
     else if (o.state !== t.state) out.push({text: `${id} → ${t.state.replace(/_/g," ")}`, you: t.state === "BLOCKED"});
   }
   for (const id of Object.keys(a.tickets)) if (!b.tickets[id]) out.push({text: `${id} removed`, you: false});
+  const xa = {}; (a.external || []).forEach(x => x.tickets.forEach(t => xa[t.id] = t));
+  (b.external || []).forEach(x => x.tickets.forEach(t => { const o = xa[t.id];
+    if (!o) out.push({text: `${t.id} added (${t.bucket})`, you: false});
+    else if (o.bucket !== t.bucket) out.push({text: `${t.id} → ${t.bucket}`, you: false}); }));
+  const ma = {}; ((a.progress || {}).milestones || []).forEach(m => ma[m.name] = m.status);
+  ((b.progress || {}).milestones || []).forEach(m => { if (ma[m.name] !== undefined && ma[m.name] !== m.status) out.push({text: `${m.name} → ${m.status}`, you: m.status === "blocked"}); });
+  if (!a.progress && b.progress) out.push({text: "Progress digest added", you: false});
   const human = n => n.startsWith("human:");
   b.next.filter(human).filter(n => !a.next.includes(n)).forEach(n => out.push({text: n.replace(/^human:\s*/, "needs you: "), you: true}));
   const mk = m => m ? JSON.stringify([m.components.map(c => [c.name, c.paths]), m.edges, m.commit]) : "";
-  if (mk(a.map) !== mk(b.map)) out.push({text: b.map ? "Map redrawn" : "Map removed", you: false});
-  if (!!(a.map && a.map.drift.stale) !== !!(b.map && b.map.drift.stale) && b.map && b.map.drift.stale) out.push({text: "Map is stale", you: false});
+  if (mk(a.map) !== mk(b.map)) out.push({text: b.map ? "Weave map redrawn" : "Weave map removed", you: false});
+  if (!!(a.map && a.map.drift.stale) !== !!(b.map && b.map.drift.stale) && b.map && b.map.drift.stale) out.push({text: "Weave map is out of date", you: false});
   return out;
 }
+const baseTitle = () => `${(S && S.project) || "weave"} · weave`;
 function toast() {
   const el = document.getElementById('toast');
-  if (!PENDING) { el.className = ""; document.title = "Weave Tapestry"; return; }
+  if (!PENDING) { el.className = ""; document.title = baseTitle(); return; }
   const ch = changes(S, PENDING), you = ch.some(c => c.you);
-  document.title = `(${ch.length}) Weave Tapestry`;
+  document.title = `(${ch.length}) ${baseTitle()}`;
   el.className = "on" + (you ? " you" : "");
   el.innerHTML = `<b>${ch.length} update${ch.length === 1 ? "" : "s"}</b><ul>${ch.slice(0, 12).map(c => `<li>${c.you ? "⚠ " : ""}${esc(c.text)}</li>`).join("")}
     ${ch.length > 12 ? `<li class="muted">…and ${ch.length - 12} more</li>` : ""}</ul>

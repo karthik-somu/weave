@@ -6,3 +6,5 @@ Options considered:
 - **A local web server.** It would allow live `fetch` and push updates, but it is a process to keep alive across Sessions, which goes against resumable sessions (ADR 0001).
 - **An ASCII map in the terminal or harness widgets.** Every render would spend model context, and harness widgets tie the view to one Harness.
 - **A standalone SVG.** Viewers don't reload it, so it adds nothing over the dashboard.
+
+_Update (v0.3): the file is now `.orchestrator/weave-map.md`, so a wayfinder `map.md` keeps its own meaning._

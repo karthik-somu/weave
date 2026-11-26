@@ -6,8 +6,8 @@ Weave is a persistent multi-agent development orchestrator, packaged as three ag
 
 | Command | What it does |
 |---|---|
-| `/weave <objective>` | Shows the Map and dashboard, grills you on the objective, then writes a spec, Tickets and Test contracts, and asks for your approval |
-| `/weave-status` | Opens the dashboard, recovers interrupted work, shows progress, and offers the next step. On a repo weave hasn't seen, it offers to draw the architecture Map first |
+| `/weave <objective>` | Reads the repo's Weave map and existing plans, shows the dashboard, grills you on the objective, then writes a spec, Tickets and Test contracts, and asks for your approval |
+| `/weave-status` | Opens the dashboard, recovers interrupted work, shows progress, and offers the next step. On a repo weave hasn't seen, it offers one first pass that maps the architecture and reads the existing plans |
 | `/weave-run` | Dispatches ready Tickets, verifies the work, and integrates it |
 
 All three skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
@@ -26,8 +26,9 @@ Requires git and Python 3.11+.
 - **Records**: everything lives in `.orchestrator/` inside the project. The ticket files and `events.jsonl` are the source of truth. `STATE.json` and `dashboard.html` are rebuilt from them by `loom` and are gitignored.
 - **Matt Pocock skills**: `loom fibre <name>` fetches the current version from [mattpocock/skills](https://github.com/mattpocock/skills), caches it for 24 hours, and the orchestrator follows it inline. Planning uses `grill-with-docs`, `to-spec` and `to-tickets`. Implementation uses `tdd`, review uses `code-review`, and bugs go through `triage` and `diagnosing-bugs`.
 - **Any harness**: if the harness has no native sub-agents, `loom shuttle <ID>` prints a self-contained brief you can paste into a new session in Codex, Cursor, OpenCode, Hermes or anything else that can run a shell command.
-- **Map**: `.orchestrator/MAP.md` describes the repo's architecture as Components (name, purpose, paths) and the edges between them, plus a Mermaid diagram that renders on GitHub and in IDE previews. One sub-agent draws it, and it's committed, so later Sessions reuse it instead of re-reading the code. `loom` notices for free when new code falls outside the Map and offers a refresh.
-- **Dashboard**: `.orchestrator/dashboard.html` has Map, Roadmap, Board, Graph, Agents and Verification tabs. On the Map, each Component lights up with the state of the Tickets working on it. It runs without a server. An open tab checks for changes every 30 seconds and shows a banner listing what moved. Click **Show** to apply it without losing your place. `/weave-status` opens it for you (a link over SSH or headless) and won't pile up tabs.
+- **Weave map**: `.orchestrator/weave-map.md` describes the repo's architecture as Components (name, purpose, paths, built or planned) and the edges between them, plus a Mermaid diagram that renders on GitHub and in IDE previews. One sub-agent draws it, and it's committed, so later Sessions reuse it instead of re-reading the code. `loom` notices for free when new code falls outside it and offers a refresh.
+- **Existing plans**: weave shows plans it didn't create, read-only, and never edits them (ADR-0007). Matt Pocock's local tracker (`.scratch/<effort>/map.md` and `issues/`) is parsed directly, for free. Free-form progress docs (handovers, session tables, roadmaps) are summarised once into `.orchestrator/PROGRESS.md`, with each milestone citing its source line. That summary is refreshed when those docs change. `/weave` can take over chosen issues as weave Tickets that link back to the original.
+- **Dashboard**: `.orchestrator/dashboard.html` has Weave map, Roadmap, Board, Graph, Agents and Verification tabs. Existing plans appear on Roadmap, Board and Graph. On the Weave map, each Component lights up with the state of the Tickets working on it. It runs without a server. An open tab checks for changes every 30 seconds and shows a banner listing what moved. Click **Show** to apply it without losing your place. `/weave-status` opens it for you (a link over SSH or headless) and won't pile up tabs.
 
 `python3 skills/weave/scripts/loom.py help` lists the `loom` verbs, with the plain meaning of each.
 
@@ -38,13 +39,14 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | Step | Rough cost | How often |
 |---|---|---|
 | Typing a skill | Size of that one `SKILL.md` (~1k tokens); nothing until then | Each use |
-| First Map, `standard` detail | One sub-agent pass at the `standard` tier, typically ~20–60k tokens depending on repo size | Once per repo |
-| First Map, `full` detail | Roughly 2–3× `standard` | Once per repo |
-| Map refresh | The old Map plus what changed, usually a few thousand tokens at the `fast` tier | When code moves outside the Map |
-| Reading the Map | About one line per Component | Each plan |
+| First pass (Weave map + progress digest), `standard` detail | One sub-agent pass at the `standard` tier, typically ~20–60k tokens, up to ~1.5× that on doc-heavy repos | Once per repo |
+| First pass, `full` detail | Roughly 2–3× `standard` | Once per repo |
+| Refreshing either file | The old file plus what changed, usually a few thousand tokens at the `fast` tier | When code or progress docs change |
+| Matt Pocock tracker issues | None: `loom` parses them | Always |
+| Reading the Weave map and digest | About one line per Component or milestone | Each plan |
 | Dashboard | None: loom writes it and the model never reads it | Always |
 
-`/weave-status` asks before drawing a first Map, because that is the one step with a noticeable cost. Figures are estimates; they vary with the repo and the model.
+`/weave-status` asks before the first pass, because that is the one step with a noticeable cost. Figures are estimates; they vary with the repo and the model.
 
 ## Configuration
 
@@ -72,7 +74,15 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `map.detail` | `"standard"` | `standard`: at most 12 Components and a light outline. `full`: no limit, deeper outline, 2–3× the mapping tokens, plus pan, zoom and search on the dashboard |
 | `models.<harness>.deep`, `.standard`, `.fast` | opus / sonnet / haiku | Concrete model for each tier, per harness |
 
-On a repo that has a Map but no `config.toml` yet, you choose the detail when `/weave-status` asks to map it. Say *full* for a large repo. Set `WEAVE_NO_BROWSER=1` to stop `loom` opening a browser on a given machine.
+On a repo that has a Weave map but no `config.toml` yet, you choose the detail when `/weave-status` asks to map it. Say *full* for a large repo. Set `WEAVE_NO_BROWSER=1` to stop `loom` opening a browser on a given machine.
+
+## Stop using weave
+
+Weave only adds files. It never repoints an existing issue tracker, so Matt Pocock's skills keep working on their own. To remove it from a repo:
+
+1. Delete `.orchestrator/`. Branches named `weave/*` and worktrees in `../<repo>.weave/` can go too, once merged or abandoned.
+2. Remove the `<!-- weave:start -->` … `<!-- weave:end -->` block from `AGENTS.md` (or `CLAUDE.md`).
+3. If `loom warp` created them, delete `docs/agents/issue-tracker.md` (only when it points at `.orchestrator/features/`) and the weave line under "Agent skills".
 
 ## Docs
 

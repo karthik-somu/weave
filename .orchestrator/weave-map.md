@@ -1,6 +1,6 @@
-# Map: weave
+# Weave map: weave
 
-<!-- weave:map commit=7d6ec64 drawn=2026-11-26T18:20:10Z detail=standard -->
+<!-- weave:map commit=952a30e drawn=2026-11-26T18:56:30Z detail=standard -->
 
 Weave is a multi-agent development orchestrator packaged as three user-invoked agent skills plus `loom`, a stdlib-only Python state engine. A user types `/weave`, `/weave-status` or `/weave-run`. The skill's instructions drive the Orchestrator, which calls `loom` verbs to record Tickets and events in `.orchestrator/`, and hands role briefs to sub-agents (test author, implementer, reviewer). Ticket files are the source of truth and `loom` derives state and the dashboard from them.
 

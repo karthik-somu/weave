@@ -25,7 +25,8 @@ from pathlib import Path
 
 LOOM_PATH = Path(__file__).resolve()
 sys.path.insert(0, str(LOOM_PATH.parent))
-import draft  # noqa: E402  (sibling module: the Map)
+import draft  # noqa: E402  (sibling module: the Weave map)
+import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
 
@@ -56,7 +57,8 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   thread <feature> [--approve] validate a Feature's Tickets / approve plan  (lint, approve)
   pattern [--json]             status of every Feature and Ticket           (status)
   tapestry [--show | --open]   write the dashboard / show it in a browser   (dashboard)
-  draft [--outline | --new]    validate the Map, redraw its diagram         (architecture map)
+  draft [--outline | --new] [--progress]
+                               validate the Weave map or PROGRESS.md        (architecture map, progress)
   shuttle <ID> | --frontier    print a dispatch brief / list dispatchable   (dispatch)
   pick <ID> [--beat]           claim a Ticket / send a heartbeat            (claim)
   knot <ID> --note F           write a Checkpoint                           (checkpoint)
@@ -409,7 +411,13 @@ class Loom:
 
     @property
     def map_path(self) -> Path:
-        return self.orch / "MAP.md"
+        new, old = self.orch / "weave-map.md", self.orch / "MAP.md"
+        if old.exists() and not new.exists():  # v0.2 name; keep history when it is tracked
+            tracked = run(["git", "ls-files", "--error-unmatch", str(old)], self.root, False).returncode == 0
+            if not (tracked and run(["git", "mv", str(old), str(new)], self.root, False).returncode == 0):
+                old.rename(new)
+            print(f"note: renamed {old.name} to {new.name} (the Weave map)", file=sys.stderr)
+        return new
 
     @property
     def warped(self) -> bool:
@@ -417,7 +425,7 @@ class Loom:
 
     def require_orch(self) -> None:
         if not self.warped and not self.map_path.exists():
-            raise LoomError("no .orchestrator/ here; run `loom warp` (or draw a Map with `loom draft --new`)")
+            raise LoomError("no .orchestrator/ here; run `loom warp` (or start a Weave map with `loom draft --new`)")
 
     def ensure_gitignore(self) -> None:
         gi = self.orch / ".gitignore"
@@ -432,6 +440,21 @@ class Loom:
         if d not in draft.DETAIL:
             raise LoomError(f"map detail must be one of {sorted(draft.DETAIL)}, not '{d}'")
         return d
+
+    @property
+    def progress_path(self) -> Path:
+        return self.orch / "PROGRESS.md"
+
+    def progress_state(self) -> dict | None:
+        if not self.progress_path.exists():
+            return None
+        p = external.progress_parse(self.progress_path.read_text())
+        p["drift"] = external.progress_drift(self.root, p)
+        return p
+
+    def external_plans(self, tickets: dict[str, Ticket]) -> list[dict]:
+        taken = {t.get("source").strip("` "): t.id for t in tickets.values() if t.get("source")}
+        return external.tracker_plans(self.root, taken)
 
     def map_state(self, tix: dict) -> dict | None:
         if not self.map_path.exists():
@@ -659,16 +682,20 @@ class Loom:
         for e in evs:
             last_seen[e.get("agent", "?")] = e
         mp = self.map_state(tix)
+        ext = self.external_plans(tickets)
+        prog = self.progress_state()
         if any(t["state"] == "IN_PROGRESS" for t in tix.values()):
             tab = "board"
         elif any(not f["approved"] and f["tickets"] for f in feats) and self.gate("plan_approval"):
             tab = "roadmap"
+        elif not tix and (ext or prog):
+            tab = "roadmap"
         else:
             tab = "map" if mp or not tix else "roadmap"
         return {
-            "map": mp, "default_tab": tab, "warped": self.warped,
+            "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
             "check_seconds": self.c("dashboard", "check_seconds", 30),
-            "generated": iso(), "root": str(self.root), "harness": self.harness, "tier": self.tier,
+            "generated": iso(), "root": str(self.root), "project": self.root.name, "harness": self.harness, "tier": self.tier,
             "autonomy": self.cfg.get("autonomy", "supervised"),
             "concurrency": self.c("run", "concurrency", 3),
             "features": feats, "tickets": tix,
@@ -676,7 +703,7 @@ class Loom:
                         "role": e.get("role"), "harness": e.get("harness"), "session": e.get("session")}
                        for a, e in sorted(last_seen.items(), key=lambda kv: kv[1]["ts"], reverse=True)],
             "events_tail": evs[-60:], "corrupt_events": bad,
-            "next": self.next_steps(tix, feats, mp),
+            "next": self.next_steps(tix, feats, mp, prog),
         }
 
     # -- scheduling
@@ -701,7 +728,7 @@ class Loom:
             slots -= 1
         return out
 
-    def next_steps(self, tix: dict, feats: list[dict], mp: dict | None = None) -> list[str]:
+    def next_steps(self, tix: dict, feats: list[dict], mp: dict | None = None, prog: dict | None = None) -> list[str]:
         nxt = []
         for f in feats:
             if not f["approved"] and self.gate("plan_approval") and f["tickets"]:
@@ -722,9 +749,11 @@ class Loom:
         for tid in self.frontier(tix):
             nxt.append(f"dispatch: loom shuttle {tid}")
         if mp and mp["drift"]["stale"]:
-            nxt.append(f"map: stale ({mp['drift']['reason']}) → refresh it per {REFERENCE / 'mapper.md'}")
+            nxt.append(f"weave map: stale ({mp['drift']['reason']}) → refresh it per {REFERENCE / 'mapper.md'}")
         elif not mp and self.warped:
-            nxt.append(f"map: none yet → draw it per {REFERENCE / 'mapper.md'}")
+            nxt.append(f"weave map: none yet → draw it per {REFERENCE / 'mapper.md'}")
+        if prog and prog["drift"]["stale"]:
+            nxt.append(f"progress: stale ({prog['drift']['reason']}) → refresh PROGRESS.md per {REFERENCE / 'mapper.md'}")
         return nxt
 
 
@@ -806,7 +835,7 @@ AGENT_SKILLS_BLOCK = """## Agent skills
 
 ### Issue tracker
 
-Local markdown under `.orchestrator/features/`, managed by weave. See `docs/agents/issue-tracker.md`.
+{tracker}
 
 ### Domain docs
 
@@ -844,14 +873,19 @@ def cmd_warp(loom: Loom, a) -> None:
         if target == agents and not claude.exists():
             claude.write_text("@AGENTS.md\n")
             created.append("CLAUDE.md")
-        if "## Agent skills" not in target.read_text():
-            target.write_text(target.read_text().rstrip() + "\n\n" + AGENT_SKILLS_BLOCK)
         docs = loom.root / "docs" / "agents"
-        docs.mkdir(parents=True, exist_ok=True)
         it = docs / "issue-tracker.md"
-        if it.exists() and ".orchestrator/features" not in it.read_text():
-            print(f"warning: {it} points at another tracker; left unchanged. "
-                  "Matt Pocock skills will publish there, not to .orchestrator/.", file=sys.stderr)
+        existing = (it.exists() and ".orchestrator/features" not in it.read_text()) or \
+            (not it.exists() and external.tracker_dirs(loom.root))
+        if "## Agent skills" not in target.read_text():
+            tracker = ("Unchanged: Matt Pocock's skills keep publishing to this repo's existing tracker "
+                       "(see `docs/agents/issue-tracker.md`, or `.scratch/` by default). Weave shows it read-only "
+                       "as External plans." if existing else
+                       "Local markdown under `.orchestrator/features/`, managed by weave. See `docs/agents/issue-tracker.md`.")
+            target.write_text(target.read_text().rstrip() + "\n\n" + AGENT_SKILLS_BLOCK.format(tracker=tracker))
+        docs.mkdir(parents=True, exist_ok=True)
+        if existing:
+            print("note: this repo already has an issue tracker; left as it is (weave shows it as External plans)")
         elif not it.exists():
             it.write_text(ISSUE_TRACKER_DOC)
             created.append("docs/agents/issue-tracker.md")
@@ -950,7 +984,7 @@ def cmd_pattern(loom: Loom, a) -> None:
         print("not set up for planning yet: run `loom warp` before planning a Feature")
     if s["map"]:
         m = s["map"]
-        print(f"map · {len(m['components'])} Components, {len(m['edges'])} edges · drawn at {m['commit'] or '?'}"
+        print(f"weave map · {len(m['components'])} Components, {len(m['edges'])} edges · drawn at {m['commit'] or '?'}"
               + (f" · STALE: {m['drift']['reason']}" if m["drift"]["stale"] else ""))
     for f in s["features"]:
         n = len(f["tickets"])
@@ -964,6 +998,20 @@ def cmd_pattern(loom: Loom, a) -> None:
             if t["attempts"]:
                 extra += f"  rework×{t['attempts']}"
             print(f"  {tid:<14} {t['state']:<22} {t['size'] or '?'} {t['risk'] or '?':<6} {t['title'][:48]}{extra}")
+    if s["progress"]:
+        pr = s["progress"]
+        k = {st: sum(1 for x in pr["milestones"] if x["status"] == st) for st in external.MILESTONE_STATES}
+        print(f"progress · {len(pr['milestones'])} milestones ({k['done']} done, {k['in progress']} in progress, "
+              f"{k['next']} next, {k['blocked']} blocked) from {', '.join(pr['sources']) or '?'}"
+              + (f" · STALE: {pr['drift']['reason']}" if pr["drift"]["stale"] else ""))
+    for xp in s["external"]:
+        c = xp["counts"]
+        print(f"\nexternal plan {xp['slug']}  ({xp['path']}, read-only)  "
+              f"{c['done']} done · {c['in progress']} in progress · {c['open']} open · {c['other']} other")
+        for t in xp["tickets"]:
+            if t["bucket"] in ("in progress", "open", "other"):
+                tk = f"  → {t['taken_over']}" if t["taken_over"] else ""
+                print(f"  {t['id']:<34} {t['bucket']:<12} {t['title'][:50]}{tk}")
     if s["corrupt_events"]:
         print(f"\nwarning: {s['corrupt_events']} unreadable lines in events.jsonl")
     print("\nnext:")
@@ -1002,6 +1050,47 @@ def cmd_tapestry(loom: Loom, a) -> None:
         print(f"link {url}  (no browser reachable from this shell; open it on your machine)")
 
 
+def draft_progress(loom: Loom, a) -> None:
+    path = loom.progress_path
+    if a.outline:
+        if not path.exists():
+            print("no PROGRESS.md yet; candidates:\n" + "\n".join(
+                f"  {f}" for f in external.progress_candidates(loom.root, draft.repo_files(loom.root))))
+            return
+        p = external.progress_parse(path.read_text())
+        d = external.progress_drift(loom.root, p)
+        print(f"## Existing PROGRESS.md: {path}\n  sources: {', '.join(p['sources']) or 'none'}\n  drift: {d['reason'] or 'none'}")
+        if d["changed"] and p["commit"]:
+            diff = git(loom.root, "diff", p["commit"], "--", *d["changed"], check=False)
+            lines = diff.splitlines()
+            print(f"\n## What changed in the sources since {p['commit']}\n" + "\n".join(lines[:1500])
+                  + (f"\n… {len(lines) - 1500} more diff lines" if len(lines) > 1500 else ""))
+        return
+    with loom.lock():
+        if a.new:
+            if path.exists():
+                raise LoomError(f"{path} already exists; edit it and run `loom draft --progress`")
+            loom.orch.mkdir(parents=True, exist_ok=True)
+            path.write_text(external.PROGRESS_TEMPLATE.format(repo=loom.root.name))
+            loom.ensure_gitignore()
+            print(f"template {path}\n  fill it in, then run `loom draft --progress`")
+            return
+        if not path.exists():
+            raise LoomError(f"no PROGRESS.md yet; `loom draft --progress --new` writes a template at {path}")
+        text = path.read_text()
+        p = external.progress_parse(text)
+        errors, cited = external.progress_validate(p, loom.root)
+        if errors:
+            print("\n".join([f"draft: fix these in {path}:"] + [f"  - {e}" for e in errors]))
+            sys.exit(1)
+        head = git(loom.root, "rev-parse", "--short", "HEAD", check=False) or "none"
+        path.write_text(external.progress_restamp(text, commit=head, drawn=iso(), sources=",".join(cited) or "none"))
+        if loom.warped:
+            loom.event("draft-progress", None, milestones=len(p["milestones"]), commit=head)
+        loom.rebuild(promote=False)
+    print(f"progress {path}\n  {len(p['milestones'])} milestones from {', '.join(cited)}, stamped at {head}")
+
+
 def headless() -> bool:
     env = os.environ
     if env.get("SSH_CONNECTION") or env.get("SSH_TTY") or env.get("CI"):
@@ -1038,13 +1127,26 @@ def launch(url: str) -> str | None:
 def cmd_draft(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     path = loom.map_path
+    if a.progress:
+        return draft_progress(loom, a)
     if a.outline:
         stamped = draft.parse(path.read_text())["detail"] if path.exists() else None
         print(draft.outline(loom.root, loom.detail(a.detail, stamped)))
+        cands = external.progress_candidates(loom.root, draft.repo_files(loom.root))
+        if cands:
+            print("\n## Progress and planning docs (for PROGRESS.md and planned Components)")
+            for f in cands:
+                with contextlib.suppress(OSError):
+                    print(f"  {f}  ({len((loom.root / f).read_text(errors='ignore').splitlines())} lines)")
+        ext = external.tracker_plans(loom.root)
+        if ext:
+            print("\n## External plans loom already shows (Matt Pocock's tracker; leave them out of PROGRESS.md)")
+            for xp in ext:
+                print(f"  {xp['path']}: {len(xp['tickets'])} issues · {xp['title']}")
         if path.exists():
             m = draft.parse(path.read_text())
             d = draft.drift(loom.root, m, draft.repo_files(loom.root))
-            print(f"\n## Existing Map: {path}\n  drift: {d['reason'] or 'none'}")
+            print(f"\n## Existing Weave map: {path}\n  drift: {d['reason'] or 'none'}")
             if d["new_unmapped"]:
                 print("  new unmapped files: " + ", ".join(d["new_unmapped"][:60]))
         return
@@ -1058,7 +1160,7 @@ def cmd_draft(loom: Loom, a) -> None:
             print(f"template {path}\n  fill both tables, then run `loom draft`")
             return
         if not path.exists():
-            raise LoomError(f"no Map yet; `loom draft --new` writes a template at {path}")
+            raise LoomError(f"no Weave map yet; `loom draft --new` writes a template at {path}")
         text = path.read_text()
         m = draft.parse(text)
         detail = loom.detail(a.detail, m["detail"])
@@ -1075,7 +1177,7 @@ def cmd_draft(loom: Loom, a) -> None:
         if loom.warped:
             loom.event("draft", None, components=len(m["components"]), edges=len(m["edges"]), commit=head)
         loom.rebuild(promote=False)
-    print(f"map {path}\n  {len(m['components'])} Components, {len(m['edges'])} edges, drawn at {head} ({detail})")
+    print(f"weave map {path}\n  {len(m['components'])} Components, {len(m['edges'])} edges, drawn at {head} ({detail})")
 
 
 def loom_cmd(role: str, agent: str) -> str:
@@ -1471,7 +1573,7 @@ def cmd_cut(loom: Loom, a) -> None:
 def cmd_rethread(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_orch()
-    if not loom.warped:  # a Map but no Features yet: nothing to recover
+    if not loom.warped:  # a Weave map but no Features yet: nothing to recover
         loom.rebuild(promote=False)
         print("rethread: nothing to recover (no Features yet)")
         return
@@ -1613,6 +1715,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show", action="store_true"); p.add_argument("--no-launch", action="store_true")
     p = sp.add_parser("draft"); p.add_argument("--outline", action="store_true")
     p.add_argument("--new", action="store_true"); p.add_argument("--detail", choices=["standard", "full"])
+    p.add_argument("--progress", action="store_true")
     p = sp.add_parser("shuttle"); p.add_argument("id", nargs="?"); p.add_argument("--frontier", action="store_true")
     p.add_argument("--force", action="store_true")
     p = sp.add_parser("pick"); p.add_argument("id"); p.add_argument("--beat", action="store_true")
