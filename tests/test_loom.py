@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
 
@@ -394,14 +395,177 @@ class RecoveryTests(LoomTestCase):
         self.assertTrue((self.repo / ".orchestrator/dashboard.html").exists())
 
 
+import draft as D  # noqa: E402
+
+
+def map_md(components, edges=()):
+    rows = "\n".join(f"| {n} | {p} | {', '.join(f'`{g}`' for g in gs)} |" for n, p, gs in components)
+    erows = "\n".join(f"| {a} | {b} | {l} |" for a, b, l in edges)
+    return (f"# Map: proj\n\nA test repo.\n\n## Components\n\n| Component | Purpose | Paths |\n|---|---|---|\n{rows}\n\n"
+            f"## Edges\n\n| From | To | Label |\n|---|---|---|\n{erows}\n")
+
+
 class DashboardTests(LoomTestCase):
-    def test_dashboard_embeds_state_and_is_offline(self):
+    def state_js(self) -> dict:
+        js = (self.repo / ".orchestrator/state.js").read_text()
+        self.assertTrue(js.startswith("weaveState(") and js.rstrip().endswith(");"))
+        return json.loads(js[len("weaveState("):js.rstrip().rindex(")")])
+
+    def test_dashboard_is_a_shell_polling_state_js(self):
         self.plan_two()
         html = (self.repo / ".orchestrator/dashboard.html").read_text()
-        self.assertIn('"auth/01"', html)
+        self.assertNotIn("auth/01", html)  # data lives in state.js, not the page
+        self.assertIn('<script src="state.js"></script>', html)
+        self.assertIn("state.js?t=", html)  # background check, no reload
+        self.assertNotIn("location.reload", html)
         self.assertNotIn("http://", html.replace("http://www.w3.org", ""))
         self.assertNotIn("https://", html)
-        self.assertIn("location.reload", html)
+        s = self.state_js()
+        self.assertIn("auth/01", s["tickets"])
+        self.assertEqual(s["check_seconds"], 30)
+        gi = (self.repo / ".orchestrator/.gitignore").read_text().split()
+        for x in ("state.js", "dashboard.html", ".opened", "STATE.json"):
+            self.assertIn(x, gi)
+
+    def test_version_ignores_idle_rebuilds(self):
+        self.plan_two()
+        self.loom("tapestry")
+        v1 = self.state_js()["version"]
+        time.sleep(1.1)
+        self.loom("tapestry")
+        self.assertEqual(self.state_js()["version"], v1)
+        self.loom("shuttle", "auth/01")
+        self.assertNotEqual(self.state_js()["version"], v1)
+
+    def test_default_tab_follows_state(self):
+        self.ticket("auth", 1, "Login form")
+        self.loom("thread", "auth")
+        self.assertEqual(self.state_js()["default_tab"], "roadmap")  # plan waiting for approval
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        self.loom("pick", "auth/01", role="implementer", agent="impl-1")
+        self.assertEqual(self.state_js()["default_tab"], "board")
+
+    def test_show_opens_once_per_window_and_never_errors_headless(self):
+        self.env["WEAVE_NO_BROWSER"] = "1"
+        out = self.loom("tapestry", "--show")
+        self.assertTrue(out.startswith("link file://"), out)  # nothing reachable: a link, not an error
+        self.assertFalse((self.repo / ".orchestrator/.opened").exists())
+        out = self.loom("tapestry", "--show", "--no-launch")
+        self.assertTrue(out.startswith("open file://"), out)  # harness's own browser opens it
+        self.assertIn("already opened", self.loom("tapestry", "--show", "--no-launch"))
+        self.assertTrue(self.loom("tapestry", "--open", "--no-launch").startswith("open "))  # --open forces
+        cfg = self.repo / ".orchestrator/config.toml"
+        cfg.write_text(cfg.read_text().replace("open = true", "open = false"))
+        (self.repo / ".orchestrator/.opened").unlink()
+        self.assertIn("dashboard.open is off", self.loom("tapestry", "--show", "--no-launch"))
+
+
+class MapTests(LoomTestCase):
+    def fresh(self) -> Path:
+        r = self.base / "fresh"
+        (r / "src/api").mkdir(parents=True)
+        (r / "src/store").mkdir(parents=True)
+        (r / "src/api/routes.py").write_text("from src.store import db\nimport os\n")
+        (r / "src/store/db.py").write_text("X = 1\n")
+        (r / "src/store/__init__.py").write_text("")
+        (r / "web").mkdir()
+        (r / "web/app.ts").write_text("import { x } from '../web/util'\n")
+        (r / "web/util.ts").write_text("export const x = 1\n")
+        sh("git init -q -b main && git config user.email t@t && git config user.name t "
+           "&& echo hi > README.md && git add . && git commit -qm init", r)
+        return r
+
+    def write_map(self, root: Path, text: str) -> None:
+        (root / ".orchestrator").mkdir(exist_ok=True)
+        (root / ".orchestrator/MAP.md").write_text(text)
+
+    def test_fresh_repo_gets_a_map_without_full_setup(self):
+        r = self.fresh()
+        out = self.loom("draft", "--outline", cwd=r)
+        self.assertIn("src/", out)
+        self.assertIn("src/api → src/store", out)  # python import resolved to a folder edge
+        self.assertIn("README.md", out)
+        self.loom("draft", "--new", cwd=r)
+        self.assertIn("## Components", (r / ".orchestrator/MAP.md").read_text())
+        self.write_map(r, map_md([("API", "HTTP routes", ["src/api/**"]), ("Store", "persistence", ["src/store/"]),
+                                  ("Web", "browser UI", ["web/**"])],
+                                 [("Web", "API", "HTTP"), ("API", "Store", "SQL")]))
+        out = self.loom("draft", cwd=r)
+        self.assertIn("3 Components, 2 edges", out)
+        text = (r / ".orchestrator/MAP.md").read_text()
+        self.assertIn("```mermaid", text)
+        self.assertIn('c3 -->|"HTTP"| c1', text)
+        self.assertRegex(text, r"<!-- weave:map commit=[0-9a-f]{7,} drawn=\S+ detail=standard -->")
+        self.assertIn("A test repo.", text)  # prose kept
+        self.loom("draft", cwd=r)  # idempotent: one diagram, not two
+        self.assertEqual((r / ".orchestrator/MAP.md").read_text().count("```mermaid"), 1)
+        # only the Map: no config, no agent-file edits
+        self.assertFalse((r / ".orchestrator/config.toml").exists())
+        self.assertFalse((r / "AGENTS.md").exists())
+        self.assertIn("state.js", (r / ".orchestrator/.gitignore").read_text())
+        self.assertIn("map · 3 Components", self.loom("pattern", cwd=r))
+        self.assertIn("nothing to recover", self.loom("rethread", cwd=r))
+        js = (r / ".orchestrator/state.js").read_text()
+        self.assertIn('"default_tab": "map"', js)
+
+    def test_validation_errors_warnings_and_detail(self):
+        r = self.fresh()
+        self.write_map(r, map_md([("API", "", ["src/api/**"]), ("Ghost", "", ["nope/**"])], [("API", "Nobody", "")]))
+        out = self.loom("draft", cwd=r, ok=False)
+        self.assertIn("`nope/**` matches no files", out)
+        self.assertIn("unknown Component 'Nobody'", out)
+        self.assertIn("files belong to no Component", out)  # warning: web/, store, README
+        thirteen = [(f"C{i}", "", ["src/**"]) for i in range(13)]
+        self.write_map(r, map_md(thirteen))
+        self.assertIn("detail 'standard' allows 12", self.loom("draft", cwd=r, ok=False))
+        out = self.loom("draft", "--detail", "full", cwd=r)
+        self.assertIn("more than one Component", out)  # overlaps warn, first wins
+        self.assertIn("detail=full", (r / ".orchestrator/MAP.md").read_text())
+        self.loom("draft", cwd=r)  # the stamped detail is remembered
+
+    def test_drift_detects_new_unmapped_folders(self):
+        r = self.fresh()
+        self.write_map(r, map_md([("App", "", ["src/**", "web/**", "README.md"])]))
+        self.loom("draft", cwd=r)
+        sh("git add -A && git commit -qm map", r)
+        (r / "notes").mkdir()
+        (r / "notes/todo.md").write_text("x")  # untracked and unmapped before the Map is drawn
+        self.loom("draft", cwd=r)
+        self.assertNotIn("STALE", self.loom("pattern", cwd=r))  # accepted at draw time, not drift
+        time.sleep(1.1)
+        (r / "worker").mkdir()
+        (r / "worker/jobs.py").write_text("pass\n")
+        out = self.loom("pattern", cwd=r)
+        self.assertIn("STALE", out)
+        self.assertIn("new folders worker", out)
+        self.assertIn("map: stale", out)
+        self.write_map(r, map_md([("App", "", ["src/**", "web/**", "README.md"]), ("Worker", "jobs", ["worker/**"])]))
+        self.loom("draft", cwd=r)
+        self.assertNotIn("STALE", self.loom("pattern", cwd=r))
+
+    def test_tickets_overlay_their_components(self):
+        (self.repo / "src").mkdir()
+        (self.repo / "src/login_form.py").write_text("")
+        self.write_map(self.repo, map_md([("Auth", "login", ["src/**"]), ("Docs", "", ["README.md"])]))
+        self.loom("draft")
+        self.plan_two()
+        s = json.loads((self.repo / ".orchestrator/STATE.json").read_text())
+        comps = {c["name"]: c for c in s["map"]["components"]}
+        self.assertIn("auth/01", comps["Auth"]["tickets"])
+        self.assertEqual(comps["Docs"]["tickets"], [])
+        self.assertEqual(s["default_tab"], "map")  # approved, nothing in flight
+
+    def test_warped_repo_without_map_suggests_one(self):
+        self.assertIn("map: none yet", self.loom("pattern"))
+
+    def test_mermaid_and_parse_round_trip(self):
+        m = D.parse(map_md([("A \"x\"", "does A", ["a/**", "b.py"]), ("B", "", ["c/"])], [("A \"x\"", "B", "calls")]))
+        self.assertEqual(m["components"][0]["paths"], ["a/**", "b.py"])
+        mm = D.mermaid(m)
+        self.assertIn('c1["A #quot;x#quot;<br/><small>does A</small>"]', mm)
+        self.assertIn('c1 -->|"calls"| c2', mm)
+        self.assertTrue(D.match("c/d/e.py", D.norm_glob("c/")))
 
 
 if __name__ == "__main__":

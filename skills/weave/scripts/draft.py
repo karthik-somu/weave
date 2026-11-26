@@ -1,0 +1,373 @@
+"""draft: the Map, an architecture picture of the repo kept in .orchestrator/MAP.md.
+
+MAP.md is canonical and committed. It holds a Components table and an Edges table, which
+agents write and loom parses, plus a Mermaid diagram that loom regenerates from those tables.
+This module is pure: it parses, validates, renders Mermaid, outlines a repo and measures drift.
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import fnmatch
+import re
+import subprocess
+from collections import Counter, defaultdict
+from pathlib import Path, PurePosixPath
+
+DETAIL = {
+    # max Components (0 = no limit), outline folder depth, outline line cap, files scanned for imports
+    "standard": {"max_components": 12, "depth": 3, "lines": 2000, "scan": 4000},
+    "full": {"max_components": 0, "depth": 5, "lines": 6000, "scan": 20000},
+}
+
+STAMP_RE = re.compile(r"<!--\s*weave:map\b(?P<attrs>[^>]*)-->")
+ATTR_RE = re.compile(r"(\w+)=(\S+)")
+ROW_RE = re.compile(r"^\s*\|(.+)\|\s*$")
+SEP_RE = re.compile(r"^\s*\|?\s*:?-{2,}")
+DIAGRAM_HEAD = "## Diagram"
+NOTABLE = re.compile(
+    r"(^|/)(README[^/]*|package\.json|pyproject\.toml|setup\.py|Cargo\.toml|go\.mod|Gemfile|pom\.xml|"
+    r"build\.gradle(\.kts)?|Dockerfile|docker-compose\.ya?ml|Makefile|"
+    r"(main|index|app|server|cli|__main__|manage|wsgi|asgi)\.[A-Za-z]+)$")
+SKIP_PARTS = {"node_modules", "vendor", "dist", "build", ".git", ".venv", "venv", "__pycache__", ".next", "target"}
+
+TEMPLATE = """\
+# Map: {repo}
+
+<!-- weave:map commit=none detail={detail} -->
+
+{overview}
+
+## Components
+
+| Component | Purpose | Paths |
+|---|---|---|
+{components}
+
+## Edges
+
+| From | To | Label |
+|---|---|---|
+{edges}
+
+{diagram_head}
+"""
+
+
+# ---------------------------------------------------------------- files and globs
+
+def repo_files(root: Path) -> list[str]:
+    """Tracked plus untracked-but-not-ignored files, POSIX paths, without .orchestrator/."""
+    r = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                       cwd=root, capture_output=True, text=True)
+    files = sorted({f for f in r.stdout.split("\0") if f})
+    return [f for f in files if not f.startswith(".orchestrator/") and (root / f).is_file()]
+
+
+def norm_glob(g: str, root: Path | None = None) -> str:
+    g = g.strip().strip("`").strip()
+    while g.startswith("./"):
+        g = g[2:]
+    if g.endswith("/"):
+        return g + "**"
+    if root is not None and not any(c in g for c in "*?[") and (root / g).is_dir():
+        return g.rstrip("/") + "/**"
+    return g
+
+
+def match(path: str, glob: str) -> bool:
+    # fnmatch's * crosses '/', so `src/api/*` and `src/api/**` both cover the whole subtree
+    return fnmatch.fnmatch(path, glob) or (glob.endswith("/**") and path == glob[:-3])
+
+
+# ---------------------------------------------------------------- MAP.md
+
+def table(text: str, heading: str) -> list[list[str]]:
+    m = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, re.M | re.I)
+    if not m:
+        return []
+    rows, started = [], False
+    for line in text[m.end():].splitlines():
+        if line.startswith("## "):
+            break
+        if SEP_RE.match(line):
+            started = True
+            continue
+        if (r := ROW_RE.match(line)) and started:
+            rows.append([c.strip() for c in r.group(1).split("|")])
+    return rows
+
+
+def parse(text: str) -> dict:
+    stamp = STAMP_RE.search(text)
+    attrs = dict(ATTR_RE.findall(stamp.group("attrs"))) if stamp else {}
+    comps = []
+    for row in table(text, "Components"):
+        row += [""] * (3 - len(row))
+        name, purpose, paths = row[0].strip("`* "), row[1], row[2]
+        globs = re.findall(r"`([^`]+)`", paths) or paths.split(",")
+        globs = [g.strip() for g in globs if g.strip()]
+        comps.append({"name": name, "purpose": purpose, "paths": globs})
+    edges = []
+    for row in table(text, "Edges"):
+        row += [""] * (3 - len(row))
+        if row[0] or row[1]:
+            edges.append({"from": row[0].strip("`* "), "to": row[1].strip("`* "), "label": row[2]})
+    commit = attrs.get("commit")
+    return {"components": comps, "edges": edges,
+            "commit": None if commit in (None, "none") else commit,
+            "drawn": attrs.get("drawn"), "detail": attrs.get("detail", "standard")}
+
+
+def assign(files: list[str], comps: list[dict], root: Path | None = None) -> tuple[dict[str, list[str]], list[str], list[str]]:
+    """Each file belongs to the first Component whose paths match it. Returns (by component, unmapped, overlapping)."""
+    globs = [(c["name"], [norm_glob(g, root) for g in c["paths"]]) for c in comps]
+    owned: dict[str, list[str]] = {c["name"]: [] for c in comps}
+    unmapped, overlapping = [], []
+    for f in files:
+        hits = [n for n, gs in globs if any(match(f, g) for g in gs)]
+        if not hits:
+            unmapped.append(f)
+            continue
+        owned[hits[0]].append(f)
+        if len(hits) > 1:
+            overlapping.append(f"{f} ({', '.join(hits)})")
+    return owned, unmapped, overlapping
+
+
+def validate(m: dict, files: list[str], detail: str, root: Path | None = None) -> tuple[list[str], list[str], list[str]]:
+    """Return (errors, warnings, unmapped files)."""
+    errors, warnings = [], []
+    comps = m["components"]
+    if not comps:
+        errors.append("no Components (fill the '## Components' table: Component | Purpose | Paths)")
+    limit = DETAIL.get(detail, DETAIL["standard"])["max_components"]
+    if limit and len(comps) > limit:
+        errors.append(f"{len(comps)} Components; detail '{detail}' allows {limit}. Merge some, or use detail 'full'")
+    names = [c["name"] for c in comps]
+    for n, k in Counter(names).items():
+        if k > 1:
+            errors.append(f"Component '{n}' appears {k} times")
+    for c in comps:
+        if not c["name"]:
+            errors.append("a Component row has no name")
+        if not c["paths"]:
+            errors.append(f"Component '{c['name']}' has no Paths")
+        for g in c["paths"]:
+            ng = norm_glob(g, root)
+            if not any(match(f, ng) for f in files):
+                errors.append(f"Component '{c['name']}': path `{g}` matches no files")
+    known = set(names)
+    for e in m["edges"]:
+        for end in ("from", "to"):
+            if e[end] not in known:
+                errors.append(f"edge {e['from']} → {e['to']}: unknown Component '{e[end]}'")
+    _, unmapped, overlapping = assign(files, comps, root)
+    if unmapped:
+        shown = ", ".join(unmapped[:8]) + (f" … (+{len(unmapped) - 8})" if len(unmapped) > 8 else "")
+        warnings.append(f"{len(unmapped)} files belong to no Component: {shown}")
+    if overlapping:
+        shown = "; ".join(overlapping[:5]) + (f" … (+{len(overlapping) - 5})" if len(overlapping) > 5 else "")
+        warnings.append(f"{len(overlapping)} files match more than one Component (first in table order wins): {shown}")
+    return errors, warnings, unmapped
+
+
+def mermaid(m: dict) -> str:
+    ids = {c["name"]: f"c{i + 1}" for i, c in enumerate(m["components"])}
+    q = lambda s: s.replace('"', "#quot;")
+    out = ["flowchart LR"]
+    for c in m["components"]:
+        label = q(c["name"]) + (f"<br/><small>{q(c['purpose'])}</small>" if c["purpose"] else "")
+        out.append(f'  {ids[c["name"]]}["{label}"]')
+    for e in m["edges"]:
+        if e["from"] in ids and e["to"] in ids:
+            lbl = f'|"{q(e["label"])}"|' if e["label"] else ""
+            out.append(f"  {ids[e['from']]} -->{lbl} {ids[e['to']]}")
+    return "\n".join(out)
+
+
+def restamp(text: str, **attrs: str) -> str:
+    stamp = "<!-- weave:map " + " ".join(f"{k}={v}" for k, v in attrs.items()) + " -->"
+    if STAMP_RE.search(text):
+        return STAMP_RE.sub(stamp, text, count=1)
+    lines = text.splitlines()
+    at = next((i + 1 for i, l in enumerate(lines) if l.startswith("# ")), 0)
+    lines[at:at] = ["", stamp]
+    return "\n".join(lines) + "\n"
+
+
+def with_diagram(text: str, m: dict) -> str:
+    block = (f"{DIAGRAM_HEAD}\n\n<!-- generated by `loom draft` from the tables above; edit the tables, not this -->\n\n"
+             f"```mermaid\n{mermaid(m)}\n```\n")
+    i = text.find(f"\n{DIAGRAM_HEAD}")
+    head = text if i < 0 else text[:i]
+    return head.rstrip() + "\n\n" + block
+
+
+def template(repo: str, detail: str) -> str:
+    return TEMPLATE.format(repo=repo, detail=detail, diagram_head=DIAGRAM_HEAD,
+                           overview="<One paragraph: what this repo is and how a request or command flows through it.>",
+                           components="| <Name> | <one-line purpose> | `<path/glob>`, `<path/glob>` |",
+                           edges="| <From> | <To> | <optional short label, e.g. HTTP> |")
+
+
+# ---------------------------------------------------------------- outline (what the mapping agent reads)
+
+PY_IMPORT = re.compile(r"^\s*(?:from\s+(\.*[\w.]*)\s+import|import\s+([\w.]+))", re.M)
+JS_IMPORT = re.compile(r"""(?:from\s*|require\(\s*|import\(\s*|^\s*import\s+)['"]([^'"]+)['"]""", re.M)
+
+
+def unit_of(path: str, depth: int) -> str:
+    parts = PurePosixPath(path).parts[:-1]
+    return "/".join(parts[:depth]) or "."
+
+
+def import_edges(root: Path, files: list[str], depth: int, scan: int) -> Counter:
+    fileset = set(files)
+    py_mods: dict[str, str] = {}
+    for f in files:
+        if f.endswith(".py"):
+            mod = f[:-3].replace("/", ".")
+            if mod.endswith(".__init__"):
+                mod = mod[: -len(".__init__")]
+            parts = mod.split(".")
+            for i in range(len(parts)):  # src/pkg/mod.py is importable as pkg.mod too
+                py_mods.setdefault(".".join(parts[i:]), f)
+    edges: Counter = Counter()
+    scanned = 0
+    for f in files:
+        if scanned >= scan:
+            break
+        ext = PurePosixPath(f).suffix
+        if ext not in {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"}:
+            continue
+        try:
+            p = root / f
+            if p.stat().st_size > 200_000:
+                continue
+            src = p.read_text(errors="ignore")
+        except OSError:
+            continue
+        scanned += 1
+        targets = []
+        if ext == ".py":
+            for a, b in PY_IMPORT.findall(src):
+                name = a or b
+                if name.startswith("."):
+                    base = PurePosixPath(f).parent
+                    dots = len(name) - len(name.lstrip("."))
+                    for _ in range(dots - 1):
+                        base = base.parent
+                    rest = name.lstrip(".").replace(".", "/")
+                    cand = str(base / rest) if rest else str(base)
+                    for c in (cand + ".py", cand + "/__init__.py"):
+                        if c in fileset:
+                            targets.append(c)
+                else:
+                    parts = name.split(".")
+                    for i in range(len(parts), 0, -1):
+                        if (hit := py_mods.get(".".join(parts[:i]))):
+                            targets.append(hit)
+                            break
+        else:
+            for spec in JS_IMPORT.findall(src):
+                if not spec.startswith("."):
+                    continue
+                base = (PurePosixPath(f).parent / spec).as_posix()
+                norm = []
+                for part in base.split("/"):
+                    if part == "..":
+                        norm and norm.pop()
+                    elif part not in ("", "."):
+                        norm.append(part)
+                base = "/".join(norm)
+                for c in [base] + [base + e for e in (".ts", ".tsx", ".js", ".jsx", ".mjs", "/index.ts", "/index.tsx", "/index.js")]:
+                    if c in fileset:
+                        targets.append(c)
+                        break
+        src_unit = unit_of(f, depth)
+        for t in targets:
+            tu = unit_of(t, depth)
+            if tu != src_unit:
+                edges[(src_unit, tu)] += 1
+    return edges
+
+
+def outline(root: Path, detail: str) -> str:
+    cfg = DETAIL.get(detail, DETAIL["standard"])
+    files = [f for f in repo_files(root) if not (set(PurePosixPath(f).parts) & SKIP_PARTS)]
+    depth, cap = cfg["depth"], cfg["lines"]
+    lines = [f"# Outline of {root.name} ({len(files)} files, detail {detail}, folders to depth {depth})", ""]
+    # folders with file counts and dominant extensions
+    counts: dict[str, Counter] = defaultdict(Counter)
+    for f in files:
+        parts = PurePosixPath(f).parts
+        for d in range(1, min(depth, len(parts) - 1) + 1):
+            counts["/".join(parts[:d])][PurePosixPath(f).suffix or "(none)"] += 1
+    lines.append("## Folders (files, top extensions)")
+    for d in sorted(counts, key=lambda p: p.split("/")):
+        c = counts[d]
+        indent = "  " * (d.count("/"))
+        exts = ", ".join(f"{e}×{n}" for e, n in c.most_common(3))
+        lines.append(f"{indent}{d.split('/')[-1]}/  {sum(c.values())}  ({exts})")
+    top_files = [f for f in files if "/" not in f]
+    if top_files:
+        lines += ["", "## Top-level files", "  " + ", ".join(top_files)]
+    notable = [f for f in files if NOTABLE.search(f) and f.count("/") < depth + 1]
+    if notable:
+        lines += ["", "## Entry points and manifests (read these first)"] + [f"  {f}" for f in notable[:80]]
+    edges = import_edges(root, files, min(depth, 2), cfg["scan"])
+    if edges:
+        lines += ["", "## Imports between folders (from → to, count)"]
+        lines += [f"  {a} → {b}  {n}" for (a, b), n in edges.most_common(80)]
+    if len(lines) > cap:
+        extra = len(lines) - cap
+        lines = lines[:cap] + [f"… {extra} more lines cut (detail {detail}); use --detail full for more"]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- drift
+
+def drift(root: Path, m: dict, files: list[str]) -> dict:
+    """Cheap check (git only, no model) of whether the Map has fallen behind the code."""
+    commit = m.get("commit")
+    if not commit:
+        return {"stale": True, "reason": "never stamped by `loom draft`", "new_unmapped": [], "dirs_added": [], "dirs_removed": []}
+    ok = subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=root, capture_output=True).returncode == 0
+    if not ok:
+        return {"stale": True, "reason": f"drawn at {commit}, which is no longer in history",
+                "new_unmapped": [], "dirs_added": [], "dirs_removed": []}
+    added = subprocess.run(["git", "diff", "--name-only", "--diff-filter=A", commit, "HEAD"],
+                           cwd=root, capture_output=True, text=True).stdout.split()
+    untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"],
+                               cwd=root, capture_output=True, text=True).stdout.split()
+    drawn = None
+    if m.get("drawn"):
+        with contextlib.suppress(ValueError):
+            drawn = dt.datetime.strptime(m["drawn"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
+
+    def appeared_later(f: str) -> bool:  # untracked files already there when the Map was drawn were accepted then
+        with contextlib.suppress(OSError):
+            return drawn is None or (root / f).stat().st_mtime > drawn + 1  # stamp has 1s resolution
+        return False
+
+    fresh = {f for f in added + [u for u in untracked if appeared_later(u)] if not f.startswith(".orchestrator/")}
+    _, unmapped, _ = assign(sorted(fresh & set(files)), m["components"], root)
+    then = set(subprocess.run(["git", "ls-tree", "--name-only", "-d", commit], cwd=root,
+                              capture_output=True, text=True).stdout.split())
+    now_dirs = {f.split("/")[0] for f in files if "/" in f}
+    _, all_unmapped, _ = assign(files, m["components"], root)
+    loose = {f.split("/")[0] for f in all_unmapped if "/" in f}
+    referenced = {norm_glob(g).split("/")[0] for c in m["components"] for g in c["paths"]}
+    loose &= {f.split("/")[0] for f in fresh if "/" in f}
+    dirs_added = sorted((now_dirs - then - {".orchestrator"}) & loose)  # only folders the Map doesn't cover
+    dirs_removed = sorted((then - now_dirs - {".orchestrator"}) & referenced)  # only folders the Map points at
+    reasons = []
+    if unmapped:
+        reasons.append(f"{len(unmapped)} new files unmapped")
+    if dirs_added:
+        reasons.append("new folders " + ", ".join(dirs_added))
+    if dirs_removed:
+        reasons.append("removed folders " + ", ".join(dirs_removed))
+    return {"stale": bool(reasons), "reason": "; ".join(reasons), "new_unmapped": unmapped,
+            "dirs_added": dirs_added, "dirs_removed": dirs_removed}

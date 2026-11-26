@@ -6,8 +6,8 @@ Weave is a persistent multi-agent development orchestrator, packaged as three ag
 
 | Command | What it does |
 |---|---|
-| `/weave <objective>` | Grills you on the objective, then writes a spec, Tickets and Test contracts, and asks for your approval |
-| `/weave-status` | Recovers interrupted work, shows progress, and offers the next step |
+| `/weave <objective>` | Shows the Map and dashboard, grills you on the objective, then writes a spec, Tickets and Test contracts, and asks for your approval |
+| `/weave-status` | Opens the dashboard, recovers interrupted work, shows progress, and offers the next step. On a repo weave hasn't seen, it offers to draw the architecture Map first |
 | `/weave-run` | Dispatches ready Tickets, verifies the work, and integrates it |
 
 All three skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
@@ -26,13 +26,57 @@ Requires git and Python 3.11+.
 - **Records**: everything lives in `.orchestrator/` inside the project. The ticket files and `events.jsonl` are the source of truth. `STATE.json` and `dashboard.html` are rebuilt from them by `loom` and are gitignored.
 - **Matt Pocock skills**: `loom fibre <name>` fetches the current version from [mattpocock/skills](https://github.com/mattpocock/skills), caches it for 24 hours, and the orchestrator follows it inline. Planning uses `grill-with-docs`, `to-spec` and `to-tickets`. Implementation uses `tdd`, review uses `code-review`, and bugs go through `triage` and `diagnosing-bugs`.
 - **Any harness**: if the harness has no native sub-agents, `loom shuttle <ID>` prints a self-contained brief you can paste into a new session in Codex, Cursor, OpenCode, Hermes or anything else that can run a shell command.
-- **Dashboard**: `.orchestrator/dashboard.html` has Roadmap, Board, Graph, Agents and Verification tabs. It refreshes itself every 5 seconds.
+- **Map**: `.orchestrator/MAP.md` describes the repo's architecture as Components (name, purpose, paths) and the edges between them, plus a Mermaid diagram that renders on GitHub and in IDE previews. One sub-agent draws it, and it's committed, so later Sessions reuse it instead of re-reading the code. `loom` notices for free when new code falls outside the Map and offers a refresh.
+- **Dashboard**: `.orchestrator/dashboard.html` has Map, Roadmap, Board, Graph, Agents and Verification tabs. On the Map, each Component lights up with the state of the Tickets working on it. It runs without a server. An open tab checks for changes every 30 seconds and shows a banner listing what moved. Click **Show** to apply it without losing your place. `/weave-status` opens it for you (a link over SSH or headless) and won't pile up tabs.
 
 `python3 skills/weave/scripts/loom.py help` lists the `loom` verbs, with the plain meaning of each.
 
+## Token cost
+
+Weave tries to keep model context small. Recurring work is done by `loom`, which costs no tokens: status, drift checks, dashboard updates, validation. The model is only needed where judgement is.
+
+| Step | Rough cost | How often |
+|---|---|---|
+| Typing a skill | Size of that one `SKILL.md` (~1k tokens); nothing until then | Each use |
+| First Map, `standard` detail | One sub-agent pass at the `standard` tier, typically ~20–60k tokens depending on repo size | Once per repo |
+| First Map, `full` detail | Roughly 2–3× `standard` | Once per repo |
+| Map refresh | The old Map plus what changed, usually a few thousand tokens at the `fast` tier | When code moves outside the Map |
+| Reading the Map | About one line per Component | Each plan |
+| Dashboard | None: loom writes it and the model never reads it | Always |
+
+`/weave-status` asks before drawing a first Map, because that is the one step with a noticeable cost. Figures are estimates; they vary with the repo and the model.
+
+## Configuration
+
+`loom warp` writes `.orchestrator/config.toml`, and `loom` re-reads it on every command. Missing keys use the defaults below.
+
+| Key | Default | What it does |
+|---|---|---|
+| `autonomy` | `"supervised"` | `"autonomous"` skips the plan-approval and scope-change gates |
+| `harness` | `"auto"` | `auto` detects Claude Code or Codex; or force `claude-code`, `codex`, `manual` |
+| `gates.plan_approval` | `true` | You approve the Tickets before any work starts |
+| `gates.scope_change` | `true` | You approve changes to a Ticket's Owns or criteria mid-flight |
+| `gates.human_review_high_risk` | `true` | `Risk: high` Tickets need your review before they count as verified |
+| `gates.max_rework` | `2` | Failed verification rounds before a Ticket is escalated to you |
+| `run.concurrency` | `3` | Tickets in progress at once |
+| `run.stale_minutes` | `30` | A Claim with no heartbeat for this long counts as dead |
+| `run.command_timeout` | `900` | Seconds allowed per verification command |
+| `run.tier` | `"auto"` | Dispatch tier: `native` (sub-agents), `sequential` (one session), `manual` (paste briefs) |
+| `git.base` | your branch at warp | Branch that feature branches start from and PRs target |
+| `git.worktree_dir` | `"../<repo>.weave"` | Where Ticket worktrees go |
+| `verify.suite` | detected | Full test suite, run after every merge into the feature branch |
+| `verify.test_globs` | common test paths | Files that count as tests (deleting one fails verification) |
+| `dashboard.open` | `true` | `/weave-status` opens the dashboard; set `false` to only print the link |
+| `dashboard.check_seconds` | `30` | How often an open dashboard checks for updates |
+| `dashboard.reopen_hours` | `12` | Within this window `/weave-status` prints the link instead of opening another tab |
+| `map.detail` | `"standard"` | `standard`: at most 12 Components and a light outline. `full`: no limit, deeper outline, 2–3× the mapping tokens, plus pan, zoom and search on the dashboard |
+| `models.<harness>.deep`, `.standard`, `.fast` | opus / sonnet / haiku | Concrete model for each tier, per harness |
+
+On a repo that has a Map but no `config.toml` yet, you choose the detail when `/weave-status` asks to map it. Say *full* for a large repo. Set `WEAVE_NO_BROWSER=1` to stop `loom` opening a browser on a given machine.
+
 ## Docs
 
-- [docs/DESIGN.md](docs/DESIGN.md): v1 design
+- [docs/DESIGN.md](docs/DESIGN.md): design
 - [GLOSSARY.md](GLOSSARY.md): vocabulary
 - [docs/adr/](docs/adr/): records of the decisions that are hard to reverse
 

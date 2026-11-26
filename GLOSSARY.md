@@ -1,4 +1,4 @@
-# Dev Orchestrate
+# weave
 
 A harness-agnostic skill that turns high-level objectives into verified code through tickets that live in the repo. The repo, not the conversation, holds all progress.
 
@@ -51,3 +51,11 @@ _Avoid_: worker, sub-agent (as a role name), coder
 **Reviewer**:
 An independent sub-agent, with a fresh context, that checks an Implementer's work against the Ticket.
 _Avoid_: verifier, checker, QA agent
+
+**Map**:
+The architecture picture of a repo: its Components and how they connect. Tickets in flight are shown on the Components they touch.
+_Avoid_: diagram, architecture graph (the Graph is the Ticket dependency picture)
+
+**Component**:
+One named part of the codebase on the Map, with a one-line purpose and the paths it covers.
+_Avoid_: module, service, layer, box

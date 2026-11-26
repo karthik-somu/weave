@@ -1,6 +1,6 @@
-# weave — v1 design
+# weave — design
 
-Settled through a `grill-with-docs` session on 2026-11-25. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
+v1 was settled through a `grill-with-docs` session on 2026-11-25, and the Map and live dashboard (v0.2) in a second one on 2026-11-27. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
 
 ## Shape
 
@@ -13,13 +13,13 @@ Settled through a `grill-with-docs` session on 2026-11-25. Vocabulary: [GLOSSARY
 
 | Command | Does |
 |---|---|
-| `/weave <objective>` | Plan: `grill-with-docs` → `to-spec` → `to-tickets` → Test contracts → human approval. With no objective, behaves as `/weave-status`. |
-| `/weave-status` | `loom rethread`, show status and what should happen next, offer to do it. |
+| `/weave <objective>` | Plan: read or draw the Map, show the dashboard → `grill-with-docs` → `to-spec` → `to-tickets` → Test contracts → human approval. With no objective, behaves as `/weave-status`. |
+| `/weave-status` | Offer to draw the Map if there is none (works on a repo weave has never touched), `loom rethread`, open the dashboard, show status and what should happen next, offer to do it. |
 | `/weave-run` | Dispatch the ready frontier, then verify (`inspect`) and integrate (`bind`). |
 
 ## `loom` commands
 
-`warp` (init) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `fibre <skill>` (fetch Matt Pocock skill). `loom help` shows plain meanings.
+`warp` (init) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft` (validate the Map, redraw its diagram, print the outline a mapper reads) · `fibre <skill>` (fetch Matt Pocock skill). `loom help` shows plain meanings.
 
 ## Matt Pocock skills
 
@@ -74,13 +74,30 @@ Plan approval · scope change · escalation after 2 reworks · human review of `
 
 Tiers `deep` / `standard` / `fast`, mapped per Harness. Orchestrator `deep`, Implementer per Ticket (default `standard`), Reviewer `standard` and preferably a different model.
 
+## Map
+
+`.orchestrator/MAP.md` is committed and canonical. It contains a Components table (name, purpose, path globs) and an Edges table (from, to, label), which agents write and `loom draft` validates. `loom draft` regenerates the Mermaid diagram from those tables, so GitHub and IDE previews show the picture without the dashboard (ADR-0006).
+
+- **Drawing.** One sub-agent draws the Map: `standard` tier the first time, `fast` for refreshes. It reads `loom draft --outline`, a capped summary of folders, entry points and imports between folders, so it never needs the whole repo. Procedure: `skills/weave/reference/mapper.md`.
+- **When.** `/weave-status` asks once on a repo with no Map, and creates only the Map, no other setup. `/weave` draws it during Ground without asking, since it explores the repo anyway.
+- **Detail.** `map.detail`: `standard` allows at most 12 Components and a ~2k-line outline; `full` has no limit and a ~6k-line outline. The dashboard adds pan, zoom and search above 12 Components.
+- **Validation.** Errors: too many Components, an edge naming an unknown Component, a path matching no files. Warnings: unmapped files, overlapping paths (the first Component in table order wins).
+- **Drift.** The stamp records the commit the Map was drawn at. Each rebuild checks for free, with git alone, for new files no Component covers and for folders added or removed. A stale Map becomes a `next` item, and the refresh sends only the old Map plus what changed.
+
 ## Dashboard
 
-Single self-contained HTML (vanilla JS, inline SVG graph, no network): Roadmap, Board, Graph, Agents, Verification. Regenerated on every state change; self-reloads every few seconds.
+There is no server (ADR-0006).
+
+- **Files.** `dashboard.html` is a fixed shell, and `state.js` holds the data, which loom rewrites on every state change. Both are gitignored.
+- **Updates.** The open page re-loads `state.js` every `dashboard.check_seconds` (30). A change shows a corner banner listing what moved and a count in the tab title, and clicking **Show** applies it in place. Items that need the human (blocked, a decision) are highlighted. Changes that carry nothing to read, such as heartbeats, apply silently.
+- **Tabs.** Map, Roadmap, Board, Graph, Agents and Verification. On the Map, each Component takes the colour of its most urgent Ticket state: blocked red, needs attention amber, in progress pulsing blue, all integrated green.
+- **Landing tab.** The page opens on Board while work is in flight, Roadmap while a plan awaits approval, and Map otherwise.
+- **Opening.** `loom tapestry --show` opens it with Python's `webbrowser` (WSL through `wslview`). It prints a link instead over SSH, in CI or with no display, and when the dashboard was already opened within `dashboard.reopen_hours` (12). With `--no-launch` it prints the URL for a harness's built-in browser.
 
 ## Scope
 
 - **v1:** spec phases 1–6 on Claude Code + tier-3 for any harness.
+- **v0.2:** the Map and the live dashboard.
 - **v2:** Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when

@@ -25,6 +25,7 @@ from pathlib import Path
 
 LOOM_PATH = Path(__file__).resolve()
 sys.path.insert(0, str(LOOM_PATH.parent))
+import draft  # noqa: E402  (sibling module: the Map)
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
 
@@ -46,6 +47,7 @@ TRANSITIONS = {
 }
 DISPATCHABLE = {"READY", "PAUSED", "REWORK"}
 ROLES = {"orchestrator", "implementer", "test-author", "reviewer"}
+DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp"]
 
 HELP = """\
 loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
@@ -53,7 +55,8 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   warp                         set up .orchestrator/ in this repo           (init)
   thread <feature> [--approve] validate a Feature's Tickets / approve plan  (lint, approve)
   pattern [--json]             status of every Feature and Ticket           (status)
-  tapestry [--open]            write the HTML dashboard                     (dashboard)
+  tapestry [--show | --open]   write the dashboard / show it in a browser   (dashboard)
+  draft [--outline | --new]    validate the Map, redraw its diagram         (architecture map)
   shuttle <ID> | --frontier    print a dispatch brief / list dispatchable   (dispatch)
   pick <ID> [--beat]           claim a Ticket / send a heartbeat            (claim)
   knot <ID> --note F           write a Checkpoint                           (checkpoint)
@@ -318,6 +321,14 @@ worktree_dir = "../{repo}.weave"
 suite = {suite}
 test_globs = ["**/*test*", "**/*spec*", "test/**", "tests/**", "__tests__/**"]
 
+[dashboard]
+open = true        # /weave-status opens the dashboard in a browser (off for SSH/headless use)
+check_seconds = 30 # how often an open dashboard checks for updates
+reopen_hours = 12  # within this window /weave-status prints the link instead of opening another tab
+
+[map]
+detail = "standard" # "standard": at most 12 Components, light outline · "full": no limit, 2-3x the mapping tokens
+
 [models.claude-code]
 deep = "opus"
 standard = "sonnet"
@@ -395,6 +406,47 @@ class Loom:
     def require_warped(self) -> None:
         if not (self.orch / "config.toml").exists():
             raise LoomError("no .orchestrator/ here; run `loom warp` first")
+
+    @property
+    def map_path(self) -> Path:
+        return self.orch / "MAP.md"
+
+    @property
+    def warped(self) -> bool:
+        return (self.orch / "config.toml").exists()
+
+    def require_orch(self) -> None:
+        if not self.warped and not self.map_path.exists():
+            raise LoomError("no .orchestrator/ here; run `loom warp` (or draw a Map with `loom draft --new`)")
+
+    def ensure_gitignore(self) -> None:
+        gi = self.orch / ".gitignore"
+        have = gi.read_text().split() if gi.exists() else []
+        missing = [x for x in DERIVED if x not in have]
+        if missing:
+            self.orch.mkdir(parents=True, exist_ok=True)
+            gi.write_text("\n".join(have + missing) + "\n")
+
+    def detail(self, override: str | None = None, stamped: str | None = None) -> str:
+        d = override or (self.c("map", "detail", None) if self.warped else None) or stamped or "standard"
+        if d not in draft.DETAIL:
+            raise LoomError(f"map detail must be one of {sorted(draft.DETAIL)}, not '{d}'")
+        return d
+
+    def map_state(self, tix: dict) -> dict | None:
+        if not self.map_path.exists():
+            return None
+        m = draft.parse(self.map_path.read_text())
+        files = draft.repo_files(self.root)
+        owned, unmapped, _ = draft.assign(files, m["components"], self.root)
+        for c in m["components"]:
+            globs = [draft.norm_glob(g, self.root) for g in c["paths"]]
+            c["files"] = len(owned.get(c["name"], []))
+            c["tickets"] = [t["id"] for t in tix.values()
+                            if t["state"] != "CANCELLED" and owns_overlap(t["owns"], globs)]
+        m["drift"] = draft.drift(self.root, m, files)
+        m["unmapped"] = len(unmapped)
+        return m
 
     def require_role(self, *allowed: str) -> None:
         if self.role not in allowed:
@@ -545,6 +597,7 @@ class Loom:
 
     # -- derived state
     def rebuild(self, promote: bool = True) -> dict:
+        self.ensure_gitignore()
         tickets = self.tickets()
         approved = self.approved_features()
         if promote:
@@ -553,7 +606,8 @@ class Loom:
                     if all(d in tickets and tickets[d].state == "INTEGRATED" for d in t.deps):
                         self.move(t, "READY", "dependencies integrated, plan approved")
         state = self.snapshot(tickets, approved)
-        (self.orch / "STATE.json").write_text(json.dumps(state, indent=2) + "\n")
+        if self.warped:
+            (self.orch / "STATE.json").write_text(json.dumps(state, indent=2) + "\n")
         try:
             from_tapestry = write_tapestry(self, state)
             state["dashboard"] = str(from_tapestry)
@@ -604,7 +658,16 @@ class Loom:
         last_seen: dict[str, dict] = {}
         for e in evs:
             last_seen[e.get("agent", "?")] = e
+        mp = self.map_state(tix)
+        if any(t["state"] == "IN_PROGRESS" for t in tix.values()):
+            tab = "board"
+        elif any(not f["approved"] and f["tickets"] for f in feats) and self.gate("plan_approval"):
+            tab = "roadmap"
+        else:
+            tab = "map" if mp or not tix else "roadmap"
         return {
+            "map": mp, "default_tab": tab, "warped": self.warped,
+            "check_seconds": self.c("dashboard", "check_seconds", 30),
             "generated": iso(), "root": str(self.root), "harness": self.harness, "tier": self.tier,
             "autonomy": self.cfg.get("autonomy", "supervised"),
             "concurrency": self.c("run", "concurrency", 3),
@@ -613,7 +676,7 @@ class Loom:
                         "role": e.get("role"), "harness": e.get("harness"), "session": e.get("session")}
                        for a, e in sorted(last_seen.items(), key=lambda kv: kv[1]["ts"], reverse=True)],
             "events_tail": evs[-60:], "corrupt_events": bad,
-            "next": self.next_steps(tix, feats),
+            "next": self.next_steps(tix, feats, mp),
         }
 
     # -- scheduling
@@ -638,7 +701,7 @@ class Loom:
             slots -= 1
         return out
 
-    def next_steps(self, tix: dict, feats: list[dict]) -> list[str]:
+    def next_steps(self, tix: dict, feats: list[dict], mp: dict | None = None) -> list[str]:
         nxt = []
         for f in feats:
             if not f["approved"] and self.gate("plan_approval") and f["tickets"]:
@@ -658,6 +721,10 @@ class Loom:
                 nxt.append(f"human: {t['id']} blocked: {t['snag'] or 'see events'}")
         for tid in self.frontier(tix):
             nxt.append(f"dispatch: loom shuttle {tid}")
+        if mp and mp["drift"]["stale"]:
+            nxt.append(f"map: stale ({mp['drift']['reason']}) → refresh it per {REFERENCE / 'mapper.md'}")
+        elif not mp and self.warped:
+            nxt.append(f"map: none yet → draw it per {REFERENCE / 'mapper.md'}")
         return nxt
 
 
@@ -768,8 +835,7 @@ def cmd_warp(loom: Loom, a) -> None:
             suite = json.dumps(detect_suite(loom.root))
             cfg.write_text(DEFAULT_CONFIG.format(base=base, repo=loom.root.name, suite=suite))
             created.append(".orchestrator/config.toml")
-        gi = loom.orch / ".gitignore"
-        gi.write_text("STATE.json\ndashboard.html\nclaims/\n.lock\n")
+        loom.ensure_gitignore()
         (loom.orch / "events.jsonl").touch()
         # agent instruction files: edit whichever exists; never create AGENTS.md beside an existing CLAUDE.md
         claude, agents = loom.root / "CLAUDE.md", loom.root / "AGENTS.md"
@@ -874,12 +940,18 @@ def cmd_thread(loom: Loom, a) -> None:
 
 
 def cmd_pattern(loom: Loom, a) -> None:
-    loom.require_warped()
+    loom.require_orch()
     s = loom.snapshot()
     if a.json:
         print(json.dumps(s, indent=2))
         return
     print(f"weave · {s['harness']} ({s['tier']}) · {s['autonomy']} · {len(s['features'])} features")
+    if not s["warped"]:
+        print("not set up for planning yet: run `loom warp` before planning a Feature")
+    if s["map"]:
+        m = s["map"]
+        print(f"map · {len(m['components'])} Components, {len(m['edges'])} edges · drawn at {m['commit'] or '?'}"
+              + (f" · STALE: {m['drift']['reason']}" if m["drift"]["stale"] else ""))
     for f in s["features"]:
         n = len(f["tickets"])
         print(f"\n{f['slug']}  {'approved' if f['approved'] else 'NOT APPROVED'}  "
@@ -900,13 +972,110 @@ def cmd_pattern(loom: Loom, a) -> None:
 
 
 def cmd_tapestry(loom: Loom, a) -> None:
-    loom.require_warped()
-    path = write_tapestry(loom, loom.snapshot())
-    print(path)
-    if a.open:
-        opener = "open" if sys.platform == "darwin" else "xdg-open"
-        if shutil.which(opener):
-            subprocess.run([opener, str(path)])
+    loom.require_orch()
+    loom.ensure_gitignore()
+    s = loom.snapshot()
+    path = write_tapestry(loom, s)
+    url = path.as_uri()
+    if not (a.show or a.open):
+        print(path)
+        return
+    marker = loom.orch / ".opened"
+    recent = False
+    with contextlib.suppress(OSError, ValueError):
+        recent = time.time() - float(marker.read_text()) < 3600 * loom.c("dashboard", "reopen_hours", 12)
+    if a.show and not loom.c("dashboard", "open", True):
+        print(f"link {url}  (dashboard.open is off)")
+        return
+    if a.show and recent:
+        print(f"link {url}  (already opened recently; an open tab updates itself)")
+        return
+    if a.no_launch:
+        marker.write_text(str(time.time()))
+        print(f"open {url}  (open this in your built-in browser; tab: {s['default_tab']})")
+        return
+    how = launch(url)
+    if how:
+        marker.write_text(str(time.time()))
+        print(f"opened {url}  (via {how}; tab: {s['default_tab']})")
+    else:
+        print(f"link {url}  (no browser reachable from this shell; open it on your machine)")
+
+
+def headless() -> bool:
+    env = os.environ
+    if env.get("SSH_CONNECTION") or env.get("SSH_TTY") or env.get("CI"):
+        return True
+    if sys.platform.startswith("linux") and not is_wsl():
+        return not (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY"))
+    return False
+
+
+def is_wsl() -> bool:
+    with contextlib.suppress(OSError):
+        return "microsoft" in Path("/proc/version").read_text().lower()
+    return False
+
+
+def launch(url: str) -> str | None:
+    """Open url in the user's browser. Returns how, or None when no browser is reachable."""
+    if os.environ.get("WEAVE_NO_BROWSER") or headless():
+        return None
+    if is_wsl():
+        for cmd in (["wslview", url], ["explorer.exe", url]):
+            if shutil.which(cmd[0]):
+                with contextlib.suppress(OSError):
+                    subprocess.run(cmd, capture_output=True, timeout=15)
+                    return cmd[0]
+        return None
+    import webbrowser
+    with contextlib.suppress(Exception):
+        if webbrowser.open(url, new=2):
+            return "browser"
+    return None
+
+
+def cmd_draft(loom: Loom, a) -> None:
+    loom.require_role("orchestrator")
+    path = loom.map_path
+    if a.outline:
+        stamped = draft.parse(path.read_text())["detail"] if path.exists() else None
+        print(draft.outline(loom.root, loom.detail(a.detail, stamped)))
+        if path.exists():
+            m = draft.parse(path.read_text())
+            d = draft.drift(loom.root, m, draft.repo_files(loom.root))
+            print(f"\n## Existing Map: {path}\n  drift: {d['reason'] or 'none'}")
+            if d["new_unmapped"]:
+                print("  new unmapped files: " + ", ".join(d["new_unmapped"][:60]))
+        return
+    with loom.lock():
+        if a.new:
+            if path.exists():
+                raise LoomError(f"{path} already exists; edit it and run `loom draft`")
+            loom.orch.mkdir(parents=True, exist_ok=True)
+            path.write_text(draft.template(loom.root.name, loom.detail(a.detail)))
+            loom.ensure_gitignore()
+            print(f"template {path}\n  fill both tables, then run `loom draft`")
+            return
+        if not path.exists():
+            raise LoomError(f"no Map yet; `loom draft --new` writes a template at {path}")
+        text = path.read_text()
+        m = draft.parse(text)
+        detail = loom.detail(a.detail, m["detail"])
+        files = draft.repo_files(loom.root)
+        errors, warnings, _ = draft.validate(m, files, detail, loom.root)
+        for w in warnings:
+            print(f"  warning: {w}")
+        if errors:
+            print("\n".join(["draft: fix these in " + str(path) + ":"] + [f"  - {e}" for e in errors]))
+            sys.exit(1)
+        head = git(loom.root, "rev-parse", "--short", "HEAD", check=False) or "none"
+        text = draft.restamp(text, commit=head, drawn=iso(), detail=detail)
+        path.write_text(draft.with_diagram(text, m))
+        if loom.warped:
+            loom.event("draft", None, components=len(m["components"]), edges=len(m["edges"]), commit=head)
+        loom.rebuild(promote=False)
+    print(f"map {path}\n  {len(m['components'])} Components, {len(m['edges'])} edges, drawn at {head} ({detail})")
 
 
 def loom_cmd(role: str, agent: str) -> str:
@@ -1301,7 +1470,11 @@ def cmd_cut(loom: Loom, a) -> None:
 
 def cmd_rethread(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
-    loom.require_warped()
+    loom.require_orch()
+    if not loom.warped:  # a Map but no Features yet: nothing to recover
+        loom.rebuild(promote=False)
+        print("rethread: nothing to recover (no Features yet)")
+        return
     report = []
     with loom.lock():
         for t in loom.tickets().values():
@@ -1414,12 +1587,17 @@ def cmd_fibre(loom: Loom | None, a) -> None:
 # ---------------------------------------------------------------- dashboard
 
 def write_tapestry(loom: Loom, state: dict) -> Path:
-    from tapestry import render  # sibling module
-    out = loom.orch / "dashboard.html"
-    tmp = out.with_suffix(".tmp")
-    tmp.write_text(render(state))
-    tmp.replace(out)
-    return out
+    """Write state.js (data) then dashboard.html (a fixed shell that polls state.js)."""
+    from tapestry import render_shell, render_state  # sibling module
+    loom.orch.mkdir(parents=True, exist_ok=True)
+    for name, body in (("state.js", render_state(state)), ("dashboard.html", render_shell())):
+        out = loom.orch / name
+        if out.exists() and out.read_text() == body:
+            continue
+        tmp = out.with_suffix(out.suffix + ".tmp")
+        tmp.write_text(body)
+        tmp.replace(out)
+    return loom.orch / "dashboard.html"
 
 
 # ---------------------------------------------------------------- main
@@ -1432,6 +1610,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("thread"); p.add_argument("feature"); p.add_argument("--approve", action="store_true")
     p = sp.add_parser("pattern"); p.add_argument("--json", action="store_true")
     p = sp.add_parser("tapestry"); p.add_argument("--open", action="store_true")
+    p.add_argument("--show", action="store_true"); p.add_argument("--no-launch", action="store_true")
+    p = sp.add_parser("draft"); p.add_argument("--outline", action="store_true")
+    p.add_argument("--new", action="store_true"); p.add_argument("--detail", choices=["standard", "full"])
     p = sp.add_parser("shuttle"); p.add_argument("id", nargs="?"); p.add_argument("--frontier", action="store_true")
     p.add_argument("--force", action="store_true")
     p = sp.add_parser("pick"); p.add_argument("id"); p.add_argument("--beat", action="store_true")
@@ -1454,7 +1635,7 @@ COMMANDS = {
     "warp": cmd_warp, "thread": cmd_thread, "pattern": cmd_pattern, "tapestry": cmd_tapestry,
     "shuttle": cmd_shuttle, "pick": cmd_pick, "knot": cmd_knot, "splice": cmd_splice,
     "inspect": cmd_inspect, "darn": cmd_darn, "bind": cmd_bind, "snag": cmd_snag,
-    "cut": cmd_cut, "rethread": cmd_rethread,
+    "cut": cmd_cut, "rethread": cmd_rethread, "draft": cmd_draft,
 }
 
 

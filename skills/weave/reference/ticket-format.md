@@ -23,7 +23,7 @@ A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**
 
 ## Fields
 
-- **Owns**: comma-separated paths or globs this Ticket may change, tests included. Anything else in the diff fails verification. Tickets whose Owns overlap run one after another, so draw Owns tight to keep parallel lanes open.
+- **Owns**: comma-separated paths or globs this Ticket may change, tests included. Anything else in the diff fails verification. Tickets whose Owns overlap run one after another, so draw Owns tight to keep parallel lanes open. Keep Owns inside one Component's paths in `.orchestrator/MAP.md` where you can, so the Map shows the work in the right place.
 - **Size**: the Session budget. **S** fits comfortably in one Session; **M** fills most of one. **L** is a signal to split. Judge by files read and touched, test scope, and how much is unknown.
 - **Risk**: **high** for auth, payments, data migrations, security, or anything production-facing; it adds a separate test author and a human review. **medium** for shared or public interfaces. **low** otherwise.
 - **Tier**: model strength for the Implementer: `deep` for subtle or cross-cutting work, `standard` by default, `fast` for mechanical changes.
