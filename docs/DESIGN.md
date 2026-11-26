@@ -92,7 +92,7 @@ There is no server (ADR-0006).
 - **Updates.** The open page re-loads `state.js` every `dashboard.check_seconds` (30). A change shows a corner banner listing what moved and a count in the tab title, and clicking **Show** applies it in place. Items that need the human (blocked, a decision) are highlighted. Changes that carry nothing to read, such as heartbeats, apply silently.
 - **Tabs.** Map, Roadmap, Board, Graph, Agents and Verification. On the Map, each Component takes the colour of its most urgent Ticket state: blocked red, needs attention amber, in progress pulsing blue, all integrated green.
 - **Landing tab.** The page opens on Board while work is in flight, Roadmap while a plan awaits approval, and Map otherwise.
-- **Opening.** `loom tapestry --show` opens it with Python's `webbrowser` (WSL through `wslview`). It prints a link instead over SSH, in CI or with no display, and when the dashboard was already opened within `dashboard.reopen_hours` (12). With `--no-launch` it prints the URL for a harness's built-in browser.
+- **Opening.** `loom tapestry --show` opens it with Python's `webbrowser` (WSL through `wslview`). It prints a link instead over SSH, in CI or with no display, and when the dashboard was already opened within `dashboard.reopen_hours` (12). It always uses the system browser, because built-in harness browsers (such as the Claude desktop pane) may not load local `file://` pages.
 
 ## Scope
 

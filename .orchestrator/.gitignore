@@ -1,0 +1,7 @@
+STATE.json
+dashboard.html
+state.js
+claims/
+.lock
+.opened
+*.tmp

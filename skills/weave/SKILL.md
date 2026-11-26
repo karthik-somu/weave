@@ -15,7 +15,7 @@ No objective given → follow `../weave-status/SKILL.md` instead.
 
 ## Steps
 
-1. **Ground.** Run `loom pattern` (if it says to, `loom warp` first). If there is no Map, or `pattern` says it is stale, draw or refresh it per [reference/mapper.md](reference/mapper.md) without asking. Read `.orchestrator/MAP.md`, the agent instructions file, `GLOSSARY.md` and `docs/adr/`, then only the code in the Components the objective touches. Run `loom tapestry --show`; in a harness with a built-in browser, add `--no-launch` and open the printed URL there when the output starts with `open`. If the objective doesn't say which Components or existing Tickets it concerns, ask the user to pick them from the dashboard. Done when you can name the Components that change and the commands that test them.
+1. **Ground.** Run `loom pattern` (if it says to, `loom warp` first). If there is no Map, or `pattern` says it is stale, draw or refresh it per [reference/mapper.md](reference/mapper.md) without asking. Read `.orchestrator/MAP.md`, the agent instructions file, `GLOSSARY.md` and `docs/adr/`, then only the code in the Components the objective touches. Run `loom tapestry --show`, which opens the dashboard in the user's own browser. If the objective doesn't say which Components or existing Tickets it concerns, ask the user to pick them from the dashboard. Done when you can name the Components that change and the commands that test them.
 2. **Route.**
    - Bug report → fibre `triage`, then `diagnosing-bugs`, until the cause is known.
    - Too big to plan in one Session (several Features, deep fog) → fibre `wayfinder`; draft each resolved destination as its own Feature with these steps.
