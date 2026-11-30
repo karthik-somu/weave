@@ -64,10 +64,15 @@ def repo_files(root: Path) -> list[str]:
     return [f for f in files if not f.startswith(".orchestrator/") and (root / f).is_file()]
 
 
+def strip_dot_slash(path: str) -> str:
+    """Drop leading `./` only. A leading dot is part of the name (`.github`, `.env`)."""
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
 def norm_glob(g: str, root: Path | None = None) -> str:
-    g = g.strip().strip("`").strip()
-    while g.startswith("./"):
-        g = g[2:]
+    g = strip_dot_slash(g.strip().strip("`").strip())
     if g.endswith("/"):
         return g + "**"
     if root is not None and not any(c in g for c in "*?[") and (root / g).is_dir():

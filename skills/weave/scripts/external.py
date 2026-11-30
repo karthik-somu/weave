@@ -55,11 +55,12 @@ def tracker_dirs(root: Path) -> list[Path]:
     names = [".scratch"]
     doc = root / "docs" / "agents" / "issue-tracker.md"
     if doc.exists():
-        names += [c.strip("./").split("/")[0] for c in re.findall(r"`([^`\s]+/)[^`]*`", doc.read_text())]
+        from draft import strip_dot_slash  # sibling module
+        names += [strip_dot_slash(c).split("/")[0] for c in re.findall(r"`([^`\s]+/)[^`]*`", doc.read_text())]
     out = []
     for n in dict.fromkeys(names):
         d = root / n
-        if n and n not in {".orchestrator", "docs"} and d.is_dir():
+        if n and n not in {".", "..", ".orchestrator", "docs"} and d.is_dir():
             out.append(d)
     return out
 
@@ -259,7 +260,7 @@ def plan_items(plans: list[dict], progress: dict | None, root: Path) -> list[dic
 def link(root: Path, comps: list[dict], items: list[dict], files: list[str],
          log: list[tuple[str, list[str]]] | None = None, bookkeeping: list[str] | None = None) -> None:
     """Set item['components'] and item['how'] in place: commits, then paths, then names. Free: git and text only."""
-    from draft import match, norm_glob  # sibling module
+    from draft import match, norm_glob, strip_dot_slash  # sibling module
     globs = [(c["name"], [norm_glob(g, root) for g in c["paths"]]) for c in comps]
 
     def comp_for(path: str) -> str | None:
@@ -294,7 +295,7 @@ def link(root: Path, comps: list[dict], items: list[dict], files: list[str],
             how = "commit"
         if not hits:
             for tok in re.findall(r"[\w.-]+/[\w./*-]*", it["text"]):
-                tok = tok.strip("./*")
+                tok = strip_dot_slash(tok).rstrip("./*")
                 if not tok or tok.startswith(("http", "www")):
                     continue
                 c = comp_for(tok) or next((comp_for(f) for f in files if f.startswith(tok + "/") or f == tok), None)

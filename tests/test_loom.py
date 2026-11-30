@@ -9,7 +9,9 @@ import tempfile
 import textwrap
 import time
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 LOOM = Path(__file__).resolve().parent.parent / "skills" / "weave" / "scripts" / "loom.py"
 sys.path.insert(0, str(LOOM.parent))
@@ -219,6 +221,48 @@ class TicketParsingTests(unittest.TestCase):
         self.assertFalse(L.owns_overlap(["src/auth/**"], ["src/billing/**"]))
         self.assertFalse(L.owns_overlap(["a.py"], ["ab.py"]))
         self.assertTrue(L.owns_overlap(["a.py"], ["a.py"]))
+
+    def test_leading_dots_are_part_of_the_path(self):
+        self.assertTrue(L.matches_any(".gitignore", [".gitignore"]))
+        self.assertTrue(L.matches_any(".github/workflows/ci.yml", [".github/**"]))
+        self.assertTrue(L.matches_any("src/a.py", ["./src/**"]))
+        self.assertFalse(L.matches_any("env", [".env"]))
+        self.assertFalse(L.owns_overlap([".env"], ["env"]))
+        self.assertTrue(L.owns_overlap(["./.env"], [".env"]))
+
+
+class DotPathExternalTests(unittest.TestCase):
+    def test_tracker_dir_keeps_its_dot_and_never_leaves_the_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            (root / "docs" / "agents").mkdir(parents=True)
+            (root / ".tracker").mkdir()
+            (root / "docs" / "agents" / "issue-tracker.md").write_text("Use `./.tracker/x/` not `../`.\n")
+            self.assertEqual([d.name for d in L.external.tracker_dirs(root)], [".tracker"])
+
+
+class FibreFallbackTests(unittest.TestCase):
+    USED = ("triage", "diagnosing-bugs", "wayfinder", "prototype", "grill-with-docs",
+            "to-spec", "to-tickets", "tdd", "code-review")
+
+    def offline(self, name):
+        err = urllib.error.HTTPError("u", 403, "blocked", None, None)
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}), \
+                mock.patch.object(Path, "home", return_value=Path(tmp)), \
+                mock.patch.object(L, "http_get", side_effect=err):
+            return L.fibre_fetch(name)
+
+    def test_every_skill_weave_uses_has_a_built_in_fallback(self):
+        for name in self.USED:
+            with self.subTest(name):
+                path, source = self.offline(name)
+                self.assertIn("built-in fallback", source)
+                self.assertTrue(path.read_text().strip())
+
+    def test_unknown_skill_still_errors_offline(self):
+        with self.assertRaises(L.LoomError):
+            self.offline("no-such-skill")
 
 
 class LifecycleTests(LoomTestCase):

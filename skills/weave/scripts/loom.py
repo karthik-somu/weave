@@ -156,7 +156,7 @@ def literal_prefix(g: str) -> str:
 
 
 def globs_overlap(a: str, b: str) -> bool:
-    a, b = a.strip().lstrip("./"), b.strip().lstrip("./")
+    a, b = draft.strip_dot_slash(a.strip()), draft.strip_dot_slash(b.strip())
     if not is_glob(a) and not is_glob(b):
         return a == b
     if fnmatch.fnmatch(a, b) or fnmatch.fnmatch(b, a):
@@ -170,7 +170,7 @@ def owns_overlap(xs: list[str], ys: list[str]) -> bool:
 
 
 def matches_any(path: str, globs: list[str]) -> bool:
-    return any(fnmatch.fnmatch(path, g.strip().lstrip("./")) for g in globs)
+    return any(fnmatch.fnmatch(path, draft.strip_dot_slash(g.strip())) for g in globs)
 
 
 # ---------------------------------------------------------------- tickets
@@ -1677,6 +1677,9 @@ def fibre_index(refresh: bool) -> dict:
     return idx
 
 
+FIBRE_FALLBACKS = Path(__file__).resolve().parent.parent / "reference" / "fallback"
+
+
 def fibre_fetch(name: str, refresh: bool = False) -> tuple[Path, str]:
     try:
         idx = fibre_index(refresh)
@@ -1704,13 +1707,20 @@ def fibre_fetch(name: str, refresh: bool = False) -> tuple[Path, str]:
         cached = sorted(cache_dir().glob(f"*/{name}/SKILL.md"), key=lambda p: p.stat().st_mtime)
         if cached:
             return cached[-1], "older cached copy (GitHub unreachable)"
+        fallback = FIBRE_FALLBACKS / f"{name}.md"
+        if fallback.is_file():
+            return fallback, f"built-in fallback (GitHub unreachable: {exc.__class__.__name__})"
         raise LoomError(f"cannot fetch '{name}' and no local copy exists: {exc}")
 
 
 def cmd_fibre(loom: Loom | None, a) -> None:
     path, source = fibre_fetch(a.skill, a.refresh)
     print(f"{path}\n  source: {source}")
-    print("  Follow this SKILL.md inline. Where it says to call the Skill tool for X, run `loom fibre X` and follow that too.")
+    if source.startswith("built-in fallback"):
+        print("  Follow this file inline. It is weave's short stand-in, not the Matt Pocock skill: "
+              "say so in your handover or reply.")
+    else:
+        print("  Follow this SKILL.md inline. Where it says to call the Skill tool for X, run `loom fibre X` and follow that too.")
     if a.cat:
         print("\n" + path.read_text())
 

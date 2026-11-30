@@ -24,7 +24,7 @@ Requires git and Python 3.11+.
 ## How it works
 
 - **Records**: everything lives in `.orchestrator/` inside the project. The ticket files and `events.jsonl` are the source of truth. `STATE.json` and `dashboard.html` are rebuilt from them by `loom` and are gitignored.
-- **Matt Pocock skills**: `loom fibre <name>` fetches the current version from [mattpocock/skills](https://github.com/mattpocock/skills), caches it for 24 hours, and the orchestrator follows it inline. Planning uses `grill-with-docs`, `to-spec` and `to-tickets`. Implementation uses `tdd`, review uses `code-review`, and bugs go through `triage` and `diagnosing-bugs`.
+- **Matt Pocock skills**: `loom fibre <name>` fetches the current version from [mattpocock/skills](https://github.com/mattpocock/skills), caches it for 24 hours, and the orchestrator follows it inline. If GitHub is unreachable, it uses a locally installed or cached copy, then a short built-in fallback of its own (`skills/weave/reference/fallback/`). Planning uses `grill-with-docs`, `to-spec` and `to-tickets`. Implementation uses `tdd`, review uses `code-review`, and bugs go through `triage` and `diagnosing-bugs`.
 - **Any harness**: if the harness has no native sub-agents, `loom shuttle <ID>` prints a self-contained brief you can paste into a new session in Codex, Cursor, OpenCode, Hermes or anything else that can run a shell command.
 - **Weave map**: `.orchestrator/weave-map.md` describes the repo's architecture as Components (name, purpose, paths, built or planned) and the edges between them, plus a Mermaid diagram that renders on GitHub and in IDE previews. One sub-agent draws it, and it's committed, so later Sessions reuse it instead of re-reading the code. `loom` notices for free when new code falls outside it and offers a refresh.
 - **Existing plans**: weave shows plans it didn't create, read-only, and never edits them (ADR-0007). Matt Pocock's local tracker (`.scratch/<effort>/map.md` and `issues/`) is parsed directly, for free. Free-form progress docs (handovers, session tables, roadmaps) are summarised once into `.orchestrator/PROGRESS.md`, with each milestone citing its source line. That summary is refreshed when those docs change. `/weave` can take over chosen issues as weave Tickets that link back to the original.
@@ -98,7 +98,7 @@ Weave stands on other people's work.
 
 ### Matt Pocock: [mattpocock/skills](https://github.com/mattpocock/skills) (MIT)
 
-The planning, implementation, review and handover phases run Matt Pocock's skills. This repo does not bundle them. `loom fibre` downloads each skill from his repository when it is needed and follows it as written, so you always get his current version. Credit for these skills, and for the ideas behind them, belongs to Matt and the repository's contributors:
+The planning, implementation, review and handover phases run Matt Pocock's skills. This repo does not bundle them; the offline fallbacks are weave's own short stand-ins. `loom fibre` downloads each skill from his repository when it is needed and follows it as written, so you always get his current version. Credit for these skills, and for the ideas behind them, belongs to Matt and the repository's contributors:
 
 | Weave phase | Skill |
 |---|---|
