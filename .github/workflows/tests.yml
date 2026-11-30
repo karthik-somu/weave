@@ -1,0 +1,59 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is the floor (loom uses tomllib); the other is the newest stable.
+        python: ["3.11", "3.15"]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Configure git identity (tests create and commit to real repos)
+        run: |
+          git config --global user.name "weave CI"
+          git config --global user.email "ci@weave.invalid"
+
+      # weave promises to work offline, so the tests run in a network namespace
+      # with no interfaces up (`unshare -rn`). Ubuntu 24.04 blocks unprivileged
+      # user namespaces through AppArmor; lift that so unshare can run.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Check the network is blocked
+        run: |
+          # By hostname (DNS) and by raw IP (routing), so the check covers both.
+          for host in api.github.com 1.1.1.1; do
+            probe="import socket; socket.create_connection(('$host', 443), timeout=5)"
+            python3 -c "$probe" && echo "$host reachable outside the sandbox"
+            if unshare -rn python3 -c "$probe" 2>/dev/null; then
+              echo "::error::$host is reachable inside unshare -rn"; exit 1
+            fi
+            echo "$host blocked inside unshare -rn"
+          done
+
+      - name: Run tests (network blocked)
+        run: unshare -rn python3 -m unittest discover -s tests -v

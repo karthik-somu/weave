@@ -170,6 +170,8 @@ The skills use the open [Agent Skills](https://agentskills.io) `SKILL.md` format
 python3 -m unittest discover -s tests -v
 ```
 
+CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs this on every PR and push to `main`, on Python 3.11 and 3.15, with outbound network blocked (`unshare -rn`).
+
 ## License
 
 [MIT](LICENSE) © 2026 karthik-somu. Material adapted from Matt Pocock's skills remains © 2026 Matt Pocock under MIT; see [Acknowledgements](#acknowledgements).
