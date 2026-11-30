@@ -993,6 +993,9 @@ class UnravelTests(LoomTestCase):
         self.assertFalse((skills / "weave-status").exists())
         self.assertTrue((skills / "unravel/scripts/loom.py").exists())  # works when installed alone
         self.assertTrue((skills / "unravel/reference/unraveler.md").exists())
+        skill = (skills / "unravel/SKILL.md").read_text()
+        self.assertIn("weave map: stale", skill)  # the dashboard says "run /unravel to refresh"; the skill must offer it
+        self.assertIn("progress: stale", skill)
 
 
 if __name__ == "__main__":
