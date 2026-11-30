@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -241,28 +243,205 @@ class DotPathExternalTests(unittest.TestCase):
             self.assertEqual([d.name for d in L.external.tracker_dirs(root)], [".tracker"])
 
 
-class FibreFallbackTests(unittest.TestCase):
-    USED = ("triage", "diagnosing-bugs", "wayfinder", "prototype", "grill-with-docs",
-            "to-spec", "to-tickets", "tdd", "code-review")
+REPO_ROOT = LOOM.parent.parent.parent.parent
+SKILL_FILES = sorted(REPO_ROOT.glob("skills/*/SKILL.md")) + sorted((REPO_ROOT / "skills/weave/reference").glob("*.md"))
 
-    def offline(self, name):
-        err = urllib.error.HTTPError("u", 403, "blocked", None, None)
-        with tempfile.TemporaryDirectory() as tmp, \
-                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}), \
-                mock.patch.object(Path, "home", return_value=Path(tmp)), \
-                mock.patch.object(L, "http_get", side_effect=err):
-            return L.fibre_fetch(name)
 
-    def test_every_skill_weave_uses_has_a_built_in_fallback(self):
-        for name in self.USED:
-            with self.subTest(name):
-                path, source = self.offline(name)
-                self.assertIn("built-in fallback", source)
+class FakeGitHub:
+    """Stands in for http_get: two repos, a fixed SHA each, and any file's contents."""
+    TREES = {
+        "mattpocock/skills": ["LICENSE", "skills/eng/tdd/SKILL.md", "skills/eng/tdd/tests.md"],
+        "cursor/plugins": ["pstack/LICENSE", "pstack/skills/blast-radius/SKILL.md",
+                           "pstack/skills/tdd/SKILL.md", "cursor-team-kit/LICENSE",
+                           "cursor-team-kit/skills/control-cli/SKILL.md"],
+    }
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, url, accept="", timeout=None):
+        self.calls.append(url)
+        for repo, paths in self.TREES.items():
+            if f"repos/{repo}/commits/main" in url:
+                return f"sha-{repo.split('/')[0]}0000".encode()
+            if f"repos/{repo}/git/trees/" in url:
+                return json.dumps({"tree": [{"path": p, "type": "blob"} for p in paths]}).encode()
+            if f"raw.githubusercontent.com/{repo}/" in url:
+                return f"content of {url.rsplit('/', 1)[-1]} from {repo}".encode()
+        raise urllib.error.URLError("unexpected " + url)
+
+
+class FibreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("WEAVE_")}
+        self.patches = [mock.patch.dict(os.environ, dict(clean, XDG_CACHE_HOME=str(self.home / "cache")), clear=True),
+                        mock.patch.object(Path, "home", return_value=self.home),
+                        mock.patch.object(Path, "cwd", return_value=self.home)]
+        for pt in self.patches:
+            pt.start()
+
+    def tearDown(self):
+        for pt in reversed(self.patches):
+            pt.stop()
+        self.tmp.cleanup()
+
+    def blocked(self):
+        return mock.patch.object(L, "http_get", side_effect=urllib.error.URLError("blocked"))
+
+    def test_every_skill_weave_can_name_has_a_stand_in(self):
+        for name in L.FIBRE_ALL:
+            with self.subTest(name), self.blocked():
+                path, source = L.fibre_fetch(name)
+                self.assertTrue(source.startswith("stand-in"), source)
                 self.assertTrue(path.read_text().strip())
 
-    def test_unknown_skill_still_errors_offline(self):
+    def test_routing_table_covers_every_skill_the_skill_files_name(self):
+        named = set()
+        for f in SKILL_FILES:
+            for m in re.finditer(r"\bfibre\s+`?([a-z][a-z0-9-]*(?::[a-z0-9-]+)?)", f.read_text(), re.I):
+                if m[1].lower() not in {"that", "the", "it", "each", "one", "skill", "skills"}:
+                    named.add(m[1])
+        self.assertTrue(named)
+        self.assertEqual(named - set(L.FIBRE_NAMED), set())
+
+    def test_unknown_skill_and_unknown_source_error(self):
+        with self.blocked(), self.assertRaises(L.LoomError):
+            L.fibre_fetch("no-such-skill")
         with self.assertRaises(L.LoomError):
-            self.offline("no-such-skill")
+            L.fibre_fetch("nope:tdd")
+
+    def test_orchestration_skills_are_skipped_with_a_note(self):
+        with self.assertRaises(L.LoomError) as cm:
+            L.fibre_fetch("pstack:arena")
+        self.assertIn("weave owns orchestration", str(cm.exception))
+
+    def test_prefixed_names_fetch_from_their_plugin_folder(self):
+        gh = FakeGitHub()
+        with mock.patch.object(L, "http_get", gh):
+            path, source = L.fibre_fetch("pstack:tdd")
+            mattp, msource = L.fibre_fetch("tdd")
+        self.assertEqual(path.read_text(), "content of SKILL.md from cursor/plugins")
+        self.assertEqual(path.parent.parent.name, "pstack")
+        self.assertIn("cursor/plugins@sha-cur", source)
+        self.assertIn("mattpocock/skills", msource)
+        self.assertEqual((mattp.parent / "tests.md").read_text(), "content of tests.md from mattpocock/skills")
+
+    def test_a_failure_holds_the_network_and_falls_back_fast(self):
+        with self.blocked() as m:
+            L.fibre_fetch("tdd")
+            self.assertEqual(m.call_count, 1)
+            path, source = L.fibre_fetch("code-review")
+            self.assertEqual(m.call_count, 1)  # held: no second wait on a dead network
+        self.assertIn("retrying in", source)
+        gh = FakeGitHub()
+        with mock.patch.object(L, "http_get", gh):
+            _, source = L.fibre_fetch("tdd", refresh=True)
+        self.assertTrue(source.startswith("github"), source)
+        self.assertFalse(L.offline_hold_path().exists())
+
+    def test_first_request_is_a_short_probe(self):
+        gh = mock.MagicMock(side_effect=urllib.error.URLError("down"))
+        with mock.patch.object(L, "http_get", gh):
+            L.fibre_fetch("tdd")
+        self.assertEqual(gh.call_args.args[2], L.PROBE_TIMEOUT)
+
+    def test_offline_setting_never_touches_the_network(self):
+        with mock.patch.dict(os.environ, {"WEAVE_FIBRE_OFFLINE": "1"}), self.blocked() as m:
+            _, source = L.fibre_fetch("tdd")
+        self.assertEqual(m.call_count, 0)
+        self.assertIn("offline = true", source)
+
+    def test_cached_copy_beats_stand_in_offline(self):
+        with mock.patch.object(L, "http_get", FakeGitHub()):
+            L.fibre_fetch("pstack:blast-radius")
+        with mock.patch.dict(os.environ, {"WEAVE_FIBRE_OFFLINE": "1"}):
+            path, source = L.fibre_fetch("pstack:blast-radius")
+        self.assertTrue(source.startswith("cached copy"), source)
+        self.assertIn("from cursor/plugins", path.read_text())
+
+    def test_pack_is_built_with_licences_and_always_wins(self):
+        pack = self.home / "pack"
+        gh = FakeGitHub()
+        small = ("tdd", "pstack:blast-radius")
+        with mock.patch.object(L, "http_get", gh), mock.patch.object(L, "FIBRE_ALL", small):
+            L.fibre_pack(pack)
+        manifest = json.loads((pack / "manifest.json").read_text())
+        self.assertEqual(set(manifest["skills"]), set(small))
+        self.assertIn("from cursor/plugins", (pack / "pstack/blast-radius/LICENSE").read_text())
+        self.assertTrue((pack / "tdd" / "tests.md").exists())
+        shutil.rmtree(self.home / "cache")
+        with mock.patch.dict(os.environ, {"WEAVE_FIBRE_PACK": str(pack)}), self.blocked() as m:
+            path, source = L.fibre_fetch("pstack:blast-radius")
+        self.assertEqual(m.call_count, 0)
+        self.assertEqual(path, (pack / "pstack/blast-radius/SKILL.md").resolve())
+        self.assertIn("pack cursor/plugins@sha-cur", source)
+
+    def test_pack_needs_the_network_and_says_so(self):
+        with self.blocked(), self.assertRaises(L.LoomError) as cm:
+            L.fibre_pack(self.home / "pack")
+        self.assertIn("needs GitHub", str(cm.exception))
+
+    def test_skill_files_stay_small(self):
+        """Every SKILL.md loads whenever it is typed; keep growth deliberate (cap = v0.7 size + 3)."""
+        caps = {"weave": 28 + 3, "weave-run": 38 + 3, "unravel": 41 + 3}
+        for name, cap in caps.items():
+            n = len((REPO_ROOT / "skills" / name / "SKILL.md").read_text().splitlines())
+            self.assertLessEqual(n, cap, name)
+
+
+class ReviewAndSourceTests(LoomTestCase):
+    def awaiting(self, risk="low", criterion=None):
+        self.ticket("auth", 1, "Login form", risk=risk)
+        if criterion:
+            t = self.repo / ".orchestrator/features/auth/issues/01-login_form.md"
+            t.write_text(t.read_text().replace("- [ ] Login form works", f"- [ ] {criterion}"))
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
+        return self.loom("inspect", "auth/01", "--brief")
+
+    def test_reviewer_brief_names_extra_skills_only_when_they_apply(self):
+        low = self.awaiting()
+        self.assertNotIn("blast-radius", low)
+        self.assertNotIn("benchmark-checklist", low)
+        self.assertIn("WEAVE_TICKET=auth/01", low)
+
+    def test_medium_risk_and_a_measured_criterion_add_them(self):
+        out = self.awaiting(risk="medium", criterion="Login renders in under 200 ms")
+        self.assertIn("pstack:blast-radius", out)
+        self.assertIn("pstack:benchmark-checklist", out)
+
+    def test_skill_sources_are_recorded_per_ticket(self):
+        self.ticket("auth", 1, "Login form")
+        self.loom("thread", "auth", "--approve")
+        brief = self.loom("shuttle", "auth/01")
+        self.assertIn("WEAVE_TICKET=auth/01", brief)
+        env = dict(self.env, WEAVE_ROLE="implementer", WEAVE_AGENT="i", WEAVE_TICKET="auth/01",
+                   WEAVE_FIBRE_OFFLINE="1", HOME=str(self.base))
+        r = subprocess.run([sys.executable, str(LOOM), "fibre", "tdd"], cwd=self.repo, env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("stand-in", r.stdout)
+        self.loom("rethread")
+        self.assertEqual([k["skill"] for k in self.state("auth/01")["skills"]], ["tdd"])
+        self.assertTrue(self.state("auth/01")["skills"][0]["source"].startswith("stand-in"))
+
+    def test_fields_and_record_keys_from_later_versions_are_ignored(self):
+        self.ticket("auth", 1, "Login form")
+        t = self.repo / ".orchestrator/features/auth/issues/01-login_form.md"
+        t.write_text(t.read_text().replace("**Tier:** standard", "**Tier:** standard\n\n**Proof:**\n- `npm run e2e`"))
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
+        self.loom("inspect", "auth/01")
+        rp = sorted((self.repo / ".orchestrator/verification").rglob("*.json"))[-1]
+        rec = json.loads(rp.read_text()); rec["proof"] = {"pass": True, "from": "v0.8"}
+        rp.write_text(json.dumps(rec))
+        out = self.loom("inspect", "auth/01", "--review", "pass", "--note", "-", stdin="fine")
+        self.assertIn("VERIFIED", out)
+        self.assertEqual(self.state("auth/01")["state"], "VERIFIED")
 
 
 class LifecycleTests(LoomTestCase):

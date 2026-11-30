@@ -73,7 +73,8 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   cut <ID> --reason R          cancel                                       (cancel)
   rethread                     recover stale Claims, rebuild indexes        (recover)
   mend                         refresh the Weave map, progress, guides by code (refresh, free)
-  fibre <skill> [--cat]        fetch a Matt Pocock skill from GitHub        (fetch skill)
+  fibre <skill> [--cat]        fetch an outside skill (pstack:<name> etc.)  (fetch skill)
+  fibre --pack DIR             copy every skill weave uses, for offline use (skill pack)
   unravel glance [C|all] | estimate C|all|flow [--level L] | new guide C | new flow T
           | check guide C | check flow S | stale    explain how the repo is built (understand)
 
@@ -327,6 +328,10 @@ worktree_dir = "../{repo}.weave"
 [verify]
 suite = {suite}
 test_globs = ["**/*test*", "**/*spec*", "test/**", "tests/**", "__tests__/**"]
+
+[fibre]
+# pack = "~/weave-skill-pack"  # a Skill pack (`loom fibre --pack DIR`); when set it always wins
+offline = false                 # true: never try the network; use the pack, cache, local copies or stand-ins
 
 [dashboard]
 open = true        # /unravel opens the dashboard in a browser (off for SSH/headless use)
@@ -726,6 +731,12 @@ class Loom:
         tickets = tickets if tickets is not None else self.tickets()
         approved = approved if approved is not None else self.approved_features()
         evs, bad = self.events()
+        skills: dict[str, dict[str, dict]] = {}
+        for e in evs:
+            if e.get("ev") == "fibre" and e.get("ticket"):
+                d = e.get("data") or {}
+                skills.setdefault(e["ticket"], {})[d.get("skill", "?")] = {
+                    "skill": d.get("skill", "?"), "source": d.get("source", ""), "role": e.get("role")}
         tix = {}
         for t in tickets.values():
             c = self.claim(t.id)
@@ -746,6 +757,7 @@ class Loom:
                 "last_checkpoint": str(cps[-1].relative_to(self.root)) if cps else None,
                 "last_handover": str(hos[-1].relative_to(self.root)) if hos else None,
                 "rounds": rounds,
+                "skills": list(skills.get(t.id, {}).values()),
                 "path": str(t.path.relative_to(self.root)),
                 "branch": self.ticket_branch(t),
             }
@@ -1482,8 +1494,9 @@ def cmd_draft(loom: Loom, a) -> None:
     print(f"weave map {path}\n  {len(m['components'])} Components, {len(m['edges'])} edges, drawn at {head} ({detail})")
 
 
-def loom_cmd(role: str, agent: str) -> str:
-    return f"WEAVE_ROLE={role} WEAVE_AGENT={agent} python3 {shlex.quote(str(LOOM_PATH))}"
+def loom_cmd(role: str, agent: str, ticket: str = "") -> str:
+    tk = f" WEAVE_TICKET={shlex.quote(ticket)}" if ticket else ""
+    return f"WEAVE_ROLE={role} WEAVE_AGENT={agent}{tk} python3 {shlex.quote(str(LOOM_PATH))}"
 
 
 def cmd_shuttle(loom: Loom, a) -> None:
@@ -1543,9 +1556,9 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path) -> str:
         f"- Model tier: {t.tier} ({loom.model_for(t.tier)})",
         "",
         "Run every loom command with exactly this prefix:",
-        f"  {loom_cmd(role, agent)}",
+        f"  {loom_cmd(role, agent, t.id)}",
         "",
-        f"Begin: cd {shlex.quote(str(wt))} && {loom_cmd(role, agent)} pick {t.id}",
+        f"Begin: cd {shlex.quote(str(wt))} && {loom_cmd(role, agent, t.id)} pick {t.id}",
     ]
     return "\n".join(lines)
 
@@ -1684,7 +1697,8 @@ def cmd_inspect(loom: Loom, a) -> None:
             f"- Diff to review: git -C {shlex.quote(str(wt))} diff {loom.feature_branch(t.feature)}...HEAD",
             f"- Machine checks: {loom.round_path(t) if rnd else 'not run yet'}",
             f"- Implementer handover: {loom.records('handovers', t)[-1] if loom.records('handovers', t) else 'none'}",
-            f"- Loom path: {LOOM_PATH}",
+            f"- Loom prefix (use it, verbatim, for every loom command): {loom_cmd('reviewer', f'reviewer-{t.feature}-{t.num}', t.id)}",
+            *reviewer_extras(t),
             "",
             "End your reply with exactly one line: VERDICT: pass  or  VERDICT: fail",
         ]))
@@ -1722,6 +1736,23 @@ def cmd_inspect(loom: Loom, a) -> None:
             loom.move(t, "VERIFIED", "machine checks, Reviewer" + (" and human" if "human" in rnd else "") + " passed")
         loom.rebuild()
     print(summarise_round(loom, t, rnd, verdict))
+
+
+PERF_RE = re.compile(r"\b(p50|p9\d|latency|throughput|faster|slower|speed-?up|regression)\b"
+                     r"|\d\s*(ms|µs|us|ns|sec|seconds|%|x|×|kb|mb|gb|rps|qps|ops/s|req/s|fps)(?!\w)", re.I)
+
+
+def reviewer_extras(t: Ticket) -> list[str]:
+    """Skills the Reviewer follows only when this Ticket calls for them, so nothing else loads."""
+    out = []
+    if t.risk in {"medium", "high"}:
+        out.append(f"- Also follow `pstack:blast-radius` (Risk: {t.risk}): fibre it with your prefix. Prove the "
+                   "one fact the change is safe because of by running real code. Any script goes in a scratch "
+                   "folder outside the worktree; change nothing inside it. Report the fact as a finding if unproven.")
+    if any(PERF_RE.search(c["text"]) for c in t.criteria):
+        out.append("- Also follow `pstack:benchmark-checklist` (a criterion states a measured number): fibre it "
+                   "with your prefix and vet that number before you accept it.")
+    return out
 
 
 def decide(loom: Loom, t: Ticket, rnd: dict) -> str:
@@ -1927,9 +1958,31 @@ def cmd_rethread(loom: Loom, a) -> None:
         print(f"  - {n}")
 
 
-# ---------------------------------------------------------------- fibre (Matt Pocock skills)
+# ---------------------------------------------------------------- fibre (outside skills, ADR-0002)
 
-FIBRE_REPO = "mattpocock/skills"
+# Where each outside skill comes from. A bare name is Matt Pocock's; `<plugin>:<name>` is that
+# plugin's folder in cursor/plugins. `pattern` finds a skill's SKILL.md in the repo tree.
+FIBRE_SOURCES = {
+    "": {"repo": "mattpocock/skills", "pattern": r"skills/[^/]+/{name}/SKILL\.md", "license": "LICENSE"},
+    "pstack": {"repo": "cursor/plugins", "pattern": r"pstack/skills/{name}/SKILL\.md", "license": "pstack/LICENSE"},
+    "cursor-team-kit": {"repo": "cursor/plugins", "pattern": r"cursor-team-kit/skills/{name}/SKILL\.md",
+                        "license": "cursor-team-kit/LICENSE"},
+    "cli-for-agent": {"repo": "cursor/plugins", "pattern": r"cli-for-agent/skills/{name}/SKILL\.md",
+                      "license": "cli-for-agent/LICENSE"},
+}
+FIBRE_REPO = FIBRE_SOURCES[""]["repo"]
+# Every skill a weave file or brief can name, then the ones those skills name in turn. The Skill
+# pack holds all of them, and each has a Stand-in (a test enforces both).
+FIBRE_NAMED = ("grill-with-docs", "wayfinder", "to-spec", "to-tickets", "triage", "diagnosing-bugs",
+               "prototype", "tdd", "code-review", "pstack:blast-radius", "pstack:benchmark-checklist")
+FIBRE_NESTED = ("grilling", "domain-modeling", "codebase-design", "research", "pstack:unslop")
+FIBRE_ALL = FIBRE_NAMED + FIBRE_NESTED
+# pstack skills that run their own orchestration or model setup; weave owns those jobs.
+FIBRE_SKIP = {"arena", "swarm", "poteto-mode", "setup-pstack", "poteto-help", "automate-me"}
+PROBE_TIMEOUT = 3        # seconds for the first request: an unreachable network fails fast
+FETCH_TIMEOUT = 20       # seconds per download once the network has answered
+OFFLINE_HOLD = 3600      # after a failure, don't try the network again for this long
+FIBRE_FALLBACKS = Path(__file__).resolve().parent.parent / "reference" / "fallback"
 
 
 def cache_dir() -> Path:
@@ -1937,73 +1990,222 @@ def cache_dir() -> Path:
     return Path(base) / "weave" / "fibre"
 
 
-def http_get(url: str, accept: str = "application/vnd.github+json") -> bytes:
+def http_get(url: str, accept: str = "application/vnd.github+json", timeout: float = FETCH_TIMEOUT) -> bytes:
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": "weave-loom"})
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     if token and "api.github.com" in url:
         req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req, timeout=20) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
 
-def fibre_index(refresh: bool) -> dict:
-    idx_path = cache_dir() / "index.json"
+NETWORK_ERRORS = (urllib.error.URLError, OSError, TimeoutError, json.JSONDecodeError, KeyError)
+
+
+def split_skill(name: str) -> tuple[str, str, dict]:
+    """'pstack:blast-radius' → ('pstack', 'blast-radius', source). A bare name is Matt's."""
+    plugin, _, skill = name.rpartition(":")
+    if plugin not in FIBRE_SOURCES:
+        raise LoomError(f"unknown skill source '{plugin}'; use one of: "
+                        + ", ".join(p or "(bare name: Matt Pocock)" for p in FIBRE_SOURCES))
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", skill):
+        raise LoomError(f"'{name}' is not a skill name")
+    return plugin, skill, FIBRE_SOURCES[plugin]
+
+
+def skill_key(name: str) -> str:
+    """Folder a skill lives under in the cache, a Skill pack and the Stand-ins."""
+    plugin, skill, _ = split_skill(name)
+    return f"{plugin}/{skill}" if plugin else skill
+
+
+def fibre_settings() -> tuple[Path | None, bool]:
+    """(Skill pack, offline) from the environment, else from .orchestrator/config.toml."""
+    pack, offline = os.environ.get("WEAVE_FIBRE_PACK"), os.environ.get("WEAVE_FIBRE_OFFLINE")
+    cfg, root = {}, Path.cwd()
+    with contextlib.suppress(LoomError, OSError, tomllib.TOMLDecodeError):
+        lm = Loom()
+        cfg, root = lm.cfg.get("fibre", {}), lm.root
+    if pack is None and cfg.get("pack"):
+        pack = str((root / Path(cfg["pack"]).expanduser()).resolve())
+    off = offline.lower() in {"1", "true", "yes"} if offline is not None else bool(cfg.get("offline", False))
+    return (Path(pack).expanduser() if pack else None), off
+
+
+def offline_hold_path() -> Path:
+    return cache_dir() / "offline-until"
+
+
+def network_held() -> float:
+    """Seconds left before fibre tries the network again after a failure (0 = try now)."""
+    with contextlib.suppress(OSError, ValueError):
+        return max(0.0, float(offline_hold_path().read_text()) - time.time())
+    return 0.0
+
+
+def hold_network() -> None:
+    with contextlib.suppress(OSError):
+        offline_hold_path().parent.mkdir(parents=True, exist_ok=True)
+        offline_hold_path().write_text(str(time.time() + OFFLINE_HOLD))
+
+
+def fibre_index(refresh: bool, repo: str = FIBRE_REPO) -> dict:
+    name = "index.json" if repo == FIBRE_REPO else f"index-{repo.replace('/', '-')}.json"
+    idx_path = cache_dir() / name
     if idx_path.exists() and not refresh:
-        idx = json.loads(idx_path.read_text())
-        if time.time() - idx["fetched"] < 86400:
-            return idx
-    sha = http_get(f"https://api.github.com/repos/{FIBRE_REPO}/commits/main",
-                   "application/vnd.github.sha").decode().strip()
-    tree = json.loads(http_get(f"https://api.github.com/repos/{FIBRE_REPO}/git/trees/{sha}?recursive=1"))
+        with contextlib.suppress(json.JSONDecodeError, KeyError, OSError):
+            idx = json.loads(idx_path.read_text())
+            if time.time() - idx["fetched"] < 86400:
+                return idx
+    sha = http_get(f"https://api.github.com/repos/{repo}/commits/main",
+                   "application/vnd.github.sha", PROBE_TIMEOUT).decode().strip()
+    tree = json.loads(http_get(f"https://api.github.com/repos/{repo}/git/trees/{sha}?recursive=1"))
     paths = [n["path"] for n in tree["tree"] if n["type"] == "blob"]
     idx = {"sha": sha, "fetched": time.time(), "paths": paths}
     idx_path.parent.mkdir(parents=True, exist_ok=True)
     idx_path.write_text(json.dumps(idx))
+    with contextlib.suppress(OSError):
+        offline_hold_path().unlink()
     return idx
 
 
-FIBRE_FALLBACKS = Path(__file__).resolve().parent.parent / "reference" / "fallback"
+def fibre_download(name: str, refresh: bool) -> tuple[Path, dict, str]:
+    """Fetch a skill from its source into the cache: (SKILL.md, index, folder prefix in the repo)."""
+    _, skill, src = split_skill(name)
+    idx = fibre_index(refresh, src["repo"])
+    pattern = re.compile(src["pattern"].format(name=re.escape(skill)))
+    found = sorted((p for p in idx["paths"] if pattern.fullmatch(p)), key=lambda p: "/in-progress/" in p)
+    if not found:
+        raise LoomError(f"no skill named '{name}' in {src['repo']}@{idx['sha'][:7]}")
+    prefix = found[0][: -len("SKILL.md")]
+    dest = cache_dir() / idx["sha"] / skill_key(name)
+    if not (dest / "SKILL.md").exists():
+        tmp = dest.with_suffix(".partial")
+        shutil.rmtree(tmp, ignore_errors=True)
+        for p in idx["paths"]:
+            if p.startswith(prefix):
+                out = tmp / p[len(prefix):]
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(http_get(f"https://raw.githubusercontent.com/{src['repo']}/{idx['sha']}/{p}", "*/*"))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp.rename(dest)
+    return dest / "SKILL.md", idx, prefix
+
+
+def local_copy(name: str) -> Path | None:
+    plugin, skill, _ = split_skill(name)
+    home = Path.home()
+    if not plugin:
+        for d in (home / ".claude" / "skills", home / ".agents" / "skills", home / ".codex" / "skills"):
+            if (d / skill / "SKILL.md").exists():
+                return (d / skill / "SKILL.md").resolve()
+        return None
+    for d in (home / ".claude" / "plugins", home / ".cursor" / "plugins"):
+        if d.is_dir():
+            for p in sorted(d.rglob(f"skills/{skill}/SKILL.md")):
+                if f"/{plugin}/" in p.as_posix():
+                    return p.resolve()
+    return None
 
 
 def fibre_fetch(name: str, refresh: bool = False) -> tuple[Path, str]:
+    """Find a skill: Skill pack → network → cache → local install → Stand-in (ADR-0002)."""
+    plugin, skill, src = split_skill(name)
+    if plugin == "pstack" and skill in FIBRE_SKIP:
+        raise LoomError(f"Skipped: {name}, weave owns orchestration. Note that line in your handover "
+                        "or reply and carry on with the next step.")
+    key = skill_key(name)
+    pack, offline = fibre_settings()
+    if pack:
+        if (pack / key / "SKILL.md").exists():
+            info = {}
+            with contextlib.suppress(OSError, json.JSONDecodeError):
+                info = json.loads((pack / "manifest.json").read_text())["skills"].get(name, {})
+            return (pack / key / "SKILL.md").resolve(), \
+                f"pack {info.get('repo', src['repo'])}@{info.get('sha', '?')[:7]}"
+    why = "offline = true" if offline else ""
+    held = 0.0 if refresh else network_held()
+    if not offline and held:
+        why = f"network failed recently; retrying in {int(held // 60) + 1} min (or pass --refresh)"
+    if not why:
+        try:
+            path, idx, _ = fibre_download(name, refresh)
+            return path, f"github {src['repo']}@{idx['sha'][:7]}"
+        except NETWORK_ERRORS as exc:
+            hold_network()
+            why = f"GitHub unreachable: {exc.__class__.__name__}"
+    cached = sorted(cache_dir().glob(f"*/{key}/SKILL.md"), key=lambda p: p.stat().st_mtime)
+    if cached:
+        return cached[-1], f"cached copy ({why})"
+    if (local := local_copy(name)):
+        return local, f"local copy ({why})"
+    fallback = FIBRE_FALLBACKS / f"{key}.md"
+    if fallback.is_file():
+        return fallback, f"stand-in ({why})"
+    raise LoomError(f"cannot fetch '{name}' ({why}) and no pack, cached, local or stand-in copy exists")
+
+
+def fibre_pack(dest: Path) -> None:
+    """Copy every skill weave can name, with its licence, into a Skill pack for offline machines."""
+    dest = dest.expanduser().resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    manifest = {"made": iso(), "skills": {}}
+    licences: dict[str, bytes] = {}
     try:
-        idx = fibre_index(refresh)
-        skill_md = [p for p in idx["paths"] if re.fullmatch(rf"skills/[^/]+/{re.escape(name)}/SKILL\.md", p)]
-        if not skill_md:
-            raise LoomError(f"no skill named '{name}' in {FIBRE_REPO}@{idx['sha'][:7]}")
-        skill_md.sort(key=lambda p: "/in-progress/" in p)
-        prefix = skill_md[0][: -len("SKILL.md")]
-        dest = cache_dir() / idx["sha"] / name
-        if not (dest / "SKILL.md").exists():
-            tmp = dest.with_suffix(".partial")
-            shutil.rmtree(tmp, ignore_errors=True)
-            for p in idx["paths"]:
-                if p.startswith(prefix):
-                    out = tmp / p[len(prefix):]
-                    out.parent.mkdir(parents=True, exist_ok=True)
-                    out.write_bytes(http_get(f"https://raw.githubusercontent.com/{FIBRE_REPO}/{idx['sha']}/{p}", "*/*"))
-            tmp.rename(dest)
-        return dest / "SKILL.md", f"github {FIBRE_REPO}@{idx['sha'][:7]}"
-    except (urllib.error.URLError, OSError, TimeoutError, json.JSONDecodeError, KeyError) as exc:
-        for d in (Path.home() / ".claude" / "skills", Path.home() / ".agents" / "skills",
-                  Path.home() / ".codex" / "skills"):
-            if (d / name / "SKILL.md").exists():
-                return (d / name / "SKILL.md").resolve(), f"local copy (GitHub unreachable: {exc.__class__.__name__})"
-        cached = sorted(cache_dir().glob(f"*/{name}/SKILL.md"), key=lambda p: p.stat().st_mtime)
-        if cached:
-            return cached[-1], "older cached copy (GitHub unreachable)"
-        fallback = FIBRE_FALLBACKS / f"{name}.md"
-        if fallback.is_file():
-            return fallback, f"built-in fallback (GitHub unreachable: {exc.__class__.__name__})"
-        raise LoomError(f"cannot fetch '{name}' and no local copy exists: {exc}")
+        for name in FIBRE_ALL:
+            _, _, src = split_skill(name)
+            path, idx, prefix = fibre_download(name, refresh=False)
+            out = dest / skill_key(name)
+            shutil.rmtree(out, ignore_errors=True)
+            shutil.copytree(path.parent, out)
+            lic = src["license"]
+            if f"{src['repo']}:{lic}" not in licences:
+                licences[f"{src['repo']}:{lic}"] = http_get(
+                    f"https://raw.githubusercontent.com/{src['repo']}/{idx['sha']}/{lic}", "*/*")
+            if not (out / "LICENSE").exists():
+                (out / "LICENSE").write_bytes(licences[f"{src['repo']}:{lic}"])
+            manifest["skills"][name] = {"repo": src["repo"], "sha": idx["sha"], "path": prefix}
+            print(f"  {name:32} {src['repo']}@{idx['sha'][:7]}")
+    except NETWORK_ERRORS as exc:
+        raise LoomError(f"making a Skill pack needs GitHub ({exc.__class__.__name__}); "
+                        "run it on a machine with network access, then copy the folder") from exc
+    (dest / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    (dest / "README.md").write_text(
+        "# weave Skill pack\n\nCopies of the outside skills weave follows, each with its own LICENSE "
+        "(MIT). Point `[fibre] pack` in `.orchestrator/config.toml`, or `WEAVE_FIBRE_PACK`, at this "
+        "folder. While it is set, loom uses these copies and never the network.\n")
+    print(f"Skill pack: {dest} ({len(manifest['skills'])} skills)")
+
+
+def record_fibre(name: str, source: str) -> None:
+    """Note on the Ticket which source a brief's skill came from (shown on the Verification tab)."""
+    tid = os.environ.get("WEAVE_TICKET")
+    if not tid:
+        return
+    with contextlib.suppress(LoomError, OSError):
+        lm = Loom()
+        if lm.warped:
+            with lm.lock():
+                lm.event("fibre", tid, skill=name, source=source)
 
 
 def cmd_fibre(loom: Loom | None, a) -> None:
+    if a.pack:
+        fibre_pack(Path(a.pack))
+        return
+    if not a.skill:
+        raise LoomError("give a skill name, or --pack DIR")
     path, source = fibre_fetch(a.skill, a.refresh)
+    record_fibre(a.skill, source)
+    plugin = a.skill.rpartition(":")[0]
     print(f"{path}\n  source: {source}")
-    if source.startswith("built-in fallback"):
-        print("  Follow this file inline. It is weave's short stand-in, not the Matt Pocock skill: "
+    if source.startswith("stand-in"):
+        print("  Follow this file inline. It is weave's short stand-in, not the original skill: "
               "say so in your handover or reply.")
+    elif plugin:
+        print(f"  Follow this SKILL.md inline. Where it names another {plugin} skill, run `loom fibre "
+              f"{plugin}:<name>` and follow that too, except {', '.join(sorted(FIBRE_SKIP))}: skip those "
+              "and write `Skipped: <skill>, weave owns orchestration` in your handover or reply.")
     else:
         print("  Follow this SKILL.md inline. Where it says to call the Skill tool for X, run `loom fibre X` and follow that too.")
     if a.cat:
@@ -2057,7 +2259,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("unravel"); p.add_argument("action", choices=["glance", "estimate", "new", "check", "stale"])
     p.add_argument("args", nargs="*"); p.add_argument("--level", choices=["glance", "guide", "detail"])
     p.add_argument("--component")
-    p = sp.add_parser("fibre"); p.add_argument("skill"); p.add_argument("--cat", action="store_true")
+    p = sp.add_parser("fibre"); p.add_argument("skill", nargs="?"); p.add_argument("--cat", action="store_true")
+    p.add_argument("--pack", metavar="DIR")
     p.add_argument("--refresh", action="store_true")
     return ap
 

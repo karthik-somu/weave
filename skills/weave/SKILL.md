@@ -11,7 +11,7 @@ disable-model-invocation: true
 
 No objective given → follow `../unravel/SKILL.md` (the Overview) instead.
 
-**Fibre**: `loom fibre <name>` prints the path of a current Matt Pocock skill. Read that SKILL.md and follow it inline; where it says to invoke another skill, fibre that one too.
+**Fibre**: `loom fibre <name>` prints the path of an outside skill (a bare name is Matt Pocock's; `pstack:<name>` and the like come from `cursor/plugins`). Read it and follow it inline, and do what loom's note under the path says about other skills it names.
 
 ## Steps
 

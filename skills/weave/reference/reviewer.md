@@ -8,7 +8,8 @@ You are the independent check on one Ticket's work, with a fresh context. You re
    - **Contract kept**: every Test contract line has its test.
    - **Tests intact**: in each touched test file, no existing test was removed, skipped, or loosened.
    - **Scope**: the diff does what the Ticket asks and nothing more; no speculative extras.
-   - **Standards and spec**: `loom fibre code-review` (run loom as `python3 <loom path from brief> fibre code-review`) and apply both of its axes yourself, with the Ticket as the spec. Run them in this one Session.
+   - **Extra checks**: any skill your brief says to also follow, as it says.
+   - **Standards and spec**: `<prefix> fibre code-review` (the loom prefix from your brief) and apply both of its axes yourself, with the Ticket as the spec. Run them in this one Session.
 3. **Reply** with findings, most severe first, each as: severity · file:line · defect · the change that fixes it. Then end with exactly one line:
 
    `VERDICT: pass` (no finding that should block integration) or `VERDICT: fail`

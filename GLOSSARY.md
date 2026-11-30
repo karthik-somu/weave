@@ -37,8 +37,16 @@ The structured report an Implementer leaves when its Session ends, whether the T
 _Avoid_: summary, hand-off note, completion report
 
 **Test contract**:
-The named test cases and verification commands the Orchestrator attaches to a Ticket before any implementation starts.
+The named test cases and verification commands the Orchestrator attaches to a Ticket before any implementation starts. Each case names the Seam it tests at. Approving the plan confirms those Seams.
 _Avoid_: test plan, verification requirements
+
+**Seam**:
+The public boundary a test observes behaviour through, without reaching inside: a function's interface, a command, an endpoint. Tests are written only at Seams agreed in advance.
+_Avoid_: test point, hook, interface (on its own)
+
+**Test author**:
+For a high-risk Ticket, the agent who writes the Test contract's tests before any implementation. It is never the Ticket's Implementer.
+_Avoid_: tester, QA agent
 
 **Tier**:
 An abstract model strength (`deep`, `standard`, `fast`) that a Harness maps to a concrete model.
@@ -48,9 +56,25 @@ _Avoid_: model, model class
 The sub-agent that carries out one Ticket inside its own Session.
 _Avoid_: worker, sub-agent (as a role name), coder
 
+**Proof**:
+The second pass a Ticket can need before it counts as complete: its behaviour shown working from outside, through the app's real surface, by tests that can be re-run with no model. A Ticket has one only when the user chose it during planning, and only for behaviour a command can decide pass or fail.
+_Avoid_: e2e pass, QA, acceptance run, Pass 2 (outside this definition)
+
+**Prover**:
+A sub-agent that is never the Ticket's Implementer and writes and runs a Ticket's Proof. It doesn't change product code.
+_Avoid_: verifier, tester, QA agent
+
 **Reviewer**:
 An independent sub-agent, with a fresh context, that checks an Implementer's work against the Ticket.
 _Avoid_: verifier, checker, QA agent
+
+**Skill pack**:
+A folder holding a copy of every outside skill weave can name, each with its licence and source version, made on a machine with network access and carried to one without it. When a Skill pack is present, it is the only version used.
+_Avoid_: bundle, vendor folder, mirror
+
+**Stand-in**:
+weave's own short version of an outside skill, used only when neither the network nor a Skill pack nor any copy is available. An agent that follows one says so.
+_Avoid_: fallback skill, stub
 
 **Weave map**:
 The architecture picture of a repo: its Components, built or planned, and how they connect. Tickets in flight are shown on the Components they touch.

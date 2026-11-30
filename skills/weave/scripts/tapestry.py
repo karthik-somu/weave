@@ -56,6 +56,7 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .graphwrap { overflow: auto; }
 .ok { color: var(--s-verified); } .bad { color: var(--s-rework); }
+.standin { color: var(--m-attention, #c98a1b); font-weight: 600; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
 :root { --m-blocked: #c62f26; --m-attention: #d18a1f; --m-active: #2f7fd1; --m-done: #2f8a4a; --m-idle: var(--muted); --m-planned: #9b6fe0; }
 #toast { position: fixed; right: 16px; bottom: 16px; max-width: min(420px, calc(100vw - 32px)); z-index: 10;
@@ -193,7 +194,9 @@ const TABS = {
           ${m && m.deleted_tests.length ? `<br><span class="bad">deleted tests: ${m.deleted_tests.map(esc).join(", ")}</span>` : ""}</td>
         <td>${r.review ? `${r.review.verdict==="pass"?'<span class="ok">✓ pass</span>':'<span class="bad">✗ fail</span>'} ${esc(r.review.by)}` : '<span class="muted">pending</span>'}
           ${r.human ? `<br>human: ${r.human.verdict==="pass"?'<span class="ok">✓</span>':'<span class="bad">✗</span>'}` : (t.risk==="high"?'<br><span class="muted">human review required</span>':"")}</td>
-        </tr></table></div>`; }).join("") || '<p class="muted">No Tickets yet.</p>';
+        </tr></table>
+        ${(t.skills||[]).length ? `<div class="muted">Skills followed: ${t.skills.map(k => `<code>${esc(k.skill)}</code> ${
+          k.source.startsWith("stand-in") ? `<span class="standin" title="${esc(k.source)}">stand-in</span>` : esc(k.source.split(" (")[0])}`).join(" · ")}</div>` : ""}</div>`; }).join("") || '<p class="muted">No Tickets yet.</p>';
   },
 };
 const BCOL = {"open": "var(--s-ready)", "in progress": "var(--s-progress)", "done": "var(--s-integrated)", "other": "var(--s-planned)"};

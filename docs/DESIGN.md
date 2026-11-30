@@ -19,11 +19,17 @@ v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map 
 
 ## `loom` commands
 
-`warp` (init) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill>` (fetch Matt Pocock skill). `loom help` shows plain meanings.
+`warp` (init) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack). `loom help` shows plain meanings.
 
-## Matt Pocock skills
+## Outside skills (ADR-0002)
 
-Fetched from `mattpocock/skills@main` on use, cached by commit SHA ≤24h, followed inline; fall back to local install offline (ADR-0002).
+Fetched on use, cached by commit SHA ≤24h, followed inline. A bare name comes from `mattpocock/skills@main`. `pstack:`, `cursor-team-kit:` and `cli-for-agent:` names come from those folders of `cursor/plugins@main`. loom's routing table (`FIBRE_NAMED`, `FIBRE_NESTED`) lists every skill weave can name. A test checks that every skill named in a skill file is listed and that each has a stand-in.
+
+- **Offline lookup.** Skill pack (`[fibre] pack`, always wins) → network (3s probe; a failure holds it off for 1h; `[fibre] offline` skips it) → cache → local install → stand-in.
+- **Skill pack.** `loom fibre --pack DIR` builds it, with a `manifest.json` of source and SHA and each source's LICENSE.
+- **Records.** Briefs carry `WEAVE_TICKET`, so each `fibre` call is logged against its Ticket and shown on the Verification tab.
+- **Nested skills.** A pstack skill's references to other pstack skills are fibred too, except orchestration (`arena`, `swarm`, `poteto-mode`, `setup-pstack`, …). Those are refused with the line `Skipped: <skill>, weave owns orchestration`.
+- **Forward compatibility.** Ticket fields and round-record keys loom doesn't know are kept and ignored, so going back a version is safe.
 
 | Situation | Skill |
 |---|---|
@@ -34,7 +40,7 @@ Fetched from `mattpocock/skills@main` on use, cached by commit SHA ≤24h, follo
 | Bug report | `triage` → `diagnosing-bugs` |
 | Implementer | `tdd` (+ `implement`) |
 | Uncertain design | `prototype` |
-| Reviewer | `code-review` |
+| Reviewer | `code-review`; `pstack:blast-radius` (Risk medium/high); `pstack:benchmark-checklist` (a criterion states a number) |
 | Session ending | `handoff` |
 | Decision for someone else | `to-questionnaire` |
 
@@ -132,11 +138,14 @@ There is no server (ADR-0006).
 - **v0.4:** plan items linked to Components and coloured on the Weave map.
 - **v0.5:** `/unravel` (Overview, Component guides, Flows); `/weave-status` retired.
 - **v0.6:** `loom mend`, a free code-only refresh; models only for what it lists.
-- **v2:** Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
+- **v0.7:** outside skills from `cursor/plugins` (pstack and Cursor) beside Matt's; Skill pack and offline lookup; stand-ins for every skill; skill sources on the Verification tab; Reviewer `blast-radius` / `benchmark-checklist`.
+- **v0.8 (planned):** can-fail check, Proof pass and Prover, Feature-level Proof re-run, numeric Proofs, dashboard Proof marks.
+- **v0.9 (planned):** setup Ticket (`verify-<app>` skill + control CLI), feature-map links, verify-skill freshness.
+- **v2:** formal verification (opt-in), Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when
 
-`loom` unit tests (stdlib `unittest`) pass, and an end-to-end trial on a throwaway repo plans a small Feature, dispatches 2 Tickets in parallel, sends one through rework, and resumes a deliberately killed Session.
+`loom` unit tests (stdlib `unittest`) pass, and an end-to-end trial on a throwaway repo plans a small Feature, dispatches 2 Tickets in parallel, sends one through rework, and resumes a deliberately killed Session. From v0.7, every skill step also works with the network blocked, using a Skill pack or the stand-ins.
 
 ## Packaging
 
