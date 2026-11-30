@@ -15,7 +15,7 @@ Describe how the repo is built, in the code's own terms: what exists, how it con
 
 1. **First pass.** If `.orchestrator/weave-map.md` does not exist, ask once: "Map this repo and read its plans? One sub-agent reads it once (standard detail; say *full* for large repos)." On yes, follow [reference/mapper.md](reference/mapper.md). On no, stop.
 2. **Read.** `loom pattern`.
-3. **Refresh.** If `pattern` lists `weave map: stale` or `progress: stale`, show its reason (the files that changed) and offer a refresh. On yes, refresh only that file per [reference/mapper.md](reference/mapper.md), at the `fast` tier, reading just what changed. Out-of-date guides and Flows are named, not refreshed, unless the user asks.
+3. **Refresh.** If `pattern` lists `weave map: stale` or `progress: stale`, or any guide or Flow is out of date, run `loom mend`. It is free, using code only. Report each change it lists. If it lists items left for a model, show them with its cost estimate and offer one `fast`-tier pass for just those items: the Weave map and progress per [reference/mapper.md](reference/mapper.md), guides and Flows per [reference/unraveler.md](reference/unraveler.md). On no, leave them listed.
 4. **Show.** `loom tapestry --show` opens the dashboard in the user's own browser; pass on the printed link.
 
 ## By argument

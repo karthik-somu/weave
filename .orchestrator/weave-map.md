@@ -1,30 +1,32 @@
 # Weave map: weave
 
-<!-- weave:map commit=952a30e drawn=2026-11-26T18:56:30Z detail=standard -->
+<!-- weave:map commit=c4870d9 drawn=2026-11-30T07:04:34Z detail=standard -->
 
 Weave is a multi-agent development orchestrator packaged as three user-invoked agent skills plus `loom`, a stdlib-only Python state engine. A user types `/weave`, `/weave-status` or `/weave-run`. The skill's instructions drive the Orchestrator, which calls `loom` verbs to record Tickets and events in `.orchestrator/`, and hands role briefs to sub-agents (test author, implementer, reviewer). Ticket files are the source of truth and `loom` derives state and the dashboard from them.
 
 ## Components
 
-| Component | Purpose | Paths |
-|---|---|---|
-| Loom | Python state engine: the only code that changes repo state, and the home of its tests | `skills/weave/scripts/**`, `tests/**` |
-| Weave skill | Planning entry point: objective to spec, Tickets and Test contracts | `skills/weave/SKILL.md` |
-| Run and status skills | Dispatch, verify, integrate, and recover or report progress | `skills/weave-run/**`, `skills/weave-status/**` |
-| Role references | Briefs and the ticket format for the Test author, Implementer and Reviewer | `skills/weave/reference/**` |
-| Design docs | Design, vocabulary and decision records | `docs/**`, `GLOSSARY.md` |
-| Packaging | Install script, README and license | `install.sh`, `README.md`, `LICENSE`, `.gitignore` |
+
+| Component | Purpose | Paths | Status | Also called |
+|---|---|---|---|---|
+| Loom | Python state engine: the only code that changes repo state, and the home of its tests | `skills/weave/scripts/**`, `tests/**` | built |  |
+| Weave skill | Planning entry point: objective to spec, Tickets and Test contracts | `skills/weave/SKILL.md` | built |  |
+| Run and unravel skills | Act on weave's state (/weave-run) and explain a repo read-only (/unravel) | `skills/weave-run/**`, `skills/unravel/**` | built |  |
+| Role references | Briefs and the ticket format for the Test author, Implementer and Reviewer | `skills/weave/reference/**` | built |  |
+| Design docs | Design, vocabulary and decision records | `docs/**`, `GLOSSARY.md` | built |  |
+| Packaging | Install script, README and license | `install.sh`, `README.md`, `LICENSE`, `.gitignore` | built |  |
 
 ## Edges
+
 
 | From | To | Label |
 |---|---|---|
 | Weave skill | Loom | CLI |
-| Run and status skills | Loom | CLI |
-| Weave skill | Role references | |
-| Run and status skills | Role references | |
+| Run and unravel skills | Loom | CLI |
+| Weave skill | Role references |  |
+| Run and unravel skills | Role references |  |
 | Packaging | Weave skill | symlink |
-| Packaging | Run and status skills | symlink |
+| Packaging | Run and unravel skills | symlink |
 
 ## Diagram
 
@@ -34,7 +36,7 @@ Weave is a multi-agent development orchestrator packaged as three user-invoked a
 flowchart LR
   c1["Loom<br/><small>Python state engine: the only code that changes repo state, and the home of its tests</small>"]
   c2["Weave skill<br/><small>Planning entry point: objective to spec, Tickets and Test contracts</small>"]
-  c3["Run and status skills<br/><small>Dispatch, verify, integrate, and recover or report progress</small>"]
+  c3["Run and unravel skills<br/><small>Act on weave's state (/weave-run) and explain a repo read-only (/unravel)</small>"]
   c4["Role references<br/><small>Briefs and the ticket format for the Test author, Implementer and Reviewer</small>"]
   c5["Design docs<br/><small>Design, vocabulary and decision records</small>"]
   c6["Packaging<br/><small>Install script, README and license</small>"]

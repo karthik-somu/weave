@@ -104,6 +104,11 @@ Read-only explanation of how a repo is built, at an explicit depth. The default 
 - **Component guide** (`.orchestrator/unravel/<slug>.md`, committed). A model writes the Purpose, Inside (parts and internal edges), How a call moves through it, Key types, Talks to and Tests sections, plus Key files at `detail` level, from the glance facts and a few key files. `loom unravel check` validates every `file:line` it cites, writes "Where it came from" from git, generates the parts diagram, and stamps the commit and cited files.
 - **Flow** (`.orchestrator/unravel/flows/<slug>.md`). Trigger, a Steps table (# | Component | What happens | Where) and Data. loom generates the sequence diagram.
 - **Staleness.** A guide or Flow is out of date when files under its Component's paths, or files it cites, change after its stamp. loom names those files.
+- **Mend (v0.6, code only).** `loom mend` refreshes without a model:
+  - **Weave map.** New unmapped files extend the single Component whose path sits beside them. A new top-level folder becomes a Component, named after the folder with its README's first line as purpose, within the Component limit. Anything ambiguous is listed. Planned Components with code become built. Paths that had files at the stamp and now have none are dropped. Edges are added for at least 2 imports, never removed.
+  - **Progress.** Cited lines are re-found by their text, and checkboxes are followed.
+  - **Guides and Flows.** Cited `file:line` references that only moved are re-anchored. A guide with a changed or vanished cited line is left untouched and out of date for a model.
+  - **Restamping.** Mend restamps what it settled and lists the rest, and `/unravel` offers a `fast`-tier pass for those items only.
 - **Cost.** `loom unravel estimate` is arithmetic on line counts. `all guide` and `all detail` always ask first; a single guide asks above `unravel.confirm_above`.
 - **Dashboard.** Clicking a Component opens its panel: the guide, or the glance facts. The Flows tab draws sequence diagrams.
 - **Briefs.** Implementer briefs list the guides of the Components a Ticket's Owns touches.
@@ -126,6 +131,7 @@ There is no server (ADR-0006).
 - **v0.3:** External plans, the progress digest, planned Components.
 - **v0.4:** plan items linked to Components and coloured on the Weave map.
 - **v0.5:** `/unravel` (Overview, Component guides, Flows); `/weave-status` retired.
+- **v0.6:** `loom mend`, a free code-only refresh; models only for what it lists.
 - **v2:** Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when

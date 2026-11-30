@@ -240,6 +240,17 @@ def unit_of(path: str, depth: int) -> str:
 
 
 def import_edges(root: Path, files: list[str], depth: int, scan: int) -> Counter:
+    """Imports between folders at `depth`, counted."""
+    edges: Counter = Counter()
+    for f, t in import_pairs(root, files, scan):
+        su, tu = unit_of(f, depth), unit_of(t, depth)
+        if su != tu:
+            edges[(su, tu)] += 1
+    return edges
+
+
+def import_pairs(root: Path, files: list[str], scan: int) -> list[tuple[str, str]]:
+    """(importing file, imported file) for imports that resolve inside the repo (Python and JS/TS)."""
     fileset = set(files)
     py_mods: dict[str, str] = {}
     for f in files:
@@ -250,7 +261,7 @@ def import_edges(root: Path, files: list[str], depth: int, scan: int) -> Counter
             parts = mod.split(".")
             for i in range(len(parts)):  # src/pkg/mod.py is importable as pkg.mod too
                 py_mods.setdefault(".".join(parts[i:]), f)
-    edges: Counter = Counter()
+    pairs: list[tuple[str, str]] = []
     scanned = 0
     for f in files:
         if scanned >= scan:
@@ -302,12 +313,8 @@ def import_edges(root: Path, files: list[str], depth: int, scan: int) -> Counter
                     if c in fileset:
                         targets.append(c)
                         break
-        src_unit = unit_of(f, depth)
-        for t in targets:
-            tu = unit_of(t, depth)
-            if tu != src_unit:
-                edges[(src_unit, tu)] += 1
-    return edges
+        pairs += [(f, t) for t in targets]
+    return pairs
 
 
 def outline(root: Path, detail: str) -> str:

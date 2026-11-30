@@ -28,6 +28,7 @@ sys.path.insert(0, str(LOOM_PATH.parent))
 import draft  # noqa: E402  (sibling module: the Weave map)
 import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
 import unravel  # noqa: E402  (sibling module: Component guides and Flows)
+import mend  # noqa: E402  (sibling module: code-only refreshes)
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
 
@@ -71,6 +72,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   snag <ID> --reason R | --clear  block / unblock                           (block)
   cut <ID> --reason R          cancel                                       (cancel)
   rethread                     recover stale Claims, rebuild indexes        (recover)
+  mend                         refresh the Weave map, progress, guides by code (refresh, free)
   fibre <skill> [--cat]        fetch a Matt Pocock skill from GitHub        (fetch skill)
   unravel glance [C|all] | estimate C|all|flow [--level L] | new guide C | new flow T
           | check guide C | check flow S | stale    explain how the repo is built (understand)
@@ -832,11 +834,11 @@ class Loom:
         for tid in self.frontier(tix):
             nxt.append(f"dispatch: loom shuttle {tid}")
         if mp and mp["drift"]["stale"]:
-            nxt.append(f"weave map: stale ({mp['drift']['reason']}) → refresh it per {REFERENCE / 'mapper.md'}")
+            nxt.append(f"weave map: stale ({mp['drift']['reason']}) → loom mend (free)")
         elif not mp and self.warped:
             nxt.append(f"weave map: none yet → draw it per {REFERENCE / 'mapper.md'}")
         if prog and prog["drift"]["stale"]:
-            nxt.append(f"progress: stale ({prog['drift']['reason']}) → refresh PROGRESS.md per {REFERENCE / 'mapper.md'}")
+            nxt.append(f"progress: stale ({prog['drift']['reason']}) → loom mend (free)")
         return nxt
 
 
@@ -1322,6 +1324,73 @@ def cmd_unravel(loom: Loom, a) -> None:
             print(f"{name}: " + (f"out of date, changed since it was written: {', '.join(ch)}" if ch else "up to date"))
         return
     raise LoomError(f"unknown unravel action '{act}'")
+
+
+def cmd_mend(loom: Loom, a) -> None:
+    """Code-only refresh: no model. Prints what changed and what is left for a model."""
+    loom.require_orch()
+    head = git(loom.root, "rev-parse", "--short", "HEAD", check=False) or "none"
+    files = draft.repo_files(loom.root)
+    out, left = [], []
+    with loom.lock():
+        if loom.map_path.exists():
+            text = loom.map_path.read_text()
+            m = draft.parse(text)
+            if draft.drift(loom.root, m, files)["stale"]:
+                detail = loom.detail(None, m["detail"])
+                text, ch, lf = mend.mend_map(loom.root, text, files, detail)
+                m = draft.parse(text)
+                text = draft.restamp(text, commit=head, drawn=iso(), detail=detail)
+                loom.map_path.write_text(draft.with_diagram(text, m))
+                out += [f"weave map: {c}" for c in ch] or ["weave map: nothing to change; restamped"]
+                left += [f"weave map: {x}" for x in lf]
+        if loom.progress_path.exists():
+            text = loom.progress_path.read_text()
+            p = external.progress_parse(text)
+            if external.progress_drift(loom.root, p)["stale"]:
+                text, ch, lf = mend.mend_progress(loom.root, text, head)
+                text = unravel.replace_section(text, "Needs a read", "\n".join(f"- {x}" for x in lf)) if lf else \
+                    re.sub(r"^## Needs a read\s*\n.*?(?=^## |\Z)", "", text, flags=re.M | re.S)
+                p = external.progress_parse(text)
+                _, cited = external.progress_validate(p, loom.root)
+                srcs = ",".join(sorted(set(cited) | set(p["sources"]))) or "none"
+                loom.progress_path.write_text(external.progress_restamp(text, commit=head, drawn=iso(), sources=srcs))
+                out += ch or ["progress: nothing to change; restamped"]
+                left += [f"progress: {x}" for x in lf]
+        u = loom.unravel_state(loom.map_state({}) if loom.map_path.exists() else None) or {"guides": {}, "flows": []}
+        docs = [(f"guide {n}", loom.guide_path(n), g, "guide") for n, g in u["guides"].items()] + \
+               [(f"flow {f['slug']}", loom.root / f["path"], f, "flow") for f in u["flows"]]
+        fileset = set(files)
+        for label, path, g, kind in docs:
+            changed = [x for x in g["stale"] if not x.startswith("(")]
+            if not g["stale"] or len(changed) != len(g["stale"]):
+                if g["stale"]:
+                    left.append(f"{label}: {g['stale'][0]}")
+                continue
+            text, ch, lf = mend.mend_cites(loom.root, path.read_text(), g["stamp"], changed)
+            if lf:
+                left += [f"{label}: {x}" for x in lf]
+                continue  # leave it untouched and out of date until a model reads the changed lines
+            st = g["stamp"]
+            if kind == "guide":
+                f = loom.unravel_facts([g["name"]]).get(g["name"])
+                if f:
+                    text = unravel.replace_section(text, "Where it came from", unravel.origin_text(f))
+                attrs = {"commit": head, "drawn": iso(), "level": st.get("level", "guide")}
+            else:
+                attrs = {"commit": head, "drawn": iso(), "component": st.get("component", "none")}
+            attrs["cites"] = ",".join(unravel.cited(text, fileset)) or "none"
+            path.write_text(unravel.restamp(text, kind, **attrs))
+            out += [f"{label}: {c}" for c in ch] or [f"{label}: cited lines unchanged; restamped"]
+        if loom.warped and (out or left):
+            loom.event("mend", None, changes=len(out), left=len(left))
+        loom.rebuild(promote=False)
+    print("mend (code only, no model):")
+    print("\n".join(f"  - {x}" for x in out) or "  - nothing was out of date")
+    if left:
+        print(f"left for a model or for you ({len(left)}); one fast-tier pass costs about "
+              f"{unravel.AGENT_OVERHEAD // 1000 + 10}-{unravel.AGENT_OVERHEAD // 1000 + 35}k tokens:")
+        print("\n".join(f"  - {x}" for x in left))
 
 
 def headless() -> bool:
@@ -1984,6 +2053,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("snag"); p.add_argument("id"); p.add_argument("--reason"); p.add_argument("--clear", action="store_true")
     p = sp.add_parser("cut"); p.add_argument("id"); p.add_argument("--reason", required=True)
     sp.add_parser("rethread")
+    sp.add_parser("mend")
     p = sp.add_parser("unravel"); p.add_argument("action", choices=["glance", "estimate", "new", "check", "stale"])
     p.add_argument("args", nargs="*"); p.add_argument("--level", choices=["glance", "guide", "detail"])
     p.add_argument("--component")
@@ -1996,7 +2066,7 @@ COMMANDS = {
     "warp": cmd_warp, "thread": cmd_thread, "pattern": cmd_pattern, "tapestry": cmd_tapestry,
     "shuttle": cmd_shuttle, "pick": cmd_pick, "knot": cmd_knot, "splice": cmd_splice,
     "inspect": cmd_inspect, "darn": cmd_darn, "bind": cmd_bind, "snag": cmd_snag,
-    "cut": cmd_cut, "rethread": cmd_rethread, "draft": cmd_draft, "unravel": cmd_unravel,
+    "cut": cmd_cut, "rethread": cmd_rethread, "draft": cmd_draft, "unravel": cmd_unravel, "mend": cmd_mend,
 }
 
 

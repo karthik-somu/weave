@@ -7,7 +7,7 @@ Describe how the code is built, in its own terms: what each part does, how a cal
 ## Component guide
 
 1. **Facts.** Run `loom unravel glance "<Component>"`. It prints the Component's parts, largest files, entry points, declarations, dependencies, tests and history, so you don't need to list files yourself.
-2. **Read.** Read the entry points and the largest files the facts name, plus anything a step leads to. **Refresh:** read the existing guide plus the files `loom unravel stale` names.
+2. **Read.** Read the entry points and the largest files the facts name, plus anything a step leads to. **Refresh:** run `loom mend` first. It re-finds cited lines that only moved. Then read the existing guide plus the lines it lists as changed.
 3. **Write.** On a first pass, run `loom unravel new guide "<Component>" --level <guide|detail>`, then fill in the template:
    - **Purpose:** one paragraph.
    - **Inside:** the Component's parts (Part | Purpose | Files) and the edges between them.

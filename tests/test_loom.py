@@ -998,5 +998,125 @@ class UnravelTests(LoomTestCase):
         self.assertIn("progress: stale", skill)
 
 
+
+class MendTests(LoomTestCase):
+    fresh = MapTests.fresh
+    write_map = MapTests.write_map
+
+    def drawn(self, comps, edges=()) -> Path:
+        r = self.fresh()
+        self.write_map(r, map_md(comps, edges))
+        self.loom("draft", cwd=r)
+        sh("git add -A && git commit -qm map", r)
+        return r
+
+    def add(self, r: Path, files: dict, msg="more") -> None:
+        for f, body in files.items():
+            (r / f).parent.mkdir(parents=True, exist_ok=True)
+            (r / f).write_text(body)
+        sh(f"git add -A && git commit -qm '{msg}'", r)
+
+    def map_of(self, r: Path) -> dict:
+        return {c["name"]: c for c in D.parse((r / ".orchestrator/weave-map.md").read_text())["components"]}
+
+    def test_extends_the_one_neighbour_and_adds_new_top_level_folder(self):
+        r = self.drawn([("API", "routes", ["src/api/**", "src/store/**"]), ("Web", "ui", ["web/**", "README.md"])])
+        self.add(r, {"src/payments/pay.py": "", "docs/README.md": "# Engineering docs\n\nMore.\n", "docs/adr/1.md": "x"})
+        self.assertIn("STALE", self.loom("pattern", cwd=r))
+        out = self.loom("mend", cwd=r)
+        self.assertIn("extended API with `src/payments/**`", out)
+        self.assertIn("added Component Docs for `docs/**` (Engineering docs)", out)
+        self.assertNotIn("left for a model", out)
+        m = self.map_of(r)
+        self.assertIn("src/payments/**", m["API"]["paths"])
+        self.assertEqual(m["Docs"]["purpose"], "Engineering docs")
+        self.assertNotIn("STALE", self.loom("pattern", cwd=r))  # current after a mend
+        self.assertIn("```mermaid", (r / ".orchestrator/weave-map.md").read_text())
+
+    def test_ambiguous_and_undescribed_are_left_for_a_choice(self):
+        r = self.drawn([("API", "routes", ["src/api/**"]), ("Store", "db", ["src/store/**"]), ("Web", "ui", ["web/**", "README.md"])])
+        self.add(r, {"src/payments/pay.py": "", "tools/run.sh": "", "NOTES.txt": ""})
+        out = self.loom("mend", cwd=r)
+        self.assertIn("`src/payments/pay.py`: sits beside API, Store; needs a choice", out)
+        self.assertIn("added Component Tools for `tools/**` (not described yet)", out)
+        self.assertIn("Component Tools: not described yet", out)
+        self.assertIn("`NOTES.txt`: a top-level file no Component covers", out)
+        self.assertIn("one fast-tier pass costs about", out)
+
+    def test_new_folder_respects_the_component_limit(self):
+        comps = [("App", "", ["src/**", "web/**", "README.md"])] + [(f"P{i}", "", [f"p{i}/**"]) for i in range(11)]
+        r = self.fresh()
+        for i in range(11):
+            (r / f"p{i}").mkdir()
+            (r / f"p{i}/x.py").write_text("")
+        sh("git add -A && git commit -qm p", r)
+        self.write_map(r, map_md(comps))
+        self.loom("draft", cwd=r)
+        sh("git add -A && git commit -qm map", r)
+        self.add(r, {"extra/a.py": ""})
+        self.assertIn("map is at its 12-Component limit; needs grouping", self.loom("mend", cwd=r))
+
+    def test_planned_to_built_deleted_paths_and_edges_from_imports(self):
+        r = self.fresh()
+        (r / "src/store/q.py").write_text("")
+        sh("git add -A && git commit -qm q", r)
+        self.write_map(r, "# Weave map: r\n\n## Components\n\n| Component | Purpose | Paths | Status | Also called |\n|---|---|---|---|---|\n"
+                          "| API | routes | `src/api/**`, `old/**` | built | |\n| Store | db | `src/store/**` | built | |\n"
+                          "| Web | ui | `web/**`, `README.md` | built | |\n| Push | fcm | `push/**`, `push-later/**` | planned | |\n\n"
+                          "## Edges\n\n| From | To | Label |\n|---|---|---|\n| Web | API | HTTP |\n")
+        (r / "old").mkdir()
+        (r / "old/x.py").write_text("")
+        sh("git add -A && git commit -qm old", r)
+        self.loom("draft", cwd=r)
+        sh("git add -A && git commit -qm map", r)
+        sh("git rm -rq old", r)
+        self.add(r, {"push/fcm.py": "", "src/api/more.py": "from src.store import q\nimport src.store.db\n"})
+        out = self.loom("mend", cwd=r)
+        self.assertIn("marked Push built (1 code files)", out)
+        self.assertNotIn("from Push", out)  # a planned path that never existed is kept
+        self.assertIn("dropped `old/**` from API", out)
+        self.assertIn("added edge API → Store", out)
+        self.assertNotIn("Web → API", out.split("added edge")[-1])  # existing edges stay as they are
+        edges = D.parse((r / ".orchestrator/weave-map.md").read_text())["edges"]
+        self.assertIn({"from": "Web", "to": "API", "label": "HTTP"}, edges)  # never removed
+
+    def test_progress_lines_are_refound_and_checkboxes_followed(self):
+        r = self.drawn([("App", "", ["src/**", "web/**", "*.md"])])
+        self.add(r, {"SESSIONS.md": "| S | Scope | Done |\n|---|---|---|\n| S1 | skeleton | ☑ |\n| S2 | schemas | ☐ |\n"})
+        (r / ".orchestrator/PROGRESS.md").write_text(
+            "# Progress: r\n\n## Milestones\n\n| Milestone | Status | Source | Note |\n|---|---|---|---|\n"
+            "| S1 skeleton | done | `SESSIONS.md:3` | |\n| S2 schemas | next | `SESSIONS.md:4` | |\n")
+        self.loom("draft", "--progress", cwd=r)
+        sh("git add -A && git commit -qm progress", r)
+        self.add(r, {"SESSIONS.md": "# Sessions\n\n| S | Scope | Done |\n|---|---|---|\n| S1 | skeleton | ☑ |\n| S2 | schemas | ☑ |\n"})
+        out = self.loom("mend", cwd=r)
+        self.assertIn("progress: S2 schemas: next → done, line 4 → 6", out)
+        self.assertIn("progress: S1 skeleton: line 3 → 5", out)
+        text = (r / ".orchestrator/PROGRESS.md").read_text()
+        self.assertIn("| S2 schemas | done | `SESSIONS.md:6` |", text)
+        self.assertNotIn("STALE", self.loom("pattern", cwd=r))
+
+    def test_guide_lines_are_reanchored_or_left_untouched(self):
+        r = self.drawn([("API", "", ["src/api/**"]), ("Store", "", ["src/store/**"]), ("Web", "", ["web/**", "README.md"])])
+        self.add(r, {"src/api/routes.py": "from src.store import db\n\ndef handle(req):\n    return db\n"})
+        (r / ".orchestrator/unravel").mkdir(parents=True)
+        g = r / ".orchestrator/unravel/api.md"
+        g.write_text(GUIDE_OK.replace("`src/api/routes.py:3`", "`src/api/routes.py:3`").replace("| Models | request types | `src/api/models.kt` |\n", "")
+                     .replace("| Routes | Models | builds |\n", "").replace("- `tests/test_routes.py` covers `handle`.", "- No tests yet."))
+        self.loom("unravel", "check", "guide", "API", cwd=r)
+        sh("git add -A && git commit -qm guide", r)
+        self.add(r, {"src/api/routes.py": "# moved down\n\nfrom src.store import db\n\ndef handle(req):\n    return db\n"})
+        self.assertIn("out of date", self.loom("unravel", "stale", cwd=r))
+        out = self.loom("mend", cwd=r)
+        self.assertIn("`src/api/routes.py:3` → `src/api/routes.py:5`", out)
+        self.assertIn("up to date", self.loom("unravel", "stale", cwd=r))
+        self.add(r, {"src/api/routes.py": "# moved down\n\nfrom src.store import db\n\ndef handle(request, user):\n    return db\n"})
+        before = g.read_text()
+        out = self.loom("mend", cwd=r)
+        self.assertIn("`src/api/routes.py:5`: the cited line changed", out)
+        self.assertEqual(g.read_text(), before)  # untouched, still out of date, until a model reads it
+        self.assertIn("out of date", self.loom("unravel", "stale", cwd=r))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -23,7 +23,7 @@ Write only the two files above. Read everything else, change nothing else.
 
    For a progress refresh, also run `loom draft --progress --outline`, which prints the diff of each changed source doc.
 2. **Read sparingly.** Read the README, manifests and entry points, and the design and planning docs the outline lists (design, blueprint, spec, architecture). For progress, read the handover, session, roadmap and tracker docs. Open code only when a folder's role is unclear from its name and imports.
-   - **Refresh:** read the existing file plus only what changed.
+   - **Refresh:** run `loom mend` first. It fixes what code can at no cost. Then handle only what it lists as left: read the existing file plus those items.
 3. **Weave map.** On a first pass, run `loom draft --new` and fill in the template:
    - **Overview**: one paragraph on what the repo is and how a request or command flows through it.
    - **Components**: group by responsibility, not by folder. Use the repo's own names. Give each a one-line purpose and backticked path globs (`*` also matches inside subfolders, so `src/*.kt` covers `src/a/b.kt`), and mark it `built` or `planned`. A **planned** Component is one the design docs describe but no code implements yet. Give it the paths it will live in, or none. Fill **Also called** with 2–5 plain words or short phrases that the milestone and issue *titles* use for it (`email, push, alerts`, `audio recording`). Use doc words, not code identifiers. loom matches plan items to Components by whole words, so pick distinctive terms over generic ones like `app` or `data`. At `standard` detail, keep to at most 12 Components. Tests go with the code they test.

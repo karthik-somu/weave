@@ -52,7 +52,13 @@ Requires git and Python 3.11+.
 
 - **Estimates.** These are plain arithmetic on line counts (`loom unravel estimate`), not a model call. They're calibrated on trials, where about 55k of each guide or Flow was the sub-agent's fixed context rather than reading code. A single guide or Flow asks first only above `unravel.confirm_above`.
 - **On the dashboard.** Click a Component on the Weave map to open its panel: the guide, or the glance facts when there's no guide. The Flows tab draws each Flow as a sequence diagram.
-- **Staleness.** Guides and Flows are stamped with the commit they were written at. When files they cover change, the dashboard and `loom unravel stale` name exactly which files.
+- **Staleness and refresh.** Guides and Flows are stamped with the commit they were written at. When files they cover change, the dashboard and `loom unravel stale` name exactly which files. `/unravel` then runs `loom mend`, which refreshes with code alone:
+  - it extends a Component to a new folder beside it, or adds a Component for a new top-level folder;
+  - it marks planned Components built, drops deleted paths and adds edges the imports show;
+  - it follows progress checkboxes;
+  - it re-finds cited lines that only moved.
+
+  Anything it can't decide is listed, and a model pass is offered for just those items.
 - **AI-assisted** means code added by commits that say so explicitly, through a `Co-Authored-By:` trailer naming an AI tool or a weave integration commit. AI help that a commit doesn't mention can't be seen. Add your own conventions with `unravel.ai_patterns`.
 - **Briefs.** Weave's Implementer briefs list the guides for the Components a Ticket touches, so agents read a page instead of re-exploring the code.
 
@@ -65,7 +71,7 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | Typing a skill | Size of that one `SKILL.md` (~1k tokens); nothing until then | Each use |
 | First pass (Weave map + progress digest), `standard` detail | One sub-agent pass at the `standard` tier, typically ~20–60k tokens, up to ~1.5× that on doc-heavy repos | Once per repo |
 | First pass, `full` detail | Roughly 2–3× `standard` | Once per repo |
-| Refreshing either file | One `fast`-tier sub-agent pass. In trials, adding a column to an existing Weave map cost 75–90k tokens in total, most of it rereading docs. A refresh driven by a small diff reads less | When code or progress docs change |
+| Refreshing the Weave map, progress digest, guides and Flows | **Free** (`loom mend`, code only). A `fast`-tier model pass (~65–90k tokens) runs only when you accept it, and only for what code can't settle: describing new Components, prose that changed, guide steps whose lines changed | When code or docs change |
 | Linking plan items to Components | None: `loom` matches commits, paths and names | Always |
 | Matt Pocock tracker issues | None: `loom` parses them | Always |
 | Reading the Weave map and digest | About one line per Component or milestone | Each plan |
