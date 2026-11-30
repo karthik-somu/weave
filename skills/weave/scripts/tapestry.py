@@ -77,6 +77,15 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 @keyframes pulse { 0%,100% { stroke-opacity: 1; } 50% { stroke-opacity: .35; } }
 .mapwrap svg rect.active { animation: pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .mapwrap svg rect.active { animation: none; } }
+.cpanel { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.cpanel h2 { font-size: 16px; margin: 0 0 4px; }
+.cpanel h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.cpanel ol { padding-left: 20px; margin: 4px 0; }
+.aibar { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; max-width: 320px; }
+.aibar span { display: block; height: 100%; background: var(--accent); }
+.mapwrap svg g[data-n] { cursor: pointer; }
+.mapwrap svg g.sel rect:first-child { stroke-width: 4; }
+.lane text { font-size: 11px; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 2px solid var(--c); vertical-align: -2px; margin-right: 4px; }
 </style>
 </head>
@@ -98,8 +107,10 @@ const pill = s => `<span class="pill" style="background:${col(s)}">${s.replace(/
 let T = [];
 const ago = ts => { if(!ts) return "never"; const s=(Date.now()-Date.parse(ts))/1000; return s<90?`${s|0}s ago`:s<5400?`${s/60|0}m ago`:s<172800?`${s/3600|0}h ago`:`${s/86400|0}d ago`; };
 
+let SEL = null;
 const TABS = {
-  map() { return mapView(); },
+  map() { return mapView() + (S.map ? componentPanel() : ""); },
+  flows() { return flowsView(); },
   roadmap() {
     const total = T.length, done = T.filter(t => t.state === "INTEGRATED").length;
     let h = total ? `<div class="card"><b>${done}/${total}</b> Tickets integrated across ${S.features.length} Features
@@ -120,7 +131,7 @@ const TABS = {
     if (P) {
       const k = {}; P.milestones.forEach(m => k[m.status] = (k[m.status] || 0) + 1);
       h += `<div class="card"><b>Progress</b> <span class="muted">· read-only digest of ${P.sources.map(x => `<code>${esc(x)}</code>`).join(", ") || "the repo's docs"} · stamped at <code>${esc(P.commit || "?")}</code></span>
-        ${P.drift.stale ? `<p class="bad">Out of date (${esc(P.drift.reason)}). Run <code>/weave-status</code> to refresh it.</p>` : ""}
+        ${P.drift.stale ? `<p class="bad">Out of date (${esc(P.drift.reason)}). Run <code>/unravel</code> to refresh it.</p>` : ""}
         ${xbar(k, MCOL)}<table><tr><th>Milestone</th><th>Status</th><th>Note</th><th>Source</th></tr>
         ${P.milestones.map(m => `<tr><td>${esc(m.name)}</td><td>${xpill(m.status, MCOL[m.status] || "var(--s-planned)")}</td><td>${esc(m.note)}</td><td><code>${esc(m.source)}</code></td></tr>`).join("")}
         </table>${P.next.length ? `<div class="next"><b>Next, per the docs</b><ul>${P.next.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}</div>`;
@@ -285,7 +296,7 @@ function mapLayout(M) {
 }
 function mapView() {
   const M = S.map;
-  if (!M) return `<div class="card"><b>No Weave map yet.</b><p class="muted">Run <code>/weave-status</code> in your agent to draw one.
+  if (!M) return `<div class="card"><b>No Weave map yet.</b><p class="muted">Run <code>/unravel</code> in your agent to draw one.
     It reads the repo once (one sub-agent pass) and writes <code>.orchestrator/weave-map.md</code>, which is committed so every later Session reuses it.</p></div>`;
   const L = mapLayout(M), big = M.components.length > 12;
   let edges = "", nodes = "";
@@ -297,7 +308,7 @@ function mapView() {
       ${e.label ? `<text class="elabel" x="${back ? (a.x+b.x+L.W)/2 : (x1+x2)/2}" y="${back ? Math.max(a.y,b.y)+L.H+36 : (y1+y2)/2 - 5}" text-anchor="middle">${esc(e.label)}</text>` : ""}</g>`; });
   M.components.forEach(c => { const p = L.pos[c.name], o = overlay(c);
     const tl = work(c).map(x => x.line).join("\n");
-    nodes += `<g data-n="${esc(c.name)}"><rect class="${o.cls}" x="${p.x}" y="${p.y}" width="${L.W}" height="${L.H}" rx="9" fill="var(--panel)"
+    nodes += `<g data-n="${esc(c.name)}" class="${SEL === c.name ? "sel" : ""}"><rect class="${o.cls}" x="${p.x}" y="${p.y}" width="${L.W}" height="${L.H}" rx="9" fill="var(--panel)"
         stroke="${o.c}" stroke-width="${o.c === "var(--m-idle)" ? 1.5 : 2.5}" ${o.dash ? 'stroke-dasharray="5 4"' : ""}/>
       <text x="${p.x+12}" y="${p.y+22}" font-weight="600">${esc(c.name.length > 26 ? c.name.slice(0,25) + "…" : c.name)}${active(c) ? ` · ${active(c)} in progress` : ""}</text>
       <text class="sub" x="${p.x+12}" y="${p.y+40}">${c.status === "planned" ? "planned · " : ""}${esc(c.purpose.length > 32 ? c.purpose.slice(0,31) + "…" : c.purpose)}</text>
@@ -311,11 +322,11 @@ function mapView() {
   const quiet = !M.components.some(c => work(c).length);
   const loose = (M.unlinked || []).filter(i => i.kind !== "done");
   const d = M.drift || {};
-  return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/weave-status</code> to refresh it.</div>` : ""}
+  return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/unravel</code> to refresh it.</div>` : ""}
     <div class="card"><div class="legend">${legend}</div>
     ${quiet ? `<p class="muted">Outlines turn blue, amber, red or green as weave Tickets or the repo's plans touch a Component; nothing does yet.</p>` : ""}
     <p class="muted">${M.components.length} Components · ${M.edges.length} edges · drawn at <code>${esc(M.commit || "?")}</code> · detail ${esc(M.detail)}
-      ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover a Component for its paths and Tickets.</p>
+      ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover a Component for its paths and work; click it to unravel it.</p>
     ${big ? `<div class="mapctl"><input id="mapq" type="search" placeholder="Find a Component…" value="${esc(QUERY)}">
       <button data-z="1.25">+</button><button data-z="0.8">−</button><button data-z="fit">Fit</button></div>` : ""}
     <div class="mapwrap${big ? " zoomable" : ""}" id="mapwrap"><svg id="mapsvg" width="${big ? "100%" : L.width}" height="${big ? "100%" : L.height}" ${big ? "" : `style="max-width:100%;height:auto;min-width:${Math.min(L.width, 760)}px"`} viewBox="0 0 ${L.width} ${L.height}">
@@ -327,6 +338,9 @@ function mapView() {
 }
 function wireMap() {
   const svg = document.getElementById('mapsvg'), wrap = document.getElementById('mapwrap');
+  if (svg) svg.querySelectorAll('g[data-n]').forEach(g => g.addEventListener('click', ev => {
+    if (wrap.dataset.dragged === "1") return; SEL = SEL === g.dataset.n ? null : g.dataset.n; show();
+    const pn = document.getElementById('cpanel'); if (pn && SEL) pn.scrollIntoView({behavior: "smooth", block: "nearest"}); }));
   if (!svg || !wrap.classList.contains('zoomable')) return;
   const base = svg.viewBox.baseVal, full = {x: base.x, y: base.y, w: base.width, h: base.height};
   VIEW ||= {...full};
@@ -339,8 +353,9 @@ function wireMap() {
   wrap.addEventListener('wheel', ev => { ev.preventDefault(); const r = wrap.getBoundingClientRect();
     zoom(ev.deltaY < 0 ? 1.15 : 1/1.15, (ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height); }, {passive: false});
   let drag = null;
-  wrap.addEventListener('pointerdown', ev => { drag = {x: ev.clientX, y: ev.clientY, v: {...VIEW}}; wrap.setPointerCapture(ev.pointerId); });
+  wrap.addEventListener('pointerdown', ev => { drag = {x: ev.clientX, y: ev.clientY, v: {...VIEW}}; wrap.dataset.dragged = "0"; });
   wrap.addEventListener('pointermove', ev => { if (!drag) return; const r = wrap.getBoundingClientRect();
+    if (Math.abs(ev.clientX - drag.x) + Math.abs(ev.clientY - drag.y) > 4) wrap.dataset.dragged = "1";
     VIEW = {...drag.v, x: drag.v.x - (ev.clientX - drag.x) * drag.v.w / r.width, y: drag.v.y - (ev.clientY - drag.y) * drag.v.h / r.height}; apply(); });
   wrap.addEventListener('pointerup', () => drag = null);
   const q = document.getElementById('mapq');
@@ -348,6 +363,93 @@ function wireMap() {
     svg.querySelectorAll('g[data-n]').forEach(g => g.classList.toggle('dim', !!s && !g.dataset.n.toLowerCase().includes(s)));
     svg.querySelectorAll('g[data-e]').forEach(g => g.classList.toggle('dim', !!s && !g.dataset.e.toLowerCase().includes(s))); };
   q.oninput = filter; filter();
+}
+
+/* ---------- unravel: Component panel and Flows ---------- */
+const U = () => S.unravel || {facts: {}, guides: {}, flows: []};
+function tbl(head, rows) { return rows.length ? `<table><tr>${head.map(h => `<th>${h}</th>`).join("")}</tr>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join("")}</tr>`).join("")}</table>` : ""; }
+const code = s => `<code>${esc(s)}</code>`;
+const cites = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
+function mdList(text) {  // "- item" lines become a list; other lines stay paragraphs
+  const lines = text.split("\n").filter(l => l.trim()); let h = "", open = false;
+  lines.forEach(l => { const m = l.match(/^\s*[-*]\s+(.*)$/);
+    if (m) { if (!open) { h += "<ul>"; open = true; } h += `<li>${cites(m[1])}</li>`; }
+    else { if (open) { h += "</ul>"; open = false; } h += `<p>${cites(l)}</p>`; } });
+  return h + (open ? "</ul>" : "");
+}
+function partsDiagram(parts, edges) {
+  if (!parts.length) return "";
+  const M = {components: parts.map(p => ({name: p.part})), edges: edges.map(e => ({from: e.from, to: e.to, label: e.label || ""}))};
+  const L = mapLayout(M); let es = "", ns = "";
+  M.edges.forEach(e => { const a = L.pos[e.from], b = L.pos[e.to]; if (!a || !b) return;
+    es += `<path d="M${a.x+L.W},${a.y+L.H/2} C${a.x+L.W+L.GX/2},${a.y+L.H/2} ${b.x-L.GX/2},${b.y+L.H/2} ${b.x-6},${b.y+L.H/2}" fill="none" stroke="var(--muted)" stroke-width="1.3" marker-end="url(#arrow2)"/>`; });
+  parts.forEach(p => { const q = L.pos[p.part];
+    ns += `<g><rect x="${q.x}" y="${q.y}" width="${L.W}" height="${L.H}" rx="9" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.5"/>
+      <text x="${q.x+12}" y="${q.y+22}" font-weight="600">${esc(p.part.length > 26 ? p.part.slice(0,25) + "…" : p.part)}</text>
+      <text class="sub" x="${q.x+12}" y="${q.y+40}">${esc((p.purpose || "").length > 32 ? p.purpose.slice(0,31) + "…" : (p.purpose || ""))}</text><title>${esc(p.part)}: ${esc(p.purpose || "")}</title></g>`; });
+  return `<div class="mapwrap"><svg width="${L.width}" height="${L.height}" style="max-width:100%;height:auto;min-width:${Math.min(L.width, 600)}px" viewBox="0 0 ${L.width} ${L.height}">
+    <defs><marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--muted)"/></marker></defs>${es}${ns}</svg></div>`;
+}
+function componentPanel() {
+  if (!SEL) return "";
+  const c = S.map.components.find(x => x.name === SEL); if (!c) return "";
+  const f = U().facts[SEL], g = U().guides[SEL], ws = work(c);
+  let h = `<div class="card cpanel" id="cpanel"><h2>${esc(c.name)} ${c.status === "planned" ? xpill("planned", "var(--m-planned)") : ""}</h2>
+    <p class="muted">${esc(c.purpose)} · ${c.paths.map(code).join(", ") || "no paths yet"}${(c.aliases || []).length ? ` · also called ${c.aliases.map(esc).join(", ")}` : ""}</p>`;
+  if (g) {
+    h += g.stale.length ? `<p class="bad">This guide was written before these files changed: ${g.stale.map(code).join(", ")}</p>` : "";
+    h += `<h3>Purpose</h3><p>${cites(g.purpose)}</p><h3>Inside</h3>${partsDiagram(g.parts, g.edges)}
+      ${tbl(["Part", "Purpose", "Files"], g.parts.map(p => [esc(p.part), cites(p.purpose), cites(p.files)]))}
+      <h3>How a call moves through it</h3><ol>${g.steps.map(s => `<li>${cites(s)}</li>`).join("")}</ol>
+      ${g.key_types.length ? `<h3>Key types and functions</h3>${tbl(["Name", "Where", "Role"], g.key_types.map(k => [code(k.name), code(k.where), cites(k.role)]))}` : ""}
+      ${g.talks_to.length ? `<h3>Talks to</h3>${tbl(["Component", "Direction", "Mechanism"], g.talks_to.map(t => [esc(t.component), esc(t.direction), cites(t.mechanism)]))}` : ""}
+      ${g.key_files.length ? `<h3>Key files</h3>${tbl(["File", "What it holds"], g.key_files.map(k => [code(k.file), cites(k.what)]))}` : ""}
+      ${g.tests ? `<h3>Tests</h3>${mdList(g.tests)}` : ""}`;
+  }
+  if (f) {
+    const gi = f.git, share = gi.ai_share;
+    h += `<h3>${g ? "Facts" : "At a glance"}</h3><p>${f.files} files · ${f.lines.toLocaleString()} lines · ${f.symbol_count} declarations ·
+      ${f.tests_inside.length + f.tests_elsewhere.length} test files · ${f.deps.length} external dependencies</p>
+      ${g ? "" : tbl(["Part", "Files", "Lines"], f.parts.map(p => [code(p.part), p.files, p.lines]))}
+      ${g ? "" : tbl(["Largest files", "Lines"], f.largest.slice(0, 6).map(x => [code(x.file), x.lines]))}
+      ${f.entries.length ? `<p><b>Entry points</b> ${f.entries.map(code).join(", ")}</p>` : ""}
+      ${f.deps.length ? `<p><b>Depends on</b> ${f.deps.map(d => esc(d.name)).join(", ")}</p>` : ""}
+      <h3>Where it came from</h3><p>${gi.commits} commits from ${esc(gi.first || "—")} to ${esc(gi.last || "—")} · most by ${gi.authors.map(a => esc(a.name)).join(", ") || "—"}</p>
+      ${share === null ? "" : `<div class="aibar" title="${Math.round(100 * share)}%"><span style="width:${100 * share}%"></span></div>
+        <p class="muted">${Math.round(100 * share)}% of added lines are from ${gi.ai_commits} commits marked AI-assisted (a co-author trailer or a weave integration). AI help that a commit doesn't mention can't be seen.</p>`}`;
+  }
+  if (ws.length) h += `<h3>Work touching it</h3><ul>${ws.map(x => `<li>${esc(x.line)}</li>`).join("")}</ul>`;
+  if (!g) h += `<p class="muted">${f ? "" : "No facts yet: run <code>/unravel " + esc(c.name) + "</code> (free). "}No guide yet: <code>/unravel ${esc(c.name)} guide</code> writes one.</p>`;
+  return h + `</div>`;
+}
+function sequence(fl) {
+  const parts = []; fl.steps.forEach(s => { if (!parts.includes(s.component)) parts.push(s.component); });
+  const CW = 170, RH = 38, top = 44, w = 20 + parts.length * CW, hgt = top + fl.steps.length * RH + 20;
+  const x = c => 20 + parts.indexOf(c) * CW + CW / 2;
+  const known = new Set(((S.map || {}).components || []).map(c => c.name));
+  let svg = parts.map(p => `<g class="lane"><rect x="${x(p)-CW/2+8}" y="6" width="${CW-16}" height="26" rx="6" fill="var(--panel)"
+      stroke="${known.has(p) ? "var(--accent)" : "var(--muted)"}" ${known.has(p) ? "" : 'stroke-dasharray="4 3"'}/>
+    <text x="${x(p)}" y="23" text-anchor="middle" font-weight="600">${esc(p.length > 22 ? p.slice(0,21) + "…" : p)}</text>
+    <line x1="${x(p)}" y1="32" x2="${x(p)}" y2="${hgt-8}" stroke="var(--line)" stroke-dasharray="3 3"/></g>`).join("");
+  let prev = null;
+  fl.steps.forEach((s, i) => { const y = top + i * RH + 14, cx = x(s.component), px = prev === null ? cx : x(prev);
+    svg += px === cx ? `<path d="M${cx},${y-8} h24 v16 h-18" fill="none" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arrow3)"/>`
+                     : `<line x1="${px}" y1="${y}" x2="${cx + (cx > px ? -6 : 6)}" y2="${y}" stroke="var(--accent)" stroke-width="1.4" marker-end="url(#arrow3)"/>`;
+    const w = s.what.replace(/`/g, "");
+    svg += `<text x="${(px + cx) / 2 + (px === cx ? 30 : 0)}" y="${y - 5}" text-anchor="${px === cx ? "start" : "middle"}">${esc(s.n)}. ${esc(w.length > 34 ? w.slice(0,33) + "…" : w)}<title>${esc(w)}</title></text>`;
+    prev = s.component; });
+  return `<div class="mapwrap"><svg width="${w}" height="${hgt}" viewBox="0 0 ${w} ${hgt}">
+    <defs><marker id="arrow3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>${svg}</svg></div>`;
+}
+function flowsView() {
+  const fs = U().flows;
+  if (!fs.length) return `<div class="card"><b>No Flows yet.</b><p class="muted">A Flow traces one journey through the repo step by step.
+    <code>/unravel flow "&lt;journey&gt;"</code> writes one; <code>/unravel all guide</code> proposes a few.</p></div>`;
+  return fs.map(fl => `<div class="card"><b>${esc(fl.title)}</b> <span class="muted">· <code>${esc(fl.path)}</code></span>
+    ${fl.stale.length ? `<p class="bad">Written before these files changed: ${fl.stale.map(code).join(", ")}</p>` : ""}
+    <p><b>Trigger</b> ${cites(fl.trigger)}</p>${sequence(fl)}
+    ${tbl(["#", "Component", "What happens", "Where"], fl.steps.map(s => [esc(s.n), esc(s.component), cites(s.what), code(s.where)]))}
+    ${fl.data ? `<p><b>Data</b></p>${mdList(fl.data)}` : ""}</div>`).join("");
 }
 
 /* ---------- live updates: poll state.js, announce, apply on request ---------- */
@@ -366,6 +468,11 @@ function changes(a, b) {
   const ma = {}; ((a.progress || {}).milestones || []).forEach(m => ma[m.name] = m.status);
   ((b.progress || {}).milestones || []).forEach(m => { if (ma[m.name] !== undefined && ma[m.name] !== m.status) out.push({text: `${m.name} → ${m.status}`, you: m.status === "blocked"}); });
   if (!a.progress && b.progress) out.push({text: "Progress digest added", you: false});
+  const ga = (a.unravel || {}).guides || {}, gb = (b.unravel || {}).guides || {};
+  Object.keys(gb).forEach(n => { if (!ga[n]) out.push({text: `${n} guide written`, you: false});
+    else if (!ga[n].stale.length && gb[n].stale.length) out.push({text: `${n} guide out of date`, you: false}); });
+  const fa = new Set(((a.unravel || {}).flows || []).map(f => f.slug));
+  ((b.unravel || {}).flows || []).forEach(f => { if (!fa.has(f.slug)) out.push({text: `Flow written: ${f.title}`, you: false}); });
   const human = n => n.startsWith("human:");
   b.next.filter(human).filter(n => !a.next.includes(n)).forEach(n => out.push({text: n.replace(/^human:\s*/, "needs you: "), you: true}));
   const mk = m => m ? JSON.stringify([m.components.map(c => [c.name, c.paths]), m.edges, m.commit]) : "";

@@ -67,3 +67,23 @@ _Avoid_: imported plan, legacy plan, Feature (a Feature is weave's own)
 **External Ticket**:
 One issue in an External plan. It keeps the status its source gives it; weave can take it over by creating a Ticket that links back to it.
 _Avoid_: imported ticket, issue (on its own)
+
+**Unravel**:
+The read-only way to understand how a repo is built, at the depth asked for: the Overview, one Component guide, one Flow, or all of them. It describes what is there; it never rates it.
+_Avoid_: audit, review, analysis, deep dive
+
+**Overview**:
+The Weave map together with the repo's plans and progress: the shallowest depth of Unravel.
+_Avoid_: summary, status
+
+**Component guide**:
+A written explanation of what one Component does and how it is arranged inside: its parts, key types, how a call moves through it, what it talks to, its tests and where its code came from.
+_Avoid_: report, deep dive, documentation (on its own)
+
+**Flow**:
+One journey through the repo traced step by step across Components, from its trigger to its result, each step citing the code that performs it.
+_Avoid_: trace, call graph, walkthrough
+
+**AI-assisted**:
+Code from commits that explicitly say an AI tool helped write them, by a co-author trailer or a weave integration. Nothing else is inferred, and it is a statement of origin, not of quality.
+_Avoid_: AI-written, AI-generated, machine code

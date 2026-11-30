@@ -1,6 +1,6 @@
 ---
 name: weave-run
-description: Dispatch ready weave Tickets to sub-agents, verify their work independently, and integrate it.
+description: Act on weave's state: recover interrupted work, approve plans, dispatch ready Tickets, verify and integrate them.
 disable-model-invocation: true
 ---
 
@@ -12,7 +12,10 @@ You are the **Orchestrator**. `loom` means `python3 <this skill's base directory
 
 Repeat until nothing is dispatchable, awaiting verification, or verified-but-unbound:
 
-1. **Rethread.** `loom rethread`. Its header shows the dispatch tier.
+1. **Rethread.** `loom rethread`. It pauses any Ticket whose Claim went stale (never fails it), and its `next` list says what is waiting:
+   - `approve plan` → show the plan table from the Feature's Tickets (ID, title, Size, Risk, Blocked by, Owns); on yes, `loom thread <slug> --approve`.
+   - `blocked` → show the snag reason and the latest rework notes; ask how to proceed.
+   - nothing to dispatch, verify or integrate → say so and stop; `/unravel` shows the repo and its plans.
 2. **Verify** every `AWAITING_VERIFICATION` Ticket (below).
 3. **Bind** every `VERIFIED` Ticket: `loom bind <ID>`. A conflict or suite failure returns it to `REWORK` on its own.
 4. **Dispatch.** `loom shuttle --frontier` lists what may start now. For each ID, `loom shuttle <ID>` prints a brief. Hand it over by tier:

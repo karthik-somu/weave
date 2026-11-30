@@ -1,14 +1,16 @@
 # weave
 
-Weave is a persistent multi-agent development orchestrator, packaged as three agent skills plus `loom`, a state engine written in Python using only the standard library. You give it an objective. It turns that into small Tickets that each fit in one session, and every Ticket has its tests defined before any code is written. Sub-agents carry out the Tickets in parallel git worktrees. Their work is verified independently, then merged into a feature branch. Everything is recorded in the repo, so any session in any harness can pick up where the last one stopped.
+Weave is a persistent multi-agent development orchestrator, packaged as three agent skills (`/weave`, `/weave-run`, `/unravel`) plus `loom`, a state engine written in Python using only the standard library. You give it an objective. It turns that into small Tickets that each fit in one session, and every Ticket has its tests defined before any code is written. Sub-agents carry out the Tickets in parallel git worktrees. Their work is verified independently, then merged into a feature branch. Everything is recorded in the repo, so any session in any harness can pick up where the last one stopped.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `/weave <objective>` | Reads the repo's Weave map and existing plans, shows the dashboard, grills you on the objective, then writes a spec, Tickets and Test contracts, and asks for your approval |
-| `/weave-status` | Opens the dashboard, recovers interrupted work, shows progress, and offers the next step. On a repo weave hasn't seen, it offers one first pass that maps the architecture and reads the existing plans |
-| `/weave-run` | Dispatches ready Tickets, verifies the work, and integrates it |
+| `/weave-run` | Recovers interrupted work, asks you to approve plans, dispatches ready Tickets, verifies the work, and integrates it |
+| `/unravel [<Component> \| flow "<journey>" \| all] [glance \| guide \| detail]` | Explains how the repo is built, read-only, at the depth you ask (see [Unravel](#unravel)). On a repo weave hasn't seen, it first offers one pass that maps the architecture and reads the existing plans |
+
+`/weave-status` was retired in v0.5.0. Viewing moved to `/unravel` and acting to `/weave-run` (ADR-0008); `./install.sh` removes its old link.
 
 All three skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
 
@@ -17,6 +19,7 @@ All three skills are user-invoked (`disable-model-invocation: true`). They cost 
 ```bash
 ./install.sh                    # symlinks into ~/.claude/skills
 ./install.sh ~/.agents/skills   # any other harness that reads SKILL.md folders
+./install.sh --only unravel     # just /unravel: understand a repo you've been handed, without running weave
 ```
 
 Requires git and Python 3.11+.
@@ -29,9 +32,29 @@ Requires git and Python 3.11+.
 - **Weave map**: `.orchestrator/weave-map.md` describes the repo's architecture as Components (name, purpose, paths, built or planned) and the edges between them, plus a Mermaid diagram that renders on GitHub and in IDE previews. One sub-agent draws it, and it's committed, so later Sessions reuse it instead of re-reading the code. `loom` notices for free when new code falls outside it and offers a refresh.
 - **Existing plans**: weave shows plans it didn't create, read-only, and never edits them (ADR-0007). Matt Pocock's local tracker (`.scratch/<effort>/map.md` and `issues/`) is parsed directly, for free. Free-form progress docs (handovers, session tables, roadmaps) are summarised once into `.orchestrator/PROGRESS.md`, with each milestone citing its source line. That summary is refreshed when those docs change. `/weave` can take over chosen issues as weave Tickets that link back to the original.
 - **Plans on the Weave map**: `loom` links each plan item to the Components it touches, for free. It checks commits that name the item (`S10: …`, `Ticket 41: …`) and the files they changed, then file paths the item mentions, then Component names and their **Also called** terms. Components then take the colour of their most urgent work. Items that touch no code are listed as "not tied to code". `loom pattern` prints one summary line; `loom pattern --component "<name>"` lists one Component's work.
-- **Dashboard**: `.orchestrator/dashboard.html` has Weave map, Roadmap, Board, Graph, Agents and Verification tabs. Existing plans appear on Roadmap, Board and Graph. On the Weave map, each Component lights up with the state of the Tickets working on it. It runs without a server. An open tab checks for changes every 30 seconds and shows a banner listing what moved. Click **Show** to apply it without losing your place. `/weave-status` opens it for you (a link over SSH or headless) and won't pile up tabs.
+- **Dashboard**: `.orchestrator/dashboard.html` has Weave map, Roadmap, Board, Graph, Flows, Agents and Verification tabs. Existing plans appear on Roadmap, Board and Graph. On the Weave map, each Component lights up with the state of the Tickets working on it. It runs without a server. An open tab checks for changes every 30 seconds and shows a banner listing what moved. Click **Show** to apply it without losing your place. `/unravel` opens it for you (a link over SSH or headless) and won't pile up tabs.
 
 `python3 skills/weave/scripts/loom.py help` lists the `loom` verbs, with the plain meaning of each.
+
+## Unravel
+
+`/unravel` explains how a repo is built, for a repo you've been handed or a handover between human-written and AI-written code. It describes; it doesn't audit. It never rates the code, never edits it and never commits. It writes only inside `.orchestrator/`.
+
+| Request | What you get | Cost |
+|---|---|---|
+| `/unravel` | The Overview: the Weave map, existing plans and progress on the dashboard | Free after the first pass |
+| `/unravel <Component>` (`glance`) | loom's facts: parts, largest files, declarations, entry points, dependencies, tests, history, AI-assisted share | **Free** |
+| `/unravel <Component> guide` | A Component guide (`.orchestrator/unravel/<component>.md`): purpose, parts and their diagram, how a call moves through it, key types, what it talks to, tests | ~60–150k tokens (measured: 82k for a 957-line Component) |
+| `/unravel <Component> detail` | The guide plus key files and the Component's internal Flows | ~1.5–2× guide |
+| `/unravel flow "<journey>"` | One journey traced step by step across Components, with a sequence diagram (`.orchestrator/unravel/flows/`) | ~90k (measured: 89k for a 22-step Flow) |
+| `/unravel all` | `glance` for every Component | **Free** |
+| `/unravel all guide` or `all detail` | Every Component guide plus 3–5 Flows you confirm. Always shows its estimate and asks first | Sum of the above |
+
+- **Estimates.** These are plain arithmetic on line counts (`loom unravel estimate`), not a model call. They're calibrated on trials, where about 55k of each guide or Flow was the sub-agent's fixed context rather than reading code. A single guide or Flow asks first only above `unravel.confirm_above`.
+- **On the dashboard.** Click a Component on the Weave map to open its panel: the guide, or the glance facts when there's no guide. The Flows tab draws each Flow as a sequence diagram.
+- **Staleness.** Guides and Flows are stamped with the commit they were written at. When files they cover change, the dashboard and `loom unravel stale` name exactly which files.
+- **AI-assisted** means code added by commits that say so explicitly, through a `Co-Authored-By:` trailer naming an AI tool or a weave integration commit. AI help that a commit doesn't mention can't be seen. Add your own conventions with `unravel.ai_patterns`.
+- **Briefs.** Weave's Implementer briefs list the guides for the Components a Ticket touches, so agents read a page instead of re-exploring the code.
 
 ## Token cost
 
@@ -48,7 +71,7 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | Reading the Weave map and digest | About one line per Component or milestone | Each plan |
 | Dashboard | None: loom writes it and the model never reads it | Always |
 
-`/weave-status` asks before the first pass, because that is the one step with a noticeable cost. Figures are estimates; they vary with the repo and the model.
+`/unravel` asks before the first pass, because that is the one step with a noticeable cost. Guides and Flows cost tokens only when you ask for them by level. Figures are estimates; they vary with the repo and the model.
 
 ## Configuration
 
@@ -70,13 +93,15 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `git.worktree_dir` | `"../<repo>.weave"` | Where Ticket worktrees go |
 | `verify.suite` | detected | Full test suite, run after every merge into the feature branch |
 | `verify.test_globs` | common test paths | Files that count as tests (deleting one fails verification) |
-| `dashboard.open` | `true` | `/weave-status` opens the dashboard; set `false` to only print the link |
+| `dashboard.open` | `true` | `/unravel` opens the dashboard; set `false` to only print the link |
 | `dashboard.check_seconds` | `30` | How often an open dashboard checks for updates |
-| `dashboard.reopen_hours` | `12` | Within this window `/weave-status` prints the link instead of opening another tab |
+| `dashboard.reopen_hours` | `12` | Within this window `/unravel` prints the link instead of opening another tab |
 | `map.detail` | `"standard"` | `standard`: at most 12 Components and a light outline. `full`: no limit, deeper outline, 2–3× the mapping tokens, plus pan, zoom and search on the dashboard |
+| `unravel.confirm_above` | `150000` | A single guide or Flow estimated above this many tokens asks first (`all guide` and `all detail` always ask) |
+| `unravel.ai_patterns` | `[]` | Extra regexes that mark a commit as AI-assisted, on top of the built-in co-author trailers |
 | `models.<harness>.deep`, `.standard`, `.fast` | opus / sonnet / haiku | Concrete model for each tier, per harness |
 
-On a repo that has a Weave map but no `config.toml` yet, you choose the detail when `/weave-status` asks to map it. Say *full* for a large repo. Set `WEAVE_NO_BROWSER=1` to stop `loom` opening a browser on a given machine.
+On a repo that has a Weave map but no `config.toml` yet, you choose the detail when `/unravel` asks to map it. Say *full* for a large repo. Set `WEAVE_NO_BROWSER=1` to stop `loom` opening a browser on a given machine.
 
 ## Stop using weave
 

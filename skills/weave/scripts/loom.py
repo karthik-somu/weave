@@ -27,6 +27,7 @@ LOOM_PATH = Path(__file__).resolve()
 sys.path.insert(0, str(LOOM_PATH.parent))
 import draft  # noqa: E402  (sibling module: the Weave map)
 import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
+import unravel  # noqa: E402  (sibling module: Component guides and Flows)
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
 
@@ -48,7 +49,7 @@ TRANSITIONS = {
 }
 DISPATCHABLE = {"READY", "PAUSED", "REWORK"}
 ROLES = {"orchestrator", "implementer", "test-author", "reviewer"}
-DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp"]
+DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json"]
 
 HELP = """\
 loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
@@ -71,6 +72,8 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   cut <ID> --reason R          cancel                                       (cancel)
   rethread                     recover stale Claims, rebuild indexes        (recover)
   fibre <skill> [--cat]        fetch a Matt Pocock skill from GitHub        (fetch skill)
+  unravel glance [C|all] | estimate C|all|flow [--level L] | new guide C | new flow T
+          | check guide C | check flow S | stale    explain how the repo is built (understand)
 
 Notes take a file path or '-' for stdin. Role comes from WEAVE_ROLE (default orchestrator);
 agent identity from WEAVE_AGENT. Ticket IDs look like <feature>/<NN>, e.g. auth/03.
@@ -324,12 +327,16 @@ suite = {suite}
 test_globs = ["**/*test*", "**/*spec*", "test/**", "tests/**", "__tests__/**"]
 
 [dashboard]
-open = true        # /weave-status opens the dashboard in a browser (off for SSH/headless use)
+open = true        # /unravel opens the dashboard in a browser (off for SSH/headless use)
 check_seconds = 30 # how often an open dashboard checks for updates
-reopen_hours = 12  # within this window /weave-status prints the link instead of opening another tab
+reopen_hours = 12  # within this window /unravel prints the link instead of opening another tab
 
 [map]
 detail = "standard" # "standard": at most 12 Components, light outline · "full": no limit, 2-3x the mapping tokens
+
+[unravel]
+confirm_above = 150000 # ask before a single guide or Flow estimated above this many tokens (all guide/detail always asks)
+ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top of the built-in co-author trailers
 
 [models.claude-code]
 deep = "opus"
@@ -440,6 +447,75 @@ class Loom:
         if d not in draft.DETAIL:
             raise LoomError(f"map detail must be one of {sorted(draft.DETAIL)}, not '{d}'")
         return d
+
+    @property
+    def unravel_dir(self) -> Path:
+        return self.orch / "unravel"
+
+    def guide_path(self, name: str) -> Path:
+        return self.unravel_dir / f"{unravel.slug(name)}.md"
+
+    def ai_patterns(self) -> list[str]:
+        return unravel.DEFAULT_AI_PATTERNS + list(self.c("unravel", "ai_patterns", []) if self.warped else [])
+
+    def component(self, name: str) -> dict:
+        if not self.map_path.exists():
+            raise LoomError("no Weave map yet; draw the Overview first (see reference/mapper.md)")
+        comps = draft.parse(self.map_path.read_text())["components"]
+        c = next((c for c in comps if c["name"].lower() == name.strip().lower()), None)
+        if not c:
+            raise LoomError(f"no Component '{name}'; Components: {', '.join(x['name'] for x in comps)}")
+        return c
+
+    def unravel_facts(self, names: list[str] | None = None) -> dict[str, dict]:
+        """Free facts for the named Components (all when None), merged into the derived cache."""
+        if not self.map_path.exists():
+            raise LoomError("no Weave map yet; draw the Overview first (see reference/mapper.md)")
+        m = draft.parse(self.map_path.read_text())
+        files = draft.repo_files(self.root)
+        owned, _, _ = draft.assign(files, m["components"], self.root)
+        hist = unravel.git_history(self.root)
+        detail = self.detail(None, m["detail"])
+        cache_p = self.unravel_dir / "facts.json"
+        cache = {}
+        with contextlib.suppress(OSError, ValueError):
+            cache = json.loads(cache_p.read_text())
+        head = git(self.root, "rev-parse", "--short", "HEAD", check=False)
+        if cache.get("commit") != head:
+            cache = {"commit": head, "facts": {}}
+        out = {}
+        for c in m["components"]:
+            if names is None or c["name"] in names:
+                out[c["name"]] = unravel.component_facts(self.root, c, owned.get(c["name"], []), files, hist,
+                                                         self.ai_patterns(), [], detail)
+        cache["facts"].update(out)
+        self.unravel_dir.mkdir(parents=True, exist_ok=True)
+        self.ensure_gitignore()
+        cache_p.write_text(json.dumps(cache))
+        return out
+
+    def unravel_state(self, mp: dict | None) -> dict | None:
+        d = self.unravel_dir
+        if not d.exists():
+            return None
+        facts = {}
+        with contextlib.suppress(OSError, ValueError):
+            facts = json.loads((d / "facts.json").read_text()).get("facts", {})
+        comps = {c["name"]: c for c in (mp or {}).get("components", [])}
+        guides = {}
+        for p in sorted(d.glob("*.md")):
+            g = unravel.parse_guide(p.read_text())
+            paths = comps.get(g["name"], {}).get("paths", []) + [x for x in g["stamp"].get("cites", "").split(",") if x]
+            g["stale"] = unravel.stale(self.root, g["stamp"], paths)
+            g["path"] = str(p.relative_to(self.root))
+            guides[g["name"]] = g
+        flows = []
+        for p in sorted((d / "flows").glob("*.md")) if (d / "flows").exists() else []:
+            f = unravel.parse_flow(p.read_text())
+            f["stale"] = unravel.stale(self.root, f["stamp"], [x for x in f["stamp"].get("cites", "").split(",") if x])
+            f["slug"], f["path"] = p.stem, str(p.relative_to(self.root))
+            flows.append(f)
+        return {"facts": facts, "guides": guides, "flows": flows}
 
     @property
     def progress_path(self) -> Path:
@@ -700,6 +776,7 @@ class Loom:
             tab = "map" if mp or not tix else "roadmap"
         return {
             "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
+            "unravel": self.unravel_state(mp),
             "check_seconds": self.c("dashboard", "check_seconds", 30),
             "generated": iso(), "root": str(self.root), "project": self.root.name, "harness": self.harness, "tier": self.tier,
             "autonomy": self.cfg.get("autonomy", "supervised"),
@@ -1010,6 +1087,12 @@ def cmd_pattern(loom: Loom, a) -> None:
             if t["attempts"]:
                 extra += f"  rework×{t['attempts']}"
             print(f"  {tid:<14} {t['state']:<22} {t['size'] or '?'} {t['risk'] or '?':<6} {t['title'][:48]}{extra}")
+    if s["unravel"] and (s["unravel"]["guides"] or s["unravel"]["flows"]):
+        u = s["unravel"]
+        og = [n for n, g in u["guides"].items() if g["stale"]]
+        of = [f["title"] for f in u["flows"] if f["stale"]]
+        print(f"unravel · {len(u['guides'])} Component guides ({len(og)} out of date), {len(u['flows'])} Flows ({len(of)} out of date)"
+              + (" · details: loom unravel stale" if og or of else ""))
     if s["progress"]:
         pr = s["progress"]
         k = {st: sum(1 for x in pr["milestones"] if x["status"] == st) for st in external.MILESTONE_STATES}
@@ -1118,6 +1201,127 @@ def draft_progress(loom: Loom, a) -> None:
             loom.event("draft-progress", None, milestones=len(p["milestones"]), commit=head)
         loom.rebuild(promote=False)
     print(f"progress {path}\n  {len(p['milestones'])} milestones from {', '.join(cited)}, stamped at {head}")
+
+
+def cmd_unravel(loom: Loom, a) -> None:
+    act, args = a.action, a.args
+    if act == "glance":
+        target = " ".join(args) or "all"
+        if target.lower() == "all":
+            facts = loom.unravel_facts(None)
+            for f in facts.values():
+                print(unravel.glance_line(f))
+        else:
+            c = loom.component(target)
+            facts = loom.unravel_facts([c["name"]])
+            print(unravel.facts_text(facts[c["name"]], loom.detail(None, draft.parse(loom.map_path.read_text())["detail"])))
+        loom.rebuild(promote=False)
+        g = {n: x for n, x in ((loom.unravel_state(None) or {}).get("guides") or {}).items() if n in facts}
+        for n, x in g.items():
+            print(f"guide: {x['path']}" + (f"  (out of date: {', '.join(x['stale'])})" if x["stale"] else ""))
+        return
+    if act == "estimate":
+        target = " ".join(args) or "all"
+        level = a.level or "guide"
+        if target.lower() == "flow":
+            n = unravel.estimate("guide", [], flows=1)
+            what = "one Flow"
+        elif target.lower() == "all":
+            allf = list(loom.unravel_facts(None).values())
+            facts = [f for f in allf if f["files"]]  # planned Components with no code have nothing to explain yet
+            n = unravel.estimate(level, facts, flows=4)
+            skipped = [f["name"] for f in allf if not f["files"]]
+            what = (f"{len(facts)} Component guides at {level} + about 4 Flows"
+                    + (f" (skipping {', '.join(skipped)}: no code yet)" if skipped else ""))
+        else:
+            c = loom.component(target)
+            n = unravel.estimate(level, list(loom.unravel_facts([c["name"]]).values()))
+            what = f"the {c['name']} guide at {level}"
+        limit = loom.c("unravel", "confirm_above", 150000) if loom.warped else 150000
+        ask = level != "glance" and (target.lower() == "all" or n > limit)
+        print(f"estimate: about {n:,} tokens for {what} (arithmetic from line counts; actual use varies)"
+              + ("\nask the user before starting" if ask else ""))
+        return
+    if act == "new":
+        if len(args) < 2 or args[0] not in ("guide", "flow"):
+            raise LoomError("usage: loom unravel new guide <Component> | new flow <title> [--component C]")
+        loom.unravel_dir.mkdir(parents=True, exist_ok=True)
+        loom.ensure_gitignore()
+        if args[0] == "guide":
+            c = loom.component(" ".join(args[1:]))
+            p = loom.guide_path(c["name"])
+            if p.exists():
+                raise LoomError(f"{p} already exists; edit it and run `loom unravel check guide \"{c['name']}\"`")
+            level = a.level or "guide"
+            p.write_text(unravel.GUIDE_TEMPLATE.format(name=c["name"], level=level,
+                                                       detail_section=unravel.DETAIL_SECTION if level == "detail" else ""))
+        else:
+            title = " ".join(args[1:])
+            comp = unravel.slug(loom.component(a.component)["name"]) if a.component else "none"
+            p = loom.unravel_dir / "flows" / f"{unravel.slug(title)}.md"
+            if p.exists():
+                raise LoomError(f"{p} already exists; edit it and run `loom unravel check flow {p.stem}`")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(unravel.FLOW_TEMPLATE.format(title=title, component=comp))
+        print(f"template {p}\n  fill it in, then run `loom unravel check {args[0]} ...`")
+        return
+    if act == "check":
+        if len(args) < 2 or args[0] not in ("guide", "flow"):
+            raise LoomError("usage: loom unravel check guide <Component> | check flow <slug>")
+        m = draft.parse(loom.map_path.read_text()) if loom.map_path.exists() else {"components": []}
+        names = {c["name"] for c in m["components"]}
+        files = set(draft.repo_files(loom.root))
+        head = git(loom.root, "rev-parse", "--short", "HEAD", check=False) or "none"
+        if args[0] == "guide":
+            c = loom.component(" ".join(args[1:]))
+            p = loom.guide_path(c["name"])
+            if not p.exists():
+                raise LoomError(f"no guide yet; `loom unravel new guide \"{c['name']}\"` writes a template")
+            text = p.read_text()
+            g = unravel.parse_guide(text)
+            errs = unravel.validate_guide(g, text, names, files, loom.root)
+            if errs:
+                print("\n".join([f"unravel: fix these in {p}:"] + [f"  - {e}" for e in errs]))
+                sys.exit(1)
+            f = loom.unravel_facts([c["name"]])[c["name"]]
+            text = unravel.replace_section(text, "Where it came from", unravel.origin_text(f))
+            text = unravel.replace_section(text, "Diagram", "<!-- generated by loom from Inside and Internal edges -->\n\n"
+                                           f"```mermaid\n{unravel.guide_mermaid(g)}\n```")
+            cites = ",".join(unravel.cited(text, files)) or "none"
+            p.write_text(unravel.restamp(text, "guide", commit=head, drawn=iso(),
+                                         level=g["stamp"].get("level", "guide"), cites=cites))
+            print(f"guide {p}\n  {len(g['parts'])} parts, {len(g['steps'])} steps, {len(g['key_types'])} key types, checked at {head}")
+        else:
+            p = loom.unravel_dir / "flows" / f"{unravel.slug(' '.join(args[1:]))}.md"
+            if not p.exists():
+                raise LoomError(f"no Flow at {p}")
+            text = p.read_text()
+            fl = unravel.parse_flow(text)
+            errs, warns = unravel.validate_flow(fl, text, names, files, loom.root)
+            for w in warns:
+                print(f"  note: {w}")
+            if errs:
+                print("\n".join([f"unravel: fix these in {p}:"] + [f"  - {e}" for e in errs]))
+                sys.exit(1)
+            text = unravel.replace_section(text, "Diagram", "<!-- generated by loom from Steps -->\n\n"
+                                           f"```mermaid\n{unravel.flow_mermaid(fl)}\n```")
+            cites = ",".join(unravel.cited(text, files)) or "none"
+            st = fl["stamp"]
+            p.write_text(unravel.restamp(text, "flow", commit=head, drawn=iso(), component=st.get("component", "none"), cites=cites))
+            print(f"flow {p}\n  {len(fl['steps'])} steps across {len({s['component'] for s in fl['steps']})} Components, checked at {head}")
+        if loom.warped:
+            loom.event("unravel-check", None, kind=args[0], target=" ".join(args[1:]), commit=head)
+        loom.rebuild(promote=False)
+        return
+    if act == "stale":
+        u = loom.unravel_state(None) or {"guides": {}, "flows": []}
+        rows = [(f"guide {n}", g["stale"]) for n, g in u["guides"].items()] + [(f"flow {f['slug']}", f["stale"]) for f in u["flows"]]
+        if not rows:
+            print("no Component guides or Flows yet")
+        for name, ch in rows:
+            print(f"{name}: " + (f"out of date, changed since it was written: {', '.join(ch)}" if ch else "up to date"))
+        return
+    raise LoomError(f"unknown unravel action '{act}'")
 
 
 def headless() -> bool:
@@ -1266,6 +1470,7 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path) -> str:
         f"- Branch: {loom.ticket_branch(t)}",
         f"- Latest checkpoint: {cps[-1] if cps else 'none (fresh start)'}",
         f"- Rework notes: {darns[-1] if darns else 'none'}",
+        f"- Component guides (read these before exploring the code): {guide_paths(loom, t) or 'none'}",
         f"- Model tier: {t.tier} ({loom.model_for(t.tier)})",
         "",
         "Run every loom command with exactly this prefix:",
@@ -1274,6 +1479,17 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path) -> str:
         f"Begin: cd {shlex.quote(str(wt))} && {loom_cmd(role, agent)} pick {t.id}",
     ]
     return "\n".join(lines)
+
+
+def guide_paths(loom: Loom, t: Ticket) -> str:
+    if not loom.map_path.exists() or not loom.unravel_dir.exists():
+        return ""
+    out = []
+    for c in draft.parse(loom.map_path.read_text())["components"]:
+        p = loom.guide_path(c["name"])
+        if p.exists() and owns_overlap(t.owns, [draft.norm_glob(g, loom.root) for g in c["paths"]]):
+            out.append(str(p))
+    return ", ".join(out)
 
 
 def cmd_pick(loom: Loom, a) -> None:
@@ -1768,6 +1984,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("snag"); p.add_argument("id"); p.add_argument("--reason"); p.add_argument("--clear", action="store_true")
     p = sp.add_parser("cut"); p.add_argument("id"); p.add_argument("--reason", required=True)
     sp.add_parser("rethread")
+    p = sp.add_parser("unravel"); p.add_argument("action", choices=["glance", "estimate", "new", "check", "stale"])
+    p.add_argument("args", nargs="*"); p.add_argument("--level", choices=["glance", "guide", "detail"])
+    p.add_argument("--component")
     p = sp.add_parser("fibre"); p.add_argument("skill"); p.add_argument("--cat", action="store_true")
     p.add_argument("--refresh", action="store_true")
     return ap
@@ -1777,7 +1996,7 @@ COMMANDS = {
     "warp": cmd_warp, "thread": cmd_thread, "pattern": cmd_pattern, "tapestry": cmd_tapestry,
     "shuttle": cmd_shuttle, "pick": cmd_pick, "knot": cmd_knot, "splice": cmd_splice,
     "inspect": cmd_inspect, "darn": cmd_darn, "bind": cmd_bind, "snag": cmd_snag,
-    "cut": cmd_cut, "rethread": cmd_rethread, "draft": cmd_draft,
+    "cut": cmd_cut, "rethread": cmd_rethread, "draft": cmd_draft, "unravel": cmd_unravel,
 }
 
 

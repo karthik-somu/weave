@@ -833,5 +833,167 @@ class LinkTests(LoomTestCase):
         self.assertIn("no Component 'Nope'", self.loom("pattern", "--component", "Nope", cwd=r, ok=False))
 
 
+
+import unravel as UV  # noqa: E402
+
+GUIDE_OK = """# Component guide: API
+
+<!-- weave:guide commit=none level=guide -->
+
+## Purpose
+
+Serves HTTP routes and reads from the Store.
+
+## Inside
+
+| Part | Purpose | Files |
+|---|---|---|
+| Routes | request handlers | `src/api/routes.py` |
+| Models | request types | `src/api/models.kt` |
+
+## Internal edges
+
+| From | To | Label |
+|---|---|---|
+| Routes | Models | builds |
+
+## How a call moves through it
+
+1. A request hits `handle` (`src/api/routes.py:3`).
+2. It reads the Store through `db` (`src/store/db.py:1`).
+
+## Key types and functions
+
+| Name | Where | Role |
+|---|---|---|
+| handle | `src/api/routes.py:3` | entry for every request |
+
+## Talks to
+
+| Component | Direction | Mechanism |
+|---|---|---|
+| Store | out | Python import |
+
+## Tests
+
+- `tests/test_routes.py` covers `handle`.
+"""
+
+
+class UnravelTests(LoomTestCase):
+    fresh = MapTests.fresh
+    write_map = MapTests.write_map
+
+    def build(self) -> Path:
+        r = self.fresh()
+        (r / "src/api/routes.py").write_text("from src.store import db\nimport requests\n\ndef handle(req):\n    return db\n\nclass Router:\n    pass\n")
+        (r / "src/api/models.kt").write_text("package com.x.api\n\nimport kotlinx.serialization.Serializable\n\ndata class Request(val id: String)\n"
+                                             "internal fun parse(s: String) = s\nobject Registry\n")
+        (r / "tests").mkdir()
+        (r / "tests/test_routes.py").write_text("from src.api.routes import handle\n")
+        sh("git add -A && git commit -qm 'api routes'", r)
+        (r / "src/api/extra.py").write_text("X = 1\n")
+        sh("git add -A && git commit -qm 'extra' -m 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'", r)
+        self.write_map(r, map_md([("API", "routes", ["src/api/**"]), ("Store", "db", ["src/store/**"]),
+                                  ("Web", "ui", ["web/**", "README.md", "tests/**"])], [("API", "Store", "import")]))
+        self.loom("draft", cwd=r)
+        return r
+
+    def test_glance_is_free_facts(self):
+        r = self.build()
+        out = self.loom("unravel", "glance", "api", cwd=r)
+        self.assertIn("# Facts: API (built) · 3 files", out)
+        self.assertIn("def handle  src/api/routes.py:4", out)  # python via ast
+        self.assertIn("class Router", out)
+        self.assertIn("class Request  src/api/models.kt:4", out)  # kotlin via regex
+        self.assertIn("fun parse", out)
+        self.assertIn("object Registry", out)
+        self.assertIn("requests×1", out)  # external dependency; src.store is the repo's own
+        self.assertNotIn("src×", out)
+        self.assertIn("kotlinx.serialization×1", out)
+        self.assertIn("elsewhere: tests/test_routes.py", out)
+        self.assertRegex(out, r"AI-assisted \(marked in commits\): \d+% of added lines \(1 commits\)")
+        self.assertTrue((r / ".orchestrator/unravel/facts.json").exists())
+        self.assertFalse(list((r / ".orchestrator/unravel").glob("*.md")))  # glance writes no guide
+        self.assertIn("unravel/facts.json", (r / ".orchestrator/.gitignore").read_text())
+        out = self.loom("unravel", "glance", cwd=r)  # all
+        self.assertEqual(len([l for l in out.splitlines() if " files, " in l]), 3)
+
+    def test_ai_share_counts_only_marked_commits(self):
+        commits = [{"subject": "x", "body": "Co-Authored-By: Claude <a@b>", "added": {"a.py": 30}, "author": "k", "date": "2026-11-01"},
+                   {"subject": "y", "body": "", "added": {"a.py": 70}, "author": "k", "date": "2026-11-02"},
+                   {"subject": "weave: integrate f/01 thing", "body": "", "added": {"b.py": 10}, "author": "k", "date": "2026-11-03"}]
+        self.assertTrue(UV.is_ai(commits[0], UV.DEFAULT_AI_PATTERNS))
+        self.assertFalse(UV.is_ai(commits[1], UV.DEFAULT_AI_PATTERNS))
+        self.assertTrue(UV.is_ai(commits[2], UV.DEFAULT_AI_PATTERNS))
+        f = UV.component_facts(self.repo, {"name": "A"}, ["a.py"], ["a.py"], commits, UV.DEFAULT_AI_PATTERNS, [])
+        self.assertEqual(f["git"]["ai_share"], 0.3)
+
+    def test_estimates_are_arithmetic_and_all_asks(self):
+        r = self.build()
+        self.assertIn("ask the user", self.loom("unravel", "estimate", "all", "--level", "guide", cwd=r))
+        out = self.loom("unravel", "estimate", "API", cwd=r)
+        self.assertRegex(out, r"about [\d,]+ tokens for the API guide at guide")
+        self.assertNotIn("ask the user", out)  # small Component, under confirm_above
+        self.assertEqual(UV.estimate("glance", [{"lines": 10_000}]), 0)
+        self.assertGreater(UV.estimate("detail", [{"lines": 4000}]), UV.estimate("guide", [{"lines": 4000}]))
+
+    def test_guide_lifecycle_check_diagram_origin_and_staleness(self):
+        r = self.build()
+        self.loom("unravel", "new", "guide", "API", cwd=r)
+        g = r / ".orchestrator/unravel/api.md"
+        out = self.loom("unravel", "check", "guide", "API", cwd=r, ok=False)
+        self.assertIn("Purpose is empty", out)  # the template's placeholders don't pass
+        g.write_text(GUIDE_OK.replace("`src/api/routes.py:3`", "`src/api/routes.py:99`", 1).replace("| Store | out |", "| Nowhere | out |"))
+        out = self.loom("unravel", "check", "guide", "API", cwd=r, ok=False)
+        self.assertIn("`src/api/routes.py:99` is past the end of the file", out)
+        self.assertIn("'Nowhere' is not a Component", out)
+        g.write_text(GUIDE_OK)
+        self.assertIn("2 parts, 2 steps, 1 key types", self.loom("unravel", "check", "guide", "API", cwd=r))
+        text = g.read_text()
+        self.assertIn("```mermaid\nflowchart LR", text)
+        self.assertIn('p1 -->|"builds"| p2', text)
+        self.assertIn("commits marked AI-assisted", text)  # Where it came from, written by loom
+        self.assertRegex(text, r"cites=src/api/models.kt,src/api/routes.py,src/store/db.py,tests/test_routes.py")
+        self.assertIn("up to date", self.loom("unravel", "stale", cwd=r))
+        self.assertIn("unravel · 1 Component guides (0 out of date)", self.loom("pattern", cwd=r))
+        time.sleep(1.1)
+        (r / "src/store/db.py").write_text("X = 2\n")  # cited, outside the Component's paths
+        out = self.loom("unravel", "stale", cwd=r)
+        self.assertIn("guide API: out of date, changed since it was written: src/store/db.py", out)
+
+    def test_flow_lifecycle_sequence_diagram(self):
+        r = self.build()
+        self.loom("unravel", "new", "flow", "A request is served", cwd=r)
+        p = r / ".orchestrator/unravel/flows/a-request-is-served.md"
+        p.write_text("# Flow: A request is served\n\n<!-- weave:flow commit=none component=none -->\n\n## Trigger\n\nA browser calls /items.\n\n"
+                     "## Steps\n\n| # | Component | What happens | Where |\n|---|---|---|---|\n"
+                     "| 1 | Browser | clicks Items | `web/app.ts:1` |\n| 2 | API | handle runs | `src/api/routes.py:4` |\n"
+                     "| 3 | Store | db is read | `src/store/db.py:1` |\n\n## Data\n\n- the item id\n")
+        out = self.loom("unravel", "check", "flow", "a-request-is-served", cwd=r)
+        self.assertIn("'Browser' is not a Weave map Component", out)  # a note, not an error
+        self.assertIn("3 steps across 3 Components", out)
+        text = p.read_text()
+        self.assertIn("sequenceDiagram", text)
+        self.assertIn("a2->>a3: 3. db is read", text)
+
+    def test_brief_lists_guides_for_owned_components(self):
+        (self.repo / "src").mkdir()
+        (self.repo / "src/login_form.py").write_text("")
+        sh("git add -A && git commit -qm src", self.repo)
+        self.write_map(self.repo, map_md([("Auth", "login", ["src/**"]), ("Docs", "", ["README.md"])]))
+        self.loom("draft")
+        (self.repo / ".orchestrator/unravel").mkdir()
+        (self.repo / ".orchestrator/unravel/auth.md").write_text("# Component guide: Auth\n")
+        self.plan_two()
+        self.assertIn(".orchestrator/unravel/auth.md", self.loom("shuttle", "auth/01"))
+
+    def test_weave_status_is_retired_and_unravel_is_self_contained(self):
+        skills = LOOM.parent.parent.parent
+        self.assertFalse((skills / "weave-status").exists())
+        self.assertTrue((skills / "unravel/scripts/loom.py").exists())  # works when installed alone
+        self.assertTrue((skills / "unravel/reference/unraveler.md").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

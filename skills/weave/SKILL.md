@@ -1,6 +1,6 @@
 ---
 name: weave
-description: Plan an objective into session-sized, verifiable Tickets kept in the repo. /weave <objective>; bare /weave shows status.
+description: Plan an objective into session-sized, verifiable Tickets kept in the repo. /weave <objective>; bare /weave shows the Overview.
 argument-hint: <objective or bug report>
 disable-model-invocation: true
 ---
@@ -9,7 +9,7 @@ disable-model-invocation: true
 
 `loom` means `python3 <this skill's base directory>/scripts/loom.py`. Every state change goes through it. The repo is the source of truth; this conversation is not.
 
-No objective given → follow `../weave-status/SKILL.md` instead.
+No objective given → follow `../unravel/SKILL.md` (the Overview) instead.
 
 **Fibre**: `loom fibre <name>` prints the path of a current Matt Pocock skill. Read that SKILL.md and follow it inline; where it says to invoke another skill, fibre that one too.
 

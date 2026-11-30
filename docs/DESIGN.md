@@ -13,9 +13,9 @@ v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map 
 
 | Command | Does |
 |---|---|
-| `/weave <objective>` | Plan: read or draw the Weave map and progress digest, read External plans, show the dashboard → `grill-with-docs` → `to-spec` → `to-tickets` → Test contracts → human approval. With no objective, behaves as `/weave-status`. |
-| `/weave-status` | Offer one first pass (Weave map + progress digest) if there is no Weave map, which works on a repo weave has never touched, `loom rethread`, open the dashboard, show status and what should happen next, offer to do it. |
-| `/weave-run` | Dispatch the ready frontier, then verify (`inspect`) and integrate (`bind`). |
+| `/weave <objective>` | Plan: read or draw the Weave map and progress digest, read External plans, show the dashboard → `grill-with-docs` → `to-spec` → `to-tickets` → Test contracts → human approval. With no objective, shows the Overview (`/unravel`). |
+| `/weave-run` | `loom rethread`, then act: approve plans, handle blocks, dispatch the frontier, verify (`inspect`) and integrate (`bind`). |
+| `/unravel [target] [level]` | Read-only. Offer one first pass if there is no Weave map, open the dashboard, then explain the repo at the depth asked: Overview, a Component (`glance` free; `guide`, `detail`), a Flow, or `all`. Replaces `/weave-status` (ADR-0008). |
 
 ## `loom` commands
 
@@ -80,7 +80,7 @@ Tiers `deep` / `standard` / `fast`, mapped per Harness. Orchestrator `deep`, Imp
 
 - **Planned Components.** Parts the design docs describe but no code implements yet. They may have no paths, are drawn dashed, and are exempt from the "matches no files" check.
 - **Drawing.** One sub-agent draws the Weave map, together with the progress digest: `standard` tier the first time, `fast` for refreshes. It reads `loom draft --outline`, a capped summary of folders, entry points and imports between folders, so it never needs the whole repo. Procedure: `skills/weave/reference/mapper.md`.
-- **When.** `/weave-status` asks once on a repo with no Weave map, and creates only these two files, no other setup. `/weave` draws it during Ground without asking, since it explores the repo anyway.
+- **When.** `/unravel` asks once on a repo with no Weave map, and creates only these two files, no other setup. `/weave` draws it during Ground without asking, since it explores the repo anyway.
 - **Detail.** `map.detail`: `standard` allows at most 12 Components and a ~2k-line outline; `full` has no limit and a ~6k-line outline. The dashboard adds pan, zoom and search above 12 Components.
 - **Validation.** Errors: too many Components, an edge naming an unknown Component, a path matching no files. Warnings: unmapped files, overlapping paths (the first Component in table order wins).
 - **Drift.** The stamp records the commit the Weave map was drawn at. Each rebuild checks for free, with git alone, for new files no Component covers and for folders added or removed. A stale Weave map becomes a `next` item, and the refresh sends only the old Weave map plus what changed.
@@ -95,6 +95,19 @@ Weave shows plans it didn't create, read-only.
 - **Taking over.** `/weave` can take over External Tickets: the new weave Ticket carries `**Source:**` and the original is never edited.
 - **Linking to Components.** On every rebuild, loom links each plan item (External Ticket or milestone) to Components. It tries commits whose subject names the item, mapped through the files they changed, then file paths in the item's text, then whole-word Component names and **Also called** terms. A bare issue number that exists in two plans links only when the commit names the plan. Links are derived, never stored, and cost no tokens. They colour the Weave map with the same priority as weave Tickets: blocked, needs attention, in progress, queued, done. The pulse is kept for a live weave agent. `pattern` prints one summary line, and `pattern --component` gives the detail.
 - **Leaving trackers alone.** `loom warp` doesn't repoint an existing tracker, so a repo still works with Matt's skills alone.
+
+## Unravel (ADR-0008)
+
+Read-only explanation of how a repo is built, at an explicit depth. The default is the free one.
+
+- **glance** (free). `loom unravel glance` extracts per Component: parts, largest files, declarations (Python `ast`; regex for TS/JS, Kotlin, Java, C#, Go, Rust and Swift), entry points, external dependencies, tests, and history from one `git log --numstat` pass. That includes the AI-assisted share: lines added by commits whose trailers name an AI tool, or by weave integrations. The results are cached in `.orchestrator/unravel/facts.json` (derived).
+- **Component guide** (`.orchestrator/unravel/<slug>.md`, committed). A model writes the Purpose, Inside (parts and internal edges), How a call moves through it, Key types, Talks to and Tests sections, plus Key files at `detail` level, from the glance facts and a few key files. `loom unravel check` validates every `file:line` it cites, writes "Where it came from" from git, generates the parts diagram, and stamps the commit and cited files.
+- **Flow** (`.orchestrator/unravel/flows/<slug>.md`). Trigger, a Steps table (# | Component | What happens | Where) and Data. loom generates the sequence diagram.
+- **Staleness.** A guide or Flow is out of date when files under its Component's paths, or files it cites, change after its stamp. loom names those files.
+- **Cost.** `loom unravel estimate` is arithmetic on line counts. `all guide` and `all detail` always ask first; a single guide asks above `unravel.confirm_above`.
+- **Dashboard.** Clicking a Component opens its panel: the guide, or the glance facts. The Flows tab draws sequence diagrams.
+- **Briefs.** Implementer briefs list the guides of the Components a Ticket's Owns touches.
+- **Install.** `install.sh --only unravel` installs just this skill. `skills/unravel/scripts` and `skills/unravel/reference` link to weave's, so it works on its own.
 
 ## Dashboard
 
@@ -112,6 +125,7 @@ There is no server (ADR-0006).
 - **v0.2:** the Weave map and the live dashboard.
 - **v0.3:** External plans, the progress digest, planned Components.
 - **v0.4:** plan items linked to Components and coloured on the Weave map.
+- **v0.5:** `/unravel` (Overview, Component guides, Flows); `/weave-status` retired.
 - **v2:** Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when
