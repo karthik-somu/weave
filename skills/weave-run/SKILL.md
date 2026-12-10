@@ -27,12 +27,13 @@ Repeat until nothing is dispatchable, awaiting verification, or verified-but-unb
 ## Verify
 
 1. `loom inspect <ID>` runs the Verify commands and checks scope and deleted tests.
-2. Machine checks pass → `loom inspect <ID> --brief` and dispatch a **Reviewer** sub-agent with that brief, at `standard` tier and preferably a different model from the Implementer's. Record its verdict and findings: `loom inspect <ID> --review pass|fail --note -`.
-3. `Risk: high` → show the user the diff summary and the review; record their answer with `--human pass|fail`.
-4. Any failure → `loom darn <ID> --note -` with **actionable** rework notes: each defect, where (file:line), expected vs actual, and what to change. When darn reports an escalation, stop and bring the snag to the user.
+2. When `inspect` says a Prover is needed, dispatch one with the brief `loom inspect <ID> --proof --brief` prints (never the Implementer's model if another is available), then record it with `loom inspect <ID> --proof --note -`.
+3. Machine checks (and any Proof) pass → `loom inspect <ID> --brief` and dispatch a **Reviewer** sub-agent with that brief, at `standard` tier and preferably a different model from the Implementer's. Record its verdict and findings: `loom inspect <ID> --review pass|fail --note -`.
+4. `Risk: high` → show the user the diff summary and the review; record their answer with `--human pass|fail`.
+5. Any failure → `loom darn <ID> --note -` with **actionable** rework notes: each defect, where (file:line), expected vs actual, and what to change. When darn reports an escalation, stop and bring the snag to the user.
 
 ## Guardrails
 
 - **Scope change**: when a handover says the work needs files outside Owns or different criteria, ask the user (unless `autonomy = "autonomous"`), then edit the Ticket and note why under `## Comments`.
 - **Context**: at about two-thirds of your own context, stop the loop and report; the next `/weave-run` resumes from the repo.
-- **Done**: when a Feature is fully integrated, tell the user `weave/<slug>` is ready and offer to open a PR. Merging to the base branch is always theirs. Offer to commit `.orchestrator/` records on the current branch.
+- **Done**: when a Feature is fully integrated and `loom pattern` shows no Feature Proof step left, tell the user `weave/<slug>` is ready and offer to open a PR. Merging to the base branch is always theirs. Offer to commit `.orchestrator/` records on the current branch.

@@ -31,3 +31,20 @@ A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**
 - **Test contract**: one line per acceptance criterion naming the test and what it asserts. Written now, before any code, by the Orchestrator.
 - **Source** (optional): the path of the External Ticket this Ticket takes over, such as `.scratch/<effort>/issues/12-x.md`. The dashboard then shows that issue as taken over. Never edit the source file.
 - **Blocked by**: Ticket numbers in this Feature (`01, 03`) or `<feature>/<NN>` across Features.
+- **(existing)**: end a Test contract line with `(existing)` when its test covers behaviour that is already there. Every other line's test must fail on the Feature branch without this Ticket's work; loom checks this (the can-fail check).
+
+## Proof (only when the user said yes)
+
+`loom thread <slug> --proofs` lists the offers with token costs. For each Ticket the user accepts:
+
+```markdown
+**Proof:**
+- `npx playwright test proof/login.spec.ts`
+- `python3 "$WEAVE_LOOM" compare out/orbit.csv proof/orbit-ref.csv --rtol 1e-9` (existing)
+
+**Reference:** Kepler's third law, analytic solution
+```
+
+- **Proof**: commands that drive the app's real surface and exit 0 on success. The Prover writes the tests they run, inside Owns, so Owns must cover them. A Proof command that `compare`s numbers needs **Reference**, the source of the expected numbers, unless the line is `(existing)`.
+- **Formal** (only when `[proof] formal = "ask"`): `yes` when the user accepted formal verification for this high-risk Ticket.
+- **Journey** (in `spec.md`, not a Ticket): `**Journey:**` commands for one end-to-end path across the whole Feature, and `**Journey owns:**` globs for its test files. A Prover writes them once every Ticket is integrated.

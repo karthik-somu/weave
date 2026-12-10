@@ -29,6 +29,7 @@ Requires git and Python 3.11+.
 - **Records**: everything lives in `.orchestrator/` inside the project. The ticket files and `events.jsonl` are the source of truth. `STATE.json` and `dashboard.html` are rebuilt from them by `loom` and are gitignored.
 - **Outside skills**: `loom fibre <name>` fetches the current version of a skill weave follows, caches it for 24 hours, and the agent follows it inline. A bare name comes from [mattpocock/skills](https://github.com/mattpocock/skills). `pstack:<name>`, `cursor-team-kit:<name>` and `cli-for-agent:<name>` come from those folders of [cursor/plugins](https://github.com/cursor/plugins). Planning uses `grill-with-docs`, `to-spec` and `to-tickets`. Implementation uses `tdd`, review uses `code-review`, and bugs go through `triage` and `diagnosing-bugs`. The Reviewer also follows `pstack:blast-radius` for `Risk: medium` and `high`, and `pstack:benchmark-checklist` when a criterion states a measured number. Its brief names them only then, so nothing else loads.
 - **No network needed**: weave works where GitHub can't be reached (ADR-0002). On a machine with access, `loom fibre --pack DIR` copies every skill weave can name, each with its licence, into a **Skill pack**. Carry the folder over and set `[fibre] pack` in `.orchestrator/config.toml` (or `WEAVE_FIBRE_PACK`). While it's set, the pack always wins. Without a pack, fibre tries the network with a 3-second probe and stops trying for an hour after a failure. `[fibre] offline = true` (or `WEAVE_FIBRE_OFFLINE=1`) skips the network entirely. It then uses the cache, a locally installed copy, and finally weave's own short **stand-in** (`skills/weave/reference/fallback/`), which the agent declares. The Verification tab shows which source each Ticket's skills came from, with stand-ins in amber.
+- **Proofs (optional)**: while planning, `/weave` lists the Tickets that could get a Proof, each with a token estimate, and asks you. A **Proof** shows the work running from outside, through the app's real surface (a command, an endpoint, a script that prints numbers), written by a **Prover** who didn't build it. Once written, loom re-runs Proofs for free: after rework, and on the whole Feature branch before it offers a PR. Numeric Proofs compare output with a committed reference within a stated tolerance (`loom compare`). Every new test, and every Proof, must also fail without the work, which loom checks for free (the **can-fail check**). See ADR-0010.
 - **Any harness**: if the harness has no native sub-agents, `loom shuttle <ID>` prints a self-contained brief you can paste into a new session in Codex, Cursor, OpenCode, Hermes or anything else that can run a shell command.
 - **Weave map**: `.orchestrator/weave-map.md` describes the repo's architecture as Components (name, purpose, paths, built or planned) and the edges between them, plus a Mermaid diagram that renders on GitHub and in IDE previews. One sub-agent draws it, and it's committed, so later Sessions reuse it instead of re-reading the code. `loom` notices for free when new code falls outside it and offers a refresh.
 - **Existing plans**: weave shows plans it didn't create, read-only, and never edits them (ADR-0007). Matt Pocock's local tracker (`.scratch/<effort>/map.md` and `issues/`) is parsed directly, for free. Free-form progress docs (handovers, session tables, roadmaps) are summarised once into `.orchestrator/PROGRESS.md`, with each milestone citing its source line. That summary is refreshed when those docs change. `/weave` can take over chosen issues as weave Tickets that link back to the original.
@@ -77,6 +78,9 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | Matt Pocock tracker issues | None: `loom` parses them | Always |
 | Reading the Weave map and digest | About one line per Component or milestone | Each plan |
 | Dashboard | None: loom writes it and the model never reads it | Always |
+| Can-fail check, Proof re-runs, Feature re-run | None: `loom` runs the commands | Every verification |
+| A Proof | One Prover Session at `standard`, about 40k tokens for Size S and 80k for M; a Feature journey about 100k | Only for Tickets you said yes to |
+| Formal verification | About 120–200k per Ticket | Only with `proof.formal = "ask"` and your yes |
 
 `/unravel` asks before the first pass, because that is the one step with a noticeable cost. Guides and Flows cost tokens only when you ask for them by level. Figures are estimates; they vary with the repo and the model.
 
@@ -100,6 +104,9 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `git.worktree_dir` | `"../<repo>.weave"` | Where Ticket worktrees go |
 | `verify.suite` | detected | Full test suite, run after every merge into the feature branch |
 | `verify.test_globs` | common test paths | Files that count as tests (deleting one fails verification) |
+| `verify.can_fail` | `true` | New tests must fail without the implementation (Tickets planned from v0.8) |
+| `proof.enabled` | `true` | `false` ignores every `**Proof:**` field; Tickets verify as before v0.8 |
+| `proof.formal` | `"off"` | `"ask"` offers formal verification for high-risk Tickets while planning |
 | `dashboard.open` | `true` | `/unravel` opens the dashboard; set `false` to only print the link |
 | `dashboard.check_seconds` | `30` | How often an open dashboard checks for updates |
 | `dashboard.reopen_hours` | `12` | Within this window `/unravel` prints the link instead of opening another tab |
@@ -170,8 +177,9 @@ Weave's verification uses skills from pstack, Lauren Tan's engineering skills fo
 | Review: what a diff could break elsewhere, proven by running code (`Risk: medium`/`high`) | `pstack:blast-radius` |
 | Review: vetting a measured number | `pstack:benchmark-checklist` |
 | Plain prose, where those skills ask for it | `pstack:unslop` |
+| Proof: formal verification, when you opt in | `pstack:create-formal-verification-skill` |
 
-Weave's planned Proof pass and can-fail check come from pstack's idea that a check you have never seen fail proves nothing.
+Weave's Proof pass and can-fail check come from pstack's idea that a check you have never seen fail proves nothing.
 
 ### Cursor: [cursor-team-kit and cli-for-agent](https://github.com/cursor/plugins) (MIT)
 

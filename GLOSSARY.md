@@ -60,6 +60,14 @@ _Avoid_: worker, sub-agent (as a role name), coder
 The second pass a Ticket can need before it counts as complete: its behaviour shown working from outside, through the app's real surface, by tests that can be re-run with no model. A Ticket has one only when the user chose it during planning, and only for behaviour a command can decide pass or fail.
 _Avoid_: e2e pass, QA, acceptance run, Pass 2 (outside this definition)
 
+**Can-fail check**:
+loom's free check that a Ticket's new tests, and each of its Proofs, fail on the Feature branch without the Ticket's work. A test case marked existing covers behaviour already there, so it must pass there instead.
+_Avoid_: mutation test, red check, negative test
+
+**Journey**:
+One end-to-end path through a whole Feature, proved after every Ticket is integrated by a single Prover. Like a Proof, it is chosen during planning.
+_Avoid_: e2e suite, smoke test, user flow (a Flow is Unravel's)
+
 **Prover**:
 A sub-agent that is never the Ticket's Implementer and writes and runs a Ticket's Proof. It doesn't change product code.
 _Avoid_: verifier, tester, QA agent

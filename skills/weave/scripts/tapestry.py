@@ -106,6 +106,8 @@ const col = s => `var(--s-${VAR[s]||'planned'})`;
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const pill = s => `<span class="pill" style="background:${col(s)}">${s.replace(/_/g," ").toLowerCase()}</span>`;
 let T = [];
+const PMARK = {planned: ['◇', 'muted', 'Proof planned, not run yet'], passed: ['✓', 'ok', 'Proof passed'], failed: ['✗', 'bad', 'Proof failed']};
+const pmark = t => { const m = PMARK[t.proof_mark]; return m ? `<span class="${m[1]}" title="${m[2]}">${m[0]}</span>` : ""; };
 const ago = ts => { if(!ts) return "never"; const s=(Date.now()-Date.parse(ts))/1000; return s<90?`${s|0}s ago`:s<5400?`${s/60|0}m ago`:s<172800?`${s/3600|0}h ago`:`${s/86400|0}d ago`; };
 
 let SEL = null;
@@ -124,8 +126,10 @@ const TABS = {
         ${f.approved ? "" : ' <span class="pill" style="background:var(--s-planned)">plan not approved</span>'}
         ${f.done ? ' <span class="pill" style="background:var(--s-integrated)">ready for PR</span>' : ""}
         ${bar(ts)}
-        <table><tr><th>Ticket</th><th>State</th><th>Size</th><th>Risk</th><th>Blocked by</th></tr>
-        ${ts.map(t => `<tr><td><code>${t.id}</code> ${esc(t.title)}</td><td>${pill(t.state)}</td><td>${t.size||"?"}</td><td>${t.risk||"?"}</td><td>${t.deps.map(d=>`<code>${d}</code>`).join(" ")||'<span class="muted">none</span>'}</td></tr>`).join("")}
+        ${f.proof ? `<p class="${f.proof.pass ? "ok" : "bad"}">${f.proof.pass ? "✓" : "✗"} every Proof re-run on ${esc(f.branch)} @ <code>${esc(f.proof.commit)}</code> ${ago(f.proof.at)}</p>` : ""}
+        ${f.proof_step ? `<p class="muted">${esc(f.proof_step)}</p>` : ""}
+        <table><tr><th>Ticket</th><th>State</th><th>Size</th><th>Risk</th><th>Proof</th><th>Blocked by</th></tr>
+        ${ts.map(t => `<tr><td><code>${t.id}</code> ${esc(t.title)}</td><td>${pill(t.state)}</td><td>${t.size||"?"}</td><td>${t.risk||"?"}</td><td>${pmark(t) || '<span class="muted">none</span>'}</td><td>${t.deps.map(d=>`<code>${d}</code>`).join(" ")||'<span class="muted">none</span>'}</td></tr>`).join("")}
         </table>${blocked.map(t => `<p class="bad">⚠ ${t.id}: ${esc(t.snag)}</p>`).join("")}</div>`;
     }
     const P = S.progress;
@@ -155,7 +159,7 @@ const TABS = {
     if (!T.length) return externalBoard() || '<p class="muted">No Tickets yet.</p>';
     const cols = ORDER.filter(s => s !== "CANCELLED" || T.some(t => t.state === s));
     return `<div class="board">${cols.map(s => `<div class="col"><h3>${s.replace(/_/g," ").toLowerCase()} · ${T.filter(t=>t.state===s).length}</h3>
-      ${T.filter(t => t.state === s).map(t => `<div class="tk" style="--c:${col(s)}"><b><code>${t.id}</code></b>
+      ${T.filter(t => t.state === s).map(t => `<div class="tk" style="--c:${col(s)}"><b><code>${t.id}</code></b> ${pmark(t)}
         <div class="t">${esc(t.title)}</div><div class="muted">${t.size||"?"} · ${t.risk||"?"} risk · ${t.tier}
         ${t.attempts ? ` · rework ×${t.attempts}` : ""}${t.claim ? `<br>${t.claim_live ? "⟳" : "✗ stale"} ${esc(t.claim.agent)} · ${ago(t.claim.beat)}` : ""}</div></div>`).join("")}
       </div>`).join("")}</div>${externalBoard()}`;
@@ -185,13 +189,20 @@ const TABS = {
     return T.map(t => { const r = t.rounds[t.rounds.length-1] || {}; const m = r.machine;
       return `<div class="card"><b><code>${t.id}</code> ${esc(t.title)}</b> ${pill(t.state)}
         <span class="muted">· round ${r.round||0} · rework ×${t.attempts}${t.tests_by?` · tests by ${esc(t.tests_by)}`:""}</span>
-        <table><tr><th>Acceptance criteria</th><th>Verify commands (last run)</th><th>Review</th></tr><tr>
+        <table><tr><th>Acceptance criteria</th><th>Verify commands (last run)</th>${t.proof.length ? `<th>Proof ${pmark(t)}</th>` : ""}<th>Review</th></tr><tr>
         <td>${t.criteria.map(c => `${c.done?"☑":"☐"} ${esc(c.text)}`).join("<br>") || '<span class="muted">none</span>'}
           ${t.test_contract?"":'<br><span class="bad">no Test contract</span>'}</td>
         <td>${t.verify.map(v => { const c = m && m.checks.find(c => c.cmd === v);
             return `${c ? (c.rc===0?'<span class="ok">✓</span>':'<span class="bad">✗</span>') : '<span class="muted">·</span>'} <code>${esc(v)}</code>`; }).join("<br>")}
           ${m && m.out_of_scope.length ? `<br><span class="bad">outside Owns: ${m.out_of_scope.map(esc).join(", ")}</span>` : ""}
-          ${m && m.deleted_tests.length ? `<br><span class="bad">deleted tests: ${m.deleted_tests.map(esc).join(", ")}</span>` : ""}</td>
+          ${m && m.deleted_tests.length ? `<br><span class="bad">deleted tests: ${m.deleted_tests.map(esc).join(", ")}</span>` : ""}
+          ${m && (m.proof_touched||[]).length ? `<br><span class="bad">Proof files changed: ${m.proof_touched.map(esc).join(", ")}</span>` : ""}
+          ${m && m.can_fail ? `<br>${m.can_fail.pass ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>'} can fail without the implementation` : ""}</td>
+        ${t.proof.length ? `<td>${t.proof.map(v => { const c = r.proof && r.proof.checks.find(c => c.cmd === v);
+            return `${c ? (c.rc===0?'<span class="ok">✓</span>':'<span class="bad">✗</span>') : '<span class="muted">·</span>'} <code>${esc(v)}</code>${t.proof_existing.includes(v) ? ' <span class="muted">(existing)</span>' : ""}`; }).join("<br>")}
+          ${r.proof && r.proof.by ? `<br><span class="muted">by ${esc(r.proof.by)}</span>` : ""}
+          ${r.proof && r.proof.can_fail ? `<br>${r.proof.can_fail.pass ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>'} can fail without the implementation` : ""}
+          ${r.proof && (r.proof.product_changed||[]).length ? `<br><span class="bad">Prover changed product code: ${r.proof.product_changed.map(esc).join(", ")}</span>` : ""}</td>` : ""}
         <td>${r.review ? `${r.review.verdict==="pass"?'<span class="ok">✓ pass</span>':'<span class="bad">✗ fail</span>'} ${esc(r.review.by)}` : '<span class="muted">pending</span>'}
           ${r.human ? `<br>human: ${r.human.verdict==="pass"?'<span class="ok">✓</span>':'<span class="bad">✗</span>'}` : (t.risk==="high"?'<br><span class="muted">human review required</span>':"")}</td>
         </tr></table>
@@ -313,15 +324,16 @@ function mapView() {
     const tl = work(c).map(x => x.line).join("\n");
     nodes += `<g data-n="${esc(c.name)}" class="${SEL === c.name ? "sel" : ""}"><rect class="${o.cls}" x="${p.x}" y="${p.y}" width="${L.W}" height="${L.H}" rx="9" fill="var(--panel)"
         stroke="${o.c}" stroke-width="${o.c === "var(--m-idle)" ? 1.5 : 2.5}" ${o.dash ? 'stroke-dasharray="5 4"' : ""}/>
-      <text x="${p.x+12}" y="${p.y+22}" font-weight="600">${esc(c.name.length > 26 ? c.name.slice(0,25) + "…" : c.name)}${active(c) ? ` · ${active(c)} in progress` : ""}</text>
+      <text x="${p.x+12}" y="${p.y+22}" font-weight="600">${esc(c.name.length > 26 ? c.name.slice(0,25) + "…" : c.name)}${c.proved ? ' <tspan fill="var(--s-verified)">✓</tspan>' : ""}${active(c) ? ` · ${active(c)} in progress` : ""}</text>
       <text class="sub" x="${p.x+12}" y="${p.y+40}">${c.status === "planned" ? "planned · " : ""}${esc(c.purpose.length > 32 ? c.purpose.slice(0,31) + "…" : c.purpose)}</text>
-      <title>${esc(c.name)}: ${esc(c.purpose)}\n${c.paths.map(esc).join(", ")} · ${c.files} files\n${o.label}${tl ? "\n" + esc(tl) : ""}</title></g>`; });
+      <title>${esc(c.name)}: ${esc(c.purpose)}\n${c.paths.map(esc).join(", ")} · ${c.files} files\n${o.label}${c.proved ? "\nevery Proof on it passed" : ""}${tl ? "\n" + esc(tl) : ""}</title></g>`; });
   const sw = (c, l, dash) => `<span><span class="swatch" style="--c:${c}${dash ? ";border-style:dashed" : ""}"></span>${l}</span>`;
   const KEYS = {active: ["var(--m-active)", "in progress (pulses while a weave agent works on it)"], queued: ["var(--m-active)", "queued: open, next or later", 1],
     attention: ["var(--m-attention)", "rework / awaiting verification"], blocked: ["var(--m-blocked)", "blocked"],
     done: ["var(--m-done)", "all its work done"], idle: ["var(--m-idle)", "built, nothing in flight"], planned: ["var(--m-planned)", "planned, not built yet", 1]};
   const present = new Set(M.components.map(c => overlay(c).key));
-  const legend = Object.entries(KEYS).filter(([k]) => present.has(k)).map(([, v]) => sw(v[0], v[1], v[2])).join(" ");
+  const legend = Object.entries(KEYS).filter(([k]) => present.has(k)).map(([, v]) => sw(v[0], v[1], v[2])).join(" ")
+    + (M.components.some(c => c.proved) ? ' <span><span class="ok">✓</span> every Proof on it passed</span>' : "");
   const quiet = !M.components.some(c => work(c).length);
   const loose = (M.unlinked || []).filter(i => i.kind !== "done");
   const d = M.drift || {};

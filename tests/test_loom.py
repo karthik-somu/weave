@@ -431,17 +431,224 @@ class ReviewAndSourceTests(LoomTestCase):
     def test_fields_and_record_keys_from_later_versions_are_ignored(self):
         self.ticket("auth", 1, "Login form")
         t = self.repo / ".orchestrator/features/auth/issues/01-login_form.md"
-        t.write_text(t.read_text().replace("**Tier:** standard", "**Tier:** standard\n\n**Proof:**\n- `npm run e2e`"))
+        t.write_text(t.read_text().replace("**Tier:** standard", "**Tier:** standard\n\n**Model check:**\n- `tlc spec.tla`"))
         self.loom("thread", "auth", "--approve")
         self.loom("shuttle", "auth/01")
         self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
         self.loom("inspect", "auth/01")
         rp = sorted((self.repo / ".orchestrator/verification").rglob("*.json"))[-1]
-        rec = json.loads(rp.read_text()); rec["proof"] = {"pass": True, "from": "v0.8"}
+        rec = json.loads(rp.read_text()); rec["model_check"] = {"pass": True, "from": "v0.9"}
         rp.write_text(json.dumps(rec))
         out = self.loom("inspect", "auth/01", "--review", "pass", "--note", "-", stdin="fine")
         self.assertIn("VERIFIED", out)
         self.assertEqual(self.state("auth/01")["state"], "VERIFIED")
+
+
+class CanFailTests(LoomTestCase):
+    """v0.8: the Verify commands must be able to fail without the implementation (Tickets planned from v0.8)."""
+    def plan(self, verify="test -f src/login_form.py", contract=None):
+        self.ticket("auth", 1, "Login form", verify=verify)
+        if contract:
+            p = self.repo / ".orchestrator/features/auth/issues/01-login_form.md"
+            p.write_text(p.read_text().replace("- `test_login_form`: asserts Login form works.", contract))
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "x = 1\n", "tests/test_login_form.py": "pass\n"})
+        return self.loom("inspect", "auth/01")
+
+    def test_new_tickets_are_stamped_with_the_loom_version(self):
+        self.ticket("auth", 1, "Login form")
+        self.loom("thread", "auth")
+        text = (self.repo / ".orchestrator/features/auth/issues/01-login_form.md").read_text()
+        self.assertIn(f"**Planned with:** loom {L.LOOM_VERSION}", text)
+
+    def test_tests_that_fail_without_the_work_pass_the_check(self):
+        out = self.plan()
+        self.assertIn("✓ can fail", out)
+        self.assertIn("needs Reviewer", out)
+        self.assertTrue(self.state("auth/01")["rounds"][-1]["machine"]["can_fail"]["pass"])
+        self.assertFalse(list((self.base / "proj.weave").glob("*--can-fail")))  # scratch worktree cleaned up
+
+    def test_tests_that_pass_without_the_work_fail_the_check(self):
+        out = self.plan(verify="true")
+        self.assertIn("✗ can fail", out)
+        self.assertIn("FAILED machine checks", out)
+
+    def test_existing_lines_must_pass_without_the_work(self):
+        out = self.plan(verify="test -f README.md",
+                        contract="- `test_readme`: the README is there. (existing)")
+        self.assertIn("✓ can fail", out)
+        self.assertIn("needs Reviewer", out)
+
+    def test_tickets_from_before_v08_and_the_off_switch_skip_it(self):
+        self.set_config("can_fail = true", "can_fail = false")
+        self.assertIn("needs Reviewer", self.plan(verify="true"))
+        self.set_config("can_fail = false", "can_fail = true")
+        self.ticket("auth", 2, "Old one", verify="true")
+        p = self.repo / ".orchestrator/features/auth/issues/02-old_one.md"
+        p.write_text(p.read_text().replace("**Status:**", "**State:** READY\n\n**Attempts:** 0\n\n**Status:**"))
+        self.loom("thread", "auth")
+        self.assertNotIn("Planned with", p.read_text())  # already in flight under v0.7: not stamped
+        self.loom("shuttle", "auth/02")
+        self.implement("auth/02", {"src/old_one.py": "x\n"})
+        out = self.loom("inspect", "auth/02")
+        self.assertNotIn("can fail", out)
+        self.assertIn("needs Reviewer", out)
+
+
+class ProofTests(LoomTestCase):
+    PROOF = "sh tests/proof_login.sh"
+
+    def plan(self, proof=PROOF, extra=""):
+        self.ticket("auth", 1, "Login form", owns="src/login_form.py, tests/**")
+        p = self.repo / ".orchestrator/features/auth/issues/01-login_form.md"
+        p.write_text(p.read_text().replace("**Tier:** standard", f"**Tier:** standard\n\n**Proof:**\n- `{proof}`{extra}"))
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
+        return self.loom("inspect", "auth/01")
+
+    def prove(self, files=None):
+        brief = self.loom("inspect", "auth/01", "--proof", "--brief")
+        wt = self.wt("auth/01")
+        for rel, content in (files or {"tests/proof_login.sh": "test -f src/login_form.py\n"}).items():
+            (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+            (wt / rel).write_text(content)
+        sh("git add -A && git commit -qm 'auth/01 proof'", wt)
+        return brief, self.loom("inspect", "auth/01", "--proof", "--note", "-", stdin="PROOF: pass")
+
+    def test_proof_runs_between_machine_checks_and_the_reviewer(self):
+        self.assertIn("needs Prover", self.plan())
+        self.assertEqual(self.state("auth/01")["proof_mark"], "planned")
+        brief, out = self.prove()
+        self.assertIn("Prover for Ticket auth/01", brief)
+        self.assertIn("WEAVE_ROLE=prover", brief)
+        self.assertIn("prover.md", brief)
+        self.assertIn(self.PROOF, brief)
+        self.assertIn("✓ proof: " + self.PROOF, out)
+        self.assertIn("✓ can fail: Proof", out)
+        self.assertIn("needs Reviewer", out)
+        self.assertIn("Proof: passed", self.loom("inspect", "auth/01", "--brief"))
+        self.assertIn("VERIFIED", self.loom("inspect", "auth/01", "--review", "pass"))
+        self.assertEqual(self.state("auth/01")["proof_mark"], "passed")
+
+    def test_the_prover_may_not_change_product_code(self):
+        self.plan()
+        _, out = self.prove({"tests/proof_login.sh": "test -f src/login_form.py\n", "src/login_form.py": "y = 2\n"})
+        self.assertIn("the Prover changed product code: src/login_form.py", out)
+        self.assertIn("FAILED Proof", out)
+        self.assertEqual(self.state("auth/01")["proof_mark"], "failed")
+
+    def test_a_proof_that_passes_without_the_work_fails(self):
+        self.plan()
+        _, out = self.prove({"tests/proof_login.sh": "true\n"})
+        self.assertIn("✗ can fail", out)
+        self.assertIn("FAILED Proof", out)
+
+    def test_rework_keeps_proof_files_and_reruns_them_free(self):
+        self.plan()
+        self.prove()
+        self.loom("inspect", "auth/01", "--review", "fail", "--note", "-", stdin="rename x")
+        self.loom("darn", "auth/01", "--note", "-", stdin="rename x")
+        brief = self.loom("shuttle", "auth/01")
+        self.assertIn("Proof files (the Prover's; never change them", brief)
+        self.assertIn("tests/proof_login.sh", brief)
+        self.implement("auth/01", {"src/login_form.py": "y = 1\n", "tests/proof_login.sh": "true\n"})
+        out = self.loom("inspect", "auth/01")
+        self.assertIn("Proof files changed after the Prover wrote them: tests/proof_login.sh", out)
+        self.loom("darn", "auth/01", "--note", "-", stdin="leave the Proof alone")
+        self.loom("shuttle", "auth/01")
+        wt = self.wt("auth/01")
+        sh("git checkout HEAD~1 -- tests/proof_login.sh && git commit -qam restore", wt)
+        self.implement("auth/01", {"src/login_form.py": "z = 1\n"})
+        out = self.loom("inspect", "auth/01")
+        self.assertIn("needs the Proof re-run (free)", out)
+        self.assertIn("needs Reviewer", self.loom("inspect", "auth/01", "--proof"))
+
+    def test_off_switch_ignores_the_field(self):
+        self.set_config("enabled = true", "enabled = false")
+        self.assertIn("needs Reviewer", self.plan())
+        self.assertEqual(self.state("auth/01")["proof_mark"], "")
+
+    def test_feature_reruns_every_proof_before_a_pr(self):
+        self.plan()
+        self.prove()
+        self.loom("inspect", "auth/01", "--review", "pass")
+        self.loom("bind", "auth/01")
+        nxt = self.loom("pattern")
+        self.assertIn("loom inspect --feature auth", nxt)
+        self.assertNotIn("open a PR", nxt)
+        out = self.loom("inspect", "--feature", "auth")
+        self.assertIn("✓ auth/01: " + self.PROOF, out)
+        self.assertIn("ready for a PR", out)
+        self.assertIn("open a PR", self.loom("pattern"))
+
+    def test_feature_journey_is_proved_after_integration(self):
+        self.plan()
+        self.prove()
+        spec = self.repo / ".orchestrator/features/auth/spec.md"
+        spec.write_text("# Auth\n\n**Journey:**\n- `sh journey/login.sh`\n\n**Journey owns:** journey/**\n")
+        self.loom("inspect", "auth/01", "--review", "pass")
+        self.loom("bind", "auth/01")
+        self.assertIn("--feature auth --brief", self.loom("pattern"))
+        self.loom("inspect", "--feature", "auth", ok=False)
+        brief = self.loom("inspect", "--feature", "auth", "--brief")
+        self.assertIn("Prover for Feature 'auth'", brief)
+        iw = self.base / "proj.weave" / "auth--integration"
+        (iw / "journey").mkdir()
+        (iw / "journey/login.sh").write_text("test -f src/login_form.py && test -f tests/proof_login.sh\n")
+        sh("git add -A && git commit -qm journey", iw)
+        out = self.loom("inspect", "--feature", "auth")
+        self.assertIn("✓ journey: sh journey/login.sh", out)
+        self.assertIn("ready for a PR", out)
+
+    def test_numeric_proof_needs_a_named_reference(self):
+        self.ticket("phys", 1, "Orbit", owns="src/orbit.py, tests/**")
+        p = self.repo / ".orchestrator/features/phys/issues/01-orbit.md"
+        cmd = 'python3 "$WEAVE_LOOM" compare out.csv tests/ref.csv --rtol 1e-9'
+        p.write_text(p.read_text().replace("**Tier:** standard", f"**Tier:** standard\n\n**Proof:**\n- `{cmd}`"))
+        self.assertIn("**Reference:**", self.loom("thread", "phys", ok=False))
+        p.write_text(p.read_text().replace("**Tier:** standard", "**Tier:** standard\n\n**Reference:** Kepler's third law"))
+        self.loom("thread", "phys")
+
+    def test_offers_list_costs_and_formal_only_when_asked(self):
+        self.ticket("pay", 1, "Retry charges", risk="high")
+        out = self.loom("thread", "pay", "--proofs")
+        self.assertIn("Prover ≈ 40k tokens", out)
+        self.assertIn("Feature journey", out)
+        self.assertNotIn("formal", out)
+        self.set_config('formal = "off"', 'formal = "ask"')
+        self.assertIn("formal verification (touches 'Retry')", self.loom("thread", "pay", "--proofs"))
+        self.set_config("enabled = true", "enabled = false")
+        self.assertIn("Proofs are off", self.loom("thread", "pay", "--proofs"))
+
+    def test_formal_line_only_when_opted_in_and_asked(self):
+        self.plan(extra="\n\n**Formal:** yes")
+        self.assertNotIn("formal", self.loom("inspect", "auth/01", "--proof", "--brief").lower().split("prover.md")[1])
+        self.set_config('formal = "off"', 'formal = "ask"')
+        self.assertIn("pstack:create-formal-verification-skill", self.loom("inspect", "auth/01", "--proof", "--brief"))
+
+
+class CompareTests(unittest.TestCase):
+    def check(self, act, exp, *flags):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a").write_text(act)
+            (Path(d) / "e").write_text(exp)
+            return subprocess.run([sys.executable, str(LOOM), "compare", "a", "e", *flags], cwd=d,
+                                  capture_output=True, text=True)
+
+    def test_numbers_within_tolerance(self):
+        self.assertEqual(self.check("t=1.0 x=2.0000000001\n", "t=1 x=2.0\n", "--rtol", "1e-9").returncode, 0)
+        r = self.check("x=2.1\n", "x=2.0\n", "--rtol", "1e-9")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("got 2.1, expected 2.0", r.stdout)
+
+    def test_exact_without_tolerance_and_text_must_match(self):
+        self.assertEqual(self.check("x=1e-3\n", "x=0.001\n").returncode, 0)
+        self.assertEqual(self.check("x=0.0010001\n", "x=0.001\n").returncode, 1)
+        r = self.check("y=1\n", "x=1\n")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("text around the numbers differs", r.stdout)
 
 
 class LifecycleTests(LoomTestCase):

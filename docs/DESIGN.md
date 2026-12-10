@@ -19,7 +19,7 @@ v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map 
 
 ## `loom` commands
 
-`warp` (init) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack). `loom help` shows plain meanings.
+`warp` (init) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack) · `thread <slug> --proofs` (Proof offers with costs) · `inspect <ID> --proof [--brief]` (Prover brief / run the Proof) · `inspect --feature <slug> [--brief]` (Feature re-run / journey Prover) · `compare` (numbers within a tolerance). `loom help` shows plain meanings.
 
 ## Outside skills (ADR-0002)
 
@@ -41,6 +41,7 @@ Fetched on use, cached by commit SHA ≤24h, followed inline. A bare name comes 
 | Implementer | `tdd` (+ `implement`) |
 | Uncertain design | `prototype` |
 | Reviewer | `code-review`; `pstack:blast-radius` (Risk medium/high); `pstack:benchmark-checklist` (a criterion states a number) |
+| Prover | `pstack:create-formal-verification-skill`, only for a Ticket with `Formal: yes` while `[proof] formal = "ask"` |
 | Session ending | `handoff` |
 | Decision for someone else | `to-questionnaire` |
 
@@ -56,7 +57,7 @@ Fetched on use, cached by commit SHA ≤24h, followed inline. A bare name comes 
   STATE.json  dashboard.html  # derived, gitignored (ADR-0004)
 ```
 
-Ticket ID `<feature>/NN`. Extension fields (bold-line style): `Owns`, `Size` (S/M/L — L must split), `Risk` (low/medium/high), `Tier`, `Verify`, `Attempts`.
+Ticket ID `<feature>/NN`. Extension fields (bold-line style): `Owns`, `Size` (S/M/L — L must split), `Risk` (low/medium/high), `Tier`, `Verify`, `Attempts`; from v0.8 `Proof`, `Reference`, `Formal` and `Planned with` (stamped by loom). A Feature's `spec.md` may carry `Journey` and `Journey owns`. Round records gain `machine.can_fail`, `machine.proof_touched` and `proof`; a Feature re-run is `verification/<slug>/feature.json`.
 
 `loom` always resolves `.orchestrator/` in the main checkout (`git rev-parse --git-common-dir`); writes take a file lock.
 
@@ -72,13 +73,22 @@ Dispatch tier from Harness profile (ADR-0005): native parallel sub-agents in wor
 
 Orchestrator writes Test contract at planning → Implementer writes tests first (`tdd`) and records commands/results → Orchestrator re-runs commands → Reviewer (fresh context, `code-review`) checks every criterion is genuinely asserted and no test was weakened. `Risk: high` adds a separate test author before implementation. Max 2 rework cycles, then escalate.
 
+**Can-fail check (v0.8).** After the Verify commands pass, loom brings only the Ticket's test files onto a scratch checkout of `weave/<slug>` and runs Verify again: at least one command must fail there, or the tests don't test this work. A Test contract line marked `(existing)` covers behaviour already there; when every line is, Verify must pass there instead. Free; it applies only to Tickets stamped `Planned with: loom 0.8` or later, and `[verify] can_fail = false` turns it off.
+
+**Proof (v0.8, ADR-0010).** A second pass, chosen per Ticket while planning: `loom thread <slug> --proofs` lists each Ticket with a Prover estimate, and the user says yes or no. A yes becomes a `**Proof:**` list of commands that drive the app's real surface. Order: machine checks → Prover → `loom inspect <ID> --proof` → Reviewer → human (high risk) → VERIFIED, with no new state. The Prover is never the Implementer, works at `standard` tier on another model where possible, writes only test files inside Owns (product code changes fail the Proof), and commits on the Ticket branch, so its tests join the suite at integration. Each Proof must also fail without the work (`(existing)` lines must pass). After rework the Proof re-runs for free, and the Implementer may not change Proof files. A Proof that is itself wrong goes to the user.
+
+- **Numeric Proofs.** A saved input, a committed reference and a stated tolerance: `python3 "$WEAVE_LOOM" compare <output> <reference> [--rtol R] [--atol A]`, exact when none is given. A non-`(existing)` line needs `**Reference:**` naming where the numbers come from.
+- **Feature level.** Once every Ticket is integrated, loom re-runs every Proof on `weave/<slug>` (free) before it offers a PR. A `**Journey:**` in the spec adds one Prover that walks the whole Feature, writing only under `**Journey owns:**`.
+- **Formal verification.** `[proof] formal = "ask"` (default `"off"`) offers `pstack:create-formal-verification-skill` for high-risk Tickets that mention concurrency, retries, state machines or parsers, with a cost and a warning when no TLA+ tool is installed. A yes is `**Formal:** yes`, which adds one line to the Prover's brief. With `"off"` nothing about it reaches any brief.
+- **Off switch.** `[proof] enabled = false` ignores every `**Proof:**` field, so Tickets verify as in v0.7.
+
 ## Human gates (`config.toml`)
 
 Plan approval · scope change · escalation after 2 reworks · human review of `Risk: high` — all on by default; `autonomy = "autonomous"` turns off the first two. Merge to `main` is always human.
 
 ## Models
 
-Tiers `deep` / `standard` / `fast`, mapped per Harness. Orchestrator `deep`, Implementer per Ticket (default `standard`), Reviewer `standard` and preferably a different model.
+Tiers `deep` / `standard` / `fast`, mapped per Harness. Orchestrator `deep`, Implementer per Ticket (default `standard`), Reviewer and Prover `standard` and preferably a different model from the Implementer's.
 
 ## Weave map
 
@@ -139,13 +149,13 @@ There is no server (ADR-0006).
 - **v0.5:** `/unravel` (Overview, Component guides, Flows); `/weave-status` retired.
 - **v0.6:** `loom mend`, a free code-only refresh; models only for what it lists.
 - **v0.7:** outside skills from `cursor/plugins` (pstack and Cursor) beside Matt's; Skill pack and offline lookup; stand-ins for every skill; skill sources on the Verification tab; Reviewer `blast-radius` / `benchmark-checklist`.
-- **v0.8 (planned):** can-fail check, Proof pass and Prover, Feature-level Proof re-run, numeric Proofs, dashboard Proof marks.
+- **v0.8:** can-fail check with `(existing)`; Proof pass and Prover, offered with costs during planning; Feature-level Proof re-run and optional journey; numeric Proofs (`loom compare`); the formal-verification opt-in (`[proof] formal`); dashboard Proof marks (◇ planned, ✓ passed, ✗ failed; ✓ on a Component whose every Proof passed); off switches.
 - **v0.9 (planned):** setup Ticket (`verify-<app>` skill + control CLI), feature-map links, verify-skill freshness.
-- **v2:** formal verification (opt-in), Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
+- **v2:** keeping formal models current (`maintain-formal-verification-skill`), `statechart`, Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when
 
-`loom` unit tests (stdlib `unittest`) pass, and an end-to-end trial on a throwaway repo plans a small Feature, dispatches 2 Tickets in parallel, sends one through rework, and resumes a deliberately killed Session. From v0.7, every skill step also works with the network blocked, using a Skill pack or the stand-ins.
+`loom` unit tests (stdlib `unittest`) pass, and an end-to-end trial on a throwaway repo plans a small Feature, dispatches 2 Tickets in parallel, sends one through rework, and resumes a deliberately killed Session. From v0.7, every skill step also works with the network blocked, using a Skill pack or the stand-ins. From v0.8, each release can be switched off in `config.toml` (or reverted) on a repo that used it, and the previous version still works there.
 
 ## Packaging
 

@@ -49,7 +49,8 @@ TRANSITIONS = {
     "CANCELLED": set(),
 }
 DISPATCHABLE = {"READY", "PAUSED", "REWORK"}
-ROLES = {"orchestrator", "implementer", "test-author", "reviewer"}
+ROLES = {"orchestrator", "implementer", "test-author", "reviewer", "prover"}
+LOOM_VERSION = "0.8.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json"]
 
 HELP = """\
@@ -67,6 +68,10 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   splice <ID> --note F [--done] write a Handover and release the Claim     (handover)
   inspect <ID> [--brief | --review pass|fail | --human pass|fail]
                                run checks / Reviewer brief / record verdict (verify)
+  inspect <ID> --proof [--brief]  run the Proof / print the Prover brief    (prove)
+  inspect --feature F [--brief]   re-run every Proof on weave/F / journey   (prove the Feature)
+  thread <feature> --proofs    list Tickets that could get a Proof, with costs (offer Proofs)
+  compare ACTUAL EXPECTED [--rtol R --atol A]  numbers within tolerance   (numeric Proof)
   darn <ID> --note F           send back for rework                         (rework)
   bind <ID>                    merge into the feature branch                (integrate)
   snag <ID> --reason R | --clear  block / unblock                           (block)
@@ -183,7 +188,8 @@ def matches_any(path: str, globs: list[str]) -> bool:
 
 FIELD_RE = re.compile(r"^\*\*(?P<k>[A-Za-z][A-Za-z ]*):\*\*[ \t]*(?P<v>.*)$")
 TITLE_RE = re.compile(r"^#\s+(?P<num>\d+)\s*[:.-]\s*(?P<title>.+)$")
-BULLET_CMD_RE = re.compile(r"^\s*[-*]\s+`(?P<cmd>.+)`\s*$")
+BULLET_CMD_RE = re.compile(r"^\s*[-*]\s+`(?P<cmd>.+)`\s*(?P<existing>\(existing\))?\s*$")
+LIST_FIELDS = ("verify", "proof")  # bold-line fields followed by a list of `command` bullets
 CRITERION_RE = re.compile(r"^\s*[-*]\s+\[(?P<x>[ xX])\]\s+(?P<text>.+)$")
 FILE_RE = re.compile(r"^(?P<num>\d+)-.*\.md$")
 
@@ -199,34 +205,40 @@ class Ticket:
     def reload(self) -> None:
         self.text = self.path.read_text()
         self.fields: dict[str, str] = {}
-        self.verify: list[str] = []
         self.criteria: list[dict] = []
         self.title = self.path.stem
-        lines = self.text.splitlines()
-        in_verify = False
-        for line in lines:
+        self.lists, self.existing = parse_lists(self.text)
+        self.verify: list[str] = self.lists["verify"]
+        for line in self.text.splitlines():
             if m := TITLE_RE.match(line):
                 self.title = m["title"].strip()
                 continue
             if m := FIELD_RE.match(line):
-                key = m["k"].strip().lower()
-                self.fields.setdefault(key, m["v"].strip())
-                in_verify = key == "verify"
-                if in_verify and (c := m["v"].strip().strip("`")):
-                    self.verify.append(c)
+                self.fields.setdefault(m["k"].strip().lower(), m["v"].strip())
                 continue
-            if in_verify:
-                if m := BULLET_CMD_RE.match(line):
-                    self.verify.append(m["cmd"].strip())
-                    continue
-                if line.strip():
-                    in_verify = False
             if m := CRITERION_RE.match(line):
                 self.criteria.append({"text": m["text"].strip(), "done": m["x"].lower() == "x"})
         self.has_test_contract = bool(
             re.search(r"^##\s+Test contract\s*\n+(?!##)\S", self.text, re.M | re.I))
+        sec = re.search(r"^##\s+Test contract\s*\n(?P<body>.*?)(?=^##\s|\Z)", self.text, re.M | re.S | re.I)
+        self.contract = [{"text": l.strip()[1:].strip(), "existing": "(existing)" in l}
+                         for l in (sec["body"] if sec else "").splitlines() if re.match(r"\s*[-*]\s+\S", l)]
 
-    # field accessors
+    @property
+    def proof(self) -> list[str]:
+        return self.lists["proof"]
+
+    @property
+    def planned_with(self) -> tuple[int, ...]:
+        """The loom version that first threaded this Ticket; (0,) for Tickets from before v0.8."""
+        m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", self.get("planned with"))
+        return tuple(int(x or 0) for x in m.groups()) if m else (0,)
+
+    @property
+    def only_existing(self) -> bool:
+        """Every Test contract line is marked (existing): the tests already pass before this work."""
+        return bool(self.contract) and all(c["existing"] for c in self.contract)
+
     def get(self, key: str, default: str = "") -> str:
         return self.fields.get(key.lower(), default)
 
@@ -302,6 +314,34 @@ class Ticket:
         self.reload()
 
 
+def parse_lists(text: str) -> tuple[dict[str, list[str]], set[str]]:
+    """Commands under each list field (Verify, Proof, Journey...), and which are marked (existing)."""
+    out: dict[str, list[str]] = {k: [] for k in LIST_FIELDS}
+    existing: set[str] = set()
+    cur = None
+    for line in text.splitlines():
+        if m := FIELD_RE.match(line):
+            key = m["k"].strip().lower()
+            cur = key if key in LIST_FIELDS or key in ("journey",) else None
+            if cur and (v := m["v"].strip()):
+                if bm := BULLET_CMD_RE.match(f"- {v}"):
+                    out.setdefault(cur, []).append(bm["cmd"].strip())
+                    if bm["existing"]:
+                        existing.add(bm["cmd"].strip())
+                elif v.strip("`"):
+                    out.setdefault(cur, []).append(v.strip("`"))
+            continue
+        if cur:
+            if m := BULLET_CMD_RE.match(line):
+                out.setdefault(cur, []).append(m["cmd"].strip())
+                if m["existing"]:
+                    existing.add(m["cmd"].strip())
+                continue
+            if line.strip():
+                cur = None
+    return out, existing
+
+
 # ---------------------------------------------------------------- the loom
 
 DEFAULT_CONFIG = """\
@@ -328,6 +368,11 @@ worktree_dir = "../{repo}.weave"
 [verify]
 suite = {suite}
 test_globs = ["**/*test*", "**/*spec*", "test/**", "tests/**", "__tests__/**"]
+can_fail = true   # new tests must fail on the Feature branch without the implementation (Tickets planned from v0.8)
+
+[proof]
+enabled = true    # false: ignore **Proof:** fields; Tickets verify as in v0.7
+formal = "off"    # "ask": offer formal verification for high-risk Tickets during planning (off costs no context)
 
 [fibre]
 # pack = "~/weave-skill-pack"  # a Skill pack (`loom fibre --pack DIR`); when set it always wins
@@ -550,6 +595,8 @@ class Loom:
             c["files"] = len(owned.get(c["name"], []))
             c["tickets"] = [t["id"] for t in tix.values()
                             if t["state"] != "CANCELLED" and owns_overlap(t["owns"], globs)]
+            marks = [tix[i]["proof_mark"] for i in c["tickets"] if tix[i]["proof_mark"]]
+            c["proved"] = bool(marks) and all(m == "passed" for m in marks)
         items = external.plan_items(ext or [], prog, self.root)
         external.link(self.root, m["components"], items, files, bookkeeping=(prog or {}).get("sources", []))
         for c in m["components"]:
@@ -690,6 +737,62 @@ class Loom:
         else:
             git(self.root, "worktree", "add", "-b", branch, str(path), start or "HEAD")
 
+    # -- proofs (v0.8)
+    def proofs_on(self, t: Ticket) -> bool:
+        return bool(t.proof) and bool(self.c("proof", "enabled", True))
+
+    def can_fail_applies(self, t: Ticket) -> bool:
+        return bool(self.c("verify", "can_fail", True)) and t.planned_with >= (0, 8)
+
+    def last_proof(self, t: Ticket) -> dict | None:
+        """The newest Proof record from an earlier round: its files must stay as the Prover left them."""
+        current = self.round_path(t).name
+        for p in reversed(self.records("verification", t)):
+            if p.suffix == ".json" and p.name != current:
+                with contextlib.suppress(json.JSONDecodeError):
+                    pr = json.loads(p.read_text()).get("proof")
+                    if pr and pr.get("files"):
+                        return pr
+        return None
+
+    def feature_record_path(self, feature: str) -> Path:
+        return self.orch / "verification" / feature / "feature.json"
+
+    def feature_record(self, feature: str) -> dict:
+        p = self.feature_record_path(feature)
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            return json.loads(p.read_text())
+        return {}
+
+    def spec_proof(self, feature: str) -> tuple[list[str], list[str]]:
+        """A Feature's journey: the **Journey:** commands and **Journey owns:** globs in its spec."""
+        spec = self.orch / "features" / feature / "spec.md"
+        if not spec.exists():
+            return [], []
+        text = spec.read_text()
+        lists, _ = parse_lists(text)
+        owns = next((m["v"] for l in text.splitlines() if (m := FIELD_RE.match(l))
+                     and m["k"].strip().lower() == "journey owns"), "")
+        return lists.get("journey", []), [g.strip().strip("`") for g in owns.split(",") if g.strip().strip("`")]
+
+    def feature_proof_step(self, f: dict, tix: dict) -> str | None:
+        """What a fully integrated Feature still needs before a PR: a journey Prover or a free Proof re-run."""
+        if not f["done"] or not self.c("proof", "enabled", True):
+            return None
+        journey, _ = self.spec_proof(f["slug"])
+        if not journey and not any(tix[i]["proof"] for i in f["tickets"] if tix[i]["state"] == "INTEGRATED"):
+            return None
+        rec = self.feature_record(f["slug"])
+        if journey and not rec.get("journey_start"):
+            return f"verify: Feature journey → loom inspect --feature {f['slug']} --brief (dispatch the Prover)"
+        head = git(self.root, "rev-parse", "--short", self.feature_branch(f["slug"]), check=False)
+        if rec.get("commit") != head:
+            return f"verify: re-run every Proof on {f['branch']} (free) → loom inspect --feature {f['slug']}"
+        if not rec.get("pass"):
+            return (f"human: Proofs fail on {f['branch']}; see "
+                    f"{self.feature_record_path(f['slug']).relative_to(self.root)}")
+        return None
+
     # -- latest record helpers
     def records(self, kind: str, t: Ticket) -> list[Path]:
         d = self.orch / kind / t.feature / t.num
@@ -758,6 +861,10 @@ class Loom:
                 "last_handover": str(hos[-1].relative_to(self.root)) if hos else None,
                 "rounds": rounds,
                 "skills": list(skills.get(t.id, {}).values()),
+                "proof": t.proof if self.proofs_on(t) else [],
+                "proof_existing": sorted(set(t.proof) & t.existing),
+                "proof_mark": proof_mark(t.proof if self.proofs_on(t) else [], rounds),
+                "formal": t.get("formal").lower() in {"yes", "true"} and self.c("proof", "formal", "off") == "ask",
                 "path": str(t.path.relative_to(self.root)),
                 "branch": self.ticket_branch(t),
             }
@@ -774,6 +881,8 @@ class Loom:
                           "tickets": ids, "counts": counts,
                           "branch": self.feature_branch(f),
                           "done": bool(ids) and all(tix[i]["state"] in {"INTEGRATED", "CANCELLED"} for i in ids)})
+            feats[-1]["proof_step"] = self.feature_proof_step(feats[-1], tix)
+            feats[-1]["proof"] = self.feature_record(f) or None
         last_seen: dict[str, dict] = {}
         for e in evs:
             last_seen[e.get("agent", "?")] = e
@@ -831,7 +940,7 @@ class Loom:
             if not f["approved"] and self.gate("plan_approval") and f["tickets"]:
                 nxt.append(f"human: approve plan for '{f['slug']}' → loom thread {f['slug']} --approve")
             if f["done"]:
-                nxt.append(f"human: open a PR {f['branch']} → {self.c('git', 'base', 'main')}")
+                nxt.append(f.get("proof_step") or f"human: open a PR {f['branch']} → {self.c('git', 'base', 'main')}")
         for t in tix.values():
             if t["state"] == "IN_PROGRESS" and t["claim_live"]:
                 nxt.append(f"wait: {t['id']} in progress ({t['claim']['agent']}, beat {ago(t['claim']['beat'])})")
@@ -1003,6 +1112,8 @@ def cmd_thread(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
     feature = a.feature
+    if a.proofs:
+        return proof_offers(loom, feature)
     with loom.lock():
         tix = loom.tickets(feature)
         if not tix:
@@ -1012,6 +1123,7 @@ def cmd_thread(loom: Loom, a) -> None:
         for t in tix.values():
             if not t.get("state"):
                 t.set_field("State", "PLANNED")
+                t.set_field("Planned with", f"loom {LOOM_VERSION}")
             if not t.get("attempts"):
                 t.set_field("Attempts", "0")
             p = lambda msg: problems.append(f"{t.id}: {msg}")
@@ -1031,6 +1143,12 @@ def cmd_thread(loom: Loom, a) -> None:
                 p("no acceptance criteria (- [ ] lines)")
             if not t.has_test_contract:
                 p("no '## Test contract' section")
+            if "proof" in t.fields and not t.proof:
+                p("Proof has no commands (list them as `command` bullets, or remove the field)")
+            for cmd in t.proof:
+                if re.search(r"\bcompare\b", cmd) and cmd not in t.existing and not t.get("reference"):
+                    p(f"Proof `{cmd}` compares with a reference: name where it comes from in **Reference:** "
+                      "(a paper, an analytic result, a trusted run), or mark the line (existing)")
             for d in t.deps:
                 if d not in everything:
                     p(f"Blocked by {d}, which does not exist")
@@ -1552,6 +1670,8 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path) -> str:
         f"- Branch: {loom.ticket_branch(t)}",
         f"- Latest checkpoint: {cps[-1] if cps else 'none (fresh start)'}",
         f"- Rework notes: {darns[-1] if darns else 'none'}",
+        *([f"- Proof files (the Prover's; never change them, even if they fail): {', '.join(pr['files'])}"]
+          if role == "implementer" and loom.proofs_on(t) and (pr := loom.last_proof(t)) else []),
         f"- Component guides (read these before exploring the code): {guide_paths(loom, t) or 'none'}",
         f"- Model tier: {t.tier} ({loom.model_for(t.tier)})",
         "",
@@ -1681,6 +1801,12 @@ def changed_files(loom: Loom, t: Ticket) -> tuple[list[str], list[str], list[str
 def cmd_inspect(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
+    if a.feature:
+        return inspect_feature(loom, a)
+    if not a.id:
+        raise LoomError("give a Ticket ID, or --feature <slug>")
+    if a.proof:
+        return inspect_proof(loom, a)
     t = loom.ticket(a.id)
     if t.state != "AWAITING_VERIFICATION":
         raise LoomError(f"{t.id} is {t.state}; inspect needs AWAITING_VERIFICATION")
@@ -1699,6 +1825,9 @@ def cmd_inspect(loom: Loom, a) -> None:
             f"- Implementer handover: {loom.records('handovers', t)[-1] if loom.records('handovers', t) else 'none'}",
             f"- Loom prefix (use it, verbatim, for every loom command): {loom_cmd('reviewer', f'reviewer-{t.feature}-{t.num}', t.id)}",
             *reviewer_extras(t),
+            *([f"- Proof: passed (see `proof` in the machine-check record). Also check the Proof tests drive the "
+               f"real surface the Ticket names (a command, an endpoint, the UI), not internals."]
+              if loom.proofs_on(t) and rnd.get("proof") else []),
             "",
             "End your reply with exactly one line: VERDICT: pass  or  VERDICT: fail",
         ]))
@@ -1714,21 +1843,27 @@ def cmd_inspect(loom: Loom, a) -> None:
         else:
             if not wt.exists():
                 raise LoomError(f"worktree {wt} is missing; cannot verify")
-            checks = []
-            timeout = loom.c("run", "command_timeout", 900)
-            for cmd in t.verify:
-                try:
-                    r = subprocess.run(cmd, shell=True, cwd=wt, capture_output=True, text=True, timeout=timeout)
-                    checks.append({"cmd": cmd, "rc": r.returncode, "tail": tail(r.stdout + r.stderr)})
-                except subprocess.TimeoutExpired:
-                    checks.append({"cmd": cmd, "rc": -1, "tail": f"timed out after {timeout}s"})
+            checks = run_cmds(loom, t.verify, wt)
             changed, tests_touched, deleted_tests = changed_files(loom, t)
             out_of_scope = [f for f in changed if f.startswith(".orchestrator/") or not matches_any(f, t.owns)]
-            ok = bool(checks) and all(c["rc"] == 0 for c in checks) and not out_of_scope and not deleted_tests
+            prior = loom.last_proof(t) if loom.proofs_on(t) else None
+            proof_touched = []
+            if prior:  # the Implementer may not change what the Prover wrote
+                since = git(wt, "diff", "--name-only", f"{prior['commit']}..HEAD", check=False).splitlines()
+                proof_touched = sorted(set(since) & set(prior["files"]))
+            ok = bool(checks) and all(c["rc"] == 0 for c in checks) and not out_of_scope and not deleted_tests \
+                and not proof_touched
+            can = None
+            if ok and loom.can_fail_applies(t):
+                can = can_fail(loom, t, t.verify, set(t.verify) if t.only_existing else set(), tests_touched)
+                can["pass"] = all(c["ok"] for c in can["checks"]) if t.only_existing else \
+                    any(c["rc"] != 0 for c in can["checks"])
+                ok = can["pass"]
             rnd = {"round": t.attempts + 1, "ticket": t.id, "at": iso(),
                    "machine": {"pass": ok, "checks": checks, "changed": changed,
                                "out_of_scope": out_of_scope, "tests_touched": tests_touched,
-                               "deleted_tests": deleted_tests}}
+                               "deleted_tests": deleted_tests, "proof_touched": proof_touched,
+                               "can_fail": can}}
             loom.save_round(t, rnd)
             loom.event("inspect", t.id, machine=ok)
         verdict = decide(loom, t, rnd)
@@ -1761,6 +1896,17 @@ def decide(loom: Loom, t: Ticket, rnd: dict) -> str:
         return "needs machine checks: loom inspect " + t.id
     if not m["pass"]:
         return "FAILED machine checks → loom darn " + t.id
+    if loom.proofs_on(t):
+        pr = rnd.get("proof")
+        if not pr:
+            if rnd.get("proof_start"):
+                return f"Prover dispatched; when it reports → loom inspect {t.id} --proof --note -"
+            if loom.last_proof(t):
+                return f"needs the Proof re-run (free) → loom inspect {t.id} --proof"
+            return f"needs Prover → loom inspect {t.id} --proof --brief"
+        if not pr["pass"]:
+            return (f"FAILED Proof → loom darn {t.id} (if the Proof itself is wrong, "
+                    f"show the user and ask; never loosen it yourself)")
     rv = rnd.get("review")
     if not rv:
         return "needs Reviewer → loom inspect " + t.id + " --brief"
@@ -1787,8 +1933,19 @@ def summarise_round(loom: Loom, t: Ticket, rnd: dict, verdict: str) -> str:
             out.append(f"  ✗ outside Owns: {', '.join(m['out_of_scope'])}")
         if m["deleted_tests"]:
             out.append(f"  ✗ deleted tests: {', '.join(m['deleted_tests'])}")
+        if m.get("proof_touched"):
+            out.append(f"  ✗ Proof files changed after the Prover wrote them: {', '.join(m['proof_touched'])}")
+        if m.get("can_fail"):
+            out += can_fail_lines(m["can_fail"], "Verify")
         if m["tests_touched"]:
             out.append(f"  · tests touched (Reviewer checks these): {', '.join(m['tests_touched'])}")
+    if pr := rnd.get("proof"):
+        out += [f"  {'✓' if c['rc'] == 0 else '✗'} proof: {c['cmd']}" + ("" if c["rc"] == 0 else f"\n{tail(c['tail'], 12)}")
+                for c in pr["checks"]]
+        if pr.get("product_changed"):
+            out.append(f"  ✗ the Prover changed product code: {', '.join(pr['product_changed'])}")
+        if pr.get("can_fail"):
+            out += can_fail_lines(pr["can_fail"], "Proof")
     for k in ("review", "human"):
         if k in rnd:
             out.append(f"  {'✓' if rnd[k]['verdict'] == 'pass' else '✗'} {k}: {rnd[k]['verdict']}")
@@ -1958,6 +2115,284 @@ def cmd_rethread(loom: Loom, a) -> None:
         print(f"  - {n}")
 
 
+# ---------------------------------------------------------------- proofs and the can-fail check (v0.8, ADR-0010)
+
+PROVER_TOKENS = {"S": 40_000, "M": 80_000}     # one Prover Session, standard tier
+FORMAL_TOKENS = {"S": 120_000, "M": 200_000}   # writing and checking a formal model
+JOURNEY_TOKENS = 100_000                        # one Prover walking the whole Feature
+FORMAL_RE = re.compile(r"\b(concurren\w*|race|locks?|locking|retr(?:y|ies)|idempoten\w*|state machine|"
+                       r"transitions?|parsers?|parsing|grammar|protocol|consensus|queues?)\b", re.I)
+FORMAL_TOOLS = ("tlc", "apalache-mc", "tla2tools.jar")
+
+
+def proof_mark(proof: list[str], rounds: list[dict]) -> str:
+    """'' (no Proof) · planned (not run in the latest round) · passed · failed."""
+    if not proof:
+        return ""
+    pr = (rounds[-1] if rounds else {}).get("proof")
+    return "planned" if not pr else "passed" if pr.get("pass") else "failed"
+
+
+def run_cmds(loom: Loom, cmds: list[str], cwd: Path) -> list[dict]:
+    """Run commands as Verify does. `$WEAVE_LOOM` is loom's own path, for `python3 "$WEAVE_LOOM" compare`."""
+    timeout = loom.c("run", "command_timeout", 900)
+    env = dict(os.environ, WEAVE_LOOM=str(LOOM_PATH))
+    out = []
+    for cmd in cmds:
+        try:
+            r = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
+            out.append({"cmd": cmd, "rc": r.returncode, "tail": tail(r.stdout + r.stderr)})
+        except subprocess.TimeoutExpired:
+            out.append({"cmd": cmd, "rc": -1, "tail": f"timed out after {timeout}s"})
+    return out
+
+
+def can_fail(loom: Loom, t: Ticket, cmds: list[str], expect_pass: set[str], files: list[str]) -> dict:
+    """Run `cmds` on the Feature branch with only `files` (the tests) brought over from the Ticket branch.
+
+    Tests that also pass there don't test this Ticket's work. Lines marked (existing) are the exception:
+    they cover behaviour that is already there, so they must pass instead.
+    """
+    wt = loom.worktree_root / f"{t.feature}-{t.num}--can-fail"
+    if wt.exists():
+        git(loom.root, "worktree", "remove", "--force", str(wt), check=False)
+        shutil.rmtree(wt, ignore_errors=True)
+    git(loom.root, "worktree", "prune", check=False)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    git(loom.root, "worktree", "add", "--detach", str(wt), loom.feature_branch(t.feature))
+    try:
+        branch = loom.ticket_branch(t)
+        present = [f for f in files if run(["git", "cat-file", "-e", f"{branch}:{f}"], loom.root, False).returncode == 0]
+        if present:
+            git(wt, "checkout", branch, "--", *present)
+        checks = run_cmds(loom, cmds, wt)
+    finally:
+        git(loom.root, "worktree", "remove", "--force", str(wt), check=False)
+        shutil.rmtree(wt, ignore_errors=True)
+    for c in checks:
+        c["expect"] = "pass" if c["cmd"] in expect_pass else "fail"
+        c["ok"] = (c["rc"] == 0) == (c["expect"] == "pass")
+    return {"files": present, "checks": checks, "pass": False}
+
+
+def can_fail_lines(cf: dict, what: str) -> list[str]:
+    if cf["pass"]:
+        return [f"  ✓ can fail: {what} checked on the Feature branch without the implementation"]
+    out = [f"  ✗ can fail: on the Feature branch without the implementation ({len(cf['files'])} test files brought over):"]
+    for c in cf["checks"]:
+        got = "passed" if c["rc"] == 0 else "failed"
+        out.append(f"      {'✓' if c['ok'] else '✗'} {c['cmd']}: {got}, expected to {c['expect']}")
+    if what == "Verify" and all(c["expect"] == "fail" for c in cf["checks"]):
+        out.append("      at least one Verify command must fail there, or the new tests don't test this work "
+                   "(mark Test contract lines (existing) when they cover behaviour that is already there)")
+    return out
+
+
+def prover_brief(loom: Loom, t: Ticket, wt: Path, agent: str) -> str:
+    hos = loom.records("handovers", t)
+    std, impl = loom.model_for("standard"), loom.model_for(t.tier)
+    globs = loom.c("verify", "test_globs", [])
+    lines = [
+        f"You are the Prover for Ticket {t.id} ({t.title}). You did not build it. You write and run its Proof; "
+        f"you change no product code. You have no other context: everything you need is in these files.",
+        "",
+        f"- Instructions: {REFERENCE / 'prover.md'}  (read first, follow exactly)",
+        f"- Ticket: {t.path}",
+        f"- Feature spec: {loom.orch / 'features' / t.feature / 'spec.md'}",
+        f"- Worktree (work only here): {wt}",
+        f"- Branch: {loom.ticket_branch(t)}",
+        "- Proof commands (each must exit 0 when you finish; `$WEAVE_LOOM` is set when loom runs them):",
+        *[f"    - `{c}`" + (" (existing)" if c in t.existing else "") for c in t.proof],
+        f"- Where your files may go: inside Owns ({', '.join(t.owns)}) and matching a test glob ({', '.join(globs)})",
+        f"- Implementer handover: {hos[-1] if hos else 'none'}",
+        f"- Component guides (read these before exploring the code): {guide_paths(loom, t) or 'none'}",
+        f"- Model tier: standard ({std})"
+        + (f"; the Implementer also used {impl}, so use another model of this strength if you can" if std == impl else ""),
+    ]
+    if t.get("formal").lower() in {"yes", "true"} and loom.c("proof", "formal", "off") == "ask":
+        lines.append("- Also follow `pstack:create-formal-verification-skill` (this Ticket opted in): fibre it with "
+                     "your prefix. Put the model and its check command inside Owns and report the check's result.")
+    lines += ["", "Run every loom command with exactly this prefix:", f"  {loom_cmd('prover', agent, t.id)}",
+              "", "End your reply with exactly one line: PROOF: pass  or  PROOF: fail"]
+    return "\n".join(lines)
+
+
+def inspect_proof(loom: Loom, a) -> None:
+    t = loom.ticket(a.id)
+    if t.state != "AWAITING_VERIFICATION":
+        raise LoomError(f"{t.id} is {t.state}; a Proof runs while it awaits verification")
+    if not loom.proofs_on(t):
+        raise LoomError(f"{t.id} has no Proof" + (" ([proof] enabled = false)" if t.proof else ""))
+    wt = loom.ticket_worktree(t)
+    if not wt.exists():
+        raise LoomError(f"worktree {wt} is missing")
+    with loom.lock():
+        rnd = loom.round(t)
+        if not (rnd.get("machine") or {}).get("pass"):
+            raise LoomError(f"machine checks must pass first: loom inspect {t.id}")
+        if a.brief:
+            if "proof_start" not in rnd or "proof" in rnd:  # a fresh Prover (or a redo the user asked for)
+                rnd.pop("proof", None)
+                dispatches = sum(1 for e in loom.events()[0] if e.get("ev") == "prover" and e.get("ticket") == t.id)
+                rnd["proof_start"] = git(wt, "rev-parse", "HEAD")
+                rnd["prover"] = f"prover-{t.feature}-{t.num}-d{dispatches + 1}"
+                loom.save_round(t, rnd)
+                loom.event("prover", t.id, agent_id=rnd["prover"])
+                loom.rebuild(promote=False)
+            print(prover_brief(loom, t, wt, rnd["prover"]))
+            return
+        prior = loom.last_proof(t)
+        start = rnd.get("proof_start")
+        if not start and not prior:
+            raise LoomError(f"no Proof tests yet: dispatch the Prover with `loom inspect {t.id} --proof --brief`")
+        if git(wt, "status", "--porcelain", check=False):
+            raise LoomError(f"uncommitted changes in {wt}: the Prover must commit its Proof first")
+        changed = []
+        if start:
+            changed = [f for f in git(wt, "diff", "--name-only", f"{start}..HEAD", check=False).splitlines() if f]
+        globs = loom.c("verify", "test_globs", [])
+        product = [f for f in changed if f.startswith(".orchestrator/") or not matches_any(f, t.owns)
+                   or not matches_any(f, globs)]
+        files = sorted(set((prior or {}).get("files", [])) | {f for f in changed if (wt / f).exists()})
+        checks = run_cmds(loom, t.proof, wt)
+        ok = all(c["rc"] == 0 for c in checks) and not product
+        cf = None
+        if ok and loom.can_fail_applies(t):
+            _, tests_touched, _ = changed_files(loom, t)
+            cf = can_fail(loom, t, t.proof, set(t.proof) & t.existing, sorted(set(tests_touched) | set(files)))
+            cf["pass"] = all(c["ok"] for c in cf["checks"])
+            ok = cf["pass"]
+        rnd["proof"] = {"pass": ok, "checks": checks, "files": files, "commit": git(wt, "rev-parse", "HEAD"),
+                        "start": start, "product_changed": product, "can_fail": cf, "by": rnd.get("prover", ""),
+                        "at": iso(), "notes": read_note(a.note) if a.note else ""}
+        loom.save_round(t, rnd)
+        loom.event("inspect-proof", t.id, proof=ok)
+        verdict = decide(loom, t, rnd)
+        loom.rebuild()
+    print(summarise_round(loom, t, rnd, verdict))
+
+
+def inspect_feature(loom: Loom, a) -> None:
+    """Once every Ticket is integrated: re-run each Proof on weave/<slug> (free), plus the opted-in journey."""
+    slug = a.feature
+    tix = loom.tickets(slug)
+    if not tix:
+        raise LoomError(f"no Tickets in '{slug}'")
+    left = [t.id for t in tix.values() if t.state not in {"INTEGRATED", "CANCELLED"}]
+    if left:
+        raise LoomError(f"not every Ticket is integrated yet: {', '.join(left)}")
+    journey, jowns = loom.spec_proof(slug)
+    iw = loom.integration_worktree(slug)
+    loom.ensure_feature_branch(slug)
+    loom.ensure_worktree(iw, loom.feature_branch(slug))
+    with loom.lock():
+        rec = loom.feature_record(slug)
+        rec_path = loom.feature_record_path(slug)
+        rec_path.parent.mkdir(parents=True, exist_ok=True)
+        if a.brief:
+            if not journey:
+                raise LoomError(f"'{slug}' has no journey (**Journey:** in its spec.md)")
+            if "journey_start" not in rec:
+                rec["journey_start"] = git(iw, "rev-parse", "HEAD")
+                rec_path.write_text(json.dumps(rec, indent=2) + "\n")
+                loom.event("prover", None, feature=slug, journey=True)
+            spec = loom.orch / "features" / slug / "spec.md"
+            agent = f"prover-{slug}-journey"
+            print("\n".join([
+                f"You are the Prover for Feature '{slug}': prove one journey across all its Tickets, end to end, "
+                f"through the app's real surface. You change no product code.",
+                "",
+                f"- Instructions: {REFERENCE / 'prover.md'}  (read first, follow exactly; the journey is your Ticket)",
+                f"- Feature spec (the journey is described there): {spec}",
+                f"- Worktree (work only here; commit on {loom.feature_branch(slug)}): {iw}",
+                "- Journey commands (each must exit 0 when you finish):", *[f"    - `{c}`" for c in journey],
+                f"- Where your files may go: {', '.join(jowns) or ', '.join(loom.c('verify', 'test_globs', []))}",
+                f"- Model tier: standard ({loom.model_for('standard')})",
+                "", "Run every loom command with exactly this prefix:", f"  {loom_cmd('prover', agent)}",
+                "", "End your reply with exactly one line: PROOF: pass  or  PROOF: fail"]))
+            return
+        if git(iw, "status", "--porcelain", check=False):
+            raise LoomError(f"uncommitted changes in {iw}")
+        cmds = [(t.id, c) for t in tix.values() if t.state == "INTEGRATED" and loom.proofs_on(t) for c in t.proof]
+        if journey and "journey_start" not in rec:
+            raise LoomError(f"dispatch the journey Prover first: loom inspect --feature {slug} --brief")
+        if not cmds and not journey:
+            print(f"'{slug}' has no Proofs; nothing to re-run")
+            return
+        outside = []
+        if journey:
+            changed = [f for f in git(iw, "diff", "--name-only", f"{rec['journey_start']}..HEAD", check=False).splitlines() if f]
+            ok_globs = jowns or loom.c("verify", "test_globs", [])
+            outside = [f for f in changed if f.startswith(".orchestrator/") or not matches_any(f, ok_globs)]
+        checks = []
+        for tid, c in cmds:
+            checks += [dict(r, ticket=tid) for r in run_cmds(loom, [c], iw)]
+        checks += [dict(r, ticket="journey") for r in run_cmds(loom, journey, iw)]
+        ok = all(c["rc"] == 0 for c in checks) and not outside
+        rec.update({"commit": git(iw, "rev-parse", "--short", "HEAD"), "at": iso(), "pass": ok,
+                    "checks": checks, "journey_outside": outside})
+        rec_path.write_text(json.dumps(rec, indent=2) + "\n")
+        loom.event("inspect-feature", None, feature=slug, proof=ok)
+        loom.rebuild()
+    print(f"Feature '{slug}' on {loom.feature_branch(slug)} @ {rec['commit']}")
+    for c in checks:
+        print(f"  {'✓' if c['rc'] == 0 else '✗'} {c['ticket']}: {c['cmd']}" + ("" if c["rc"] == 0 else f"\n{tail(c['tail'], 12)}"))
+    if outside:
+        print(f"  ✗ the journey Prover changed files outside Journey owns: {', '.join(outside)}")
+    print("→ " + ("all Proofs pass: ready for a PR" if ok else
+                  "FAILED: find the Ticket that broke it, then fix it in a new Ticket (or ask the user)"))
+
+
+def proof_offers(loom: Loom, feature: str) -> None:
+    """Read-only list for planning: which Tickets could get a Proof, and what each would cost in tokens."""
+    tix = loom.tickets(feature)
+    if not tix:
+        raise LoomError(f"no Tickets under .orchestrator/features/{feature}/issues/")
+    if not loom.c("proof", "enabled", True):
+        print("Proofs are off ([proof] enabled = false in .orchestrator/config.toml); nothing to offer.")
+        return
+    formal = loom.c("proof", "formal", "off") == "ask"
+    print(f"Proof offers for '{feature}'. Each needs the user's yes; once written, re-running a Proof costs no tokens.")
+    for t in tix.values():
+        size = t.size if t.size in PROVER_TOKENS else "M"
+        have = " (has a Proof)" if t.proof else ""
+        print(f"  {t.id:<12} {t.title[:44]:<44} {t.size or '?'} {t.risk or '?':<6} Prover ≈ {PROVER_TOKENS[size] // 1000}k tokens{have}")
+        if formal and t.risk == "high" and (m := FORMAL_RE.search(t.text)):
+            tools = [x for x in FORMAL_TOOLS if shutil.which(x)]
+            print(f"  {'':<12} formal verification (touches '{m[0]}') ≈ {FORMAL_TOKENS[size] // 1000}k tokens"
+                  + ("" if tools else "; no TLA+ tool on PATH (tlc, apalache-mc), so the Prover would need one installed"))
+    print(f"  Feature journey (one Prover walks the whole Feature after integration) ≈ {JOURNEY_TOKENS // 1000}k tokens")
+    print("Offer a Proof only where a command can decide pass or fail through the app's real surface. "
+          f"Record each yes per {REFERENCE / 'ticket-format.md'} (Proof section).")
+
+
+NUM_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|\b(?:nan|inf|infinity)\b", re.I)
+
+
+def cmd_compare(a) -> None:
+    """Numeric Proof: the numbers in ACTUAL match EXPECTED within the tolerance (exactly when none is given)."""
+    act, exp = Path(a.actual).read_text(), Path(a.expected).read_text()
+    skel = lambda s: " ".join(NUM_RE.sub("#", s).split())
+    if skel(act) != skel(exp):
+        al, el = NUM_RE.sub("#", act).splitlines(), NUM_RE.sub("#", exp).splitlines()
+        i = next((i for i, (x, y) in enumerate(zip(al, el)) if " ".join(x.split()) != " ".join(y.split())), min(len(al), len(el)))
+        print(f"compare: the text around the numbers differs at line {i + 1}")
+        raise SystemExit(1)
+    na, ne = NUM_RE.findall(act), NUM_RE.findall(exp)
+    rtol, atol = a.rtol or 0.0, a.atol or 0.0
+    bad = []
+    for i, (x, y) in enumerate(zip(na, ne)):
+        fx, fy = float(x), float(y)
+        same = (fx != fx and fy != fy) or (abs(fx - fy) <= atol + rtol * abs(fy) if (rtol or atol) else fx == fy)
+        if not same:
+            bad.append(f"  number {i + 1}: got {x}, expected {y}")
+    tol = f"rtol={rtol:g}, atol={atol:g}" if rtol or atol else "exactly"
+    if bad:
+        print(f"compare: {len(bad)} of {len(ne)} numbers differ ({tol})\n" + "\n".join(bad[:5]))
+        raise SystemExit(1)
+    print(f"compare: all {len(ne)} numbers match ({tol})")
+
+
 # ---------------------------------------------------------------- fibre (outside skills, ADR-0002)
 
 # Where each outside skill comes from. A bare name is Matt Pocock's; `<plugin>:<name>` is that
@@ -1974,7 +2409,8 @@ FIBRE_REPO = FIBRE_SOURCES[""]["repo"]
 # Every skill a weave file or brief can name, then the ones those skills name in turn. The Skill
 # pack holds all of them, and each has a Stand-in (a test enforces both).
 FIBRE_NAMED = ("grill-with-docs", "wayfinder", "to-spec", "to-tickets", "triage", "diagnosing-bugs",
-               "prototype", "tdd", "code-review", "pstack:blast-radius", "pstack:benchmark-checklist")
+               "prototype", "tdd", "code-review", "pstack:blast-radius", "pstack:benchmark-checklist",
+               "pstack:create-formal-verification-skill")
 FIBRE_NESTED = ("grilling", "domain-modeling", "codebase-design", "research", "pstack:unslop")
 FIBRE_ALL = FIBRE_NAMED + FIBRE_NESTED
 # pstack skills that run their own orchestration or model setup; weave owns those jobs.
@@ -2236,6 +2672,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("help")
     sp.add_parser("warp")
     p = sp.add_parser("thread"); p.add_argument("feature"); p.add_argument("--approve", action="store_true")
+    p.add_argument("--proofs", action="store_true")
     p = sp.add_parser("pattern"); p.add_argument("--json", action="store_true"); p.add_argument("--component")
     p = sp.add_parser("tapestry"); p.add_argument("--open", action="store_true")
     p.add_argument("--show", action="store_true"); p.add_argument("--no-launch", action="store_true")
@@ -2247,7 +2684,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("pick"); p.add_argument("id"); p.add_argument("--beat", action="store_true")
     p = sp.add_parser("knot"); p.add_argument("id"); p.add_argument("--note")
     p = sp.add_parser("splice"); p.add_argument("id"); p.add_argument("--note"); p.add_argument("--done", action="store_true")
-    p = sp.add_parser("inspect"); p.add_argument("id"); p.add_argument("--brief", action="store_true")
+    p = sp.add_parser("inspect"); p.add_argument("id", nargs="?"); p.add_argument("--brief", action="store_true")
+    p.add_argument("--proof", action="store_true"); p.add_argument("--feature")
     p.add_argument("--review", choices=["pass", "fail"]); p.add_argument("--human", choices=["pass", "fail"])
     p.add_argument("--note")
     p = sp.add_parser("darn"); p.add_argument("id"); p.add_argument("--note")
@@ -2259,6 +2697,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("unravel"); p.add_argument("action", choices=["glance", "estimate", "new", "check", "stale"])
     p.add_argument("args", nargs="*"); p.add_argument("--level", choices=["glance", "guide", "detail"])
     p.add_argument("--component")
+    p = sp.add_parser("compare"); p.add_argument("actual"); p.add_argument("expected")
+    p.add_argument("--rtol", type=float); p.add_argument("--atol", type=float)
     p = sp.add_parser("fibre"); p.add_argument("skill", nargs="?"); p.add_argument("--cat", action="store_true")
     p.add_argument("--pack", metavar="DIR")
     p.add_argument("--refresh", action="store_true")
@@ -2281,6 +2721,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.cmd == "fibre":
             cmd_fibre(None, args)
+        elif args.cmd == "compare":
+            cmd_compare(args)
         else:
             COMMANDS[args.cmd](Loom(), args)
     except LoomError as exc:
