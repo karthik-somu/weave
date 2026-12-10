@@ -8,3 +8,5 @@ Options considered:
 - **A standalone SVG.** Viewers don't reload it, so it adds nothing over the dashboard.
 
 _Update (v0.3): the file is now `.orchestrator/weave-map.md`, so a wayfinder `map.md` keeps its own meaning._
+
+_Update (v0.9, ADR-0011): in workspace mode a single Weave map and dashboard cover the hub and every child repo. Component paths are hub-relative (`<child folder>/<path>`), and the map's stamp names one commit per repo (`commit=hub@…+<name>@…`)._

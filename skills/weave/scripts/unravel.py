@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
 import draft
+import workspace
 
 DEFAULT_AI_PATTERNS = [
     r"(?im)^co-authored-by:.*\b(claude|anthropic|codex|openai|chatgpt|copilot|cursor|gemini|devin|aider|windsurf)\b",
@@ -99,21 +100,25 @@ def symbols(root: Path, f: str) -> list[tuple[str, str, int]]:
 
 def git_history(root: Path, limit: int = 5000) -> list[dict]:
     """Every recent commit with its author, date, whether it is marked AI-assisted, and lines added per file."""
-    out = subprocess.run(["git", "log", f"-n{limit}", "--numstat", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1d"],
-                         cwd=root, capture_output=True, text=True).stdout
     commits = []
-    for chunk in out.split("\x1e")[1:]:
-        head, _, stat = chunk.partition("\x1d")
-        parts = head.split("\x1f")
-        if len(parts) < 5:
-            continue
-        added = {}
-        for line in stat.strip().splitlines():
-            bits = line.split("\t")
-            if len(bits) == 3 and bits[0].isdigit():
-                added[bits[2]] = int(bits[0])
-        commits.append({"sha": parts[0][:7], "author": parts[1], "date": parts[2][:10],
-                        "subject": parts[3], "body": parts[4], "added": added})
+    roots = workspace.git_roots(root)
+    for cwd, prefix in roots:  # each child's history too, its paths prefixed, in a workspace
+        out = subprocess.run(["git", "log", f"-n{limit}", "--numstat", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1d"],
+                             cwd=cwd, capture_output=True, text=True).stdout
+        for chunk in out.split("\x1e")[1:]:
+            head, _, stat = chunk.partition("\x1d")
+            parts = head.split("\x1f")
+            if len(parts) < 5:
+                continue
+            added = {}
+            for line in stat.strip().splitlines():
+                bits = line.split("\t")
+                if len(bits) == 3 and bits[0].isdigit():
+                    added[prefix + bits[2]] = int(bits[0])
+            commits.append({"sha": parts[0][:7], "author": parts[1], "date": parts[2][:10], "iso": parts[2],
+                            "subject": parts[3], "body": parts[4], "added": added})
+    if len(roots) > 1:
+        commits.sort(key=lambda c: c["iso"], reverse=True)
     return commits
 
 
@@ -529,14 +534,13 @@ def stale(root: Path, stamp: dict, paths: list[str]) -> list[str]:
     commit = stamp.get("commit")
     if not commit or commit == "none":
         return ["(never checked with `loom unravel check`)"]
-    if subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=root, capture_output=True).returncode:
+    if not workspace.commit_ok(root, commit):
         return [f"(stamped at {commit}, which is no longer in history)"]
-    changed = subprocess.run(["git", "diff", "--name-only", commit, "HEAD"], cwd=root, capture_output=True, text=True).stdout.split()
+    changed = workspace.changed(root, commit)
     drawn = None
     with contextlib.suppress(ValueError, TypeError):
         drawn = dt.datetime.strptime(stamp.get("drawn", ""), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
-    for line in subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout.splitlines():
-        f = line[3:].strip().split(" -> ")[-1]
+    for f in workspace.dirty(root):
         with contextlib.suppress(OSError):
             if drawn is None or (root / f).stat().st_mtime > drawn + 1:
                 changed.append(f)

@@ -8,12 +8,12 @@ Everything it can't decide is returned as a leftover for a model or the user.
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path, PurePosixPath
 
 import draft
 import external
 import unravel
+import workspace
 
 CHECKED = re.compile(r"☑|✅|✔|\[[xX]\]")
 UNCHECKED = re.compile(r"☐|⬜|\[ \]")
@@ -35,8 +35,8 @@ def base_dir(glob: str) -> str:
 def old_lines(root: Path, commit: str | None, path: str) -> list[str] | None:
     if not commit or commit == "none":
         return None
-    r = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=root, capture_output=True, text=True)
-    return r.stdout.splitlines() if r.returncode == 0 else None
+    text = workspace.show(root, commit, path)
+    return text.splitlines() if text is not None else None
 
 
 def new_lines(root: Path, path: str) -> list[str] | None:
@@ -107,12 +107,13 @@ def mend_map(root: Path, text: str, files: list[str], detail: str) -> tuple[str,
     for c in comps:
         for g in c["paths"]:
             b = base_dir(g)
-            if b and "/" in b:
+            if b and "/" in workspace.rel(root, b):  # a child repo's own folder is a repo top, not a holder
                 parents.setdefault(str(PurePosixPath(b).parent), set()).add(c["name"])
     new_comps: dict[str, list[str]] = {}
+    top_of = lambda f: workspace.top_dir(root, f)  # a repo's top-level folder (hub-relative in a workspace)
     for f in sorted(fresh):
-        segs = PurePosixPath(f).parts
-        if len(segs) == 1:
+        top = top_of(f)
+        if top is None:
             left.append(f"`{f}`: a top-level file no Component covers")
             continue
         holder = max((p for p in parents if f.startswith(p + "/")), key=len, default=None)
@@ -129,8 +130,7 @@ def mend_map(root: Path, text: str, files: list[str], detail: str) -> tuple[str,
                 continue
             left.append(f"`{f}`: sits beside {', '.join(sorted(owners))}; needs a choice")
             continue
-        top = segs[0]
-        touched = any(base_dir(g).split("/")[0] == top or draft.norm_glob(g).split("/")[0] == top
+        touched = any(top_of(base_dir(g) + "/_") == top or top_of(draft.norm_glob(g) + "/_") == top
                       for c in comps for g in c["paths"])
         if touched:
             left.append(f"`{f}`: inside `{top}/` but beside no single Component; needs a choice")
@@ -140,7 +140,8 @@ def mend_map(root: Path, text: str, files: list[str], detail: str) -> tuple[str,
         if limit and len(comps) >= limit:
             left.append(f"`{top}/` ({len(fs)} files): new folder, but the map is at its {limit}-Component limit; needs grouping")
             continue
-        name = re.sub(r"[-_.]+", " ", top.lstrip(".")).strip().title() or top
+        leaf = top.split("/")[-1]
+        name = re.sub(r"[-_.]+", " ", leaf.lstrip(".")).strip().title() or leaf
         while any(c["name"].lower() == name.lower() for c in comps):
             name += " (new)"
         purpose = readme_purpose(root, top)
@@ -160,8 +161,7 @@ def mend_map(root: Path, text: str, files: list[str], detail: str) -> tuple[str,
     # 3. paths whose files are gone: only paths that had files when the map was drawn (never planned locations)
     then = []
     if m.get("commit"):
-        then = subprocess.run(["git", "ls-tree", "-r", "--name-only", m["commit"]], cwd=root,
-                              capture_output=True, text=True).stdout.split()
+        then = workspace.tree(root, m["commit"])
     for c in comps:
         if c.get("status") == "planned":
             continue

@@ -122,14 +122,14 @@ const TABS = {
     for (const f of S.features) {
       const ts = f.tickets.map(i => S.tickets[i]);
       const blocked = ts.filter(t => t.state === "BLOCKED");
-      h += `<div class="card"><b>${esc(f.title)}</b> <span class="muted">${esc(f.slug)} · ${esc(f.branch)}</span>
+      h += `<div class="card"><b>${esc(f.title)}</b> <span class="muted">${esc(f.slug)} · ${esc(f.branch)}${(f.repos || []).length ? " in " + f.repos.map(esc).join(", ") : ""}</span>
         ${f.approved ? "" : ' <span class="pill" style="background:var(--s-planned)">plan not approved</span>'}
         ${f.done ? ' <span class="pill" style="background:var(--s-integrated)">ready for PR</span>' : ""}
         ${bar(ts)}
         ${f.proof ? `<p class="${f.proof.pass ? "ok" : "bad"}">${f.proof.pass ? "✓" : "✗"} every Proof re-run on ${esc(f.branch)} @ <code>${esc(f.proof.commit)}</code> ${ago(f.proof.at)}</p>` : ""}
         ${f.proof_step ? `<p class="muted">${esc(f.proof_step)}</p>` : ""}
         <table><tr><th>Ticket</th><th>State</th><th>Size</th><th>Risk</th><th>Proof</th><th>Blocked by</th></tr>
-        ${ts.map(t => `<tr><td><code>${t.id}</code> ${esc(t.title)}</td><td>${pill(t.state)}</td><td>${t.size||"?"}</td><td>${t.risk||"?"}</td><td>${pmark(t) || '<span class="muted">none</span>'}</td><td>${t.deps.map(d=>`<code>${d}</code>`).join(" ")||'<span class="muted">none</span>'}</td></tr>`).join("")}
+        ${ts.map(t => `<tr><td><code>${t.id}</code> ${esc(t.title)}${t.repo ? ` <span class="muted">· ${esc(t.repo)}</span>` : ""}</td><td>${pill(t.state)}</td><td>${t.size||"?"}</td><td>${t.risk||"?"}</td><td>${pmark(t) || '<span class="muted">none</span>'}</td><td>${t.deps.map(d=>`<code>${d}</code>`).join(" ")||'<span class="muted">none</span>'}</td></tr>`).join("")}
         </table>${blocked.map(t => `<p class="bad">⚠ ${t.id}: ${esc(t.snag)}</p>`).join("")}</div>`;
     }
     const P = S.progress;

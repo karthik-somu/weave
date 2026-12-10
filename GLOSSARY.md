@@ -56,6 +56,14 @@ _Avoid_: model, model class
 The sub-agent that carries out one Ticket inside its own Session.
 _Avoid_: worker, sub-agent (as a role name), coder
 
+**Hub**:
+A git repo whose `.orchestrator/` holds every weave record for itself and the Child repos it declares in `[workspace]`. Paths in its records are hub-relative: a Child repo's file starts with that repo's folder.
+_Avoid_: monorepo, umbrella repo, parent repo
+
+**Child repo**:
+A separate git repo inside a Hub's folder, with its own `origin`, base branch and suite, and no weave files of its own. A Ticket's `**Repo:**` names the one repo it changes.
+_Avoid_: submodule, sub-repo, package
+
 **Proof**:
 The second pass a Ticket can need before it counts as complete: its behaviour shown working from outside, through the app's real surface, by tests that can be re-run with no model. A Ticket has one only when the user chose it during planning, and only for behaviour a command can decide pass or fail.
 _Avoid_: e2e pass, QA, acceptance run, Pass 2 (outside this definition)

@@ -29,6 +29,8 @@ import draft  # noqa: E402  (sibling module: the Weave map)
 import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
 import unravel  # noqa: E402  (sibling module: Component guides and Flows)
 import mend  # noqa: E402  (sibling module: code-only refreshes)
+import workspace  # noqa: E402  (sibling module: a hub over child repos, ADR-0011)
+from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
 
@@ -50,13 +52,14 @@ TRANSITIONS = {
 }
 DISPATCHABLE = {"READY", "PAUSED", "REWORK"}
 ROLES = {"orchestrator", "implementer", "test-author", "reviewer", "prover"}
-LOOM_VERSION = "0.8.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.9.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json"]
 
 HELP = """\
 loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
 
-  warp                         set up .orchestrator/ in this repo           (init)
+  warp [--repo NAME=FOLDER]    set up .orchestrator/ (--repo: a hub)    (init, workspace)
+  adopt <repo> [--clean]       move a child repo's weave state to the hub   (migrate)
   thread <feature> [--approve] validate a Feature's Tickets / approve plan  (lint, approve)
   pattern [--json | --component C]  status / one Component's work       (status)
   tapestry [--show | --open]   write the dashboard / show it in a browser   (dashboard)
@@ -266,6 +269,11 @@ class Ticket:
         return self.get("tier", "standard").lower()
 
     @property
+    def repo(self) -> str:
+        """The repo a Ticket changes, in a workspace (ADR-0011): a child's name, or `hub`."""
+        return self.get("repo").strip("`* ")
+
+    @property
     def owns(self) -> list[str]:
         raw = self.get("owns")
         return [g.strip().strip("`") for g in raw.split(",") if g.strip().strip("`")]
@@ -416,6 +424,8 @@ class Loom:
                 raise LoomError("not inside a git repository; weave needs git")
             common = (self.cwd / r.stdout.strip()).resolve()
             self.root = common.parent
+            if not (self.root / ".orchestrator").exists():  # inside a hub's child repo: weave state is the hub's
+                self.root = workspace.enclosing_hub(self.root) or self.root
         self.orch = self.root / ".orchestrator"
         self.role = os.environ.get("WEAVE_ROLE", "orchestrator")
         if self.role not in ROLES:
@@ -532,7 +542,7 @@ class Loom:
         cache = {}
         with contextlib.suppress(OSError, ValueError):
             cache = json.loads(cache_p.read_text())
-        head = git(self.root, "rev-parse", "--short", "HEAD", check=False)
+        head = workspace.head(self.root)
         if cache.get("commit") != head:
             cache = {"commit": head, "facts": {}}
         out = {}
@@ -714,28 +724,92 @@ class Loom:
         return f"weave/{t.feature}-{t.num}"
 
     def ticket_worktree(self, t: Ticket) -> Path:
-        return self.worktree_root / f"{t.feature}-{t.num}"
+        return self.wt_root(self.repo_of(t)) / f"{t.feature}-{t.num}"
 
-    def integration_worktree(self, feature: str) -> Path:
-        return self.worktree_root / f"{feature}--integration"
+    def integration_worktree(self, feature: str, repo: Repo | None = None) -> Path:
+        return self.wt_root(repo) / f"{feature}--integration"
 
-    def branch_exists(self, b: str) -> bool:
-        return run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{b}"], self.root, False).returncode == 0
+    def branch_exists(self, b: str, repo: Repo | None = None) -> bool:
+        cwd = repo.path if repo else self.root
+        return run(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{b}"], cwd, False).returncode == 0
 
-    def ensure_feature_branch(self, feature: str) -> None:
+    def ensure_feature_branch(self, feature: str, repo: Repo | None = None) -> None:
         fb = self.feature_branch(feature)
-        if not self.branch_exists(fb):
-            git(self.root, "branch", fb, self.c("git", "base", "main"))
-            self.event("branch", None, branch=fb)
+        if not self.branch_exists(fb, repo):
+            git(repo.path if repo else self.root, "branch", fb, self.base_of(repo))
+            self.event("branch", None, branch=fb, **({"repo": repo.name} if self.ws else {}))
 
-    def ensure_worktree(self, path: Path, branch: str, start: str | None = None) -> None:
+    def ensure_worktree(self, path: Path, branch: str, start: str | None = None, repo: Repo | None = None) -> None:
         if path.exists():
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        if self.branch_exists(branch):
-            git(self.root, "worktree", "add", str(path), branch)
+        cwd = repo.path if repo else self.root
+        if self.branch_exists(branch, repo):
+            git(cwd, "worktree", "add", str(path), branch)
         else:
-            git(self.root, "worktree", "add", "-b", branch, str(path), start or "HEAD")
+            git(cwd, "worktree", "add", "-b", branch, str(path), start or "HEAD")
+
+    # -- workspace (ADR-0011): a hub over child repos; every method is the single-repo one without [workspace]
+    @property
+    def ws(self) -> bool:
+        return workspace.is_workspace(self.root)
+
+    def repos(self) -> list[Repo]:
+        """The hub (or the one repo) first, then each child."""
+        return workspace.repos(self.root)
+
+    def repo_named(self, name: str) -> Repo | None:
+        return workspace.named(self.root, name) if self.ws else None
+
+    def repo_of(self, t: Ticket) -> Repo:
+        if not self.ws:
+            return workspace.hub(self.root)
+        r = self.repo_named(t.repo) if t.repo else None
+        if not r:
+            raise LoomError(f"{t.id}: **Repo:** must name one of {', '.join(x.name for x in self.repos())}"
+                            f" (it says '{t.repo}'); fix it and run `loom thread {t.feature}`")
+        return r
+
+    def repo_for_path(self, path: str) -> Repo:
+        return workspace.repo_for(self.root, draft.strip_dot_slash(path.strip()))
+
+    def rset(self, repo: Repo | None, section: str, key: str, default):
+        """A per-repo setting: a child's [workspace.<name>] wins, else the hub's own section."""
+        if repo and not repo.is_hub and key in repo.settings:
+            return repo.settings[key]
+        return self.c(section, key, default)
+
+    def base_of(self, repo: Repo | None = None) -> str:
+        if repo and not repo.is_hub:
+            return repo.settings.get("base", "main")
+        return self.c("git", "base", "main")
+
+    def suite_of(self, repo: Repo | None = None) -> list[str]:
+        if repo and not repo.is_hub:
+            return list(repo.settings.get("suite", []))
+        return self.c("verify", "suite", [])
+
+    def test_globs(self, repo: Repo | None = None) -> list[str]:
+        return self.rset(repo, "verify", "test_globs", [])
+
+    def wt_root(self, repo: Repo | None = None) -> Path:
+        if repo and not repo.is_hub:
+            return (repo.path / repo.settings.get("worktree_dir", f"../{repo.path.name}.weave")).resolve()
+        return self.worktree_root
+
+    def feature_repos(self, tickets) -> list[Repo]:
+        """The repos a Feature's Tickets change, hub first (Ticket objects or snapshot dicts)."""
+        if not self.ws:
+            return [workspace.hub(self.root)]
+        names = {(t["repo"] if isinstance(t, dict) else t.repo) for t in tickets}
+        return [r for r in self.repos() if r.name in names]
+
+    def feature_head(self, feature: str, repos: list[Repo]) -> str:
+        return workspace.branch_head(self.root, self.feature_branch(feature), repos)
+
+    def owned(self, repo: Repo, rel: str, globs: list[str]) -> bool:
+        """Is a repo-relative path inside hub-relative globs (Owns, Journey owns)?"""
+        return matches_any(repo.prefix + rel, globs)
 
     # -- proofs (v0.8)
     def proofs_on(self, t: Ticket) -> bool:
@@ -783,15 +857,39 @@ class Loom:
         if not journey and not any(tix[i]["proof"] for i in f["tickets"] if tix[i]["state"] == "INTEGRATED"):
             return None
         rec = self.feature_record(f["slug"])
+        fts = [tix[i] for i in f["tickets"]]
+        if journey and not self.journey_repo(f["slug"], fts):
+            return f"human: name the repo the journey runs in → **Journey repo:** in {f['slug']}'s spec.md"
         if journey and not rec.get("journey_start"):
             return f"verify: Feature journey → loom inspect --feature {f['slug']} --brief (dispatch the Prover)"
-        head = git(self.root, "rev-parse", "--short", self.feature_branch(f["slug"]), check=False)
+        head = self.feature_head(f["slug"], self.feature_proof_repos(f["slug"], fts))
         if rec.get("commit") != head:
             return f"verify: re-run every Proof on {f['branch']} (free) → loom inspect --feature {f['slug']}"
         if not rec.get("pass"):
             return (f"human: Proofs fail on {f['branch']}; see "
                     f"{self.feature_record_path(f['slug']).relative_to(self.root)}")
         return None
+
+    def journey_repo(self, feature: str, tickets) -> Repo | None:
+        """Where a Feature's journey runs: **Journey repo:** in its spec, else its only repo (the hub alone, single-repo)."""
+        if not self.ws:
+            return workspace.hub(self.root)
+        spec = self.orch / "features" / feature / "spec.md"
+        named = next((m["v"] for l in (spec.read_text().splitlines() if spec.exists() else [])
+                      if (m := FIELD_RE.match(l)) and m["k"].strip().lower() == "journey repo"), "")
+        if named:
+            return self.repo_named(named)
+        rs = self.feature_repos([t for t in tickets if (t["state"] if isinstance(t, dict) else t.state) == "INTEGRATED"])
+        return rs[0] if len(rs) == 1 else None
+
+    def feature_proof_repos(self, feature: str, tickets) -> list[Repo]:
+        """The repos a Feature's Proof re-run reads: those its integrated Tickets changed, plus the journey's."""
+        tickets = list(tickets)
+        rs = self.feature_repos([t for t in tickets if (t["state"] if isinstance(t, dict) else t.state) == "INTEGRATED"])
+        jr = self.journey_repo(feature, tickets) if self.spec_proof(feature)[0] else None
+        if jr and jr not in rs:
+            rs = [r for r in self.repos() if r in rs or r == jr]
+        return rs or [workspace.hub(self.root)]
 
     # -- latest record helpers
     def records(self, kind: str, t: Ticket) -> list[Path]:
@@ -867,6 +965,7 @@ class Loom:
                 "formal": t.get("formal").lower() in {"yes", "true"} and self.c("proof", "formal", "off") == "ask",
                 "path": str(t.path.relative_to(self.root)),
                 "branch": self.ticket_branch(t),
+                "repo": t.repo if self.ws else "",
             }
         feats = []
         for f in self.features():
@@ -880,6 +979,7 @@ class Loom:
             feats.append({"slug": f, "title": title, "approved": f in approved,
                           "tickets": ids, "counts": counts,
                           "branch": self.feature_branch(f),
+                          "repos": [r.name for r in self.feature_repos([tix[i] for i in ids])] if self.ws else [],
                           "done": bool(ids) and all(tix[i]["state"] in {"INTEGRATED", "CANCELLED"} for i in ids)})
             feats[-1]["proof_step"] = self.feature_proof_step(feats[-1], tix)
             feats[-1]["proof"] = self.feature_record(f) or None
@@ -905,6 +1005,8 @@ class Loom:
             "autonomy": self.cfg.get("autonomy", "supervised"),
             "concurrency": self.c("run", "concurrency", 3),
             "features": feats, "tickets": tix,
+            "workspace": [{"name": r.name, "path": str(r.path), "prefix": r.prefix, "base": self.base_of(r)}
+                          for r in self.repos()] if self.ws else None,
             "agents": [{"agent": a, "last": e["ts"], "ev": e["ev"], "ticket": e.get("ticket"),
                         "role": e.get("role"), "harness": e.get("harness"), "session": e.get("session")}
                        for a, e in sorted(last_seen.items(), key=lambda kv: kv[1]["ts"], reverse=True)],
@@ -939,8 +1041,14 @@ class Loom:
         for f in feats:
             if not f["approved"] and self.gate("plan_approval") and f["tickets"]:
                 nxt.append(f"human: approve plan for '{f['slug']}' → loom thread {f['slug']} --approve")
-            if f["done"]:
-                nxt.append(f.get("proof_step") or f"human: open a PR {f['branch']} → {self.c('git', 'base', 'main')}")
+            if f["done"] and f.get("proof_step"):
+                nxt.append(f["proof_step"])
+            elif f["done"] and not self.ws:
+                nxt.append(f"human: open a PR {f['branch']} → {self.c('git', 'base', 'main')}")
+            elif f["done"]:  # one PR per repo the Feature changed, in that repo, to its own base
+                for r in self.feature_repos([tix[i] for i in f["tickets"] if tix[i]["state"] == "INTEGRATED"]):
+                    nxt.append(f"human: open a PR in {r.name} ({workspace.origin(r) or 'no origin remote'}): "
+                               f"{f['branch']} → {self.base_of(r)}  (cd {shlex.quote(str(r.path))})")
         for t in tix.values():
             if t["state"] == "IN_PROGRESS" and t["claim_live"]:
                 nxt.append(f"wait: {t['id']} in progress ({t['claim']['agent']}, beat {ago(t['claim']['beat'])})")
@@ -1033,8 +1141,16 @@ def agents_block(loom: Loom) -> str:
 Development is orchestrated by the weave skills; the repo is the source of truth.
 State lives in `.orchestrator/` and changes only through `loom` (`python3 {shlex.quote(str(LOOM_PATH))} help`).
 Working a Ticket you were handed: follow `{REFERENCE / 'implementer.md'}`.
-Leave `.orchestrator/` files alone except through `loom`.
+Leave `.orchestrator/` files alone except through `loom`.{workspace_note(loom)}
 <!-- weave:end -->"""
+
+
+def workspace_note(loom: Loom) -> str:
+    if not loom.ws:
+        return ""
+    kids = ", ".join(f"`{r.name}` → `{r.prefix}`" for r in loom.repos()[1:])
+    return (f"\nThis folder is a weave hub over child repos ({kids}), each its own git repo with no weave files. "
+            "Weave paths are hub-relative (`<child folder>/<path>`); a Ticket's `**Repo:**` names the one repo it changes.")
 
 
 AGENT_SKILLS_BLOCK = """## Agent skills
@@ -1054,6 +1170,57 @@ def upsert_block(path: Path, block: str) -> None:
     pattern = re.compile(r"<!-- weave:start -->.*?<!-- weave:end -->", re.S)
     text = pattern.sub(block, text) if pattern.search(text) else (text.rstrip() + "\n\n" + block + "\n").lstrip()
     path.write_text(text)
+
+
+def set_workspace_repos(loom: Loom, pairs: list[str]) -> None:
+    """Add `--repo NAME=FOLDER` children to [workspace] repos in config.toml, keeping everything else as written."""
+    cfg = loom.orch / "config.toml"
+    have = dict((loom.cfg.get("workspace") or {}).get("repos") or {})
+    for pair in pairs:
+        name, sep, folder = pair.partition("=")
+        if not sep or not name.strip() or not folder.strip():
+            raise LoomError(f"--repo takes NAME=FOLDER (a child repo's folder inside this hub), not '{pair}'")
+        have[name.strip()] = folder.strip().rstrip("/")
+    workspace._children(loom.root, {"repos": have})  # refuse a bad child before anything is written
+    line ="repos = { " + ", ".join(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in have.items()) + " }"
+    text = cfg.read_text()
+    if re.search(r"^\[workspace\]\s*$", text, re.M):
+        text = re.sub(r"^repos\s*=.*$", line, text, count=1, flags=re.M) if re.search(r"^repos\s*=", text, re.M) else \
+            re.sub(r"^\[workspace\]\s*$", "[workspace]\n" + line, text, count=1, flags=re.M)
+    else:
+        text = text.rstrip() + "\n\n# this repo is a hub: child repos (name = folder inside it) keep no weave files (ADR-0011)\n[workspace]\n" + line + "\n"
+    cfg.write_text(text)
+    loom._cfg = None
+
+
+def warp_workspace(loom: Loom) -> list[str]:
+    """Check each child, write its detected settings, keep worktree folders out of the hub's git. Hub only."""
+    notes = []
+    cfg = loom.orch / "config.toml"
+    for r in loom.repos()[1:]:
+        if run(["git", "rev-parse", "--verify", "HEAD"], r.path, False).returncode != 0:
+            raise LoomError(f"repo '{r.name}' ({r.path}) has no commits yet; make an initial commit there first")
+        if not re.search(rf"^\[workspace\.{re.escape(r.name)}\]", cfg.read_text(), re.M):
+            base = git(r.path, "rev-parse", "--abbrev-ref", "HEAD")
+            cfg.write_text(cfg.read_text().rstrip() + f"\n\n# {r.name}'s own settings; everything else comes from the hub\n[workspace.{r.name}]\n"
+                           f"base = {json.dumps(base)}   # its feature branches start here and its PRs target it\n"
+                           f"suite = {json.dumps(detect_suite(r.path))}\n"
+                           f"# worktree_dir = \"../{r.path.name}.weave\"  # relative to {r.prefix}\n"
+                           f"# test_globs = [...]  # defaults to [verify] test_globs\n")
+            notes.append(f"settings [workspace.{r.name}] (base {base})")
+    loom._cfg = None
+    gi = loom.root / ".gitignore"
+    lines = gi.read_text().splitlines() if gi.exists() else []
+    add = []
+    for r in loom.repos():
+        with contextlib.suppress(ValueError):
+            rel = loom.wt_root(r).relative_to(loom.root.resolve())
+            if f"/{rel.as_posix()}/" not in lines:
+                add.append(f"/{rel.as_posix()}/")
+    if add:
+        gi.write_text("\n".join(lines + ["# weave worktrees of child repos (ADR-0011)"] + add) + "\n")
+        notes.append(f"gitignored {', '.join(add)} in the hub")
+    return notes
 
 
 def cmd_warp(loom: Loom, a) -> None:
@@ -1082,7 +1249,7 @@ def cmd_warp(loom: Loom, a) -> None:
         docs = loom.root / "docs" / "agents"
         it = docs / "issue-tracker.md"
         existing = (it.exists() and ".orchestrator/features" not in it.read_text()) or \
-            (not it.exists() and external.tracker_dirs(loom.root))
+            (not it.exists() and external.tracker_dirs(loom.root, children=False))
         if "## Agent skills" not in target.read_text():
             tracker = ("Unchanged: Matt Pocock's skills keep publishing to this repo's existing tracker "
                        "(see `docs/agents/issue-tracker.md`, or `.scratch/` by default). Weave shows it read-only "
@@ -1098,9 +1265,17 @@ def cmd_warp(loom: Loom, a) -> None:
         if not (docs / "domain.md").exists():
             (docs / "domain.md").write_text(DOMAIN_DOC)
         loom._cfg = None
-        loom.event("warp", None, harness=loom.harness)
+        if getattr(a, "repo", None):
+            set_workspace_repos(loom, a.repo)
+        ws_notes = warp_workspace(loom) if loom.ws else []
+        upsert_block(target, agents_block(loom))
+        loom.event("warp", None, harness=loom.harness, **({"repos": [r.name for r in loom.repos()[1:]]} if loom.ws else {}))
         loom.rebuild()
-    print(f"warped {loom.root}")
+    print(f"warped {loom.root}" + (" (a workspace hub; child repos get no weave files)" if loom.ws else ""))
+    for r in loom.repos()[1:] if loom.ws else []:
+        print(f"  repo    {r.name} → {r.prefix}  base {loom.base_of(r)} · suite {loom.suite_of(r) or '(none detected)'}")
+    for n in ws_notes:
+        print(f"  {n}")
     print(f"  harness {loom.harness} · dispatch tier {loom.tier}")
     print(f"  suite   {loom.c('verify', 'suite', []) or '(none detected: set [verify].suite in .orchestrator/config.toml)'}")
     print(f"  agents  {target.name} (weave block)")
@@ -1152,6 +1327,8 @@ def cmd_thread(loom: Loom, a) -> None:
             for d in t.deps:
                 if d not in everything:
                     p(f"Blocked by {d}, which does not exist")
+            for msg in repo_problems(loom, t):
+                p(msg)
         # cycle check
         graph = {i: t.deps for i, t in everything.items()}
         seen, stack = set(), set()
@@ -1188,6 +1365,23 @@ def cmd_thread(loom: Loom, a) -> None:
             print(f"  note: {x} and {y} share files; they will run one after the other")
 
 
+def repo_problems(loom: Loom, t: Ticket) -> list[str]:
+    """A workspace Ticket names one repo and owns only files inside it (ADR-0011)."""
+    if not loom.ws:
+        return ["**Repo:** is set, but this .orchestrator/ has no [workspace]; remove the field"] if t.repo else []
+    names = ", ".join(r.name for r in loom.repos())
+    if not t.repo:
+        return [f"Repo is required in a workspace (one of: {names})"]
+    r = loom.repo_named(t.repo)
+    if not r:
+        return [f"Repo '{t.repo}' is not a declared repo (one of: {names})"]
+    homes = sorted({loom.repo_for_path(g).name for g in t.owns})
+    if len(homes) > 1:
+        return [f"Owns spans two repos ({', '.join(homes)}); split it into one Ticket per repo"]
+    where = r.prefix or "the hub's own files (outside every child folder)"
+    return [f"Owns `{g}` is not under {where}" for g in t.owns if loom.repo_for_path(g) != r]
+
+
 def cmd_pattern(loom: Loom, a) -> None:
     loom.require_orch()
     s = loom.snapshot()
@@ -1197,6 +1391,8 @@ def cmd_pattern(loom: Loom, a) -> None:
         print(json.dumps(s, indent=2))
         return
     print(f"weave · {s['harness']} ({s['tier']}) · {s['autonomy']} · {len(s['features'])} features")
+    if s.get("workspace"):
+        print("workspace · hub + " + ", ".join(f"{r['name']} ({r['prefix']}, base {r['base']})" for r in s["workspace"][1:]))
     if not s["warped"]:
         print("not set up for planning yet: run `loom warp` before planning a Feature")
     if s["map"]:
@@ -1305,7 +1501,7 @@ def draft_progress(loom: Loom, a) -> None:
         d = external.progress_drift(loom.root, p)
         print(f"## Existing PROGRESS.md: {path}\n  sources: {', '.join(p['sources']) or 'none'}\n  drift: {d['reason'] or 'none'}")
         if d["changed"] and p["commit"]:
-            diff = git(loom.root, "diff", p["commit"], "--", *d["changed"], check=False)
+            diff = workspace.diff_text(loom.root, p["commit"], d["changed"])
             lines = diff.splitlines()
             print(f"\n## What changed in the sources since {p['commit']}\n" + "\n".join(lines[:1500])
                   + (f"\n… {len(lines) - 1500} more diff lines" if len(lines) > 1500 else ""))
@@ -1327,7 +1523,7 @@ def draft_progress(loom: Loom, a) -> None:
         if errors:
             print("\n".join([f"draft: fix these in {path}:"] + [f"  - {e}" for e in errors]))
             sys.exit(1)
-        head = git(loom.root, "rev-parse", "--short", "HEAD", check=False) or "none"
+        head = workspace.head(loom.root) or "none"
         path.write_text(external.progress_restamp(text, commit=head, drawn=iso(), sources=",".join(cited) or "none"))
         if loom.warped:
             loom.event("draft-progress", None, milestones=len(p["milestones"]), commit=head)
@@ -1403,7 +1599,7 @@ def cmd_unravel(loom: Loom, a) -> None:
         m = draft.parse(loom.map_path.read_text()) if loom.map_path.exists() else {"components": []}
         names = {c["name"] for c in m["components"]}
         files = set(draft.repo_files(loom.root))
-        head = git(loom.root, "rev-parse", "--short", "HEAD", check=False) or "none"
+        head = workspace.head(loom.root) or "none"
         if args[0] == "guide":
             c = loom.component(" ".join(args[1:]))
             p = loom.guide_path(c["name"])
@@ -1459,7 +1655,7 @@ def cmd_unravel(loom: Loom, a) -> None:
 def cmd_mend(loom: Loom, a) -> None:
     """Code-only refresh: no model. Prints what changed and what is left for a model."""
     loom.require_orch()
-    head = git(loom.root, "rev-parse", "--short", "HEAD", check=False) or "none"
+    head = workspace.head(loom.root) or "none"
     files = draft.repo_files(loom.root)
     out, left = [], []
     with loom.lock():
@@ -1603,7 +1799,7 @@ def cmd_draft(loom: Loom, a) -> None:
         if errors:
             print("\n".join(["draft: fix these in " + str(path) + ":"] + [f"  - {e}" for e in errors]))
             sys.exit(1)
-        head = git(loom.root, "rev-parse", "--short", "HEAD", check=False) or "none"
+        head = workspace.head(loom.root) or "none"
         text = draft.restamp(text, commit=head, drawn=iso(), detail=detail)
         path.write_text(draft.with_diagram(text, m))
         if loom.warped:
@@ -1612,9 +1808,29 @@ def cmd_draft(loom: Loom, a) -> None:
     print(f"weave map {path}\n  {len(m['components'])} Components, {len(m['edges'])} edges, drawn at {head} ({detail})")
 
 
-def loom_cmd(role: str, agent: str, ticket: str = "") -> str:
+def loom_cmd(role: str, agent: str, ticket: str = "", root: Path | None = None) -> str:
+    """The prefix a brief hands out. In a workspace it names the hub: a child's worktree has no .orchestrator/."""
     tk = f" WEAVE_TICKET={shlex.quote(ticket)}" if ticket else ""
-    return f"WEAVE_ROLE={role} WEAVE_AGENT={agent}{tk} python3 {shlex.quote(str(LOOM_PATH))}"
+    wr = f"WEAVE_ROOT={shlex.quote(str(root))} " if root else ""
+    return f"{wr}WEAVE_ROLE={role} WEAVE_AGENT={agent}{tk} python3 {shlex.quote(str(LOOM_PATH))}"
+
+
+def hub_root(loom: Loom) -> Path | None:
+    return loom.root if loom.ws else None
+
+
+def repo_lines(loom: Loom, t: Ticket) -> list[str]:
+    """Brief lines for a workspace Ticket: which repo, how its paths map, whose rules apply."""
+    if not loom.ws:
+        return []
+    r = loom.repo_of(t)
+    if r.is_hub:
+        return [f"- Repo: hub (the hub's own files, at {r.path}); its CLAUDE.md / AGENTS.md rules apply"]
+    rules = [x for x in ("CLAUDE.md", "AGENTS.md") if (r.path / x).exists()] or ["CLAUDE.md or AGENTS.md, if it has one"]
+    return [f"- Repo: {r.name}, its own git repo ({r.path}). Ticket and Weave map paths start with `{r.prefix}`: "
+            f"that prefix is your worktree's root, so `{r.prefix}x` is `x` here.",
+            f"- Rules: the rules in its own {' and '.join(rules)} apply; weave adds nothing to that repo. Weave state stays in the hub "
+            f"({loom.orch}); change it only through loom."]
 
 
 def cmd_shuttle(loom: Loom, a) -> None:
@@ -1639,9 +1855,10 @@ def cmd_shuttle(loom: Loom, a) -> None:
         if a.id and t.id not in loom.frontier(s["tickets"]) and not a.force:
             raise LoomError(f"{t.id} is not on the frontier (dependencies, file overlap or concurrency); "
                             f"see `loom shuttle --frontier`")
-        loom.ensure_feature_branch(t.feature)
+        r = loom.repo_of(t)
+        loom.ensure_feature_branch(t.feature, r)
         wt = loom.ticket_worktree(t)
-        loom.ensure_worktree(wt, loom.ticket_branch(t), loom.feature_branch(t.feature))
+        loom.ensure_worktree(wt, loom.ticket_branch(t), loom.feature_branch(t.feature), r)
         role = "test-author" if needs_test_author(loom, s["tickets"][t.id]) else "implementer"
         dispatches = sum(1 for e in loom.events()[0] if e.get("ev") == "shuttle" and e.get("ticket") == t.id)
         agent = f"{role}-{t.feature}-{t.num}-d{dispatches + 1}"
@@ -1668,6 +1885,7 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path) -> str:
         f"- Feature spec: {spec if spec.exists() else '(none)'}",
         f"- Worktree (work only here): {wt}",
         f"- Branch: {loom.ticket_branch(t)}",
+        *repo_lines(loom, t),
         f"- Latest checkpoint: {cps[-1] if cps else 'none (fresh start)'}",
         f"- Rework notes: {darns[-1] if darns else 'none'}",
         *([f"- Proof files (the Prover's; never change them, even if they fail): {', '.join(pr['files'])}"]
@@ -1676,9 +1894,9 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path) -> str:
         f"- Model tier: {t.tier} ({loom.model_for(t.tier)})",
         "",
         "Run every loom command with exactly this prefix:",
-        f"  {loom_cmd(role, agent, t.id)}",
+        f"  {loom_cmd(role, agent, t.id, hub_root(loom))}",
         "",
-        f"Begin: cd {shlex.quote(str(wt))} && {loom_cmd(role, agent, t.id)} pick {t.id}",
+        f"Begin: cd {shlex.quote(str(wt))} && {loom_cmd(role, agent, t.id, hub_root(loom))} pick {t.id}",
     ]
     return "\n".join(lines)
 
@@ -1792,7 +2010,7 @@ def changed_files(loom: Loom, t: Ticket) -> tuple[list[str], list[str], list[str
     rng = f"{loom.feature_branch(t.feature)}...HEAD"
     changed = [l for l in git(wt, "diff", "--name-only", rng, check=False).splitlines() if l]
     deleted = [l for l in git(wt, "diff", "--name-only", "--diff-filter=D", rng, check=False).splitlines() if l]
-    globs = loom.c("verify", "test_globs", [])
+    globs = loom.test_globs(loom.repo_of(t))
     tests_touched = [f for f in changed if matches_any(f, globs)]
     deleted_tests = [f for f in deleted if matches_any(f, globs)]
     return changed, tests_touched, deleted_tests
@@ -1820,10 +2038,11 @@ def cmd_inspect(loom: Loom, a) -> None:
             f"- Ticket: {t.path}",
             f"- Feature spec: {loom.orch / 'features' / t.feature / 'spec.md'}",
             f"- Worktree: {wt}",
+            *repo_lines(loom, t),
             f"- Diff to review: git -C {shlex.quote(str(wt))} diff {loom.feature_branch(t.feature)}...HEAD",
             f"- Machine checks: {loom.round_path(t) if rnd else 'not run yet'}",
             f"- Implementer handover: {loom.records('handovers', t)[-1] if loom.records('handovers', t) else 'none'}",
-            f"- Loom prefix (use it, verbatim, for every loom command): {loom_cmd('reviewer', f'reviewer-{t.feature}-{t.num}', t.id)}",
+            f"- Loom prefix (use it, verbatim, for every loom command): {loom_cmd('reviewer', f'reviewer-{t.feature}-{t.num}', t.id, hub_root(loom))}",
             *reviewer_extras(t),
             *([f"- Proof: passed (see `proof` in the machine-check record). Also check the Proof tests drive the "
                f"real surface the Ticket names (a command, an endpoint, the UI), not internals."]
@@ -1845,7 +2064,8 @@ def cmd_inspect(loom: Loom, a) -> None:
                 raise LoomError(f"worktree {wt} is missing; cannot verify")
             checks = run_cmds(loom, t.verify, wt)
             changed, tests_touched, deleted_tests = changed_files(loom, t)
-            out_of_scope = [f for f in changed if f.startswith(".orchestrator/") or not matches_any(f, t.owns)]
+            r = loom.repo_of(t)  # changed paths are the repo's own; Owns is hub-relative (ADR-0011)
+            out_of_scope = [r.prefix + f for f in changed if f.startswith(".orchestrator/") or not loom.owned(r, f, t.owns)]
             prior = loom.last_proof(t) if loom.proofs_on(t) else None
             proof_touched = []
             if prior:  # the Implementer may not change what the Prover wrote
@@ -1987,9 +2207,10 @@ def cmd_bind(loom: Loom, a) -> None:
         t = loom.ticket(a.id)
         if t.state != "VERIFIED":
             raise LoomError(f"{t.id} is {t.state}; only VERIFIED Tickets can be bound")
-        loom.ensure_feature_branch(t.feature)
-        iw = loom.integration_worktree(t.feature)
-        loom.ensure_worktree(iw, loom.feature_branch(t.feature))
+        repo = loom.repo_of(t)
+        loom.ensure_feature_branch(t.feature, repo)
+        iw = loom.integration_worktree(t.feature, repo)
+        loom.ensure_worktree(iw, loom.feature_branch(t.feature), repo=repo)
         branch = loom.ticket_branch(t)
         r = run(["git", "merge", "--no-ff", "--no-commit", branch], iw, check=False)
         if r.returncode != 0:
@@ -2001,7 +2222,7 @@ def cmd_bind(loom: Loom, a) -> None:
             loom.rebuild()
             print(f"{t.id}: merge conflict → REWORK (rebase needed)")
             return
-        suite = loom.c("verify", "suite", []) or t.verify
+        suite = loom.suite_of(repo) or t.verify
         timeout = loom.c("run", "command_timeout", 900)
         for cmd in suite:
             try:
@@ -2022,11 +2243,12 @@ def cmd_bind(loom: Loom, a) -> None:
         if r.returncode != 0 and "nothing to commit" not in (r.stdout + r.stderr):
             raise LoomError(r.stderr or r.stdout)
         sha = git(iw, "rev-parse", "--short", "HEAD")
-        loom.move(t, "INTEGRATED", f"merged into {loom.feature_branch(t.feature)} @ {sha}", commit=sha)
+        where = f" in {repo.name}" if loom.ws else ""
+        loom.move(t, "INTEGRATED", f"merged into {loom.feature_branch(t.feature)}{where} @ {sha}", commit=sha)
         with contextlib.suppress(LoomError):
-            git(loom.root, "worktree", "remove", str(loom.ticket_worktree(t)))
+            git(repo.path, "worktree", "remove", str(loom.ticket_worktree(t)))
         loom.rebuild()
-    print(f"{t.id} INTEGRATED into {loom.feature_branch(t.feature)} @ {sha}")
+    print(f"{t.id} INTEGRATED into {loom.feature_branch(t.feature)}{where} @ {sha}")
 
 
 def rework_without_penalty(loom: Loom, t: Ticket, note: str) -> None:
@@ -2101,7 +2323,7 @@ def cmd_rethread(loom: Loom, a) -> None:
                                  if facts["worktree"] else "")
                               + f"; checkpoint {'yes' if cps else 'none'} → resume with loom shuttle {t.id}")
             elif t.state in DISPATCHABLE - {"READY"} and not loom.ticket_worktree(t).exists() \
-                    and not loom.branch_exists(loom.ticket_branch(t)):
+                    and not loom.branch_exists(loom.ticket_branch(t), loom.repo_of(t)):
                 report.append(f"  {t.id}: {t.state} but its branch is gone; the next dispatch starts fresh")
         _, bad = loom.events()
         if bad:
@@ -2153,21 +2375,22 @@ def can_fail(loom: Loom, t: Ticket, cmds: list[str], expect_pass: set[str], file
     Tests that also pass there don't test this Ticket's work. Lines marked (existing) are the exception:
     they cover behaviour that is already there, so they must pass instead.
     """
-    wt = loom.worktree_root / f"{t.feature}-{t.num}--can-fail"
+    r = loom.repo_of(t)  # the Ticket's own repo: a child's, in a workspace
+    wt = loom.wt_root(r) / f"{t.feature}-{t.num}--can-fail"
     if wt.exists():
-        git(loom.root, "worktree", "remove", "--force", str(wt), check=False)
+        git(r.path, "worktree", "remove", "--force", str(wt), check=False)
         shutil.rmtree(wt, ignore_errors=True)
-    git(loom.root, "worktree", "prune", check=False)
+    git(r.path, "worktree", "prune", check=False)
     wt.parent.mkdir(parents=True, exist_ok=True)
-    git(loom.root, "worktree", "add", "--detach", str(wt), loom.feature_branch(t.feature))
+    git(r.path, "worktree", "add", "--detach", str(wt), loom.feature_branch(t.feature))
     try:
         branch = loom.ticket_branch(t)
-        present = [f for f in files if run(["git", "cat-file", "-e", f"{branch}:{f}"], loom.root, False).returncode == 0]
+        present = [f for f in files if run(["git", "cat-file", "-e", f"{branch}:{f}"], r.path, False).returncode == 0]
         if present:
             git(wt, "checkout", branch, "--", *present)
         checks = run_cmds(loom, cmds, wt)
     finally:
-        git(loom.root, "worktree", "remove", "--force", str(wt), check=False)
+        git(r.path, "worktree", "remove", "--force", str(wt), check=False)
         shutil.rmtree(wt, ignore_errors=True)
     for c in checks:
         c["expect"] = "pass" if c["cmd"] in expect_pass else "fail"
@@ -2191,7 +2414,7 @@ def can_fail_lines(cf: dict, what: str) -> list[str]:
 def prover_brief(loom: Loom, t: Ticket, wt: Path, agent: str) -> str:
     hos = loom.records("handovers", t)
     std, impl = loom.model_for("standard"), loom.model_for(t.tier)
-    globs = loom.c("verify", "test_globs", [])
+    globs = loom.test_globs(loom.repo_of(t))
     lines = [
         f"You are the Prover for Ticket {t.id} ({t.title}). You did not build it. You write and run its Proof; "
         f"you change no product code. You have no other context: everything you need is in these files.",
@@ -2201,6 +2424,7 @@ def prover_brief(loom: Loom, t: Ticket, wt: Path, agent: str) -> str:
         f"- Feature spec: {loom.orch / 'features' / t.feature / 'spec.md'}",
         f"- Worktree (work only here): {wt}",
         f"- Branch: {loom.ticket_branch(t)}",
+        *repo_lines(loom, t),
         "- Proof commands (each must exit 0 when you finish; `$WEAVE_LOOM` is set when loom runs them):",
         *[f"    - `{c}`" + (" (existing)" if c in t.existing else "") for c in t.proof],
         f"- Where your files may go: inside Owns ({', '.join(t.owns)}) and matching a test glob ({', '.join(globs)})",
@@ -2212,7 +2436,7 @@ def prover_brief(loom: Loom, t: Ticket, wt: Path, agent: str) -> str:
     if t.get("formal").lower() in {"yes", "true"} and loom.c("proof", "formal", "off") == "ask":
         lines.append("- Also follow `pstack:create-formal-verification-skill` (this Ticket opted in): fibre it with "
                      "your prefix. Put the model and its check command inside Owns and report the check's result.")
-    lines += ["", "Run every loom command with exactly this prefix:", f"  {loom_cmd('prover', agent, t.id)}",
+    lines += ["", "Run every loom command with exactly this prefix:", f"  {loom_cmd('prover', agent, t.id, hub_root(loom))}",
               "", "End your reply with exactly one line: PROOF: pass  or  PROOF: fail"]
     return "\n".join(lines)
 
@@ -2250,8 +2474,9 @@ def inspect_proof(loom: Loom, a) -> None:
         changed = []
         if start:
             changed = [f for f in git(wt, "diff", "--name-only", f"{start}..HEAD", check=False).splitlines() if f]
-        globs = loom.c("verify", "test_globs", [])
-        product = [f for f in changed if f.startswith(".orchestrator/") or not matches_any(f, t.owns)
+        r = loom.repo_of(t)
+        globs = loom.test_globs(r)
+        product = [f for f in changed if f.startswith(".orchestrator/") or not loom.owned(r, f, t.owns)
                    or not matches_any(f, globs)]
         files = sorted(set((prior or {}).get("files", [])) | {f for f in changed if (wt / f).exists()})
         checks = run_cmds(loom, t.proof, wt)
@@ -2273,7 +2498,9 @@ def inspect_proof(loom: Loom, a) -> None:
 
 
 def inspect_feature(loom: Loom, a) -> None:
-    """Once every Ticket is integrated: re-run each Proof on weave/<slug> (free), plus the opted-in journey."""
+    """Once every Ticket is integrated: re-run each Proof on weave/<slug> (free), plus the opted-in journey.
+
+    In a workspace each repo the Feature changed has its own weave/<slug>, and each Proof re-runs in its Ticket's repo."""
     slug = a.feature
     tix = loom.tickets(slug)
     if not tix:
@@ -2282,9 +2509,17 @@ def inspect_feature(loom: Loom, a) -> None:
     if left:
         raise LoomError(f"not every Ticket is integrated yet: {', '.join(left)}")
     journey, jowns = loom.spec_proof(slug)
-    iw = loom.integration_worktree(slug)
-    loom.ensure_feature_branch(slug)
-    loom.ensure_worktree(iw, loom.feature_branch(slug))
+    repos = loom.feature_proof_repos(slug, tix.values())
+    jr = loom.journey_repo(slug, tix.values()) if journey else None
+    if journey and not jr:
+        raise LoomError(f"'{slug}' changes {', '.join(r.name for r in repos)}: name the repo its journey runs in "
+                        f"with **Journey repo:** in its spec.md")
+    iws: dict[str, tuple[Repo, Path]] = {}
+    for r in repos:
+        iw = loom.integration_worktree(slug, r)
+        loom.ensure_feature_branch(slug, r)
+        loom.ensure_worktree(iw, loom.feature_branch(slug), repo=r)
+        iws[r.name] = (r, iw)
     with loom.lock():
         rec = loom.feature_record(slug)
         rec_path = loom.feature_record_path(slug)
@@ -2292,12 +2527,15 @@ def inspect_feature(loom: Loom, a) -> None:
         if a.brief:
             if not journey:
                 raise LoomError(f"'{slug}' has no journey (**Journey:** in its spec.md)")
+            iw = iws[jr.name][1]
             if "journey_start" not in rec:
                 rec["journey_start"] = git(iw, "rev-parse", "HEAD")
                 rec_path.write_text(json.dumps(rec, indent=2) + "\n")
                 loom.event("prover", None, feature=slug, journey=True)
             spec = loom.orch / "features" / slug / "spec.md"
             agent = f"prover-{slug}-journey"
+            where = (f"inside Journey owns ({', '.join(jowns)})" if jowns else
+                     f"matching a test glob ({', '.join(loom.test_globs(jr))})")
             print("\n".join([
                 f"You are the Prover for Feature '{slug}': prove one journey across all its Tickets, end to end, "
                 f"through the app's real surface. You change no product code.",
@@ -2305,15 +2543,18 @@ def inspect_feature(loom: Loom, a) -> None:
                 f"- Instructions: {REFERENCE / 'prover.md'}  (read first, follow exactly; the journey is your Ticket)",
                 f"- Feature spec (the journey is described there): {spec}",
                 f"- Worktree (work only here; commit on {loom.feature_branch(slug)}): {iw}",
+                *([f"- Repo: {jr.name} ({jr.path}); paths starting `{jr.prefix}` are relative to this worktree's root, "
+                   f"and its own CLAUDE.md / AGENTS.md rules apply"] if loom.ws and not jr.is_hub else []),
                 "- Journey commands (each must exit 0 when you finish):", *[f"    - `{c}`" for c in journey],
-                f"- Where your files may go: {', '.join(jowns) or ', '.join(loom.c('verify', 'test_globs', []))}",
+                f"- Where your files may go: {where}",
                 f"- Model tier: standard ({loom.model_for('standard')})",
-                "", "Run every loom command with exactly this prefix:", f"  {loom_cmd('prover', agent)}",
+                "", "Run every loom command with exactly this prefix:", f"  {loom_cmd('prover', agent, root=hub_root(loom))}",
                 "", "End your reply with exactly one line: PROOF: pass  or  PROOF: fail"]))
             return
-        if git(iw, "status", "--porcelain", check=False):
-            raise LoomError(f"uncommitted changes in {iw}")
-        cmds = [(t.id, c) for t in tix.values() if t.state == "INTEGRATED" and loom.proofs_on(t) for c in t.proof]
+        for r, iw in iws.values():
+            if git(iw, "status", "--porcelain", check=False):
+                raise LoomError(f"uncommitted changes in {iw}")
+        cmds = [(t, c) for t in tix.values() if t.state == "INTEGRATED" and loom.proofs_on(t) for c in t.proof]
         if journey and "journey_start" not in rec:
             raise LoomError(f"dispatch the journey Prover first: loom inspect --feature {slug} --brief")
         if not cmds and not journey:
@@ -2321,15 +2562,17 @@ def inspect_feature(loom: Loom, a) -> None:
             return
         outside = []
         if journey:
-            changed = [f for f in git(iw, "diff", "--name-only", f"{rec['journey_start']}..HEAD", check=False).splitlines() if f]
-            ok_globs = jowns or loom.c("verify", "test_globs", [])
-            outside = [f for f in changed if f.startswith(".orchestrator/") or not matches_any(f, ok_globs)]
+            jiw = iws[jr.name][1]
+            changed = [f for f in git(jiw, "diff", "--name-only", f"{rec['journey_start']}..HEAD", check=False).splitlines() if f]
+            ok = (lambda f: loom.owned(jr, f, jowns)) if jowns else (lambda f: matches_any(f, loom.test_globs(jr)))
+            outside = [jr.prefix + f for f in changed if f.startswith(".orchestrator/") or not ok(f)]
         checks = []
-        for tid, c in cmds:
-            checks += [dict(r, ticket=tid) for r in run_cmds(loom, [c], iw)]
-        checks += [dict(r, ticket="journey") for r in run_cmds(loom, journey, iw)]
+        for t, c in cmds:
+            checks += [dict(x, ticket=t.id) for x in run_cmds(loom, [c], iws[loom.repo_of(t).name][1])]
+        if journey:
+            checks += [dict(x, ticket="journey") for x in run_cmds(loom, journey, iws[jr.name][1])]
         ok = all(c["rc"] == 0 for c in checks) and not outside
-        rec.update({"commit": git(iw, "rev-parse", "--short", "HEAD"), "at": iso(), "pass": ok,
+        rec.update({"commit": loom.feature_head(slug, repos), "at": iso(), "pass": ok,
                     "checks": checks, "journey_outside": outside})
         rec_path.write_text(json.dumps(rec, indent=2) + "\n")
         loom.event("inspect-feature", None, feature=slug, proof=ok)
@@ -2391,6 +2634,186 @@ def cmd_compare(a) -> None:
         print(f"compare: {len(bad)} of {len(ne)} numbers differ ({tol})\n" + "\n".join(bad[:5]))
         raise SystemExit(1)
     print(f"compare: all {len(ne)} numbers match ({tol})")
+
+
+# ---------------------------------------------------------------- adopt (a child's own weave state into its hub, ADR-0011)
+
+def prefix_paths(text: str, pre: str, files: set[str]) -> str:
+    """Prefix every backticked path or glob (optionally `:line`) that names the child's own files."""
+    def fix(m: re.Match) -> str:
+        tok = m.group(1)
+        path, colon, line = tok.partition(":")
+        g, d = draft.norm_glob(path), path.rstrip("/") + "/"
+        hit = path in files or any(f.startswith(d) for f in files) or (is_glob(path) and any(draft.match(f, g) for f in files))
+        if path and not path.startswith(pre) and hit:
+            return f"`{pre}{draft.strip_dot_slash(path)}{colon}{line}`"
+        return m.group(0)
+    return re.sub(r"`([^`\s]+)`", fix, text)
+
+
+def adopt_map(loom: Loom, src: Path, pre: str, name: str) -> str:
+    m = draft.parse(src.read_text())
+    comps = [dict(c, paths=[pre + draft.strip_dot_slash(g) for g in c["paths"]]) for c in m["components"]]
+    edges = m["edges"]
+    dest = loom.map_path
+    if dest.exists():
+        hub = draft.parse(dest.read_text())
+        taken = {c["name"].lower() for c in hub["components"]}
+        renames = {}
+        for c in comps:
+            if c["name"].lower() in taken:
+                renames[c["name"]] = c["name"] = f"{c['name']} ({name})"
+        edges = [dict(e, **{k: renames.get(e[k], e[k]) for k in ("from", "to")}) for e in edges]
+        comps, edges, text, detail = hub["components"] + comps, hub["edges"] + edges, dest.read_text(), hub["detail"]
+    else:
+        text, detail = src.read_text(), m["detail"]
+    text = mend.replace_table(text, "Components", mend.render_components(comps))
+    text = mend.replace_table(text, "Edges", mend.render_edges(edges))
+    dest.write_text(draft.restamp(text, commit="none", detail=detail))
+    return f"weave map: {len(m['components'])} Components with paths under `{pre}`; run `loom draft` to check and stamp it"
+
+
+def adopt_progress(loom: Loom, src: Path, pre: str, files: set[str]) -> str:
+    p = external.progress_parse(src.read_text())
+    rows = [f"| {x['name']} | {x['status']} | `{x['source'] if x['source'].startswith(pre) else pre + x['source']}` | {x['note']} |"
+            for x in p["milestones"]]
+    dest = loom.progress_path
+    if dest.exists():
+        text = dest.read_text()
+        old = ["| Milestone | Status | Source | Note |", "|---|---|---|---|"] + \
+              [f"| {x['name']} | {x['status']} | `{x['source']}` | {x['note']} |" for x in external.progress_parse(text)["milestones"]]
+        text = mend.replace_table(text, "Milestones", "\n".join(old + rows))
+        if p["next"]:
+            text = unravel.replace_section(text, "Next", "\n".join(
+                [f"- {x}" for x in external.progress_parse(text)["next"] + [prefix_paths(n, pre, files) for n in p["next"]]]))
+    else:
+        text = mend.replace_table(prefix_paths(src.read_text(), pre, files), "Milestones",
+                                  "\n".join(["| Milestone | Status | Source | Note |", "|---|---|---|---|"] + rows))
+    dest.write_text(external.progress_restamp(text, commit="none", drawn="none", sources="none"))
+    return f"progress: {len(rows)} milestones; run `loom draft --progress` to check and stamp them"
+
+
+def adopt_unravel(loom: Loom, src: Path, pre: str, files: set[str]) -> list[str]:
+    out = []
+    for p in sorted(src.glob("*.md")) + sorted((src / "flows").glob("*.md")):
+        dest = loom.unravel_dir / p.relative_to(src)
+        if dest.exists():
+            out.append(f"unravel: kept the hub's own {dest.relative_to(loom.root)}; the child's copy was not adopted")
+            continue
+        text = prefix_paths(p.read_text(), pre, files)
+        kind = "flow" if p.parent.name == "flows" else "guide"
+        attrs = dict(unravel.stamp_of(text), commit="none")
+        attrs["cites"] = ",".join(pre + c for c in attrs.get("cites", "none").split(",") if c and c != "none") or "none"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(unravel.restamp(text, kind, **attrs))
+        out.append(f"unravel: {kind} {p.stem}; run `loom unravel check {kind} ...` to re-check it")
+    return out
+
+
+def clean_child(r: Repo) -> list[str]:
+    """Take weave's own files out of a child: they now live in the hub. Working-tree changes only; never a commit."""
+    done = []
+    if (r.path / ".orchestrator").exists():
+        shutil.rmtree(r.path / ".orchestrator")
+        done.append(".orchestrator/")
+    block = re.compile(r"\n*<!-- weave:start -->.*?<!-- weave:end -->\n*", re.S)
+    skills = re.compile(r"\n*^## Agent skills\n.*?(?=^## |\Z)", re.S | re.M)
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        f = r.path / name
+        if not f.exists():
+            continue
+        text = f.read_text()
+        new = block.sub("\n\n", text)
+        if "docs/agents/" in (m.group(0) if (m := skills.search(new)) else ""):
+            new = skills.sub("\n\n", new)
+        new = new.strip()
+        if new != text.strip():
+            if new or name == "CLAUDE.md":
+                f.write_text(new + "\n" if new else "")
+            else:
+                f.unlink()
+            done.append(name)
+    agents, claude = r.path / "AGENTS.md", r.path / "CLAUDE.md"
+    if not agents.exists() and claude.exists() and claude.read_text().strip() in ("@AGENTS.md", ""):
+        claude.unlink()
+    docs = r.path / "docs" / "agents"
+    for f, body in (("issue-tracker.md", ISSUE_TRACKER_DOC), ("domain.md", DOMAIN_DOC)):
+        if (docs / f).exists() and (docs / f).read_text() == body:
+            (docs / f).unlink()
+            done.append(f"docs/agents/{f}")
+    for d in (docs, docs.parent):
+        with contextlib.suppress(OSError):
+            d.rmdir()  # only when empty
+    return done
+
+
+def cmd_adopt(loom: Loom, a) -> None:
+    """Move a child repo's own .orchestrator/ (from warping it on its own) into this hub."""
+    loom.require_role("orchestrator")
+    loom.require_warped()
+    if not loom.ws:
+        raise LoomError("adopt needs a hub: declare its child repos first with `loom warp --repo NAME=FOLDER`")
+    r = loom.repo_named(a.repo)
+    if not r or r.is_hub:
+        raise LoomError(f"'{a.repo}' is not a child repo of this hub (children: {', '.join(x.name for x in loom.repos()[1:])})")
+    src = r.path / ".orchestrator"
+    if not src.is_dir():
+        if a.clean:
+            print("\n".join([f"cleaned {r.name}:"] + [f"  - removed {x}" for x in clean_child(r)] or [f"{r.name}: nothing to clean"]))
+            return
+        raise LoomError(f"{r.path} has no .orchestrator/ to adopt")
+    if (src / "claims").is_dir() and any((src / "claims").iterdir()):
+        raise LoomError(f"{r.name} has Tickets with Claims in flight; let them hand over (or `loom rethread` there) first")
+    pre = r.prefix
+    files = set(git(r.path, "ls-files", "--cached", "--others", "--exclude-standard").split("\n")) - {""}
+    report = []
+    with loom.lock():
+        feats = sorted(p.name for p in (src / "features").iterdir() if p.is_dir()) if (src / "features").is_dir() else []
+        clash = [f for f in feats if (loom.orch / "features" / f).exists()]
+        if clash:
+            raise LoomError(f"the hub already has Feature {', '.join(clash)}; rename one of them before adopting")
+        for f in feats:
+            shutil.copytree(src / "features" / f, loom.orch / "features" / f)
+            tix = loom.tickets(f)
+            for t in tix.values():
+                t.set_field("Owns", ", ".join(g if g.startswith(pre) else pre + draft.strip_dot_slash(g) for g in t.owns))
+                t.set_field("Repo", r.name)
+            spec = loom.orch / "features" / f / "spec.md"
+            if spec.exists():
+                spec.write_text(re.sub(r"^(\*\*Journey owns:\*\*[ \t]*)(.*)$", lambda m: m.group(1) + ", ".join(
+                    pre + g.strip().strip("`") for g in m.group(2).split(",") if g.strip()), spec.read_text(), flags=re.M))
+            for kind in ("checkpoints", "handovers", "verification"):
+                if (src / kind / f).is_dir():
+                    shutil.copytree(src / kind / f, loom.orch / kind / f, dirs_exist_ok=True)
+            report.append(f"Feature {f}: {len(tix)} Tickets, now **Repo:** {r.name} with Owns under `{pre}`")
+        if (src / "events.jsonl").exists():
+            lines = [l for l in (src / "events.jsonl").read_text().splitlines() if l.strip()]
+            with open(loom.orch / "events.jsonl", "a") as fh:
+                fh.write("".join(l + "\n" for l in lines))
+            report.append(f"events: {len(lines)} appended to the hub's history")
+        old_map = next((x for x in (src / "weave-map.md", src / "MAP.md") if x.exists()), None)
+        if old_map:
+            report.append(adopt_map(loom, old_map, pre, r.name))
+        if (src / "PROGRESS.md").exists():
+            report.append(adopt_progress(loom, src / "PROGRESS.md", pre, files))
+        if (src / "unravel").is_dir():
+            report += adopt_unravel(loom, src / "unravel", pre, files)
+        with contextlib.suppress(OSError, tomllib.TOMLDecodeError):
+            old = tomllib.loads((src / "config.toml").read_text())
+            report.append(f"config: not copied; the child had base {old.get('git', {}).get('base', '?')} and suite "
+                          f"{old.get('verify', {}).get('suite', [])} (the hub's [workspace.{r.name}] has "
+                          f"base {loom.base_of(r)}, suite {loom.suite_of(r)})")
+        loom.ensure_gitignore()
+        loom.event("adopt", None, repo=r.name, features=feats)
+        loom.rebuild(promote=False)
+    cleaned = clean_child(r) if a.clean else []
+    print(f"adopted {r.name}'s weave state into {loom.orch}")
+    print("\n".join(f"  - {x}" for x in report) or "  - nothing to adopt")
+    if cleaned:
+        print(f"cleaned {r.path} (working-tree changes; commit them there on a branch, as that repo's PR flow expects):")
+        print("\n".join(f"  - removed {x}" for x in cleaned))
+    else:
+        print(f"the child's own copy is untouched: `loom adopt {r.name} --clean` takes weave's files out of it")
 
 
 # ---------------------------------------------------------------- fibre (outside skills, ADR-0002)
@@ -2670,7 +3093,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="loom", add_help=False)
     sp = ap.add_subparsers(dest="cmd")
     sp.add_parser("help")
-    sp.add_parser("warp")
+    p = sp.add_parser("warp"); p.add_argument("--repo", action="append", metavar="NAME=FOLDER")
+    p = sp.add_parser("adopt"); p.add_argument("repo"); p.add_argument("--clean", action="store_true")
     p = sp.add_parser("thread"); p.add_argument("feature"); p.add_argument("--approve", action="store_true")
     p.add_argument("--proofs", action="store_true")
     p = sp.add_parser("pattern"); p.add_argument("--json", action="store_true"); p.add_argument("--component")
@@ -2709,7 +3133,7 @@ COMMANDS = {
     "warp": cmd_warp, "thread": cmd_thread, "pattern": cmd_pattern, "tapestry": cmd_tapestry,
     "shuttle": cmd_shuttle, "pick": cmd_pick, "knot": cmd_knot, "splice": cmd_splice,
     "inspect": cmd_inspect, "darn": cmd_darn, "bind": cmd_bind, "snag": cmd_snag,
-    "cut": cmd_cut, "rethread": cmd_rethread, "draft": cmd_draft, "unravel": cmd_unravel, "mend": cmd_mend,
+    "cut": cmd_cut, "rethread": cmd_rethread, "adopt": cmd_adopt, "draft": cmd_draft, "unravel": cmd_unravel, "mend": cmd_mend,
 }
 
 
@@ -2725,7 +3149,7 @@ def main(argv: list[str] | None = None) -> int:
             cmd_compare(args)
         else:
             COMMANDS[args.cmd](Loom(), args)
-    except LoomError as exc:
+    except (LoomError, WorkspaceError) as exc:
         print(f"loom: {exc}", file=sys.stderr)
         return 2
     return 0

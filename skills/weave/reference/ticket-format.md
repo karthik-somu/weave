@@ -30,6 +30,7 @@ A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**
 - **Verify**: commands run from the worktree root that exit 0 on success. Keep them targeted to this Ticket so they are fast; the full suite runs at integration.
 - **Test contract**: one line per acceptance criterion naming the test and what it asserts. Written now, before any code, by the Orchestrator.
 - **Source** (optional): the path of the External Ticket this Ticket takes over, such as `.scratch/<effort>/issues/12-x.md`. The dashboard then shows that issue as taken over. Never edit the source file.
+- **Repo** (workspace only, then required): the one repo this Ticket changes: a child's name from `[workspace] repos`, or `hub` for the hub's own files. Every Owns path then starts with that repo's folder (`northwind-infra/stacks/edge/**`), and Verify runs from that repo's worktree root, so Verify paths drop the folder (`docker compose -f stacks/edge/compose.yml config -q`). Work that touches two repos is two Tickets, the second `Blocked by` the first when it needs the first's result. A Feature may span repos.
 - **Blocked by**: Ticket numbers in this Feature (`01, 03`) or `<feature>/<NN>` across Features.
 - **(existing)**: end a Test contract line with `(existing)` when its test covers behaviour that is already there. Every other line's test must fail on the Feature branch without this Ticket's work; loom checks this (the can-fail check).
 

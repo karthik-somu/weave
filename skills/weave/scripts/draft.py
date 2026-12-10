@@ -10,9 +10,10 @@ import contextlib
 import datetime as dt
 import fnmatch
 import re
-import subprocess
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
+
+import workspace as ws
 
 DETAIL = {
     # max Components (0 = no limit), outline folder depth, outline line cap, files scanned for imports
@@ -57,11 +58,10 @@ TEMPLATE = """\
 # ---------------------------------------------------------------- files and globs
 
 def repo_files(root: Path) -> list[str]:
-    """Tracked plus untracked-but-not-ignored files, POSIX paths, without .orchestrator/."""
-    r = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-                       cwd=root, capture_output=True, text=True)
-    files = sorted({f for f in r.stdout.split("\0") if f})
-    return [f for f in files if not f.startswith(".orchestrator/") and (root / f).is_file()]
+    """Tracked plus untracked-but-not-ignored files, POSIX paths, without .orchestrator/.
+
+    In a workspace (ADR-0011): the hub's own files, then each child's, prefixed with the child's folder."""
+    return ws.ls_files(root)
 
 
 def strip_dot_slash(path: str) -> str:
@@ -320,8 +320,18 @@ def import_pairs(root: Path, files: list[str], scan: int) -> list[tuple[str, str
 def outline(root: Path, detail: str) -> str:
     cfg = DETAIL.get(detail, DETAIL["standard"])
     files = [f for f in repo_files(root) if not (set(PurePosixPath(f).parts) & SKIP_PARTS)]
-    depth, cap = cfg["depth"], cfg["lines"]
+    kids = ws.children(root)
+    depth, cap = cfg["depth"] + (1 if kids else 0), cfg["lines"]  # a child's folder is one more level
     lines = [f"# Outline of {root.name} ({len(files)} files, detail {detail}, folders to depth {depth})", ""]
+    if kids:
+        lines.append("## Repos (a workspace: the hub plus child repos; every path below is hub-relative)")
+        own = sum(1 for f in files if ws.repo_for(root, f, kids).is_hub)
+        lines.append(f"  hub  (this folder)  {own} files")
+        for k in kids:
+            n = sum(1 for f in files if f.startswith(k.prefix))
+            rules = [x for x in ("CLAUDE.md", "AGENTS.md") if (k.path / x).exists()]
+            lines.append(f"  {k.name}  {k.prefix}  {n} files" + (f"  (own rules: {', '.join(rules)})" if rules else ""))
+        lines.append("")
     # folders with file counts and dominant extensions
     counts: dict[str, Counter] = defaultdict(Counter)
     for f in files:
@@ -357,14 +367,11 @@ def drift(root: Path, m: dict, files: list[str]) -> dict:
     commit = m.get("commit")
     if not commit:
         return {"stale": True, "reason": "never stamped by `loom draft`", "new_unmapped": [], "dirs_added": [], "dirs_removed": []}
-    ok = subprocess.run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=root, capture_output=True).returncode == 0
-    if not ok:
+    if not ws.commit_ok(root, commit):
         return {"stale": True, "reason": f"drawn at {commit}, which is no longer in history",
                 "new_unmapped": [], "dirs_added": [], "dirs_removed": []}
-    added = subprocess.run(["git", "diff", "--name-only", "--diff-filter=A", commit, "HEAD"],
-                           cwd=root, capture_output=True, text=True).stdout.split()
-    untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"],
-                               cwd=root, capture_output=True, text=True).stdout.split()
+    added = ws.changed(root, commit, added=True)
+    untracked = ws.untracked(root)
     drawn = None
     if m.get("drawn"):
         with contextlib.suppress(ValueError):
@@ -377,13 +384,13 @@ def drift(root: Path, m: dict, files: list[str]) -> dict:
 
     fresh = {f for f in added + [u for u in untracked if appeared_later(u)] if not f.startswith(".orchestrator/")}
     _, unmapped, _ = assign(sorted(fresh & set(files)), m["components"], root)
-    then = set(subprocess.run(["git", "ls-tree", "--name-only", "-d", commit], cwd=root,
-                              capture_output=True, text=True).stdout.split())
-    now_dirs = {f.split("/")[0] for f in files if "/" in f}
+    top = lambda f: ws.top_dir(root, f)  # a repo's top-level folder (hub-relative in a workspace)
+    then = set(ws.tree(root, commit, dirs_only=True))
+    now_dirs = {d for f in files if (d := top(f))}
     _, all_unmapped, _ = assign(files, m["components"], root)
-    loose = {f.split("/")[0] for f in all_unmapped if "/" in f}
-    referenced = {norm_glob(g).split("/")[0] for c in m["components"] for g in c["paths"]}
-    loose &= {f.split("/")[0] for f in fresh if "/" in f}
+    loose = {d for f in all_unmapped if (d := top(f))}
+    referenced = {top(norm_glob(g) + "/_") for c in m["components"] for g in c["paths"]}
+    loose &= {d for f in fresh if (d := top(f))}
     dirs_added = sorted((now_dirs - then - {".orchestrator"}) & loose)  # only folders the Weave map doesn't cover
     dirs_removed = sorted((then - now_dirs - {".orchestrator"}) & referenced)  # only folders the Weave map points at
     reasons = []

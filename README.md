@@ -14,6 +14,8 @@ Weave is a persistent multi-agent development orchestrator, packaged as three ag
 
 All three skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
 
+One folder over several git repos? Make it a **hub** with `loom warp --repo NAME=FOLDER` (once per child repo). Weave then plans, maps and runs work across every child while the children keep no weave files. See [Workspace mode](#workspace-mode).
+
 ## Install
 
 ```bash
@@ -36,7 +38,26 @@ Requires git and Python 3.11+.
 - **Plans on the Weave map**: `loom` links each plan item to the Components it touches, for free. It checks commits that name the item (`S10: …`, `Ticket 41: …`) and the files they changed, then file paths the item mentions, then Component names and their **Also called** terms. Components then take the colour of their most urgent work. Items that touch no code are listed as "not tied to code". `loom pattern` prints one summary line; `loom pattern --component "<name>"` lists one Component's work.
 - **Dashboard**: `.orchestrator/dashboard.html` has Weave map, Roadmap, Board, Graph, Flows, Agents and Verification tabs. Existing plans appear on Roadmap, Board and Graph. On the Weave map, each Component lights up with the state of the Tickets working on it. It runs without a server. An open tab checks for changes every 30 seconds and shows a banner listing what moved. Click **Show** to apply it without losing your place. `/unravel` opens it for you (a link over SSH or headless) and won't pile up tabs.
 
+- **Workspace mode**: a hub repo can hold weave's records for several child repos, which then keep no weave files. Each Ticket names the one repo it changes. Its worktree, branch, verification, merge and PR all happen in that repo (ADR-0011). See [Workspace mode](#workspace-mode).
+
 `python3 skills/weave/scripts/loom.py help` lists the `loom` verbs, with the plain meaning of each.
+
+### Workspace mode
+
+Use it when one folder holds several separate git repos (each with its own `origin`) and you want a single plan, map and dashboard over all of them, without weave files in each repo. The folder itself must be a git repo with at least one commit: it is the **hub**. Each child repo must be a folder inside it. The hub can gitignore the children.
+
+```bash
+cd ~/work/acme                                   # the hub: a git repo with the children inside it
+python3 <weave>/skills/weave/scripts/loom.py warp --repo plan=acme-plan --repo infra=acme-infra
+```
+
+`warp` writes only to the hub. It adds `[workspace] repos` to `.orchestrator/config.toml`, plus one `[workspace.<name>]` table per child holding that repo's own base branch and detected test suite. It also gitignores any child worktree folders that fall inside the hub. After that, everything works across the children:
+
+- **Paths are hub-relative.** A child's file is `acme-infra/stacks/edge/compose.yml`. The Weave map, `loom draft --outline`, `mend`, plan-item linking (commits are read from each repo's own history), `/unravel` and the dashboard all use these paths. A stamp records one commit per repo (`hub@1a2b3c4+plan@5d6e7f8+infra@9a0b1c2`), so drift is checked per repo.
+- **Tickets name their repo.** `**Repo:** infra` (or `hub` for the hub's own files) is required, and every Owns path must sit under that repo's folder. `loom thread` rejects a Ticket whose Owns spans two repos. A Feature can span repos: each repo it touches gets its own `weave/<slug>` branch, made from that repo's own base branch.
+- **Work happens in the child.** The worktree is `<child>/../<child>.weave/<feature>-<NN>`. Verify, the can-fail check and Proofs run there. `loom bind` merges into the child's feature branch and runs the child's `suite`. When a Feature is done, `loom pattern` lists one PR per repo, each with that repo's `origin` and base branch. Briefs carry `WEAVE_ROOT=<hub>` and tell the agent that the child's own `CLAUDE.md` or `AGENTS.md` rules apply. Run inside a child, `loom` also finds its hub on its own.
+
+**Moving a repo you warped on its own into a hub.** Declare it with `loom warp --repo`, then run `loom adopt <name>`. This copies the child's `.orchestrator/` into the hub. Features get `**Repo:**` and prefixed Owns. The Weave map's Component paths, PROGRESS sources and guide cites gain the child's folder (merged into the hub's map if it already has one), and the child's events are appended. Feature branches and worktrees stay where they are. Then run `loom draft`, `loom draft --progress` and `loom unravel stale` in the hub to re-check and re-stamp what was copied. `loom adopt <name> --clean` also removes the child's `.orchestrator/`, its weave block and "Agent skills" section, and the `docs/agents/` files weave wrote. These are ordinary uncommitted changes: commit them in the child through its usual branch-and-PR flow. Loom never commits in a child.
 
 ## Unravel
 
@@ -104,6 +125,11 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `git.worktree_dir` | `"../<repo>.weave"` | Where Ticket worktrees go |
 | `verify.suite` | detected | Full test suite, run after every merge into the feature branch |
 | `verify.test_globs` | common test paths | Files that count as tests (deleting one fails verification) |
+| `workspace.repos` | none | `{ "name" = "folder" }`: makes this repo a hub over those child repos (set by `loom warp --repo`) |
+| `workspace.<name>.base` | the child's branch at warp | That child's base branch: its `weave/<slug>` branches start here and its PRs target it |
+| `workspace.<name>.suite` | detected | That child's full suite, run after every merge into its feature branch |
+| `workspace.<name>.worktree_dir` | `"../<folder>.weave"` | Where that child's worktrees go, relative to the child |
+| `workspace.<name>.test_globs` | `verify.test_globs` | Files that count as tests in that child |
 | `verify.can_fail` | `true` | New tests must fail without the implementation (Tickets planned from v0.8) |
 | `proof.enabled` | `true` | `false` ignores every `**Proof:**` field; Tickets verify as before v0.8 |
 | `proof.formal` | `"off"` | `"ask"` offers formal verification for high-risk Tickets while planning |
@@ -124,6 +150,8 @@ Weave only adds files. It never repoints an existing issue tracker, so Matt Poco
 1. Delete `.orchestrator/`. Branches named `weave/*` and worktrees in `../<repo>.weave/` can go too, once merged or abandoned.
 2. Remove the `<!-- weave:start -->` … `<!-- weave:end -->` block from `AGENTS.md` (or `CLAUDE.md`).
 3. If `loom warp` created them, delete `docs/agents/issue-tracker.md` (only when it points at `.orchestrator/features/`) and the weave line under "Agent skills".
+
+In a hub, those steps apply to the hub alone. The child repos hold nothing of weave's except their `weave/*` branches and their `../<child>.weave/` worktrees.
 
 ## Docs
 

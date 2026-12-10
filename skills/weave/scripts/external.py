@@ -50,8 +50,8 @@ def heading(text: str) -> str:
     return m.group(1).strip() if m else ""
 
 
-def tracker_dirs(root: Path) -> list[Path]:
-    """`.scratch/` plus any top-level folder docs/agents/issue-tracker.md names, never weave's own."""
+def tracker_dirs(root: Path, children: bool = True) -> list[Path]:
+    """`.scratch/` plus any top-level folder docs/agents/issue-tracker.md names, never weave's own (and each child's, in a hub)."""
     names = [".scratch"]
     doc = root / "docs" / "agents" / "issue-tracker.md"
     if doc.exists():
@@ -62,6 +62,9 @@ def tracker_dirs(root: Path) -> list[Path]:
         d = root / n
         if n and n not in {".", "..", ".orchestrator", "docs"} and d.is_dir():
             out.append(d)
+    import workspace  # sibling module: a hub also reads each child's own trackers (ADR-0011)
+    for child in workspace.children(root) if children else []:
+        out += [d for d in tracker_dirs(child.path) if d not in out]
     return out
 
 
@@ -191,20 +194,17 @@ def progress_drift(root: Path, p: dict) -> dict:
     """Stale when a stamped source changed after the stamped commit (committed or not). Git only, no model."""
     if not p["commit"]:
         return {"stale": True, "reason": "never stamped by `loom draft --progress`", "changed": []}
-    if subprocess.run(["git", "cat-file", "-e", f"{p['commit']}^{{commit}}"], cwd=root, capture_output=True).returncode:
+    import workspace  # sibling module: one commit per repo in a workspace
+    if not workspace.commit_ok(root, p["commit"]):
         return {"stale": True, "reason": f"stamped at {p['commit']}, which is no longer in history", "changed": []}
     if not p["sources"]:
         return {"stale": False, "reason": "", "changed": []}
-    committed = subprocess.run(["git", "diff", "--name-only", p["commit"], "HEAD", "--", *p["sources"]],
-                               cwd=root, capture_output=True, text=True).stdout.split()
+    committed = workspace.changed(root, p["commit"], paths=p["sources"])
     drawn = None
     with contextlib.suppress(ValueError, TypeError):
         drawn = dt.datetime.strptime(p["drawn"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc).timestamp()
-    dirty = subprocess.run(["git", "status", "--porcelain", "--", *p["sources"]],
-                           cwd=root, capture_output=True, text=True).stdout.splitlines()
     local = []
-    for line in dirty:
-        f = line[3:].strip()
+    for f in workspace.dirty(root, p["sources"]):
         with contextlib.suppress(OSError):
             if drawn is None or (root / f).stat().st_mtime > drawn + 1:
                 local.append(f)
@@ -217,8 +217,10 @@ def progress_candidates(root: Path, files: list[str]) -> list[str]:
     """Markdown files that look like progress or plan docs, for the mapper to consider."""
     pat = re.compile(r"(handoff|handover|session|roadmap|tracker|plan|todo|status|progress|milestone|changelog|"
                      r"design|blueprint|spec|architecture|adr)", re.I)
-    return [f for f in files if f.lower().endswith(".md") and f.count("/") <= 2 and pat.search(Path(f).name)
-            and not f.startswith((".scratch/", ".orchestrator/", ".claude/"))][:60]
+    import workspace  # sibling module: depth counts from each repo's own top
+    rel = {f: workspace.rel(root, f) for f in files} if workspace.is_workspace(root) else {f: f for f in files}
+    return [f for f in files if f.lower().endswith(".md") and rel[f].count("/") <= 2 and pat.search(Path(f).name)
+            and not rel[f].startswith((".scratch/", ".orchestrator/", ".claude/"))][:60]
 
 
 # ---------------------------------------------------------------- linking plan items to Components
@@ -230,14 +232,16 @@ CODE_RE = re.compile(r"^([A-Z]{1,3}\d+[a-z]?)\b")
 
 
 def commit_log(root: Path, limit: int = 2000) -> list[tuple[str, list[str]]]:
-    """(subject, changed files) for recent commits, from one git call."""
-    out = subprocess.run(["git", "log", f"-n{limit}", "--name-only", "--format=%x1e%s"],
-                         cwd=root, capture_output=True, text=True).stdout
+    """(subject, changed files) for recent commits, one git call per repo (each child's, prefixed, in a workspace)."""
+    import workspace  # sibling module
     log = []
-    for chunk in out.split("\x1e")[1:]:
-        lines = [l for l in chunk.splitlines() if l.strip()]
-        if lines:
-            log.append((lines[0], lines[1:]))
+    for cwd, prefix in workspace.git_roots(root):
+        out = subprocess.run(["git", "log", f"-n{limit}", "--name-only", "--format=%x1e%s"],
+                             cwd=cwd, capture_output=True, text=True).stdout
+        for chunk in out.split("\x1e")[1:]:
+            lines = [l for l in chunk.splitlines() if l.strip()]
+            if lines:
+                log.append((lines[0], [prefix + l for l in lines[1:]]))
     return log
 
 
