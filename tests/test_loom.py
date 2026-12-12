@@ -848,6 +848,12 @@ class DashboardTests(LoomTestCase):
         self.assertIn('<script src="state.js"></script>', html)
         self.assertIn("state.js?t=", html)  # background check, no reload
         self.assertNotIn("location.reload", html)
+        # the vendored Graphviz is inlined (ADR-0012); its only addresses are in its licence comment
+        vendor = (LOOM.parent / "vendor" / "viz-global.js").read_text().replace("</script", "<\\/script")
+        self.assertIn(vendor, html)
+        urls = {u for u in re.findall(r"https?://[\w./-]+", vendor) if not u.startswith("http://www.w3.org/")}  # XML namespaces
+        self.assertEqual(sorted(urls), ["https://libexpat.github.io", "https://www.graphviz.org"])
+        html = html.replace(vendor, "")
         self.assertNotIn("http://", html.replace("http://www.w3.org", ""))
         self.assertNotIn("https://", html)
         s = self.state_js()

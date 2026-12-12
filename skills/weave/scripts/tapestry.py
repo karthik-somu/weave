@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 PAGE = r"""<!doctype html>
 <html lang="en">
@@ -87,6 +88,35 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .mapwrap svg g[data-n] { cursor: pointer; }
 .mapwrap svg g.sel rect:first-child { stroke-width: 4; }
 .lane text { font-size: 11px; }
+.lenses { display: flex; gap: 4px; flex-wrap: wrap; margin: 4px 0 8px; }
+.lenses button { font: inherit; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); cursor: pointer; }
+.lenses button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.vizwrap svg { max-width: 100%; height: auto; }
+.vizwrap.zoomable svg { max-width: none; width: 100%; height: 100%; }
+.vizwrap svg text { fill: var(--ink); font-family: ui-sans-serif, system-ui, sans-serif; }
+.vizwrap svg g.node path, .vizwrap svg g.node polygon, .vizwrap svg g.node ellipse { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
+.vizwrap svg g.svc path, .vizwrap svg g.svc polygon { fill: var(--bg); stroke: #2f8f9a; }
+.vizwrap svg g.edge path { stroke: var(--muted); }
+.vizwrap svg g.edge polygon { fill: var(--muted); stroke: var(--muted); }
+.vizwrap svg g.edge text { fill: var(--muted); font-size: 9px; }
+.vizwrap svg g.together path { stroke: #9b6fe0; stroke-width: 1.6; }
+.vizwrap svg g.together text { fill: #9b6fe0; }
+.vizwrap svg g.node, .vizwrap svg g.edge { transition: opacity .15s; }
+.vizwrap svg g.node { cursor: pointer; }
+.vizwrap svg .hide { display: none; }
+.vizwrap svg .dim { opacity: .15; }
+.vizwrap svg g.hit-start path, .vizwrap svg g.hit-start polygon { stroke: var(--accent) !important; stroke-width: 4 !important; }
+.vizwrap svg g.hit-must path, .vizwrap svg g.hit-must polygon { stroke: var(--m-blocked) !important; stroke-width: 3 !important; }
+.vizwrap svg g.hit-should path, .vizwrap svg g.hit-should polygon { stroke: var(--m-attention) !important; stroke-width: 3 !important; }
+.vizwrap svg g.hit-fyi path, .vizwrap svg g.hit-fyi polygon { stroke: var(--muted) !important; stroke-width: 2.5 !important; stroke-dasharray: 4 3; }
+.vizwrap svg g.sel path, .vizwrap svg g.sel polygon { stroke-width: 4 !important; }
+.keyrow { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; font-size: 12px; color: var(--muted); margin: 2px 0; }
+.keyrow b { color: var(--ink); font-weight: 600; margin-right: 2px; }
+.keyrow svg { vertical-align: middle; }
+.imp h4 { margin: 10px 0 4px; font-size: 13px; }
+.imp li { margin: 2px 0; }
+.imp .why { color: var(--muted); font-size: 12px; }
+.badge { display: inline-block; font-size: 10px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-left: 4px; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 2px solid var(--c); vertical-align: -2px; margin-right: 4px; }
 </style>
 </head>
@@ -112,7 +142,7 @@ const ago = ts => { if(!ts) return "never"; const s=(Date.now()-Date.parse(ts))/
 
 let SEL = null;
 const TABS = {
-  map() { return mapView() + (S.map ? componentPanel() : ""); },
+  map() { return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : ""); },
   flows() { return flowsView(); },
   roadmap() {
     const total = T.length, done = T.filter(t => t.state === "INTEGRATED").length;
@@ -167,8 +197,8 @@ const TABS = {
   graph() {
     let h = "";
     if (T.length) h += `<div class="card"><b>weave Tickets</b><div class="legend">${ORDER.map(s => pill(s)).join("")}</div>` + depGraph(
-      T.map(t => ({id: t.id, label: `${t.id} · ${t.state.replace(/_/g," ").toLowerCase()}`, sub: t.title, title: t.title, color: col(t.state), deps: t.deps, done: t.state === "INTEGRATED"})),
-      "Columns are dependency depth: Tickets in the same column can run in parallel. Solid red edges are prerequisites not yet integrated (the critical path); dashed edges are satisfied.") + `</div>`;
+      T.map(t => ({id: t.id, label: `${t.id} · ${t.state.replace(/_/g," ").toLowerCase()}${t.ready_now ? " · can start" : ""}`, sub: t.title, title: t.title, color: col(t.state), deps: t.deps, done: t.state === "INTEGRATED", critical: t.critical, ready: t.ready_now})),
+      workNote()) + `</div>`;
     for (const x of EXT()) h += `<div class="card"><b>${esc(x.title)}</b> <span class="muted">· External plan</span><div class="legend">${Object.keys(BCOL).map(k => xpill(k, BCOL[k])).join("")}</div>` + depGraph(
       x.tickets.map(t => ({id: t.id, label: `${t.num} · ${t.bucket}`, sub: t.title, title: `${t.title}\n${t.status}`, color: BCOL[t.bucket], deps: t.deps, done: t.bucket === "done"})),
       "From each issue's Blocked by / Builds on lines. Solid red edges point from issues not yet resolved.") + `</div>`;
@@ -228,11 +258,13 @@ function depGraph(items, note) {
     is.forEach((i, r) => pos[i.id] = {x: 10 + d * (W + GX), y: 10 + r * (H + GY)}); });
   const width = 20 + Object.keys(layers).length * (W + GX), height = 20 + maxRows * (H + GY);
   let edges = "", nodes = "";
-  items.forEach(i => i.deps.forEach(d => { const a = pos[d], b = pos[i.id]; if (!a || !b) return; const crit = !byId[d].done;
+  const hasCrit = items.some(i => i.critical !== undefined);
+  items.forEach(i => i.deps.forEach(d => { const a = pos[d], b = pos[i.id]; if (!a || !b) return;
+    const open = !byId[d].done, crit = hasCrit ? !!(i.critical && byId[d].critical) : open;
     edges += `<path d="M${a.x+W},${a.y+H/2} C${a.x+W+GX/2},${a.y+H/2} ${b.x-GX/2},${b.y+H/2} ${b.x},${b.y+H/2}" fill="none"
-      stroke="${crit ? "var(--s-rework)" : "var(--line)"}" stroke-width="${crit?2:1.5}" ${crit?"":'stroke-dasharray="4 3"'}/>`; }));
+      stroke="${crit ? "var(--s-rework)" : open ? "var(--muted)" : "var(--line)"}" stroke-width="${crit?3:1.5}" stroke-dasharray="${open ? "6 3" : "2 3"}"/>`; }));
   items.forEach(i => { const p = pos[i.id];
-    nodes += `<g><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="8" fill="var(--panel)" stroke="${i.color}" stroke-width="2"/>
+    nodes += `<g><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="8" fill="var(--panel)" stroke="${i.critical ? "var(--s-rework)" : i.color}" stroke-width="${i.critical ? 3 : 2}" ${i.ready ? 'stroke-dasharray="1 0"' : ""}/>
       <rect x="${p.x}" y="${p.y}" width="6" height="${H}" rx="3" fill="${i.color}"/>
       <text x="${p.x+14}" y="${p.y+18}" font-weight="600">${esc(i.label.length > 28 ? i.label.slice(0,27) + "…" : i.label)}</text>
       <text x="${p.x+14}" y="${p.y+34}">${esc(i.sub.length > 26 ? i.sub.slice(0,25) + "…" : i.sub)}</text><title>${esc(i.title)}</title></g>`; });
@@ -266,10 +298,128 @@ function show() {
     `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
   const y = window.scrollY;
   document.getElementById('view').innerHTML = TABS[TAB]();
-  if (TAB === "map") wireMap();
+  if (TAB === "map") { if (S.map && S.lenses && VIZ_OK) drawLens(); else wireMap(); }
+  if (TAB === "map" && SEL) drawInside();
   window.scrollTo(0, y);
 }
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (h in TABS) { TAB = h; show(); } });
+
+/* ---------- Lenses: one map, drawn by the vendored Graphviz (ADR-0012) ---------- */
+let VIZ = null, VIZ_OK = typeof Viz !== "undefined", LENS = "deps";
+const SVG_CACHE = {};
+async function vizSVG(dot) {
+  if (SVG_CACHE[dot]) return SVG_CACHE[dot].cloneNode(true);
+  VIZ ||= await Viz.instance();
+  const el = VIZ.renderSVGElement(dot);
+  SVG_CACHE[dot] = el;
+  return el.cloneNode(true);
+}
+function workNote() {
+  const w = S.work_order || {critical: [], ready: [], cycle: []};
+  if (w.cycle && w.cycle.length) return `<span class="bad">These Tickets wait on each other in a circle, so none can start: ${w.cycle.map(esc).join(" → ")}</span>`;
+  return `Read left to right: a Ticket waits for every Ticket that points to it, and Tickets in the same column can run at the same time.
+    <b style="color:var(--s-rework)">Thick red</b> is the critical path, the longest chain of unfinished work (${w.critical.length ? w.critical.map(esc).join(" → ") : "none"}).
+    Dashed lines are still waiting; dotted lines are done. ${w.ready.length ? `Can start now: ${w.ready.map(esc).join(", ")}.` : ""}`;
+}
+const LENSES = {deps: ["Dependencies", "What uses what: Components, the Outside services they talk to, and how they connect."],
+  together: ["Changes together", "Files that usually change in the same commit, from git history. These links can exist even when no code imports the other."],
+  impact: ["Impact", "Click a Component to see everything a change to it can reach, and why each one is listed."]};
+const shapeKey = (d, w = 26, h = 16) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${d}</svg>`;
+function lensKey() {
+  const st = 'fill="var(--panel)" stroke="var(--muted)" stroke-width="1.5"';
+  const shapes = `<span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" ${st}/>`)} Component</span>
+    <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" ${st} stroke-dasharray="3 2"/>`)} planned Component</span>
+    <span>${shapeKey(`<path d="M3,4 a10,2.5 0 0 0 20,0 v8 a10,2.5 0 0 1 -20,0z M3,4 a10,2.5 0 0 1 20,0" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5"/>`)} data store</span>
+    <span>${shapeKey(`<polygon points="5,2 21,2 25,8 21,14 5,14 1,8" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5"/>`)} Outside service</span>
+    <span>${shapeKey(`<polygon points="5,2 21,2 25,8 21,14 5,14 1,8" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5" stroke-dasharray="3 2"/>`)} possible (one weak clue)</span>`;
+  const lines = `<span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="var(--muted)" stroke-width="1.5"/>`)} uses / calls</span>
+    <span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="#9b6fe0" stroke-width="1.6" stroke-dasharray="1 3"/>`)} usually changes together</span>`;
+  const imp = LENS === "impact" ? `<div class="keyrow"><b>Impact</b>
+    <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--accent)" stroke-width="3"/>`)} what you picked</span>
+    <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--m-blocked)" stroke-width="3"/>`)} must check</span>
+    <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--m-attention)" stroke-width="3"/>`)} should check</span>
+    <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--muted)" stroke-width="2" stroke-dasharray="3 2"/>`)} for your information</span></div>`
+    : `<div class="keyrow"><b>Colour</b> outlines show work in flight: blue in progress or queued, amber needs attention, red blocked, green done.</div>`;
+  return `<div class="keyrow"><b>Shapes</b>${shapes}</div><div class="keyrow"><b>Lines</b>${lines}</div>${imp}`;
+}
+function lensView() {
+  const M = S.map, Ls = S.lenses, big = M.components.length + Ls.services.length > 12, d = M.drift || {};
+  const found = Ls.services.filter(s => s.status === "found").length;
+  return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/unravel</code> to refresh it.</div>` : ""}
+    <div class="card"><div class="lenses">${Object.entries(LENSES).map(([k, v]) => `<button data-lens="${k}" class="${k === LENS ? "on" : ""}">${v[0]}</button>`).join("")}</div>
+    <p class="muted" style="margin:4px 0 8px">${LENSES[LENS][1]}</p>${lensKey()}
+    <p class="muted">${M.components.length} Components · ${found} Outside services · ${Ls.code_edges.length} code links · ${Ls.comp_coupling.length} pairs that change together · drawn at <code>${esc(M.commit || "?")}</code>
+      ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover anything for its evidence; click a Component to open it.</p>
+    ${big ? `<div class="mapctl"><input id="mapq" type="search" placeholder="Find a Component…" value="${esc(QUERY)}">
+      <button data-z="1.25">+</button><button data-z="0.8">−</button><button data-z="fit">Fit</button></div>` : ""}
+    <div class="mapwrap vizwrap${big ? " zoomable" : ""}" id="mapwrap"><p class="muted">Drawing…</p></div>
+    <p class="muted" style="font-size:12px">Links found by: ${Object.entries(Ls.methods).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</p></div>
+    ${LENS === "impact" ? impactPanel() : ""}`;
+}
+async function drawLens() {
+  const M = S.map, Ls = S.lenses, wrap = document.getElementById('mapwrap');
+  document.querySelectorAll('.lenses button').forEach(b => b.onclick = () => { LENS = b.dataset.lens; show(); });
+  let svg;
+  try { svg = await vizSVG(Ls.dot); } catch (e) { VIZ_OK = false; show(); return; }
+  if (!document.body.contains(wrap)) return;
+  svg.id = "mapsvg";
+  const names = {}; M.components.forEach((c, i) => names["n-c" + (i + 1)] = c);
+  const svcs = {}; Ls.services.forEach((s, i) => svcs["n-s" + (i + 1)] = s);
+  const nameOf = id => (names[id] || {}).name || (svcs[id] || {}).name;
+  svg.querySelectorAll('g.node').forEach(g => {
+    const c = names[g.id];
+    if (c) { g.dataset.n = c.name; const o = overlay(c), sh = g.querySelector('path,polygon,ellipse');
+      if (sh && o.key !== "idle" && o.key !== "planned") { sh.style.stroke = o.c; sh.style.strokeWidth = "2.5"; if (o.dash) sh.style.strokeDasharray = "5 4"; if (o.cls) sh.classList.add(o.cls); }
+      if (SEL === c.name) g.classList.add('sel'); }
+    else if (svcs[g.id]) g.dataset.s = svcs[g.id].name;
+  });
+  svg.querySelectorAll('g.edge').forEach(g => { const m = g.id.match(/^[ek]-(\w+)-(\w+)$/);
+    if (m) g.dataset.e = `${nameOf("n-" + m[1])}|${nameOf("n-" + m[2])}`;
+    if (LENS === "together") g.classList.toggle('dim', !g.classList.contains('together'));
+    else g.classList.toggle('hide', g.classList.contains('together')); });
+  if (LENS === "impact" && SEL && Ls.impact[SEL]) {
+    const I = Ls.impact[SEL], hit = {}; hit[SEL] = "start";
+    ["fyi", "should", "must"].forEach(k => I[k].forEach(it => { if (it.kind === "component" || it.kind === "service") hit[it.name] = k; }));
+    svg.querySelectorAll('g.node').forEach(g => { const n = g.dataset.n || g.dataset.s; if (hit[n]) g.classList.add("hit-" + hit[n]); else g.classList.add('dim'); });
+    svg.querySelectorAll('g.edge').forEach(g => { const [a, b] = (g.dataset.e || "|").split("|"); if (!(hit[a] && hit[b])) g.classList.add('dim'); });
+  }
+  wrap.replaceChildren(svg);
+  if (!wrap.classList.contains('zoomable')) { svg.removeAttribute('width'); svg.removeAttribute('height'); }
+  else { svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%'); }
+  wireMap();
+}
+function impactPanel() {
+  if (!SEL) return `<div class="card" id="impanel"><p class="muted">Pick a Component on the map to see its Impact.</p></div>`;
+  const I = S.lenses.impact[SEL]; if (!I) return "";
+  const kind = {component: "Component", test: "test", flow: "journey", service: "Outside service", file: "file"};
+  const grp = (k, title, note) => `<h4>${title} · ${I[k].length}</h4><p class="muted" style="margin:0 0 4px">${note}</p>` + (I[k].length ? `<ul>${I[k].map(it =>
+    `<li><b>${esc(it.name)}</b> <span class="badge">${kind[it.kind] || it.kind}</span><div class="why">${it.why.map(esc).join("; ")}</div></li>`).join("")}</ul>` : `<p class="muted">nothing</p>`);
+  return `<div class="card imp" id="impanel"><b>If ${esc(SEL)} changes</b> <span class="muted">· a description of what it reaches, not a verdict · ${I.changed.length} files</span>
+    ${grp("must", "Must check", "Uses it directly, tests that cover it, and journeys that pass through it.")}
+    ${grp("should", "Should check", "Two or three steps away, or usually changes in the same commit.")}
+    ${grp("fyi", "For your information", "Further away, or Outside services it talks to.")}
+    <p class="muted" style="font-size:12px">The same lists, for a Feature's real changes: <code>/weave-run</code> writes them as a Release checklist.</p></div>`;
+}
+async function drawInside() {
+  const el = document.getElementById('vizinside'); if (!el || !VIZ_OK) return;
+  const ins = ((S.lenses || {}).inside || {})[SEL]; if (!ins || !ins.edges.length) return;
+  try { const svg = await vizSVG(ins.dot); if (document.body.contains(el)) { el.replaceChildren(svg); svg.removeAttribute('width'); svg.removeAttribute('height'); } } catch (e) {}
+}
+function linksSection(name) {
+  const Ls = S.lenses; if (!Ls) return "";
+  const out = Ls.code_edges.filter(e => e.from === name), inn = Ls.code_edges.filter(e => e.to === name);
+  const svc = Ls.services.filter(s => s.uses.some(u => u.component === name));
+  const tog = Ls.comp_coupling.filter(x => x.a === name || x.b === name);
+  const ins = (Ls.inside || {})[name];
+  let h = `<h3>Links found in the code</h3>`;
+  h += `<p>${out.length ? `<b>Uses</b> ${out.map(e => `${esc(e.to)} <span class="muted">(${e.count} imports)</span>`).join(", ")}<br>` : ""}
+    ${inn.length ? `<b>Used by</b> ${inn.map(e => `${esc(e.from)} <span class="muted">(${e.count})</span>`).join(", ")}<br>` : ""}
+    ${svc.length ? `<b>Outside services</b> ${svc.map(s => `${esc(s.name)}${s.status === "possible" ? ' <span class="muted">(possible)</span>' : ""}`).join(", ")}<br>` : ""}
+    ${tog.length ? `<b>Changes together with</b> ${tog.map(x => `${esc(x.a === name ? x.b : x.a)} <span class="muted">(${Math.round(100 * x.degree)}%)</span>`).join(", ")}` : ""}</p>`;
+  if (!out.length && !inn.length && !svc.length && !tog.length) h += `<p class="muted">No links found by code.</p>`;
+  if (ins && ins.edges.length) h += `<h3>Inside: which parts use which</h3><div class="vizwrap" id="vizinside">${tbl(["From", "To", "Imports"], ins.edges.map(e => [code(e.from), code(e.to), e.count]))}</div>`;
+  return h;
+}
 
 /* ---------- the Map ---------- */
 const WKIND = {BLOCKED: "blocked", REWORK: "attention", AWAITING_VERIFICATION: "attention", PAUSED: "attention",
@@ -355,7 +505,7 @@ function wireMap() {
   const svg = document.getElementById('mapsvg'), wrap = document.getElementById('mapwrap');
   if (svg) svg.querySelectorAll('g[data-n]').forEach(g => g.addEventListener('click', ev => {
     if (wrap.dataset.dragged === "1") return; SEL = SEL === g.dataset.n ? null : g.dataset.n; show();
-    const pn = document.getElementById('cpanel'); if (pn && SEL) pn.scrollIntoView({behavior: "smooth", block: "nearest"}); }));
+    const pn = document.getElementById(LENS === "impact" && document.getElementById('impanel') ? 'impanel' : 'cpanel'); if (pn && SEL) pn.scrollIntoView({behavior: "smooth", block: "nearest"}); }));
   if (!svg || !wrap.classList.contains('zoomable')) return;
   const base = svg.viewBox.baseVal, full = {x: base.x, y: base.y, w: base.width, h: base.height};
   VIEW ||= {...full};
@@ -433,6 +583,7 @@ function componentPanel() {
       ${share === null ? "" : `<div class="aibar" title="${Math.round(100 * share)}%"><span style="width:${100 * share}%"></span></div>
         <p class="muted">${Math.round(100 * share)}% of added lines are from ${gi.ai_commits} commits marked AI-assisted (a co-author trailer or a weave integration). AI help that a commit doesn't mention can't be seen.</p>`}`;
   }
+  h += linksSection(c.name);
   if (ws.length) h += `<h3>Work touching it</h3><ul>${ws.map(x => `<li>${esc(x.line)}</li>`).join("")}</ul>`;
   if (!g) h += `<p class="muted">${f ? "" : "No facts yet: run <code>/unravel " + esc(c.name) + "</code> (free). "}No guide yet: <code>/unravel ${esc(c.name)} guide</code> writes one.</p>`;
   return h + `</div>`;
@@ -532,8 +683,15 @@ window.addEventListener('load', () => {
 """
 
 
-def render_shell() -> str:
-    return PAGE
+VENDOR = Path(__file__).resolve().parent / "vendor" / "viz-global.js"
+
+
+def render_shell(viz: bool = True) -> str:
+    """The fixed page. The vendored Graphviz is inlined, so it draws offline from file:// with no fetch (ADR-0012)."""
+    if not (viz and VENDOR.exists()):
+        return PAGE
+    js = VENDOR.read_text().replace("</script", "<\\/script")
+    return PAGE.replace("<script>\nlet S = null", f"<script>{js}</script>\n<script>\nlet S = null", 1)
 
 
 def render_state(state: dict) -> str:
@@ -544,6 +702,6 @@ def render_state(state: dict) -> str:
     return f"weaveState({data});\n"
 
 
-def render(state: dict) -> str:
+def render(state: dict, viz: bool = False) -> str:
     """Single-file page with the data inlined (for tests and one-off exports)."""
-    return PAGE.replace('<script src="state.js"></script>', f"<script>{render_state(state)}</script>")
+    return render_shell(viz).replace('<script src="state.js"></script>', f"<script>{render_state(state)}</script>")
