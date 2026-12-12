@@ -54,7 +54,7 @@ TRANSITIONS = {
 }
 DISPATCHABLE = {"READY", "PAUSED", "REWORK"}
 ROLES = {"orchestrator", "implementer", "test-author", "reviewer", "prover"}
-LOOM_VERSION = "0.9.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.10.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json",
            "features/*/release-checklist.md"]
 
@@ -90,6 +90,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
           | check guide C | check flow S | stale    explain how the repo is built (understand)
           | impact C|FILE...                          what a change can reach, with evidence (impact)
   checklist <feature> [--base B --head H]           Release checklist from a Feature's diff (release check)
+  pipeline [--decide planned|later|declined | --template]   the CI/CD offer made while planning (pipeline)
 
 Notes take a file path or '-' for stdin. Role comes from WEAVE_ROLE (default orchestrator);
 agent identity from WEAVE_AGENT. Ticket IDs look like <feature>/<NN>, e.g. auth/03.
@@ -402,6 +403,9 @@ detail = "standard" # "standard": at most 12 Components, light outline · "full"
 [unravel]
 confirm_above = 150000 # ask before a single guide or Flow estimated above this many tokens (all guide/detail always asks)
 ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top of the built-in co-author trailers
+
+[pipeline]
+decision = "ask"  # "ask": /weave proposes a final Pipeline Feature when the repo has no CI · "planned" · "later" · "declined"
 
 [models.claude-code]
 deep = "opus"
@@ -1607,6 +1611,10 @@ def cmd_pattern(loom: Loom, a) -> None:
               + (f" · STALE: {m['drift']['reason']}" if m["drift"]["stale"] else ""))
         if s.get("lenses"):
             print(lens_line(s["lenses"], m))
+    if s["warped"]:
+        pf = pipeline_facts(loom)
+        if pf["offer"]:
+            print("pipeline · no CI yet; /weave offers a Pipeline Feature while planning (loom pipeline)")
     for f in s["features"]:
         n = len(f["tickets"])
         print(f"\n{f['slug']}  {'approved' if f['approved'] else 'NOT APPROVED'}  "
@@ -1968,6 +1976,86 @@ def cmd_checklist(loom: Loom, a) -> None:
     if loom.warped:
         loom.event("checklist", None, feature=f, must=len(imp["must"]), should=len(imp["should"]), fyi=len(imp["fyi"]))
     print(f"checklist {path}\n  {len(changed)} changed files · {lenses.summary(imp)}")
+
+
+CI_FILES = (".github/workflows", ".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "Jenkinsfile", "bitbucket-pipelines.yml")
+
+
+def pipeline_facts(loom: Loom) -> dict:
+    """What a pipeline would run: the suite, then every Proof and Journey command planned so far (ADR-0015)."""
+    found = [x for x in CI_FILES if (loom.root / x).exists()]
+    suite = loom.suite_of(None) if loom.warped else detect_suite(loom.root)
+    proofs: list[str] = []
+    for t in (loom.tickets() if loom.warped else {}).values():
+        if loom.proofs_on(t):
+            proofs += [c for c in t.proof if c not in proofs]
+    for f in loom.features():
+        for c in loom.spec_proof(f)[0]:
+            if c not in proofs:
+                proofs.append(c)
+    decision = loom.c("pipeline", "decision", "ask") if loom.warped else "ask"
+    return {"ci": found, "suite": suite, "proofs": proofs, "decision": decision,
+            "offer": decision == "ask" and not found}
+
+
+def pipeline_yaml(loom: Loom, f: dict) -> str:
+    """A GitHub Actions workflow that runs the suite and the Proofs: plain commands, no weave needed in CI."""
+    r = loom.root
+    setup = []
+    if (r / "pyproject.toml").exists() or (r / "requirements.txt").exists() or (r / "pytest.ini").exists():
+        setup += ["      - uses: actions/setup-python@v5", "        with:", '          python-version: "3.12"']
+        if (r / "requirements.txt").exists():
+            setup.append("      - run: python -m pip install -r requirements.txt")
+        elif (r / "pyproject.toml").exists():
+            setup.append("      - run: python -m pip install -e . pytest")
+    if (r / "package.json").exists():
+        runner = "pnpm" if (r / "pnpm-lock.yaml").exists() else "yarn" if (r / "yarn.lock").exists() else "npm"
+        setup += ["      - uses: actions/setup-node@v4", "        with:", '          node-version: "22"']
+        if runner == "pnpm":
+            setup.insert(len(setup) - 3, "      - uses: pnpm/action-setup@v4")
+        setup.append({"npm": "      - run: npm ci", "pnpm": "      - run: pnpm install --frozen-lockfile",
+                      "yarn": "      - run: yarn install --frozen-lockfile"}[runner])
+    if (r / "go.mod").exists():
+        setup += ["      - uses: actions/setup-go@v5", "        with:", "          go-version-file: go.mod"]
+    run = lambda name, cmds: [f"      - name: {name}", "        run: |"] + [f"          {c}" for c in cmds]  # noqa: E731
+    steps = ["      - uses: actions/checkout@v4"] + setup + (run("Test suite", f["suite"]) if f["suite"] else [
+        "      - run: echo 'no suite configured: set [verify] suite in .orchestrator/config.toml' && exit 1"])
+    if f["proofs"]:
+        steps += run("Proofs and journeys (planned with weave)", f["proofs"])
+    base = loom.base_of(None) if loom.warped else "main"
+    return "\n".join([
+        "# Planned by weave (ADR-0015). Runs the same commands weave verifies with; edit freely.",
+        "name: checks", "", "on:", "  push:", f"    branches: [{base}]", "  pull_request:", "",
+        "permissions:", "  contents: read", "", "jobs:", "  checks:", "    runs-on: ubuntu-latest", "    timeout-minutes: 20",
+        "    steps:", *steps, ""])
+
+
+def cmd_pipeline(loom: Loom, a) -> None:
+    """The CI/CD offer that /weave makes while planning (ADR-0015): status, the user's answer, and a template."""
+    loom.require_orch()
+    f = pipeline_facts(loom)
+    if a.decide:
+        loom.require_warped()
+        with loom.lock():
+            cfg = loom.orch / "config.toml"
+            text = cfg.read_text()
+            line = f'decision = "{a.decide}"'
+            if re.search(r"^\[pipeline\]\s*$", text, re.M):
+                text = re.sub(r"^decision\s*=.*$", line, text, count=1, flags=re.M) if re.search(r"^decision\s*=", text, re.M) \
+                    else re.sub(r"^\[pipeline\]\s*$", "[pipeline]\n" + line, text, count=1, flags=re.M)
+            else:
+                text = text.rstrip() + f"\n\n[pipeline]\n{line}\n"
+            cfg.write_text(text)
+            loom.event("pipeline", None, decision=a.decide)
+        print(f"pipeline: recorded '{a.decide}' in config.toml" + ("; /weave won't offer it again" if a.decide == "declined" else ""))
+        return
+    if a.template:
+        print(pipeline_yaml(loom, f))
+        return
+    print(f"pipeline · decision {f['decision']} · CI found: {', '.join(f['ci']) or 'none'}")
+    print(f"  would run: suite ({len(f['suite'])} commands) + {len(f['proofs'])} Proof and journey commands")
+    if f["offer"]:
+        print("  offer: propose a final Pipeline Feature that depends on every other Feature (see the weave skill)")
 
 
 def cmd_mend(loom: Loom, a) -> None:
@@ -3487,6 +3575,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("rethread")
     sp.add_parser("mend")
     p = sp.add_parser("checklist"); p.add_argument("feature"); p.add_argument("--base"); p.add_argument("--head")
+    p = sp.add_parser("pipeline"); p.add_argument("--decide", choices=["planned", "later", "declined"])
+    p.add_argument("--template", action="store_true")
     p = sp.add_parser("unravel"); p.add_argument("action", choices=["glance", "estimate", "new", "check", "stale", "impact"])
     p.add_argument("args", nargs="*"); p.add_argument("--level", choices=["glance", "guide", "detail"])
     p.add_argument("--component")
@@ -3503,7 +3593,7 @@ COMMANDS = {
     "shuttle": cmd_shuttle, "pick": cmd_pick, "knot": cmd_knot, "splice": cmd_splice,
     "inspect": cmd_inspect, "darn": cmd_darn, "bind": cmd_bind, "snag": cmd_snag,
     "cut": cmd_cut, "rethread": cmd_rethread, "adopt": cmd_adopt, "draft": cmd_draft, "unravel": cmd_unravel, "mend": cmd_mend,
-    "checklist": cmd_checklist,
+    "checklist": cmd_checklist, "pipeline": cmd_pipeline,
 }
 
 

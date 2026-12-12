@@ -19,7 +19,7 @@ v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map 
 
 ## `loom` commands
 
-`warp [--repo NAME=FOLDER]` (init; `--repo` makes a hub, ADR-0011) · `adopt <repo> [--clean]` (move a child's own weave state into its hub) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack) · `thread <slug> --proofs` (Proof offers with costs) · `inspect <ID> --proof [--brief]` (Prover brief / run the Proof) · `inspect --feature <slug> [--brief]` (Feature re-run / journey Prover) · `compare` (numbers within a tolerance). `loom help` shows plain meanings.
+`warp [--repo NAME=FOLDER]` (init; `--repo` makes a hub, ADR-0011) · `adopt <repo> [--clean]` (move a child's own weave state into its hub) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack) · `thread <slug> --proofs` (Proof offers with costs) · `inspect <ID> --proof [--brief]` (Prover brief / run the Proof) · `inspect --feature <slug> [--brief]` (Feature re-run / journey Prover) · `compare` (numbers within a tolerance) · `unravel impact <C|file>` (what a change reaches) · `checklist <slug>` (Release checklist from a Feature's diff) · `pipeline [--decide …|--template]` (the CI/CD offer) · `draft --labels | --routing` (links needing words / the routing rules alone). `loom help` shows plain meanings.
 
 ## Outside skills (ADR-0002)
 
@@ -52,12 +52,14 @@ Fetched on use, cached by commit SHA ≤24h, followed inline. A bare name comes 
   config.toml                 # gates, autonomy, concurrency, harness profile, tier→model map
   features/<slug>/spec.md
   features/<slug>/issues/NN-<slug>.md   # canonical Ticket (Matt local-tracker format + extensions)
-  checkpoints/  handovers/  verification/
+  features/<slug>/checkpoints/  handovers/  verification/   # per Feature from v0.10; rethread moves older repos
+  unravel/<component>.md      # Context file: Links from code + optional guide prose (ADR-0014)
+  lenses.json  features/<slug>/release-checklist.md        # derived, gitignored
   events.jsonl                # canonical append-only history
   STATE.json  dashboard.html  # derived, gitignored (ADR-0004)
 ```
 
-Ticket ID `<feature>/NN`. Extension fields (bold-line style): `Owns`, `Size` (S/M/L — L must split), `Risk` (low/medium/high), `Tier`, `Verify`, `Attempts`; from v0.8 `Proof`, `Reference`, `Formal` and `Planned with` (stamped by loom). A Feature's `spec.md` may carry `Journey` and `Journey owns` (and, in a workspace, `Journey repo`). In a workspace (v0.9, ADR-0011) a Ticket also carries `Repo`. Round records gain `machine.can_fail`, `machine.proof_touched` and `proof`; a Feature re-run is `verification/<slug>/feature.json`.
+Ticket ID `<feature>/NN`. Extension fields (bold-line style): `Owns`, `Size` (S/M/L — L must split), `Risk` (low/medium/high), `Tier`, `Verify`, `Attempts`; from v0.8 `Proof`, `Reference`, `Formal` and `Planned with` (stamped by loom). A Feature's `spec.md` may carry `Journey` and `Journey owns` (and, in a workspace, `Journey repo`). In a workspace (v0.9, ADR-0011) a Ticket also carries `Repo`. Round records gain `machine.can_fail`, `machine.proof_touched` and `proof`; a Feature re-run is `features/<slug>/verification/feature.json`.
 
 `loom` always resolves `.orchestrator/` in the main checkout (`git rev-parse --git-common-dir`); writes take a file lock.
 
@@ -99,6 +101,8 @@ Tiers `deep` / `standard` / `fast`, mapped per Harness. Orchestrator `deep`, Imp
 - **When.** `/unravel` asks once on a repo with no Weave map, and creates only these two files, no other setup. `/weave` draws it during Ground without asking, since it explores the repo anyway.
 - **Detail.** `map.detail`: `standard` allows at most 12 Components and a ~2k-line outline; `full` has no limit and a ~6k-line outline. The dashboard adds pan, zoom and search above 12 Components.
 - **Validation.** Errors: too many Components, an edge naming an unknown Component, a path matching no files. Warnings: unmapped files, overlapping paths (the first Component in table order wins).
+- **Context index (v0.10, ADR-0014).** After the Diagram, loom writes one row per Component and open Feature: its Context file, what it covers, a user-owned "Load when" note, and its state. Rows the user adds are kept as `user-added`. `loom draft` and `loom mend` create missing Context files and rewrite only their Links sections.
+- **Words for links.** Links found by code with no Edges row are listed by `loom draft --labels`; one optional `fast`-tier pass adds them with verb labels, stored in the table so they're never asked for again.
 - **Drift.** The stamp records the commit the Weave map was drawn at. Each rebuild checks for free, with git alone, for new files no Component covers and for folders added or removed. A stale Weave map becomes a `next` item, and the refresh sends only the old Weave map plus what changed.
 
 ## External plans and the progress digest (ADR-0007)
@@ -136,6 +140,7 @@ There is no server (ADR-0006).
 
 - **Files.** `dashboard.html` is a fixed shell, and `state.js` holds the data, which loom rewrites on every state change. Both are gitignored.
 - **Updates.** The open page re-loads `state.js` every `dashboard.check_seconds` (30). A change shows a corner banner listing what moved and a count in the tab title, and clicking **Show** applies it in place. Items that need the human (blocked, a decision) are highlighted. Changes that carry nothing to read, such as heartbeats, apply silently.
+- **Lenses (v0.10, ADR-0012).** With `state.js` carrying `lenses` (from `lenses.py`, cached per commit in `lenses.json`), the Map draws one Graphviz layout and switches Dependencies, Changes together and Impact by showing or dimming edges. The vendored `viz-global.js` is inlined into `dashboard.html`, so `file://` works with no fetch. If it can't load, the hand-drawn Map is used.
 - **Tabs.** Map, Roadmap, Board, Graph, Agents and Verification. On the Map, each Component takes the colour of its most urgent Ticket state: blocked red, needs attention amber, in progress pulsing blue, all integrated green.
 - **Landing tab.** The page opens on Board while work is in flight, Roadmap while a plan awaits approval, and Map otherwise.
 - **Opening.** `loom tapestry --show` opens it with Python's `webbrowser` (WSL through `wslview`). It prints a link instead over SSH, in CI or with no display, and when the dashboard was already opened within `dashboard.reopen_hours` (12). It always uses the system browser, because built-in harness browsers (such as the Claude desktop pane) may not load local `file://` pages.
@@ -151,7 +156,8 @@ There is no server (ADR-0006).
 - **v0.7:** outside skills from `cursor/plugins` (pstack and Cursor) beside Matt's; Skill pack and offline lookup; stand-ins for every skill; skill sources on the Verification tab; Reviewer `blast-radius` / `benchmark-checklist`.
 - **v0.8:** can-fail check with `(existing)`; Proof pass and Prover, offered with costs during planning; Feature-level Proof re-run and optional journey; numeric Proofs (`loom compare`); the formal-verification opt-in (`[proof] formal`); dashboard Proof marks (◇ planned, ✓ passed, ✗ failed; ✓ on a Component whose every Proof passed); off switches.
 - **v0.9:** workspace mode (ADR-0011): a hub repo holds every weave record for its child repos, which keep no weave files; hub-relative paths, per-repo stamps, `**Repo:**` on Tickets, per-child branches, worktrees, suites and PRs; `loom warp --repo` and `loom adopt`.
-- **v0.10 (planned):** setup Ticket (`verify-<app>` skill + control CLI), feature-map links, verify-skill freshness.
+- **v0.10:** Lenses (Dependencies, Changes together, Impact) drawn offline by a vendored Graphviz; Outside services and change coupling found by code; `loom unravel impact` and the Release checklist; critical path on the Graph; Context files with a Context index and routing rules; records per Feature; greenfield Component folders with in-place `AGENTS.md`; the Pipeline offer (ADRs 0012–0015).
+- **v0.11 (planned):** setup Ticket (`verify-<app>` skill + control CLI), feature-map links, verify-skill freshness.
 - **v2:** keeping formal models current (`maintain-formal-verification-skill`), `statechart`, Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when

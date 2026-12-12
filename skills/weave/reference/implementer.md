@@ -5,7 +5,7 @@ You carry out exactly one Ticket. Your brief gave you the Ticket path, the workt
 ## Steps
 
 1. **Claim.** `<prefix> pick <ID>`. Refused → reply with the refusal and stop.
-2. **Load.** Read the Ticket, the Feature spec, the rework notes and latest Checkpoint if the brief names them. Resuming → confirm `git status` and `git log` in the worktree match the Checkpoint before going on; trust the repo over the Checkpoint where they differ.
+2. **Load.** Read the Ticket, the Feature spec, the Context files and the rework notes and latest Checkpoint the brief names. Open other `.orchestrator/` files only when one of those points to them. Resuming → confirm `git status` and `git log` in the worktree match the Checkpoint before going on; trust the repo over the Checkpoint where they differ.
 3. **Build test-first.** `<prefix> fibre tdd` and follow it. Each Test contract line becomes a test that goes **red**, then code that turns it **green**. After each red→green cycle, `<prefix> pick <ID> --beat`.
    - Stay inside Owns. When the work needs any other file, stop and hand over (step 6, not done) naming the files and why.
    - Existing tests stay intact: a failing test is fixed by the code, never by deleting, skipping or loosening it.

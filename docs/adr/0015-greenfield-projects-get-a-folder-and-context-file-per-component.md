@@ -6,4 +6,4 @@ In an existing repo, Context files stay in `.orchestrator/unravel/` (ADR-0014). 
 
 Features stay plan folders under `.orchestrator/features/<slug>/`, not code folders. Features are temporary and cut across Components, while Components are the code's lasting shape. A user who wants vertical slices makes each slice a Component.
 
-When `/weave` plans a new project, or the first Feature in a repo without a pipeline, it also proposes a final **Pipeline** Feature (GitHub Actions running the suite, Proofs and Journeys, and posting the Release checklist on the PR). This Feature depends on every other Feature. The user can decline or postpone it, and weave records the answer.
+When `/weave` plans a new project, or the first Feature in a repo without a pipeline, it also proposes a final **Pipeline** Feature (GitHub Actions running the suite, Proofs and Journeys as plain commands, so CI needs no weave install). The Release checklist goes into each PR's description, written by `/weave-run` with `loom checklist`. This Feature depends on every other Feature. The user can decline or postpone it, and weave records the answer.

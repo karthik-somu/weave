@@ -353,3 +353,29 @@ class ContextTests(LoomLensTests):
         self.assertIn("moved handovers/speed/ → features/speed/handovers/", out)
         self.assertTrue((r / ".orchestrator/features/speed/handovers/01/x.md").exists())
         self.assertFalse((r / ".orchestrator/handovers").exists())
+
+
+class PipelineTests(LoomTestCase):
+    def test_offer_answer_and_template(self):
+        out = self.loom("pattern")
+        self.assertIn("pipeline · no CI yet", out)
+        out = self.loom("pipeline")
+        self.assertIn("decision ask · CI found: none", out)
+        self.assertIn("offer:", out)
+        self.set_config('suite = []', 'suite = ["python3 -m pytest -q"]')
+        (self.repo / "requirements.txt").write_text("pytest\n")
+        y = self.loom("pipeline", "--template")
+        self.assertIn("uses: actions/setup-python@v5", y)
+        self.assertIn("python -m pip install -r requirements.txt", y)
+        self.assertIn("          python3 -m pytest -q", y)
+        self.assertIn("branches: [main]", y)
+        self.assertNotIn("loom", y.split("\n", 1)[1])  # CI runs plain commands; weave isn't needed there
+        self.loom("pipeline", "--decide", "declined")
+        self.assertIn('decision = "declined"', (self.repo / ".orchestrator/config.toml").read_text())
+        self.assertNotIn("pipeline ·", self.loom("pattern"))
+
+    def test_existing_ci_means_no_offer(self):
+        (self.repo / ".github/workflows").mkdir(parents=True)
+        (self.repo / ".github/workflows/ci.yml").write_text("name: ci\n")
+        self.assertNotIn("offer:", self.loom("pipeline"))
+        self.assertIn("CI found: .github/workflows", self.loom("pipeline"))

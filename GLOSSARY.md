@@ -113,7 +113,7 @@ A system the repo talks to but does not contain, such as a payment provider, a d
 _Avoid_: external dependency, third party, integration
 
 **Lens**:
-One way of showing the Weave map that keeps every Component where it is and changes only which links and highlights are visible: Dependencies, Code, Work order or Impact.
+One way of showing the Weave map that keeps every Component where it is and changes only which links and highlights are visible: Dependencies, Changes together or Impact.
 _Avoid_: view, diagram, tab, mode
 
 **External plan**:

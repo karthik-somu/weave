@@ -27,7 +27,7 @@ Write only the two files above. Read everything else, change nothing else.
 3. **Weave map.** On a first pass, run `loom draft --new` and fill in the template:
    - **Overview**: one paragraph on what the repo is and how a request or command flows through it.
    - **Components**: group by responsibility, not by folder. Use the repo's own names. Give each a one-line purpose and backticked path globs (`*` also matches inside subfolders, so `src/*.kt` covers `src/a/b.kt`), and mark it `built` or `planned`. A **planned** Component is one the design docs describe but no code implements yet. Give it the paths it will live in, or none. Fill **Also called** with 2–5 plain words or short phrases that the milestone and issue *titles* use for it (`email, push, alerts`, `audio recording`). Use doc words, not code identifiers. loom matches plan items to Components by whole words, so pick distinctive terms over generic ones like `app` or `data`. At `standard` detail, keep to at most 12 Components. Tests go with the code they test. In a workspace (the outline starts with `## Repos`), paths are hub-relative: a child's files start with its folder (`northwind-infra/stacks/**`), and a Component normally stays inside one repo.
-   - **Edges**: `From` depends on `To`. Label an edge only when the mechanism matters (`HTTP`, `SQL`, `queue`).
+   - **Edges**: `From` depends on `To`. Label each with a short verb phrase a non-programmer understands (`sends orders to`, `stores files in`); add the mechanism only when it matters (`calls over HTTP`).
 4. **Progress.** Write this only when the repo has progress docs. On a first pass, run `loom draft --progress --new` and fill in the template:
    - **Summary**: one paragraph on where things stand.
    - **Milestones**: one row per milestone, phase or session the docs track. Status is `done`, `in progress`, `next`, `later` or `blocked`. Source is the `file:line` that says so, and Note is one line.
@@ -35,6 +35,7 @@ Write only the two files above. Read everything else, change nothing else.
 
    Use the docs' own words and judgement; record what they say, not your assessment.
 5. **Validate.** Run `loom draft`, then `loom draft --progress`. Fix every error each lists and run it again until both pass. Resolve any "belong to no Component" warning that names source code.
-6. **Check links.** Run `loom pattern`; its `plan items` line counts the items no Component matched. When that count includes items about code, the Map tab's "not tied to code" list names them. Add a title word of each to the right Component's **Also called**, then run `loom draft` again. Leave business-only items unlinked.
+6. **Words for links.** Run `loom draft --labels`. For each link it lists, add an Edges row with a verb label (an Outside service needs no Component row, just the edge, named exactly as listed). Run `loom draft` again.
+7. **Check links.** Run `loom pattern`; its `plan items` line counts the items no Component matched. When that count includes items about code, the Map tab's "not tied to code" list names them. Add a title word of each to the right Component's **Also called**, then run `loom draft` again. Leave business-only items unlinked.
 
 Done when both commands pass, every source folder belongs to a Component, and every milestone in the docs has a row. Reply in one line: Components (built and planned), milestones by status, and anything you were unsure about.

@@ -16,7 +16,9 @@ Describe how the repo is built, in the code's own terms: what exists, how it con
 1. **First pass.** If `.orchestrator/weave-map.md` does not exist, ask once: "Map this repo and read its plans? One sub-agent reads it once (standard detail; say *full* for large repos)." On yes, follow [reference/mapper.md](reference/mapper.md). On no, stop.
 2. **Read.** `loom pattern`.
 3. **Refresh.** If `pattern` lists `weave map: stale` or `progress: stale`, or any guide or Flow is out of date, run `loom mend`. It is free, using code only. Report each change it lists. If it lists items left for a model, show them with its cost estimate and offer one `fast`-tier pass for just those items: the Weave map and progress per [reference/mapper.md](reference/mapper.md), guides and Flows per [reference/unraveler.md](reference/unraveler.md). On no, leave them listed.
-4. **Show.** `loom tapestry --show` opens the dashboard in the user's own browser; pass on the printed link.
+4. **Words.** If `loom draft` or `mend` says links found by code have no words yet, offer one `fast`-tier pass (background sub-agent on the native tier) that runs `loom draft --labels` and adds each as an Edges row with a short verb label a non-programmer understands. The words are stored in the map, so they are written once.
+5. **Routing.** On the first pass in a repo weave hasn't set up, ask once: "Add five lines to your agent instructions so agents read the map first and open only the files a task needs?" On yes, `loom draft --routing`.
+6. **Show.** `loom tapestry --show` opens the dashboard in the user's own browser; pass on the printed link. Its Weave map has three Lenses (Dependencies, Changes together, Impact) on one layout, with a legend.
 
 ## By argument
 
@@ -36,6 +38,7 @@ The level defaults to `glance`, which is free. Spend tokens only at the level th
   1. Propose 3–5 Flows, drawn from entry points and plans, and wait for a confirmation.
   2. Write the guides for Components that have code, in parallel sub-agents, up to `run.concurrency` at a time.
   3. Write the Flows.
+- **`impact <Component|file>`.** `loom unravel impact <target>` (free) prints what a change reaches, as counts and names. Report them and point to the Impact lens for the evidence. It describes; it never says whether a change is safe.
 - **A name that isn't a Component.** List the Components and ask which one was meant.
 
 Finish with what was written, where it lives, and anything `loom unravel stale` lists.
