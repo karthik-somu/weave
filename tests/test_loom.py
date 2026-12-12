@@ -1471,7 +1471,7 @@ class MendTests(LoomTestCase):
         self.assertIn("added edge API → Store", out)
         self.assertNotIn("Web → API", out.split("added edge")[-1])  # existing edges stay as they are
         edges = D.parse((r / ".orchestrator/weave-map.md").read_text())["edges"]
-        self.assertIn({"from": "Web", "to": "API", "label": "HTTP"}, edges)  # never removed
+        self.assertIn({"from": "Web", "to": "API", "label": "HTTP", "evidence": ""}, edges)  # never removed
 
     def test_progress_lines_are_refound_and_checkboxes_followed(self):
         r = self.drawn([("App", "", ["src/**", "web/**", "*.md"])])

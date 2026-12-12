@@ -7,6 +7,7 @@ Everything here is deterministic and stdlib-only. No model is called. What it fi
   Components;
 - **Outside services**: from imports of known SDKs, environment variable names and URL hosts (services.json);
 - **change coupling**: files that usually change in the same commit (code-maat's method, reimplemented);
+- **Cited links** (ADR-0017): Edges rows a model proposed with cited lines, checked again on every build (cited.py);
 - **Impact**: everything a change can reach, each item with its evidence, grouped Must / Should / FYI;
 - **work order**: the critical path through unfinished Tickets (`graphlib`).
 
@@ -34,7 +35,7 @@ def code_stamp() -> str:
     """Changes when this module or the services list changes, so cached links are redrawn after an upgrade."""
     import hashlib
     h = hashlib.sha1()
-    for p in (Path(__file__), HERE / "services.json"):
+    for p in (Path(__file__), HERE / "services.json", HERE / "cited.py"):
         with contextlib.suppress(OSError):
             h.update(p.read_bytes())
     return h.hexdigest()[:12]
@@ -804,6 +805,15 @@ def build(root: Path, m: dict, files: list[str], owned: dict[str, list[str]], hi
             if len(cur["pairs"]) < 3:
                 cur["pairs"].append(x)
     tests = test_map(pairs, files)
+    import cited as cited_mod
+    comps = {c["name"]: c for c in m["components"]}
+    cited_links = []
+    for e in m["edges"]:
+        ev = cited_mod.parse(e.get("evidence", ""))
+        if ev:
+            status, cites, reason = cited_mod.check(root, ev, e["from"], e["to"], comps, comp_of, owned, strict=False)
+            cited_links.append({"from": e["from"], "to": e["to"], "label": e.get("label", ""), "status": status,
+                                "reason": reason, "evidence": cited_mod.render(cites, ev["literal"])})
     data = {
         "methods": methods or {"code": "no code in a language weave reads was found; links come from the Weave map only"},
         "pairs": pairs,
@@ -812,6 +822,7 @@ def build(root: Path, m: dict, files: list[str], owned: dict[str, list[str]], hi
         "coupling": couples[:400],
         "comp_coupling": sorted(comp_couple.values(), key=lambda x: (-x["degree"], x["a"], x["b"])),
         "tests": tests,
+        "cited": cited_links,
     }
     data["impact"] = {c["name"]: impact(data, m, owned, owned.get(c["name"], []), flows or [], start_comps=[c["name"]])
                       for c in m["components"]}
@@ -885,11 +896,19 @@ def impact(data: dict, m: dict, owned: dict[str, list[str]], changed: list[str],
             continue
         group = "must" if hops == 1 else "should" if hops <= MAX_HOPS else "fyi"
         add("c:" + c, group, "component", c, f"{f} imports {via}" + (f" ({hops} steps away)" if hops > 1 else ""))
-    # the Weave map's own edges: a Component that uses a changed one
+    # the Weave map's own edges: a Component that uses a changed one. A Cited link counts both ways, with its lines
+    # as the reason; one whose lines no longer show it counts for nothing (ADR-0017).
+    cited = {(x["from"], x["to"]): x for x in data.get("cited", [])}
     for e in m["edges"]:
-        if e["to"] in starts and e["from"] not in starts:
-            add("c:" + e["from"], "must", "component", e["from"],
-                f"the Weave map says {e['from']} uses {e['to']}" + (f" ({e['label']})" if e.get("label") else ""))
+        cx = cited.get((e["from"], e["to"]))
+        if cx and cx["status"] == "stale":
+            continue
+        ends = [(e["from"], e["to"])] + ([(e["to"], e["from"])] if cx else [])
+        for there, here in ends:
+            if here in starts and there not in starts:
+                why = (f"{e['from']} → {e['to']}, found by a model reading the code: {cx['evidence']}" if cx else
+                       f"the Weave map says {e['from']} uses {e['to']}" + (f" ({e['label']})" if e.get("label") else ""))
+                add("c:" + there, "must", "component", there, why)
     cset = set(changed)
     for x in data["coupling"]:
         for here, there in ((x["a"], x["b"]), (x["b"], x["a"])):
@@ -1033,7 +1052,9 @@ def map_dot(m: dict, data: dict) -> str:
         cls = f"svc kind-{s['kind']}" + (" possible" if s["status"] == "possible" else "")
         out.append(f'  {sid} [id={_q("n-" + sid)}, class={_q(cls)}, shape={shape}, style="filled{",dashed" if s["status"] == "possible" else ""}", '
                    f'label={_q(_cut(s["name"], 28))}, tooltip={_q(s["name"] + " (" + s["kind"] + ")" + (" · possible" if s["status"] == "possible" else ""))}];')
-    mapped = {(e["from"], e["to"]): e for e in m["edges"] if e["from"] in ids and e["to"] in ids}
+    cited = {(x["from"], x["to"]): x for x in data.get("cited", [])}
+    mapped = {(e["from"], e["to"]): e for e in m["edges"] if e["from"] in ids and e["to"] in ids
+              and cited.get((e["from"], e["to"]), {}).get("status") != "stale"}
     code = {(e["from"], e["to"]): e for e in data["code_edges"] if e["from"] in ids and e["to"] in ids}
     order = list(ids)
     done: set = set()
@@ -1045,15 +1066,24 @@ def map_dot(m: dict, data: dict) -> str:
         done |= {k, back}
         es = [x for x in (mapped.get(k), mapped.get(back)) if x]
         cs = [x for x in (code.get(k), code.get(back)) if x]
-        cls = "uses" + (" map" if es else "") + (" code" if cs else "")
+        cx = [cited[(x["from"], x["to"])] for x in es if (x["from"], x["to"]) in cited]
+        cls = "uses" + (" map" if es else "") + (" code" if cs else "") + (" cited" if cx else "")
         words = [x["label"] for x in es if x.get("label")]
         label = " / ".join(dict.fromkeys(words))  # stored words only; counts go in the hover text
         n = sum(x["count"] for x in cs)
-        tip = "; ".join([f"the Weave map: {x['from']} → {x['to']}" for x in es]
+        def said(x: dict) -> str:
+            c = cited.get((x["from"], x["to"]))
+            if c:
+                return f"{x['from']} → {x['to']}, found by a model reading the code: {c['evidence']}"
+            if (x["from"], x["to"]) in code:
+                return f"the Weave map: {x['from']} → {x['to']}"
+            return f"the Weave map says {x['from']} → {x['to']}, with no evidence in the code"
+        tip = "; ".join([said(x) for x in es]
                         + [f"{x['from']} imports {x['to']} {x['count']}×" for x in cs] + [ex for x in cs for ex in x.get("examples", [])[:2]])
         width = 1 + min(2.5, (n ** 0.5) / 4) if n else 1
         out.append(f'  {ids[k[0]]} -> {ids[k[1]]} [id={_q("e-" + ids[k[0]] + "-" + ids[k[1]])}, class={_q(cls + (" both" if both else ""))}, '
-                   f'label={_q(_cut(label, 30))}, tooltip={_q(tip)}, penwidth={width:.2f}' + (", dir=both" if both else "") + "];")
+                   f'label={_q(_cut(label, 30))}, tooltip={_q(tip)}, penwidth={width:.2f}' + (", dir=both" if both else "")
+                   + (", arrowhead=onormal, arrowtail=onormal" if cx and not cs else "") + "];")
     for s in data["services"]:
         for u in s["uses"]:
             if u["component"] in ids:

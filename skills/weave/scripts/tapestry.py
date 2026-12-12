@@ -98,6 +98,7 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .vizwrap svg g.svc path, .vizwrap svg g.svc polygon { fill: var(--bg); stroke: #2f8f9a; }
 .vizwrap svg g.edge path { stroke: var(--muted); }
 .vizwrap svg g.edge polygon { fill: var(--muted); stroke: var(--muted); }
+.vizwrap svg g.edge.cited:not(.code) polygon { fill: var(--panel); }  /* hollow: found by a model reading the code (ADR-0017) */
 .vizwrap svg g.edge text { fill: var(--muted); font-size: 9px; }
 .vizwrap svg g.together path { stroke: #9b6fe0; stroke-width: 1.6; }
 .vizwrap svg g.together text { fill: #9b6fe0; }
@@ -333,6 +334,7 @@ function lensKey() {
     <span>${shapeKey(`<polygon points="5,2 21,2 25,8 21,14 5,14 1,8" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5"/>`)} Outside service</span>
     <span>${shapeKey(`<polygon points="5,2 21,2 25,8 21,14 5,14 1,8" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5" stroke-dasharray="3 2"/>`)} possible (one weak clue)</span>`;
   const lines = `<span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="var(--muted)" stroke-width="1.5"/>`)} uses / calls</span>
+    ${(S.lenses.cited || []).some(x => x.status !== "stale") ? `<span>${shapeKey(`<line x1="1" y1="8" x2="19" y2="8" stroke="var(--muted)" stroke-width="1.5"/><polygon points="19,4 25,8 19,12" fill="var(--panel)" stroke="var(--muted)" stroke-width="1.2"/>`)} uses, found by a model reading the code</span>` : ""}
     <span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="#9b6fe0" stroke-width="1.6" stroke-dasharray="1 3"/>`)} usually changes together</span>`;
   const imp = LENS === "impact" ? `<div class="keyrow"><b>Impact</b>
     <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--accent)" stroke-width="3"/>`)} what you picked</span>
@@ -412,12 +414,14 @@ function linksSection(name) {
   const svc = Ls.services.filter(s => s.uses.some(u => u.component === name));
   const tog = Ls.comp_coupling.filter(x => x.a === name || x.b === name);
   const ins = (Ls.inside || {})[name];
+  const cx = (Ls.cited || []).filter(x => x.status !== "stale" && (x.from === name || x.to === name));
   let h = `<h3>Links found in the code</h3>`;
   h += `<p>${out.length ? `<b>Uses</b> ${out.map(e => `${esc(e.to)} <span class="muted">(${e.count} imports)</span>`).join(", ")}<br>` : ""}
     ${inn.length ? `<b>Used by</b> ${inn.map(e => `${esc(e.from)} <span class="muted">(${e.count})</span>`).join(", ")}<br>` : ""}
     ${svc.length ? `<b>Outside services</b> ${svc.map(s => `${esc(s.name)}${s.status === "possible" ? ' <span class="muted">(possible)</span>' : ""}`).join(", ")}<br>` : ""}
-    ${tog.length ? `<b>Changes together with</b> ${tog.map(x => `${esc(x.a === name ? x.b : x.a)} <span class="muted">(${Math.round(100 * x.degree)}%)</span>`).join(", ")}` : ""}</p>`;
-  if (!out.length && !inn.length && !svc.length && !tog.length) h += `<p class="muted">No links found by code.</p>`;
+    ${tog.length ? `<b>Changes together with</b> ${tog.map(x => `${esc(x.a === name ? x.b : x.a)} <span class="muted">(${Math.round(100 * x.degree)}%)</span>`).join(", ")}<br>` : ""}
+    ${cx.length ? `<b>Found by a model reading the code</b> ${cx.map(x => `${esc(x.from === name ? "uses " + x.to : "used by " + x.from)} <span class="muted">(${cites(x.evidence)})</span>`).join(", ")}` : ""}</p>`;
+  if (!out.length && !inn.length && !svc.length && !tog.length && !cx.length) h += `<p class="muted">No links found by code.</p>`;
   if (ins && ins.edges.length) h += `<h3>Inside: which parts use which</h3><div class="vizwrap" id="vizinside">${tbl(["From", "To", "Imports"], ins.edges.map(e => [code(e.from), code(e.to), e.count]))}</div>`;
   return h;
 }

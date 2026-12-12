@@ -598,3 +598,181 @@ class DepcruiseTests(unittest.TestCase):
         log = self.fake([{"source": "src/lib/util.ts", "dependencies": []}])
         lenses.import_graph(self.root, self.files)
         self.assertIn(str(self.root / ".dependency-cruiser.cjs"), log.read_text())
+
+
+import cited  # noqa: E402
+
+
+class CitedCheckTests(unittest.TestCase):
+    """Cited links (ADR-0017): a model proposes, code decides."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        write(self.root, {
+            "web/client.py": "import requests\n\ndef place(o):\n    return requests.post(BASE + \"/orders\", json=o)\n",
+            "orders/routes.py": "app = App()\n\n@app.post(\"/orders\")\ndef create(o):\n    pass\n",
+            "orders/ledger.py": "X = 1\n",
+        })
+        self.comps = {"Web": {"name": "Web", "aliases": []}, "Orders": {"name": "Orders", "aliases": ["order book"]}}
+        self.owned = {"Web": ["web/client.py"], "Orders": ["orders/routes.py", "orders/ledger.py"]}
+        self.comp_of = {f: c for c, fs in self.owned.items() for f in fs}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def check(self, cell, frm="Web", to="Orders", strict=True):
+        return cited.check(self.root, cited.parse(cell), frm, to, self.comps, self.comp_of, self.owned, strict)
+
+    def test_evidence_cells_round_trip(self):
+        cell = "`web/client.py:4` → `orders/routes.py:3` (`/orders`)"
+        ev = cited.parse(cell)
+        self.assertEqual(ev, {"stale": False, "cites": [("web/client.py", 4), ("orders/routes.py", 3)], "literal": "/orders"})
+        self.assertEqual(cited.render(ev["cites"], ev["literal"]), cell)
+        self.assertTrue(cited.parse("stale: " + cell)["stale"])
+        self.assertIsNone(cited.parse(""))
+        self.assertIsNone(cited.parse("calls over HTTP"))
+        bare = cited.parse("deploy/compose.yaml:2 → core/Dockerfile:1 (`localhost:8080`)")  # as a model often writes it
+        self.assertEqual(bare["cites"], [("deploy/compose.yaml", 2), ("core/Dockerfile", 1)])
+        self.assertEqual(bare["literal"], "localhost:8080")
+
+    def test_both_sides_must_hold_the_literal(self):
+        self.assertEqual(self.check("`web/client.py:4` → `orders/routes.py:3` (`/orders`)")[0], "ok")
+        status, _, why = self.check("`web/client.py:3` → `orders/routes.py:3` (`/orders`)")
+        self.assertEqual((status, why), ("rejected", "`web/client.py:3` doesn't contain `/orders`"))
+        self.assertIn("belongs to Orders", self.check("`orders/routes.py:3` → `web/client.py:4` (`/orders`)")[2])
+        self.assertIn("not a file", self.check("`web/nope.py:1` → `orders/routes.py:3` (`/orders`)")[2])
+        self.assertIn("at least 3", self.check("`web/client.py:4` → `orders/routes.py:3` (`/o`)")[2])
+        self.assertIn("different Components", self.check("`web/client.py:4` (`/orders`)", to="Web")[2])
+
+    def test_a_plain_word_is_too_weak_to_tie_two_lines(self):
+        write(self.root, {"web/client.py": "orders = 1\n", "orders/routes.py": "orders = 2\n"})
+        self.assertIn("too plain", self.check("`web/client.py:1` → `orders/routes.py:1` (`orders`)")[2])
+        for lit in ("/orders", "ORDER_URL", "OrderPlaced", "order.placed", "ordersqueue"):
+            self.assertTrue(cited.distinctive(lit), lit)
+
+    def test_weakness_counts_test_files_and_comment_lines(self):
+        write(self.root, {"tests/test_routes.py": "post('/orders')\n", "web/notes.py": "# see /orders\n"})
+        self.assertEqual(cited.weakness(self.root, cited.parse("`web/client.py:4` → `orders/routes.py:3` (`/orders`)")), (0, 0))
+        self.assertEqual(cited.weakness(self.root, cited.parse("`web/notes.py:1` → `tests/test_routes.py:1` (`/orders`)")), (1, 1))
+
+    def test_one_line_must_name_the_target(self):
+        self.assertIn("doesn't name Orders", self.check("`web/client.py:4` (`requests.post`)")[2])
+        (self.root / "web/client.py").write_text("from x import ledger_client\nledger.send()\n# the order book\n")
+        self.assertEqual(self.check("`web/client.py:2` (`ledger`)")[0], "ok")  # one of Orders' file names
+        self.assertEqual(self.check("`web/client.py:3` (`order book`)")[0], "ok")  # one of its Also called words
+
+    def test_stored_links_move_with_their_lines_and_go_stale_when_gone(self):
+        cell = "`web/client.py:4` → `orders/routes.py:3` (`/orders`)"
+        (self.root / "orders/routes.py").write_text("# new\n# lines\napp = App()\n\n@app.post(\"/orders\")\n")
+        self.assertEqual(self.check(cell, strict=True)[0], "rejected")  # a proposal must cite exactly
+        status, cites, _ = self.check(cell, strict=False)
+        self.assertEqual((status, cites), ("moved", [("web/client.py", 4), ("orders/routes.py", 5)]))
+        (self.root / "orders/routes.py").write_text("@app.post(\"/purchases\")\n")
+        status, _, why = self.check(cell, strict=False)
+        self.assertEqual((status, why), ("stale", "`/orders` is no longer in `orders/routes.py`"))
+
+    def test_guides_talks_to_rows_become_proposals(self):
+        g = {"name": "Web", "talks_to": [
+            {"component": "Orders", "direction": "out", "mechanism": "HTTP POST, `web/client.py:4` to `orders/routes.py:3`"},
+            {"component": "Orders", "direction": "in", "mechanism": "nothing cited"},
+            {"component": "Nowhere", "direction": "out", "mechanism": "`web/client.py:4`"}]}
+        import unravel
+        props = cited.from_guide(g, self.comps, self.comp_of, self.owned, self.root, unravel.CITE_RE)
+        self.assertEqual(props, [{"from": "Web", "to": "Orders", "label": "HTTP POST, to",
+                                  "evidence": "`web/client.py:4` → `orders/routes.py:3` (`/orders`)"}])
+
+    def test_the_edges_table_is_rewritten_in_place(self):
+        text = map_md([("Web", "pages", ["web/**"])], [("Web", "Orders", "")]) + "\n## Diagram\n\nold\n"
+        out = draft.replace_edges(text, [{"from": "Web", "to": "Orders", "label": "places orders with",
+                                          "evidence": "`web/client.py:4` (`Orders`)"}])
+        self.assertIn("| Web | Orders | places orders with | `web/client.py:4` (`Orders`) |", out)
+        self.assertEqual(draft.parse(out)["edges"][0]["evidence"], "`web/client.py:4` (`Orders`)")
+        self.assertTrue(out.endswith("## Diagram\n\nold\n"))
+        self.assertIn("| Component | Purpose | Paths |", out)
+
+
+class LoomCitedTests(LoomTestCase):
+    def build(self) -> Path:
+        r = self.base / "shop"
+        write(r, {
+            "web/client.py": "import requests\n\ndef place(o):\n    return requests.post(BASE + \"/orders\", json=o)\n",
+            "orders/routes.py": "app = App()\n\n@app.post(\"/orders\")\ndef create(o):\n    pass\n",
+        })
+        sh("git init -q -b main && git config user.email t@t && git config user.name t && git add . && git commit -qm init", r)
+        (r / ".orchestrator").mkdir()
+        (r / ".orchestrator/weave-map.md").write_text(map_md(
+            [("Web", "pages", ["web/**"]), ("Orders", "takes orders", ["orders/**"])], [("Web", "Orders", "")]))
+        self.loom("warp", cwd=r)
+        out = self.loom("draft", cwd=r)
+        self.assertIn("2 Components could get Cited links", out)
+        return r
+
+    def lens(self, r: Path) -> dict:
+        return json.loads((r / ".orchestrator/lenses.json").read_text())["data"]
+
+    def test_propose_check_store_draw_and_go_stale(self):
+        r = self.build()
+        brief = self.loom("draft", "--cited", cwd=r)
+        self.assertIn("## Web", brief)
+        self.assertIn("`from/file.ext:LINE` → `to/file.ext:LINE` (`literal`)", brief)
+        self.assertIn("Edges rows with no evidence yet", brief)
+        self.assertIn("  Web → Orders\n", brief)
+        props = r.parent / "props.txt"
+        (r / "web/notes.py").write_text("# posts to /orders\n")
+        props.write_text("| Web | Orders | mentions | web/notes.py:1 → orders/routes.py:3 (`/orders`) |\n"  # a comment: weaker
+                         "| Web | Orders | names | `web/client.py:4` (`orders`) |\n"  # one line only: weaker than two
+                         "| Web | Orders | places orders with | `web/client.py:4` → `orders/routes.py:3` (`/orders`) |\n"
+                         "| Orders | Web | calls back | `orders/routes.py:1` (`App`) |\n")
+        out = self.loom("draft", "--cite", str(props), cwd=r)
+        self.assertIn("kept Web → Orders: `web/client.py:4`", out)  # the line in code wins over the comment
+        self.assertIn("turned down Web → Orders: already cited, so web/notes.py:1", out)
+        self.assertIn("turned down Web → Orders: already cited, so `web/client.py:4` (`orders`)", out)
+        self.assertIn("turned down Orders → Web: `App` doesn't name Web", out)
+        self.assertNotIn("could get Cited links", out)  # both were read; nothing changed since
+        m = draft.parse((r / ".orchestrator/weave-map.md").read_text())
+        self.assertEqual(m["edges"], [{"from": "Web", "to": "Orders", "label": "places orders with",  # the row is backed
+                                       "evidence": "`web/client.py:4` → `orders/routes.py:3` (`/orders`)"}])
+        store = json.loads((r / ".orchestrator/cited.json").read_text())
+        self.assertEqual(sorted(store["asked"]), ["Orders", "Web"])
+        self.assertTrue(store["rejected"][0]["reason"].startswith("`App` doesn't name Web"))
+        self.assertIn("cited.json", (r / ".orchestrator/.gitignore").read_text())
+        data = self.lens(r)
+        self.assertIn("arrowhead=onormal", data["dot"])
+        html = (r / ".orchestrator/dashboard.html").read_text()  # the page's arrowhead fill must not undo the hollow
+        self.assertIn(".vizwrap svg g.edge.cited:not(.code) polygon { fill: var(--panel); }", html)
+        self.assertIn("uses, found by a model reading the code", html)
+        self.assertIn("found by a model reading the code", data["dot"])
+        must = data["impact"]["Orders"]["must"]
+        self.assertEqual([i["name"] for i in must], ["Web"])
+        self.assertIn("`web/client.py:4` → `orders/routes.py:3`", must[0]["why"][0])
+        self.assertEqual([i["name"] for i in data["impact"]["Web"]["must"]], ["Orders"])  # both ways
+        ctx = next((r / ".orchestrator").rglob("web.md")).read_text()
+        self.assertIn("Orders (places orders with; found by reading the code: `web/client.py:4`", ctx)
+
+        # the literal moves: mend re-anchors it for free
+        (r / "orders/routes.py").write_text("# moved\napp = App()\n\n@app.post(\"/orders\")\n")
+        out = self.loom("mend", cwd=r)
+        self.assertIn("lines moved; line numbers updated", out)
+        self.assertIn("`orders/routes.py:4`", (r / ".orchestrator/weave-map.md").read_text())
+        # the literal is gone: stale, not drawn, not in Impact, and Web is offered again
+        (r / "orders/routes.py").write_text("@app.post(\"/purchases\")\n")
+        out = self.loom("mend", cwd=r)
+        self.assertIn("stale (`/orders` is no longer in `orders/routes.py`)", out)
+        self.assertIn("| stale: `web/client.py:4`", (r / ".orchestrator/weave-map.md").read_text())
+        data = self.lens(r)
+        self.assertNotIn("onormal", data["dot"])
+        self.assertEqual(data["impact"]["Orders"]["must"], [])
+        self.assertIn("## Web (has a stale Cited link)", self.loom("draft", "--cited", cwd=r))
+
+    def test_imports_already_show_it_and_off_switch(self):
+        r = self.build()
+        (r / "web/client.py").write_text("from orders import routes\n# Orders\n")
+        sh("git add . && git commit -qm imp", r)
+        self.loom("draft", cwd=r)
+        props = r.parent / "props.txt"
+        props.write_text("Web | Orders | uses | `web/client.py:2` (`Orders`)\n")
+        self.assertIn("imports already show this link", self.loom("draft", "--cite", str(props), cwd=r))
+        cfg = r / ".orchestrator/config.toml"
+        cfg.write_text(cfg.read_text() + "\n[lenses]\ncited_links = \"off\"\n")
+        self.assertIn("cited links are off", self.loom("draft", "--cited", cwd=r))

@@ -23,7 +23,7 @@ import time
 import tomllib
 import urllib.error
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 LOOM_PATH = Path(__file__).resolve()
 sys.path.insert(0, str(LOOM_PATH.parent))
@@ -35,6 +35,7 @@ import redact  # noqa: E402  (sibling module: secrets stay out of records, ADR-0
 import wtsetup  # noqa: E402  (sibling module: worktree setup from harness files, ADR-0016)
 import workspace  # noqa: E402  (sibling module: a hub over child repos, ADR-0011)
 import lenses  # noqa: E402  (sibling module: links found by code, ADRs 0012-0013)
+import cited  # noqa: E402  (sibling module: Cited links, ADR-0017)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
@@ -57,8 +58,8 @@ TRANSITIONS = {
 }
 DISPATCHABLE = {"READY", "PAUSED", "REWORK"}
 ROLES = {"orchestrator", "implementer", "test-author", "reviewer", "prover"}
-LOOM_VERSION = "0.11.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
-DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json",
+LOOM_VERSION = "0.12.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json",
            "features/*/release-checklist.md",
            "claude-settings.json"]
 # keys whose values loom itself reads back or matches on (IDs, paths, states); redaction leaves them alone
@@ -650,7 +651,8 @@ class Loom:
         """What the dashboard needs: the big file-level lists stay in the cache."""
         if not data:
             return None
-        return {k: data[k] for k in ("methods", "code_edges", "services", "comp_coupling", "impact", "inside", "dot")}
+        return {k: data[k] for k in ("methods", "code_edges", "services", "comp_coupling", "impact", "inside", "dot")} | \
+            {"cited": data.get("cited", [])}
 
     @property
     def progress_path(self) -> Path:
@@ -1235,6 +1237,12 @@ class Loom:
             nxt.append(f"weave map: none yet → draw it per {REFERENCE / 'mapper.md'}")
         if prog and prog["drift"]["stale"]:
             nxt.append(f"progress: stale ({prog['drift']['reason']}) → loom mend (free)")
+        if mp and self.map_path.exists():
+            with contextlib.suppress(LoomError, OSError, ValueError):
+                todo = cited_pending(self)
+                if todo["components"]:
+                    nxt.append(f"cited links: {len(todo['components'])} Components could get links code can't see, "
+                               f"about {todo['tokens'] // 1000}k tokens → loom draft --cited (ask first)")
         return nxt
 
 
@@ -1317,8 +1325,18 @@ def links_md(c: dict, data: dict, m: dict, owned: list[str]) -> str:
     name = c["name"]
     uses = [f"{e['to']} ({e['count']} imports)" for e in data["code_edges"] if e["from"] == name]
     used = [f"{e['from']} ({e['count']} imports)" for e in data["code_edges"] if e["to"] == name]
-    mapped_out = [f"{e['to']}" + (f" ({e['label']})" if e["label"] else "") for e in m["edges"] if e["from"] == name]
-    mapped_in = [f"{e['from']}" + (f" ({e['label']})" if e["label"] else "") for e in m["edges"] if e["to"] == name]
+    cx = {(x["from"], x["to"]): x for x in data.get("cited", [])}
+
+    def said(e: dict, other: str) -> str | None:
+        x = cx.get((e["from"], e["to"]))
+        if x and x["status"] == "stale":
+            return None
+        words = [e["label"]] if e["label"] else []
+        if x:
+            words.append(f"found by reading the code: {x['evidence']}")
+        return other + (f" ({'; '.join(words)})" if words else "")
+    mapped_out = [y for e in m["edges"] if e["from"] == name and (y := said(e, e["to"]))]
+    mapped_in = [y for e in m["edges"] if e["to"] == name and (y := said(e, e["from"]))]
     svcs = [s["name"] + (" (possible)" if s["status"] == "possible" else "") for s in data["services"]
             if any(u["component"] == name for u in s["uses"])]
     tog = [f"{x['b'] if x['a'] == name else x['a']} ({int(x['degree'] * 100)}%)" for x in data["comp_coupling"] if name in (x["a"], x["b"])]
@@ -1762,7 +1780,9 @@ def lens_line(ls: dict, m: dict) -> str:
     unlabeled = [e for e in ls["code_edges"] if (e["from"], e["to"]) not in mapped]
     return (f"links · {len(ls['code_edges'])} code links between Components ({len(unlabeled)} not in the Edges table), "
             f"{len(found)} Outside services (+{len(ls['services']) - len(found)} possible), "
-            f"{len(ls['comp_coupling'])} pairs that change together · impact: loom unravel impact <Component|file>")
+            f"{len(ls['comp_coupling'])} pairs that change together"
+            + (f", {len(cx)} Cited links ({sum(x['status'] == 'stale' for x in cx)} stale)" if (cx := ls.get("cited")) else "")
+            + " · impact: loom unravel impact <Component|file>")
 
 
 def unlabeled_links(loom: Loom) -> list[str]:
@@ -2165,7 +2185,7 @@ def cmd_mend(loom: Loom, a) -> None:
     loom.require_orch()
     head = workspace.head(loom.root) or "none"
     files = draft.repo_files(loom.root)
-    out, left = [], []
+    out, left, offer = [], [], ""
     with loom.lock():
         if loom.map_path.exists():
             text = loom.map_path.read_text()
@@ -2217,6 +2237,11 @@ def cmd_mend(loom: Loom, a) -> None:
             path.write_text(unravel.restamp(text, kind, **attrs))
             out += [f"{label}: {c}" for c in ch] or [f"{label}: cited lines unchanged; restamped"]
         if loom.map_path.exists():
+            text0 = loom.map_path.read_text()
+            text1, notes_c = refresh_cited(loom, text0)
+            if text1 != text0:
+                loom.map_path.write_text(draft.with_diagram(text1, draft.parse(text1)))
+            out += notes_c
             m = draft.parse(loom.map_path.read_text())
             out += write_context_files(loom, m, create_folders=loom.warped)
             text = loom.map_path.read_text()
@@ -2227,6 +2252,11 @@ def cmd_mend(loom: Loom, a) -> None:
             words = unlabeled_links(loom)
             if words:
                 left.append(f"weave map: {len(words)} links found by code need words (`loom draft --labels`)")
+            with contextlib.suppress(LoomError, OSError, ValueError):
+                todo = cited_pending(loom, m)
+                offer = (f"optional: {len(todo['components'])} Components could get Cited links (links code can't see), "
+                         f"about {todo['tokens'] // 1000}k tokens for one fast-tier pass (`loom draft --cited`; ask first)"
+                         if todo["components"] else "")
         if loom.warped and (out or left):
             loom.event("mend", None, changes=len(out), left=len(left))
         loom.rebuild(promote=False)
@@ -2236,6 +2266,8 @@ def cmd_mend(loom: Loom, a) -> None:
         print(f"left for a model or for you ({len(left)}); one fast-tier pass costs about "
               f"{unravel.AGENT_OVERHEAD // 1000 + 10}-{unravel.AGENT_OVERHEAD // 1000 + 35}k tokens:")
         print("\n".join(f"  - {x}" for x in left))
+    if offer:
+        print(offer)
 
 
 def headless() -> bool:
@@ -2271,6 +2303,178 @@ def launch(url: str) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------- Cited links (ADR-0017)
+
+def cited_on(loom: Loom) -> bool:
+    return str(loom.c("lenses", "cited_links", "on")).lower() not in ("off", "false", "no")
+
+
+def cited_store(loom: Loom) -> dict:
+    """`.orchestrator/cited.json` (derived): when each Component was last read, and the proposals loom turned down."""
+    with contextlib.suppress(OSError, ValueError):
+        d = json.loads((loom.orch / "cited.json").read_text())
+        return {"asked": d.get("asked", {}), "rejected": d.get("rejected", [])}
+    return {"asked": {}, "rejected": []}
+
+
+def save_cited_store(loom: Loom, d: dict) -> None:
+    loom.ensure_gitignore()
+    d["rejected"] = d["rejected"][-200:]
+    (loom.orch / "cited.json").write_text(json.dumps(d, indent=1, sort_keys=True) + "\n")
+
+
+def cited_context(loom: Loom, m: dict) -> tuple[list[str], dict, dict, dict]:
+    files = draft.repo_files(loom.root)
+    owned, _, _ = draft.assign(files, m["components"], loom.root)
+    comp_of = {f: c for c, fs in owned.items() for f in fs}
+    return files, owned, comp_of, {c["name"]: c for c in m["components"]}
+
+
+def cited_pending(loom: Loom, m: dict | None = None) -> dict:
+    """Components to offer the reading pass for: built, with source files, no guide whose Talks to rows already
+    cover them, and either never read since their files changed or holding a stale Cited link."""
+    if not cited_on(loom):
+        return {"components": [], "tokens": 0, "stale": []}
+    m = m or draft.parse(loom.map_path.read_text())
+    files, owned, comp_of, comps = cited_context(loom, m)
+    data = loom.lens_data((loom.unravel_state(None) or {}).get("flows")) or {}
+    stale = sorted({x[k] for x in data.get("cited", []) if x["status"] == "stale" for k in ("from",)})
+    guides = (loom.unravel_state(m) or {}).get("guides", {})
+    asked = cited_store(loom)["asked"]
+    out = []
+    for c in m["components"]:
+        fs = [f for f in owned.get(c["name"], []) if PurePosixPath(f).suffix in lenses.SOURCE_EXT]
+        if c.get("status") == "planned" or not fs:
+            continue
+        g = guides.get(c["name"])
+        guided = g and g.get("prose") and any(not t["mechanism"].strip().startswith("<") for t in g.get("talks_to", []))
+        if c["name"] in stale or (not guided and asked.get(c["name"]) != cited.fingerprint(loom.root, fs)):
+            out.append(c["name"])
+    tokens = (unravel.AGENT_OVERHEAD + sum(cited.estimate(loom.root, owned.get(n, [])) for n in out)) if out else 0
+    return {"components": out, "tokens": tokens, "stale": stale}
+
+
+def add_cited(loom: Loom, text: str, proposals: list[dict], source: str) -> tuple[str, list[str], list[str]]:
+    """Check proposals strictly; write the ones that pass into the Edges table. Returns (text, accepted, rejected)."""
+    m = draft.parse(text)
+    _, owned, comp_of, comps = cited_context(loom, m)
+    data = loom.lens_data((loom.unravel_state(None) or {}).get("flows")) or {}
+    by_code = {(e["from"], e["to"]) for e in data.get("code_edges", [])}
+    edges = [dict(e) for e in m["edges"]]
+    store = cited_store(loom)
+    seen = {(r["from"], r["to"], r["evidence"]) for r in store["rejected"]}
+    ok, bad = [], []
+
+    def rank(ipr: tuple[int, dict]) -> tuple:  # several proposals for one link: code lines, not tests or comments,
+        ev = cited.parse(ipr[1]["evidence"])     # and a line on each side before a single line
+        return (cited.weakness(loom.root, ev) + (2 - len(ev["cites"]),)) if ev else (9, 9, 9), ipr[0]
+    for _, pr in sorted(enumerate(proposals), key=rank):
+        frm, to = pr["from"].strip("`* "), pr["to"].strip("`* ")
+        ev = cited.parse(pr["evidence"])
+        cur = next((e for e in edges if e["from"] == frm and e["to"] == to), None)
+        if cur and cited.parse(cur.get("evidence", "")) and not cited.parse(cur["evidence"])["stale"]:
+            bad.append(f"{frm} → {to}: already cited, so {pr['evidence']} not used")
+            continue
+        if ev is None:
+            status, reason = "rejected", "no evidence; write each line as `path/to/file.ext:LINE`"
+        elif (frm, to) in by_code:
+            status, reason = "rejected", "imports already show this link"
+        else:
+            status, cites, reason = cited.check(loom.root, ev, frm, to, comps, comp_of, owned, strict=True)
+        if status != "ok":
+            if (frm, to, pr["evidence"]) not in seen:
+                store["rejected"].append({"from": frm, "to": to, "evidence": pr["evidence"], "reason": reason,
+                                          "source": source, "at": iso()})
+                seen.add((frm, to, pr["evidence"]))
+            bad.append(f"{frm} → {to}: {reason}")
+            continue
+        evidence = cited.render(cites, ev["literal"])
+        if cur:  # an Edges row with no evidence (or stale evidence) gets these lines; its words are kept
+            cur["evidence"] = evidence
+            cur["label"] = cur["label"] or pr.get("label", "")
+        else:
+            edges.append({"from": frm, "to": to, "label": pr.get("label", ""), "evidence": evidence})
+        ok.append(f"{frm} → {to}: {evidence}")
+    save_cited_store(loom, store)
+    return (draft.replace_edges(text, edges) if ok else text), ok, bad
+
+
+def refresh_cited(loom: Loom, text: str) -> tuple[str, list[str]]:
+    """Free, on `draft` and `mend`: re-anchor Cited links whose literal moved, mark the ones whose literal is gone
+    stale (and clear the mark when it is back), and add links from guides' Talks to rows that pass the check."""
+    if not cited_on(loom):
+        return text, []
+    m = draft.parse(text)
+    _, owned, comp_of, comps = cited_context(loom, m)
+    notes, edges, changed = [], [dict(e) for e in m["edges"]], False
+    for e in edges:
+        ev = cited.parse(e.get("evidence", ""))
+        if not ev:
+            continue
+        status, cites, reason = cited.check(loom.root, ev, e["from"], e["to"], comps, comp_of, owned, strict=False)
+        new = cited.render(cites, ev["literal"], stale=status == "stale")
+        if new != e["evidence"]:
+            e["evidence"], changed = new, True
+            notes.append(f"cited link {e['from']} → {e['to']}: " +
+                         {"moved": "lines moved; line numbers updated", "ok": "its lines show it again",
+                          "stale": f"stale ({reason}); {e['from']} is offered for reading again"}[status])
+    if changed:
+        text = draft.replace_edges(text, edges)
+    guides = (loom.unravel_state(m) or {}).get("guides", {})
+    props = []
+    for g in guides.values():
+        if g.get("prose") and g["name"] in comps:
+            props += cited.from_guide(g, comps, comp_of, owned, loom.root, unravel.CITE_RE)
+    known = {(r["from"], r["to"], r["evidence"]) for r in cited_store(loom)["rejected"]}
+    props = [p for p in props if (p["from"], p["to"], p["evidence"]) not in known]
+    if props:
+        text, ok, _ = add_cited(loom, text, props, "guide")
+        notes += [f"cited link from a guide's Talks to: {x}" for x in ok]
+    return text, notes
+
+
+def cited_brief(loom: Loom, todo: dict, m: dict) -> str:
+    _, owned, _, _ = cited_context(loom, m)
+    data = loom.lens_data((loom.unravel_state(None) or {}).get("flows")) or {}
+    out = [f"Cited links: links between Components that imports can't show (ADR-0017). One fast-tier pass, about "
+           f"{todo['tokens'] // 1000}k tokens. Read only these Components' files; look for calls over the network to "
+           "another Component (routes, URLs, RPC names), messages and events (queue or topic names), settings that wire "
+           "one to another, and same-package use. Skip what imports already show (listed below).",
+           "",
+           "Write one proposal per line to a file, as `From | To | short verb label | evidence`, where evidence is",
+           "  `from/file.ext:LINE` → `to/file.ext:LINE` (`literal`)   one line in each Component sharing the literal, or",
+           "  `from/file.ext:LINE` (`literal`)                         one line in From whose literal names To",
+           "  (its name, one of its Also called words, or one of its file names).",
+           "Copy the literal exactly as it appears on both lines. Then run `loom draft --cite <file>`: loom checks every",
+           "line and keeps only proposals that pass. Propose nothing you can't cite.", ""]
+    for n in todo["components"]:
+        c = next(c for c in m["components"] if c["name"] == n)
+        code = sorted({e["to"] for e in data.get("code_edges", []) if e["from"] == n} |
+                      {e["from"] for e in data.get("code_edges", []) if e["to"] == n})
+        out.append(f"## {n}" + (" (has a stale Cited link)" if n in todo["stale"] else ""))
+        out.append(f"  paths: {', '.join(c['paths'])}  ({len(owned.get(n, []))} files)")
+        out.append(f"  imports already link it with: {', '.join(code) or 'nothing'}")
+    by_code = {(e["from"], e["to"]) for e in data.get("code_edges", [])}
+    bare = [e for e in m["edges"] if not cited.parse(e.get("evidence", "")) and (e["from"], e["to"]) not in by_code
+            and (e["from"] in todo["components"] or e["to"] in todo["components"])]
+    if bare:  # rows the Weave map draws with no evidence in the code: back them with lines if you can (ADR-0017)
+        out += ["", "Edges rows with no evidence yet; propose the same From | To with cited lines if the code shows it:"]
+        out += [f"  {e['from']} → {e['to']}" + (f" ({e['label']})" if e["label"] else "") for e in bare]
+    others = ", ".join(f"{c['name']} ({', '.join(c['paths']) or 'planned'})" for c in m["components"])
+    out += ["", f"Components on the Weave map: {others}"]
+    return "\n".join(out)
+
+
+def read_proposals(src: str) -> list[dict]:
+    text = sys.stdin.read() if src == "-" else Path(src).read_text()
+    out = []
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 4 and cells[0] and not set(cells[0]) <= set("-: ") and cells[0].lower() != "from":
+            out.append({"from": cells[0], "to": cells[1], "label": cells[2], "evidence": cells[3]})
+    return out
+
+
 def cmd_draft(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     path = loom.map_path
@@ -2285,6 +2489,15 @@ def cmd_draft(loom: Loom, a) -> None:
         return
     if a.routing:
         return print(write_routing(loom))
+    if a.cited:
+        if not path.exists():
+            raise LoomError("no Weave map yet; draw it first")
+        if not cited_on(loom):
+            return print("cited links are off (`[lenses] cited_links` in config.toml)")
+        m = draft.parse(path.read_text())
+        todo = cited_pending(loom, m)
+        return print(cited_brief(loom, todo, m) if todo["components"] else
+                     "no Component needs reading: each was read since its files last changed, or its guide covers it")
     if a.outline:
         stamped = draft.parse(path.read_text())["detail"] if path.exists() else None
         print(draft.outline(loom.root, loom.detail(a.detail, stamped)))
@@ -2328,6 +2541,23 @@ def cmd_draft(loom: Loom, a) -> None:
             print("\n".join(["draft: fix these in " + str(path) + ":"] + [f"  - {e}" for e in errors]))
             sys.exit(1)
         head = workspace.head(loom.root) or "none"
+        cite_notes = []
+        if a.cite:
+            if not cited_on(loom):
+                raise LoomError("cited links are off (`[lenses] cited_links` in config.toml)")
+            todo = cited_pending(loom, m)
+            text, ok, bad = add_cited(loom, text, read_proposals(a.cite), "reading pass")
+            store = cited_store(loom)
+            _, owned, _, _ = cited_context(loom, m)
+            for n in todo["components"]:  # one pass reads every Component listed; none is offered again until it changes
+                store["asked"][n] = cited.fingerprint(loom.root, [f for f in owned.get(n, [])
+                                                                  if PurePosixPath(f).suffix in lenses.SOURCE_EXT])
+            save_cited_store(loom, store)
+            cite_notes += [f"kept {x}" for x in ok] + [f"turned down {x}" for x in bad]
+            m = draft.parse(text)
+        text, notes_c = refresh_cited(loom, text)
+        cite_notes += notes_c
+        m = draft.parse(text)
         text = draft.restamp(text, commit=head, drawn=iso(), detail=detail)
         path.write_text(draft.with_diagram(text, m))
         notes = write_context_files(loom, m, create_folders=loom.warped)
@@ -2339,9 +2569,16 @@ def cmd_draft(loom: Loom, a) -> None:
     created = [n for n in notes if n.endswith("not written yet)")]
     if created:
         print(f"  {len(created)} Context files created, {len(notes) - len(created)} refreshed; the map's Context index lists them")
+    for x in cite_notes:
+        print(f"  {x}")
     words = unlabeled_links(loom)
     if words:
         print(f"  {len(words)} links found by code have no words yet (`loom draft --labels` lists them for one fast-tier pass)")
+    with contextlib.suppress(LoomError, OSError, ValueError):
+        todo = cited_pending(loom)
+        if todo["components"]:
+            print(f"  {len(todo['components'])} Components could get Cited links (links code can't see), about "
+                  f"{todo['tokens'] // 1000}k tokens for one fast-tier pass (`loom draft --cited`; ask first)")
 
 
 
@@ -3719,7 +3956,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("draft"); p.add_argument("--outline", action="store_true")
     p.add_argument("--new", action="store_true"); p.add_argument("--detail", choices=["standard", "full"])
     p.add_argument("--progress", action="store_true"); p.add_argument("--labels", action="store_true")
-    p.add_argument("--routing", action="store_true")
+    p.add_argument("--routing", action="store_true"); p.add_argument("--cited", action="store_true")
+    p.add_argument("--cite", metavar="FILE", help="proposals, one per line: From | To | label | evidence ('-' for stdin)")
     p = sp.add_parser("shuttle"); p.add_argument("id", nargs="?"); p.add_argument("--frontier", action="store_true")
     p.add_argument("--force", action="store_true")
     p = sp.add_parser("pick"); p.add_argument("id"); p.add_argument("--beat", action="store_true")

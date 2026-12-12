@@ -112,6 +112,10 @@ _Avoid_: table of contents, manifest, file map
 A system the repo talks to but does not contain, such as a payment provider, a database or a third-party API. It appears on the Weave map with the evidence that it is used.
 _Avoid_: external dependency, third party, integration
 
+**Cited link**:
+A link between two Components that a model found by reading the code, kept only because the lines it cites, one on each side, were checked and still show it. It covers what imports can't show, such as one Component calling another over the network or through a queue.
+_Avoid_: inferred link, AI link, guessed link, read link
+
 **Lens**:
 One way of showing the Weave map that keeps every Component where it is and changes only which links and highlights are visible: Dependencies, Changes together or Impact.
 _Avoid_: view, diagram, tab, mode

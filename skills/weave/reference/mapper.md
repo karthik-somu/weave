@@ -36,6 +36,7 @@ Write only the two files above. Read everything else, change nothing else.
    Use the docs' own words and judgement; record what they say, not your assessment.
 5. **Validate.** Run `loom draft`, then `loom draft --progress`. Fix every error each lists and run it again until both pass. Resolve any "belong to no Component" warning that names source code.
 6. **Words for links.** Run `loom draft --labels`. For each link it lists, add an Edges row with a verb label (an Outside service needs no Component row, just the edge, named exactly as listed). Run `loom draft` again.
-7. **Check links.** Run `loom pattern`; its `plan items` line counts the items no Component matched. When that count includes items about code, the Map tab's "not tied to code" list names them. Add a title word of each to the right Component's **Also called**, then run `loom draft` again. Leave business-only items unlinked.
+7. **Links code can't see.** Only when the user said yes to the Cited links pass: run `loom draft --cited`, follow its brief, write the proposals to a file and run `loom draft --cite <file>`. Propose nothing you can't cite.
+8. **Check links.** Run `loom pattern`; its `plan items` line counts the items no Component matched. When that count includes items about code, the Map tab's "not tied to code" list names them. Add a title word of each to the right Component's **Also called**, then run `loom draft` again. Leave business-only items unlinked.
 
 Done when both commands pass, every source folder belongs to a Component, and every milestone in the docs has a row. Reply in one line: Components (built and planned), milestones by status, and anything you were unsure about.
