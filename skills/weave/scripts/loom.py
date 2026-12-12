@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -30,6 +31,8 @@ import draft  # noqa: E402  (sibling module: the Weave map)
 import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
 import unravel  # noqa: E402  (sibling module: Component guides and Flows)
 import mend  # noqa: E402  (sibling module: code-only refreshes)
+import redact  # noqa: E402  (sibling module: secrets stay out of records, ADR-0016)
+import wtsetup  # noqa: E402  (sibling module: worktree setup from harness files, ADR-0016)
 import workspace  # noqa: E402  (sibling module: a hub over child repos, ADR-0011)
 import lenses  # noqa: E402  (sibling module: links found by code, ADRs 0012-0013)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
@@ -54,9 +57,16 @@ TRANSITIONS = {
 }
 DISPATCHABLE = {"READY", "PAUSED", "REWORK"}
 ROLES = {"orchestrator", "implementer", "test-author", "reviewer", "prover"}
-LOOM_VERSION = "0.10.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.11.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json",
-           "features/*/release-checklist.md"]
+           "features/*/release-checklist.md",
+           "claude-settings.json"]
+# keys whose values loom itself reads back or matches on (IDs, paths, states); redaction leaves them alone
+PLAIN_KEYS = frozenset("""id agent_id feature features slug state frm to worktree path branch root project ticket tickets deps
+    owns commit start skill repo repos prefix base num name components files changed tests_touched deleted_tests out_of_scope
+    proof_touched product_changed ts at by verdict redacted""".split())
+BASIC_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "LC_*", "TERM", "TZ", "TMPDIR", "TMP", "TEMP",
+             "XDG_*", "CI", "NO_COLOR", "SYSTEMROOT", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA"]
 
 HELP = """\
 loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
@@ -84,6 +94,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   cut <ID> --reason R          cancel                                       (cancel)
   rethread                     recover stale Claims, rebuild indexes        (recover)
   mend                         refresh the Weave map, progress, guides by code (refresh, free)
+  selvage [--write]            Claude Code settings that stop agents reading .env files (block secrets)
   fibre <skill> [--cat]        fetch an outside skill (pstack:<name> etc.)  (fetch skill)
   fibre --pack DIR             copy every skill weave uses, for offline use (skill pack)
   unravel glance [C|all] | estimate C|all|flow [--level L] | new guide C | new flow T
@@ -372,12 +383,17 @@ max_rework = 2                # rework cycles before escalating to the human
 [run]
 concurrency = 3       # Tickets in flight at once
 stale_minutes = 30    # a Claim with no heartbeat for this long is stale
-command_timeout = 900 # seconds per verification command
+command_timeout = 900 # seconds per verification or setup command
+env = "inherit"       # what commands loom runs see: "inherit" (your whole shell environment) | "minimal" (basics + env_allow)
+env_allow = []        # with "minimal": extra variable names to pass on; * matches, e.g. ["DATABASE_URL", "AWS_*"]
 tier = "auto"         # auto | native | sequential | manual
 
 [git]
 base = "{base}"
 worktree_dir = "../{repo}.weave"
+
+[worktree]
+setup = true          # set up new worktrees from the repo's own .worktreeinclude and t3.json (ADR-0016)
 
 [verify]
 suite = {suite}
@@ -442,6 +458,8 @@ class Loom:
         self.agent = os.environ.get("WEAVE_AGENT", self.role)
         self.session = os.environ.get("WEAVE_SESSION", "")
         self._cfg = None
+        self._secrets: list[tuple[str, str]] | None = None
+        self._redactor: redact.Redactor | None = None
 
     # -- config
     @property
@@ -703,7 +721,7 @@ class Loom:
         rec = {"ts": iso(), "ev": ev, "ticket": ticket, "role": self.role,
                "agent": self.agent, "session": self.session, "harness": self.harness}
         if data:
-            rec["data"] = data
+            rec["data"] = self.clean_obj(data)
         with open(self.orch / "events.jsonl", "a") as fh:
             fh.write(json.dumps(rec, sort_keys=True) + "\n")
 
@@ -795,14 +813,94 @@ class Loom:
             self.event("branch", None, branch=fb, **({"repo": repo.name} if self.ws else {}))
 
     def ensure_worktree(self, path: Path, branch: str, start: str | None = None, repo: Repo | None = None) -> None:
+        repo = repo or workspace.hub(self.root)
         if path.exists():
+            self.setup_worktree(path, repo)  # an earlier attempt may have been cut off before it finished
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        cwd = repo.path if repo else self.root
+        cwd = repo.path
         if self.branch_exists(branch, repo):
             git(cwd, "worktree", "add", str(path), branch)
         else:
             git(cwd, "worktree", "add", "-b", branch, str(path), start or "HEAD")
+        try:
+            self.setup_worktree(path, repo)
+        except BaseException:  # never leave a half-set-up worktree behind; its branch keeps any commits
+            self.drop_worktree(path, repo)
+            raise
+
+    def drop_worktree(self, path: Path, repo: Repo) -> None:
+        git(repo.path, "worktree", "remove", "--force", str(path), check=False)
+        shutil.rmtree(path, ignore_errors=True)
+        git(repo.path, "worktree", "prune", check=False)
+
+    def setup_worktree(self, wt: Path, repo: Repo) -> None:
+        """Copy what .worktreeinclude lists and run t3.json's worktree scripts, unless that is done (ADR-0016)."""
+        if not self.rset(repo, "worktree", "setup", True):
+            return
+        say = lambda msg: print(self.clean(msg), file=sys.stderr)  # noqa: E731
+        base = self.base_of(repo)
+        try:
+            plan = wtsetup.load(repo.path, base, say)
+            if not plan or wtsetup.is_ready(wt):
+                return
+            files = wtsetup.included(repo.path, plan)
+            self.warn_secret_files(repo, wtsetup.secret_names(files))
+            wtsetup.apply(plan, files, repo.path, base, wt, lambda cmd: self.sh(cmd, wt, repo, setup=True)[:2], say)
+        except wtsetup.SetupError as exc:
+            raise LoomError(self.clean(
+                f"worktree setup failed in {wt}: {exc}\nFix it and run the same loom command again "
+                f"([worktree] setup = false switches setup off).")) from None
+
+    def warn_secret_files(self, repo: Repo, names: list[str]) -> None:
+        """Say once which secret-looking files every agent in a worktree will be able to read. Names only."""
+        seen = {f for e in self.events()[0] if e.get("ev") == "secret-files" and e["data"]["repo"] == repo.name
+                for f in e["data"]["files"]}
+        if set(names) - seen:
+            self.event("secret-files", None, repo=repo.name, files=names)
+            print(f"warning: .worktreeinclude copies {', '.join(names)} into weave's worktrees"
+                  f"{f' of {repo.name}' if self.ws else ''}, where every agent can read them. Keep only development or "
+                  "dummy values there, never production credentials.", file=sys.stderr)
+
+    # -- running the project's commands; keeping secrets out of records (ADR-0016)
+    def cmd_env(self, repo: Repo | None = None) -> dict[str, str]:
+        mode, allow = self.rset(repo, "run", "env", "inherit"), self.rset(repo, "run", "env_allow", [])
+        if mode not in ("inherit", "minimal"):
+            raise LoomError(f"run.env must be \"inherit\" or \"minimal\", not {mode!r}")
+        if not isinstance(allow, list):
+            raise LoomError("run.env_allow must be a list of variable names")
+        env = {k: v for k, v in os.environ.items()
+               if mode == "inherit" or any(fnmatch.fnmatchcase(k, p) for p in BASIC_ENV + allow)}
+        return dict(env, WEAVE_LOOM=str(LOOM_PATH))
+
+    def sh(self, cmd: str, cwd: Path, repo: Repo | None = None, setup: bool = False) -> tuple[int, str, list[str]]:
+        """Run one of the project's commands: exit code (-1: timed out), redacted output, what was redacted."""
+        timeout = self.c("run", "command_timeout", 900)
+        env = self.cmd_env(repo)
+        try:
+            r = run_group(cmd, cwd, env, timeout) if setup else \
+                subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, errors="replace",
+                               timeout=timeout, env=env)
+            rc, out = r.returncode, r.stdout + r.stderr
+        except subprocess.TimeoutExpired:
+            return -1, f"timed out after {timeout}s", []
+        out, names = self.redactor(cwd).scan(out)  # the whole output: a cut-off secret can't be recognised
+        return rc, tail(out), names
+
+    def redactor(self, *dirs: Path) -> redact.Redactor:
+        """Knows the secrets in every repo's .env files (the hub's folder holds its children's) and in `dirs`."""
+        if self._secrets is None:
+            self._secrets = [(k, v) for k, v in os.environ.items() if k != "PWD" and redact.secret_name(k)] \
+                + redact.env_values(self.root)
+            self._redactor = redact.Redactor(self._secrets)
+        extra = redact.env_values(*[d for d in dirs if d.exists()])
+        return redact.Redactor(self._secrets + extra) if extra else self._redactor
+
+    def clean(self, text: str, *dirs: Path) -> str:
+        return self.redactor(*dirs).clean(text)
+
+    def clean_obj(self, obj):
+        return self.redactor().clean_obj(obj, PLAIN_KEYS)
 
     # -- workspace (ADR-0011): a hub over child repos; every method is the single-repo one without [workspace]
     @property
@@ -970,7 +1068,7 @@ class Loom:
     def save_round(self, t: Ticket, data: dict) -> None:
         p = self.round_path(t)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(data, indent=2) + "\n")
+        p.write_text(json.dumps(self.clean_obj(data), indent=2) + "\n")
 
     # -- derived state
     def rebuild(self, promote: bool = True) -> dict:
@@ -1065,7 +1163,7 @@ class Loom:
         wo = lenses.work_order(tix)
         for i, t in tix.items():
             t["critical"], t["ready_now"] = i in wo["critical"], i in wo["ready"]
-        return {
+        return self.clean_obj({
             "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
             "unravel": un, "lenses": self.lens_state(self.lens_data((un or {}).get("flows"))) if mp else None,
             "work_order": wo,
@@ -1081,7 +1179,7 @@ class Loom:
                        for a, e in sorted(last_seen.items(), key=lambda kv: kv[1]["ts"], reverse=True)],
             "events_tail": evs[-60:], "corrupt_events": bad,
             "next": self.next_steps(tix, feats, mp, prog),
-        }
+        })
 
     # -- scheduling
     def frontier(self, tix: dict | None = None) -> list[str]:
@@ -1414,7 +1512,9 @@ def warp_workspace(loom: Loom) -> list[str]:
                            f"base = {json.dumps(base)}   # its feature branches start here and its PRs target it\n"
                            f"suite = {json.dumps(detect_suite(r.path))}\n"
                            f"# worktree_dir = \"../{r.path.name}.weave\"  # relative to {r.prefix}\n"
-                           f"# test_globs = [...]  # defaults to [verify] test_globs\n")
+                           f"# test_globs = [...]  # defaults to [verify] test_globs\n"
+                           f"# setup = false       # defaults to [worktree] setup\n"
+                           f"# env = \"minimal\"     # env and env_allow default to [run]'s\n")
             notes.append(f"settings [workspace.{r.name}] (base {base})")
     loom._cfg = None
     gi = loom.root / ".gitignore"
@@ -2390,8 +2490,9 @@ def git_facts(loom: Loom, t: Ticket) -> str:
 
 def write_record(loom: Loom, kind: str, t: Ticket, title: str, body: str) -> Path:
     p = unique_path(loom.rec_dir(kind, t.feature, t.num), stamp(), ".md")
-    p.write_text(f"# {title}: {t.id}\n\n_{iso()} · {loom.role} · {loom.agent}_\n\n"
-                 f"## Git state (captured by loom)\n\n{git_facts(loom, t)}\n\n{body.strip()}\n")
+    text = (f"# {title}: {t.id}\n\n_{iso()} · {loom.role} · {loom.agent}_\n\n"
+            f"## Git state (captured by loom)\n\n{git_facts(loom, t)}\n\n{body.strip()}\n")
+    p.write_text(loom.clean(text, loom.ticket_worktree(t)))
     return p
 
 
@@ -2499,7 +2600,7 @@ def cmd_inspect(loom: Loom, a) -> None:
         else:
             if not wt.exists():
                 raise LoomError(f"worktree {wt} is missing; cannot verify")
-            checks = run_cmds(loom, t.verify, wt)
+            checks = run_cmds(loom, t.verify, wt, loom.repo_of(t))
             changed, tests_touched, deleted_tests = changed_files(loom, t)
             r = loom.repo_of(t)  # changed paths are the repo's own; Owns is hub-relative (ADR-0011)
             out_of_scope = [r.prefix + f for f in changed if f.startswith(".orchestrator/") or not loom.owned(r, f, t.owns)]
@@ -2527,7 +2628,7 @@ def cmd_inspect(loom: Loom, a) -> None:
         if verdict == "VERIFIED":
             loom.move(t, "VERIFIED", "machine checks, Reviewer" + (" and human" if "human" in rnd else "") + " passed")
         loom.rebuild()
-    print(summarise_round(loom, t, rnd, verdict))
+    print(loom.clean(summarise_round(loom, t, rnd, verdict)))
 
 
 PERF_RE = re.compile(r"\b(p50|p9\d|latency|throughput|faster|slower|speed-?up|regression)\b"
@@ -2584,6 +2685,7 @@ def summarise_round(loom: Loom, t: Ticket, rnd: dict, verdict: str) -> str:
     if m:
         for c in m["checks"]:
             out.append(f"  {'✓' if c['rc'] == 0 else '✗'} {c['cmd']}" + ("" if c["rc"] == 0 else f"\n{tail(c['tail'], 12)}"))
+        out += redacted_line(m["checks"])
         if not m["checks"]:
             out.append("  ✗ no Verify commands")
         if m["out_of_scope"]:
@@ -2599,6 +2701,7 @@ def summarise_round(loom: Loom, t: Ticket, rnd: dict, verdict: str) -> str:
     if pr := rnd.get("proof"):
         out += [f"  {'✓' if c['rc'] == 0 else '✗'} proof: {c['cmd']}" + ("" if c["rc"] == 0 else f"\n{tail(c['tail'], 12)}")
                 for c in pr["checks"]]
+        out += redacted_line(pr["checks"])
         if pr.get("product_changed"):
             out.append(f"  ✗ the Prover changed product code: {', '.join(pr['product_changed'])}")
         if pr.get("can_fail"):
@@ -2613,9 +2716,9 @@ def summarise_round(loom: Loom, t: Ticket, rnd: dict, verdict: str) -> str:
 def cmd_darn(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
-    notes = read_note(a.note)
     with loom.lock():
         t = loom.ticket(a.id)
+        notes = loom.clean(read_note(a.note), loom.ticket_worktree(t))
         if t.state not in {"AWAITING_VERIFICATION", "VERIFIED"}:
             raise LoomError(f"{t.id} is {t.state}; darn applies to work under or after verification")
         rnd_no = t.attempts + 1
@@ -2660,20 +2763,15 @@ def cmd_bind(loom: Loom, a) -> None:
             print(f"{t.id}: merge conflict → REWORK (rebase needed)")
             return
         suite = loom.suite_of(repo) or t.verify
-        timeout = loom.c("run", "command_timeout", 900)
         for cmd in suite:
-            try:
-                rr = subprocess.run(cmd, shell=True, cwd=iw, capture_output=True, text=True, timeout=timeout)
-                rc, out = rr.returncode, rr.stdout + rr.stderr
-            except subprocess.TimeoutExpired:
-                rc, out = -1, f"timed out after {timeout}s"
+            rc, out, _ = loom.sh(cmd, iw, repo)
             if rc != 0:
                 run(["git", "merge", "--abort"], iw, check=False)
                 note = (f"After merging into `{loom.feature_branch(t.feature)}`, the suite fails on `{cmd}`:\n\n"
-                        f"```\n{tail(out, 30)}\n```")
+                        f"```\n{out}\n```")
                 rework_without_penalty(loom, t, note)
                 loom.rebuild()
-                print(f"{t.id}: suite failed after merge on `{cmd}` → REWORK")
+                print(loom.clean(f"{t.id}: suite failed after merge on `{cmd}` → REWORK"))
                 return
         msg = f"weave: integrate {t.id} {t.title}"
         r = run(["git", "commit", "--no-verify", "-m", msg], iw, check=False)
@@ -2690,13 +2788,15 @@ def cmd_bind(loom: Loom, a) -> None:
 
 def rework_without_penalty(loom: Loom, t: Ticket, note: str) -> None:
     p = unique_path(loom.rec_dir("verification", t.feature, t.num), f"round-{t.attempts + 1:02d}-integration", "-darn.md")
-    p.write_text(f"# Integration notes: {t.id}\n\n_{iso()}_\n\n{note}\n")
+    p.write_text(f"# Integration notes: {t.id}\n\n_{iso()}_\n\n{loom.clean(note, loom.ticket_worktree(t))}\n")
     loom.move(t, "REWORK", "integration failed", notes=str(p.relative_to(loom.root)))
 
 
 def cmd_snag(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
+    if a.reason:
+        a.reason = loom.clean(a.reason)
     with loom.lock():
         t = loom.ticket(a.id)
         if a.clear:
@@ -2812,18 +2912,40 @@ def proof_mark(proof: list[str], rounds: list[dict]) -> str:
     return "planned" if not pr else "passed" if pr.get("pass") else "failed"
 
 
-def run_cmds(loom: Loom, cmds: list[str], cwd: Path) -> list[dict]:
+def run_group(cmd: str, cwd: Path, env: dict, timeout: float) -> subprocess.CompletedProcess:
+    """Run a setup script so that nothing it started outlives a timeout, or loom itself being stopped."""
+    def stop(*_):
+        raise SystemExit(143)
+
+    with contextlib.suppress(ValueError):  # not the main thread
+        signal.signal(signal.SIGTERM, stop)
+    p = subprocess.Popen(cmd, shell=True, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+    try:
+        out, _ = p.communicate(timeout=timeout)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGKILL) if hasattr(os, "killpg") else p.kill()
+        p.wait()
+        raise
+    finally:
+        with contextlib.suppress(ValueError):
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    return subprocess.CompletedProcess(cmd, p.returncode, out, "")
+
+
+def run_cmds(loom: Loom, cmds: list[str], cwd: Path, repo: Repo) -> list[dict]:
     """Run commands as Verify does. `$WEAVE_LOOM` is loom's own path, for `python3 "$WEAVE_LOOM" compare`."""
-    timeout = loom.c("run", "command_timeout", 900)
-    env = dict(os.environ, WEAVE_LOOM=str(LOOM_PATH))
     out = []
     for cmd in cmds:
-        try:
-            r = subprocess.run(cmd, shell=True, cwd=cwd, capture_output=True, text=True, timeout=timeout, env=env)
-            out.append({"cmd": cmd, "rc": r.returncode, "tail": tail(r.stdout + r.stderr)})
-        except subprocess.TimeoutExpired:
-            out.append({"cmd": cmd, "rc": -1, "tail": f"timed out after {timeout}s"})
+        rc, text, hidden = loom.sh(cmd, cwd, repo)
+        out.append({"cmd": cmd, "rc": rc, "tail": text, **({"redacted": hidden} if hidden else {})})
     return out
+
+
+def redacted_line(checks: list[dict]) -> list[str]:
+    names = sorted({n for c in checks for n in c.get("redacted", [])})
+    return [f"  ! secrets in the output were redacted ({', '.join(names)}); stop the command printing them"] if names else []
 
 
 def can_fail(loom: Loom, t: Ticket, cmds: list[str], expect_pass: set[str], files: list[str]) -> dict:
@@ -2841,11 +2963,12 @@ def can_fail(loom: Loom, t: Ticket, cmds: list[str], expect_pass: set[str], file
     wt.parent.mkdir(parents=True, exist_ok=True)
     git(r.path, "worktree", "add", "--detach", str(wt), loom.feature_branch(t.feature))
     try:
+        loom.setup_worktree(wt, r)  # raises if it fails: tests that only lack dependencies or .env prove nothing
         branch = loom.ticket_branch(t)
         present = [f for f in files if run(["git", "cat-file", "-e", f"{branch}:{f}"], r.path, False).returncode == 0]
         if present:
             git(wt, "checkout", branch, "--", *present)
-        checks = run_cmds(loom, cmds, wt)
+        checks = run_cmds(loom, cmds, wt, r)
     finally:
         git(r.path, "worktree", "remove", "--force", str(wt), check=False)
         shutil.rmtree(wt, ignore_errors=True)
@@ -2936,7 +3059,7 @@ def inspect_proof(loom: Loom, a) -> None:
         product = [f for f in changed if f.startswith(".orchestrator/") or not loom.owned(r, f, t.owns)
                    or not matches_any(f, globs)]
         files = sorted(set((prior or {}).get("files", [])) | {f for f in changed if (wt / f).exists()})
-        checks = run_cmds(loom, t.proof, wt)
+        checks = run_cmds(loom, t.proof, wt, r)
         ok = all(c["rc"] == 0 for c in checks) and not product
         cf = None
         if ok and loom.can_fail_applies(t):
@@ -2951,7 +3074,7 @@ def inspect_proof(loom: Loom, a) -> None:
         loom.event("inspect-proof", t.id, proof=ok)
         verdict = decide(loom, t, rnd)
         loom.rebuild()
-    print(summarise_round(loom, t, rnd, verdict))
+    print(loom.clean(summarise_round(loom, t, rnd, verdict)))
 
 
 def inspect_feature(loom: Loom, a) -> None:
@@ -2987,7 +3110,7 @@ def inspect_feature(loom: Loom, a) -> None:
             iw = iws[jr.name][1]
             if "journey_start" not in rec:
                 rec["journey_start"] = git(iw, "rev-parse", "HEAD")
-                rec_path.write_text(json.dumps(rec, indent=2) + "\n")
+                rec_path.write_text(json.dumps(loom.clean_obj(rec), indent=2) + "\n")
                 loom.event("prover", None, feature=slug, journey=True)
             spec = loom.orch / "features" / slug / "spec.md"
             agent = f"prover-{slug}-journey"
@@ -3025,18 +3148,21 @@ def inspect_feature(loom: Loom, a) -> None:
             outside = [jr.prefix + f for f in changed if f.startswith(".orchestrator/") or not ok(f)]
         checks = []
         for t, c in cmds:
-            checks += [dict(x, ticket=t.id) for x in run_cmds(loom, [c], iws[loom.repo_of(t).name][1])]
+            tr, tw = iws[loom.repo_of(t).name]
+            checks += [dict(x, ticket=t.id) for x in run_cmds(loom, [c], tw, tr)]
         if journey:
-            checks += [dict(x, ticket="journey") for x in run_cmds(loom, journey, iws[jr.name][1])]
+            checks += [dict(x, ticket="journey") for x in run_cmds(loom, journey, iws[jr.name][1], jr)]
         ok = all(c["rc"] == 0 for c in checks) and not outside
         rec.update({"commit": loom.feature_head(slug, repos), "at": iso(), "pass": ok,
                     "checks": checks, "journey_outside": outside})
-        rec_path.write_text(json.dumps(rec, indent=2) + "\n")
+        rec_path.write_text(json.dumps(loom.clean_obj(rec), indent=2) + "\n")
         loom.event("inspect-feature", None, feature=slug, proof=ok)
         loom.rebuild()
     print(f"Feature '{slug}' on {loom.feature_branch(slug)} @ {rec['commit']}")
     for c in checks:
-        print(f"  {'✓' if c['rc'] == 0 else '✗'} {c['ticket']}: {c['cmd']}" + ("" if c["rc"] == 0 else f"\n{tail(c['tail'], 12)}"))
+        print(loom.clean(f"  {'✓' if c['rc'] == 0 else '✗'} {c['ticket']}: {c['cmd']}" + ("" if c["rc"] == 0 else f"\n{tail(c['tail'], 12)}")))
+    for line in redacted_line(checks):
+        print(line)
     if outside:
         print(f"  ✗ the journey Prover changed files outside Journey owns: {', '.join(outside)}")
     print("→ " + ("all Proofs pass: ready for a PR" if ok else
@@ -3544,6 +3670,39 @@ def write_tapestry(loom: Loom, state: dict) -> Path:
     return loom.orch / "dashboard.html"
 
 
+def claude_settings(loom: Loom) -> dict:
+    """Claude Code settings that block reading .env files in every repo and worktree here, for tools and for Bash.
+
+    Permission rules cover Claude's own file tools, the sandbox covers shell commands; neither covers both.
+    Paths are absolute (`//` in a rule), since worktrees sit outside the folder a Session starts in."""
+    wts = [loom.wt_root(r) for r in loom.repos()]
+    globs = [re.sub(r"([*?\[\]\\])", r"\\\1", p.resolve().as_posix()) + "/**/.env*" for p in [loom.root, *wts]]
+    return {
+        "permissions": {"deny": [f"Read(/{g})" for g in globs]},
+        "sandbox": {
+            "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
+            # agents commit in the worktrees and loom caches skills; the sandbox allows neither by default
+            "filesystem": {"denyRead": globs, "allowWrite": [str(p) for p in [*wts, cache_dir()]]},
+        },
+    }
+
+
+def cmd_selvage(loom: Loom, a) -> None:
+    loom.require_role("orchestrator")
+    text = json.dumps(claude_settings(loom), indent=2)
+    if not a.write:
+        print(text)
+        return
+    loom.require_warped()
+    loom.ensure_gitignore()
+    p = loom.orch / "claude-settings.json"
+    p.write_text(text + "\n")
+    print(f"wrote {p}; nothing uses it until you start Claude Code with:\n"
+          f"  claude --settings {shlex.quote(str(p))}\n"
+          "It covers Claude Code only. The sandbox also stops loom, and tests it runs, from reading .env files: "
+          "see \"Secrets\" in weave's README.")
+
+
 # ---------------------------------------------------------------- main
 
 def build_parser() -> argparse.ArgumentParser:
@@ -3576,6 +3735,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("cut"); p.add_argument("id"); p.add_argument("--reason", required=True)
     sp.add_parser("rethread")
     sp.add_parser("mend")
+    p = sp.add_parser("selvage"); p.add_argument("--write", action="store_true")
     p = sp.add_parser("checklist"); p.add_argument("feature"); p.add_argument("--base"); p.add_argument("--head")
     p = sp.add_parser("pipeline"); p.add_argument("--decide", choices=["planned", "later", "declined"])
     p.add_argument("--template", action="store_true")
@@ -3595,7 +3755,7 @@ COMMANDS = {
     "shuttle": cmd_shuttle, "pick": cmd_pick, "knot": cmd_knot, "splice": cmd_splice,
     "inspect": cmd_inspect, "darn": cmd_darn, "bind": cmd_bind, "snag": cmd_snag,
     "cut": cmd_cut, "rethread": cmd_rethread, "adopt": cmd_adopt, "draft": cmd_draft, "unravel": cmd_unravel, "mend": cmd_mend,
-    "checklist": cmd_checklist, "pipeline": cmd_pipeline,
+    "checklist": cmd_checklist, "pipeline": cmd_pipeline, "selvage": cmd_selvage,
 }
 
 
@@ -3604,15 +3764,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd in (None, "help"):
         print(HELP)
         return 0
+    loom = None
     try:
         if args.cmd == "fibre":
             cmd_fibre(None, args)
         elif args.cmd == "compare":
             cmd_compare(args)
         else:
-            COMMANDS[args.cmd](Loom(), args)
+            loom = Loom()
+            COMMANDS[args.cmd](loom, args)
     except (LoomError, WorkspaceError) as exc:
-        print(f"loom: {exc}", file=sys.stderr)
+        msg = f"loom: {exc}"
+        print(loom.clean(msg) if loom else msg, file=sys.stderr)  # it may quote a git hook's or a script's output
         return 2
     return 0
 

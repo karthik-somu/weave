@@ -19,7 +19,7 @@ v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map 
 
 ## `loom` commands
 
-`warp [--repo NAME=FOLDER]` (init; `--repo` makes a hub, ADR-0011) · `adopt <repo> [--clean]` (move a child's own weave state into its hub) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack) · `thread <slug> --proofs` (Proof offers with costs) · `inspect <ID> --proof [--brief]` (Prover brief / run the Proof) · `inspect --feature <slug> [--brief]` (Feature re-run / journey Prover) · `compare` (numbers within a tolerance) · `unravel impact <C|file>` (what a change reaches) · `checklist <slug>` (Release checklist from a Feature's diff) · `pipeline [--decide …|--template]` (the CI/CD offer) · `draft --labels | --routing` (links needing words / the routing rules alone). `loom help` shows plain meanings.
+`warp [--repo NAME=FOLDER]` (init; `--repo` makes a hub, ADR-0011) · `adopt <repo> [--clean]` (move a child's own weave state into its hub) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack) · `thread <slug> --proofs` (Proof offers with costs) · `inspect <ID> --proof [--brief]` (Prover brief / run the Proof) · `inspect --feature <slug> [--brief]` (Feature re-run / journey Prover) · `compare` (numbers within a tolerance) · `unravel impact <C|file>` (what a change reaches) · `checklist <slug>` (Release checklist from a Feature's diff) · `pipeline [--decide …|--template]` (the CI/CD offer) · `draft --labels | --routing` (links needing words / the routing rules alone). · `selvage [--write]` (Claude Code settings that block reading `.env` files). `loom help` shows plain meanings.
 
 ## Outside skills (ADR-0002)
 
@@ -69,7 +69,7 @@ Ticket ID `<feature>/NN`. Extension fields (bold-line style): `Owns`, `Size` (S/
 
 ## Execution
 
-Dispatch tier from Harness profile (ADR-0005): native parallel sub-agents in worktrees → sequential in-session → manual bootstrap prompt. Branch per Ticket `weave/<feature>-<NN>`; concurrency 3; overlapping `Owns` never run together. VERIFIED → merged into `weave/<feature>` → full suite → INTEGRATED. Feature → `main` is always the human's, via PR. Implementers Checkpoint and hand over at ~⅔ context.
+Dispatch tier from Harness profile (ADR-0005): native parallel sub-agents in worktrees → sequential in-session → manual bootstrap prompt. Branch per Ticket `weave/<feature>-<NN>`; concurrency 3; overlapping `Owns` never run together. Every worktree loom makes is first set up from the repo's `.worktreeinclude` and `t3.json`, as committed on the base branch; a failed setup stops the command (ADR-0012). VERIFIED → merged into `weave/<feature>` → full suite → INTEGRATED. Feature → `main` is always the human's, via PR. Implementers Checkpoint and hand over at ~⅔ context.
 
 ## Verification
 
@@ -157,7 +157,8 @@ There is no server (ADR-0006).
 - **v0.8:** can-fail check with `(existing)`; Proof pass and Prover, offered with costs during planning; Feature-level Proof re-run and optional journey; numeric Proofs (`loom compare`); the formal-verification opt-in (`[proof] formal`); dashboard Proof marks (◇ planned, ✓ passed, ✗ failed; ✓ on a Component whose every Proof passed); off switches.
 - **v0.9:** workspace mode (ADR-0011): a hub repo holds every weave record for its child repos, which keep no weave files; hub-relative paths, per-repo stamps, `**Repo:**` on Tickets, per-child branches, worktrees, suites and PRs; `loom warp --repo` and `loom adopt`.
 - **v0.10:** Lenses (Dependencies, Changes together, Impact) drawn offline by a vendored Graphviz; Outside services and change coupling found by code; `loom unravel impact` and the Release checklist; critical path on the Graph; Context files with a Context index and routing rules; records per Feature; greenfield Component folders with in-place `AGENTS.md`; the Pipeline offer (ADRs 0012–0015).
-- **v0.11 (planned):** setup Ticket (`verify-<app>` skill + control CLI), feature-map links, verify-skill freshness.
+- **v0.11:** worktree setup from the repo's own `.worktreeinclude` and `t3.json` (ADR-0016), for every worktree loom makes; secrets redacted from records, output and the dashboard; `run.env` to limit what commands see; `loom selvage` (Claude Code rules against reading `.env` files).
+- **v0.12 (planned):** setup Ticket (`verify-<app>` skill + control CLI), feature-map links, verify-skill freshness.
 - **v2:** keeping formal models current (`maintain-formal-verification-skill`), `statechart`, Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when

@@ -42,9 +42,45 @@ Requires git and Python 3.11+.
 - **Impact and the Release checklist**: `loom unravel impact <Component|file>` prints what a change reaches, as counts and names. When a Feature is done, `/weave-run` runs `loom checklist <slug>` on its real diff and puts the list in the PR description: which Components may be affected and why, which tests to run, which journeys to try (ADR-0013). It describes reach; it never says a change is safe.
 - **Context files (v0.10)**: every Component gets one markdown file an agent reads instead of the code around it. loom writes its **Links** section from code (uses, used by, Outside services, changes together, tests) and keeps it fresh; the prose comes with `/unravel <Component> guide`. The Weave map's **Context index** lists every file, and the block in `AGENTS.md` tells any agent to read the map first and open only the files its task names (ADR-0014). You can add your own rows and "Load when" notes to the index; loom keeps them. In a project weave builds from scratch, each new Component gets its own folder with its Context file inside as `AGENTS.md`, which harnesses load on their own (ADR-0015). Each Feature's records (handovers, checkpoints, verification) live in its own folder.
 - **CI/CD while planning**: in a repo without CI, `/weave` offers a final **Pipeline** Feature, built after the others: a GitHub Actions workflow that runs the suite and every Proof (`loom pipeline --template`). Your answer is recorded, so it asks once.
+- **Worktree setup**: a new git worktree has no dependencies and no `.env`. If the repo has a `.worktreeinclude` or a `t3.json`, loom uses them to set up every worktree it makes. See [Worktree setup](#worktree-setup).
+- **Secrets**: loom redacts secrets from what it records and prints. See [Secrets](#secrets).
 - **Workspace mode**: a hub repo can hold weave's records for several child repos, which then keep no weave files. Each Ticket names the one repo it changes. Its worktree, branch, verification, merge and PR all happen in that repo (ADR-0011). See [Workspace mode](#workspace-mode).
 
 `python3 skills/weave/scripts/loom.py help` lists the `loom` verbs, with the plain meaning of each.
+
+### Worktree setup
+
+Harnesses set up only the worktrees they make themselves, so loom reads the same files and does it for its own (ADR-0016):
+
+- **`.worktreeinclude`** (Claude Code, Codex): gitignore-style patterns. loom copies the files that match *and* are gitignored from the repo's main checkout. It never overwrites a file and skips symlinks.
+- **`t3.json`** (T3 Code): loom runs each entry in `scripts` with `"runOnWorktreeCreate": true`, in order, from the worktree's root, and waits for it. Other scripts are ignored.
+
+```json
+{ "scripts": [{ "name": "Setup", "command": "pnpm install --frozen-lockfile", "runOnWorktreeCreate": true }] }
+```
+
+- **Commit both files on the base branch.** loom reads that version only, so a Ticket can't change what runs on your machine. The commands still read the Ticket's own files, such as `package.json`.
+- **A failure stops the command** and names what failed. Fix it and run the same command again. During the can-fail check, a setup failure is an error, so tests that fail only because dependencies are missing no longer count as a pass.
+- **Nothing it makes may show up in git.** Gitignore generated files, and have install commands leave lockfiles alone.
+- **It runs once per worktree.** If a Ticket adds a dependency, put the install command in its Verify list and in the suite.
+- In a workspace, each child repo uses its own two files. A repo with neither works as before.
+
+### Secrets
+
+Git worktrees don't hide secrets. An agent can open the main checkout's `.env` by its path, and commands inherit your shell's variables. **List only development or dummy values in `.worktreeinclude`, never production credentials**: every agent in that worktree can read what it copies. loom warns once, naming the files.
+
+- **Records.** Before writing to `.orchestrator/` or printing, loom replaces secrets in command output, notes and dashboard data with `[redacted: NAME]`. It knows the values in the repo's `.env` files and in secret-named shell variables, plus common shapes: private keys, cloud and GitHub tokens, `API_KEY=...`. Short or common values (`true`, `3000`, `localhost`) are left alone. A secret printed in another form, such as base64, gets through. So does one an agent writes into its own files.
+- **Environment.** `run.env = "minimal"` gives the commands loom runs only basics such as `PATH` and `HOME`, plus the names in `run.env_allow`. It doesn't change what agents see in their own shells.
+- **Blocking reads.** Only the harness can stop an agent reading a file. For Claude Code, `loom selvage` prints settings that deny reading `.env*` in the repo, its child repos and their worktrees, and `loom selvage --write` saves them in `.orchestrator/` (gitignored). Nothing applies them until you start Claude Code with `claude --settings <that file>`. loom never edits a child repo's settings or your own.
+
+What those settings **don't** cover:
+
+- **Other harnesses** (Codex, Cursor, T3 Code and so on), and Claude Code sessions started without the file.
+- **Anything outside the sandbox**: hooks, MCP servers, commands you type with `!`, and any command you exclude. The `Read` rules cover Claude's file tools, and the sandbox covers shell commands. Neither covers both.
+- **Secrets in other files**, and shell variables. `.env.example` files are blocked too.
+- **On Linux**, a `.env` created after the session starts may not be covered.
+
+They have a cost: loom, run by an agent, is inside the sandbox too. It can't copy a `.env`, and tests that need one fail. Run those loom commands from your own terminal, or add loom to `sandbox.excludedCommands`. The second lets any test an agent writes read the files again.
 
 ### Workspace mode
 
@@ -123,7 +159,10 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `gates.max_rework` | `2` | Failed verification rounds before a Ticket is escalated to you |
 | `run.concurrency` | `3` | Tickets in progress at once |
 | `run.stale_minutes` | `30` | A Claim with no heartbeat for this long counts as dead |
-| `run.command_timeout` | `900` | Seconds allowed per verification command |
+| `run.command_timeout` | `900` | Seconds allowed per verification or setup command |
+| `run.env` | `"inherit"` | What commands loom runs see: `inherit` (your whole shell environment) or `minimal` (basics plus `run.env_allow`) |
+| `run.env_allow` | `[]` | With `minimal`, extra variable names to pass on (`*` matches) |
+| `worktree.setup` | `true` | Set up new worktrees from `.worktreeinclude` and `t3.json` |
 | `run.tier` | `"auto"` | Dispatch tier: `native` (sub-agents), `sequential` (one session), `manual` (paste briefs) |
 | `git.base` | your branch at warp | Branch that feature branches start from and PRs target |
 | `git.worktree_dir` | `"../<repo>.weave"` | Where Ticket worktrees go |
@@ -134,6 +173,7 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `workspace.<name>.suite` | detected | That child's full suite, run after every merge into its feature branch |
 | `workspace.<name>.worktree_dir` | `"../<folder>.weave"` | Where that child's worktrees go, relative to the child |
 | `workspace.<name>.test_globs` | `verify.test_globs` | Files that count as tests in that child |
+| `workspace.<name>.setup`, `.env`, `.env_allow` | `worktree.setup`, `run.env`, `run.env_allow` | Override those settings for that child |
 | `verify.can_fail` | `true` | New tests must fail without the implementation (Tickets planned from v0.8) |
 | `proof.enabled` | `true` | `false` ignores every `**Proof:**` field; Tickets verify as before v0.8 |
 | `proof.formal` | `"off"` | `"ask"` offers formal verification for high-risk Tickets while planning |
