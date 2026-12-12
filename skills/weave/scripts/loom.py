@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import datetime as dt
 import fnmatch
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,7 @@ import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
 import unravel  # noqa: E402  (sibling module: Component guides and Flows)
 import mend  # noqa: E402  (sibling module: code-only refreshes)
 import workspace  # noqa: E402  (sibling module: a hub over child repos, ADR-0011)
+import lenses  # noqa: E402  (sibling module: links found by code, ADRs 0012-0013)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
@@ -52,8 +54,9 @@ TRANSITIONS = {
 }
 DISPATCHABLE = {"READY", "PAUSED", "REWORK"}
 ROLES = {"orchestrator", "implementer", "test-author", "reviewer", "prover"}
-LOOM_VERSION = "0.9.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
-DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json"]
+LOOM_VERSION = "0.10.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json",
+           "features/*/release-checklist.md"]
 
 HELP = """\
 loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
@@ -85,6 +88,9 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   fibre --pack DIR             copy every skill weave uses, for offline use (skill pack)
   unravel glance [C|all] | estimate C|all|flow [--level L] | new guide C | new flow T
           | check guide C | check flow S | stale    explain how the repo is built (understand)
+          | impact C|FILE...                          what a change can reach, with evidence (impact)
+  checklist <feature> [--base B --head H]           Release checklist from a Feature's diff (release check)
+  pipeline [--decide planned|later|declined | --template]   the CI/CD offer made while planning (pipeline)
 
 Notes take a file path or '-' for stdin. Role comes from WEAVE_ROLE (default orchestrator);
 agent identity from WEAVE_AGENT. Ticket IDs look like <feature>/<NN>, e.g. auth/03.
@@ -398,6 +404,9 @@ detail = "standard" # "standard": at most 12 Components, light outline · "full"
 confirm_above = 150000 # ask before a single guide or Flow estimated above this many tokens (all guide/detail always asks)
 ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top of the built-in co-author trailers
 
+[pipeline]
+decision = "ask"  # "ask": /weave proposes a final Pipeline Feature when the repo has no CI · "planned" · "later" · "declined"
+
 [models.claude-code]
 deep = "opus"
 standard = "sonnet"
@@ -515,7 +524,19 @@ class Loom:
         return self.orch / "unravel"
 
     def guide_path(self, name: str) -> Path:
-        return self.unravel_dir / f"{unravel.slug(name)}.md"
+        """A Component's Context file: in its own folder when weave made the folder (ADR-0015), else in unravel/."""
+        p = self.unravel_dir / f"{unravel.slug(name)}.md"
+        if p.exists() or not self.map_path.exists():
+            return p
+        c = next((c for c in draft.parse(self.map_path.read_text())["components"] if c["name"] == name), None)
+        return self.folder_context(c) or p
+
+    def folder_context(self, c: dict | None) -> Path | None:
+        d = component_dir(c) if c else None
+        p = self.root / d / "AGENTS.md" if d else None
+        if p and p.exists() and CONTEXT_MARK in p.read_text():
+            return p
+        return None
 
     def ai_patterns(self) -> list[str]:
         return unravel.DEFAULT_AI_PATTERNS + list(self.c("unravel", "ai_patterns", []) if self.warped else [])
@@ -558,17 +579,19 @@ class Loom:
 
     def unravel_state(self, mp: dict | None) -> dict | None:
         d = self.unravel_dir
-        if not d.exists():
+        if not d.exists() and not any(self.folder_context(c) for c in (mp or {}).get("components", [])):
             return None
         facts = {}
         with contextlib.suppress(OSError, ValueError):
             facts = json.loads((d / "facts.json").read_text()).get("facts", {})
         comps = {c["name"]: c for c in (mp or {}).get("components", [])}
         guides = {}
-        for p in sorted(d.glob("*.md")):
+        found = sorted(d.glob("*.md")) + [p for p in (self.folder_context(c) for c in comps.values()) if p]
+        for p in found:
             g = unravel.parse_guide(p.read_text())
+            g["prose"] = g["stamp"].get("level") != "links"  # a Context file whose prose isn't written yet
             paths = comps.get(g["name"], {}).get("paths", []) + [x for x in g["stamp"].get("cites", "").split(",") if x]
-            g["stale"] = unravel.stale(self.root, g["stamp"], paths)
+            g["stale"] = unravel.stale(self.root, g["stamp"], paths) if g["prose"] else []
             g["path"] = str(p.relative_to(self.root))
             guides[g["name"]] = g
         flows = []
@@ -578,6 +601,38 @@ class Loom:
             f["slug"], f["path"] = p.stem, str(p.relative_to(self.root))
             flows.append(f)
         return {"facts": facts, "guides": guides, "flows": flows}
+
+    def lens_data(self, flows: list[dict] | None = None) -> dict | None:
+        """Every link the Lenses need, found by code (lenses.build); cached per commit, map and Flows."""
+        if not self.map_path.exists():
+            return None
+        text = self.map_path.read_text()
+        m = draft.parse(text)
+        flows = flows or []
+        head = workspace.head(self.root) or "none"
+        cfg = {"coupling": self.c("lenses", "coupling", {})} if self.warped else {}
+        extra = self.orch / "services.json"
+        key = hashlib.sha1(json.dumps([head, text, [[s["component"] for s in f.get("steps", [])] + [f["title"]] for f in flows],
+                                       cfg, lenses.code_stamp(), extra.read_text() if extra.exists() else ""],
+                                      sort_keys=True).encode()).hexdigest()[:16]
+        cache_p = self.orch / "lenses.json"
+        with contextlib.suppress(OSError, ValueError):
+            cached = json.loads(cache_p.read_text())
+            if cached.get("key") == key:
+                return cached["data"]
+        files = draft.repo_files(self.root)
+        owned, _, _ = draft.assign(files, m["components"], self.root)
+        data = lenses.build(self.root, m, files, owned, unravel.git_history(self.root), flows, cfg)
+        with contextlib.suppress(OSError):
+            self.ensure_gitignore()
+            cache_p.write_text(json.dumps({"key": key, "data": data}))
+        return data
+
+    def lens_state(self, data: dict | None) -> dict | None:
+        """What the dashboard needs: the big file-level lists stay in the cache."""
+        if not data:
+            return None
+        return {k: data[k] for k in ("methods", "code_edges", "services", "comp_coupling", "impact", "inside", "dot")}
 
     @property
     def progress_path(self) -> Path:
@@ -830,7 +885,7 @@ class Loom:
         return None
 
     def feature_record_path(self, feature: str) -> Path:
-        return self.orch / "verification" / feature / "feature.json"
+        return self.rec_dir("verification", feature) / "feature.json"
 
     def feature_record(self, feature: str) -> dict:
         p = self.feature_record_path(feature)
@@ -892,12 +947,21 @@ class Loom:
         return rs or [workspace.hub(self.root)]
 
     # -- latest record helpers
+    RECORD_KINDS = ("checkpoints", "handovers", "verification")
+
+    def rec_dir(self, kind: str, feature: str, num: str | None = None) -> Path:
+        """A Feature's records live in its own folder (ADR-0014): features/<slug>/<kind>/<NN>.
+        A repo still on the old layout (.orchestrator/<kind>/<slug>/) keeps using it until `loom rethread` moves it."""
+        new, old = self.orch / "features" / feature / kind, self.orch / kind / feature
+        d = old if old.is_dir() and not new.is_dir() else new
+        return d / num if num else d
+
     def records(self, kind: str, t: Ticket) -> list[Path]:
-        d = self.orch / kind / t.feature / t.num
+        d = self.rec_dir(kind, t.feature, t.num)
         return sorted(d.iterdir()) if d.exists() else []
 
     def round_path(self, t: Ticket) -> Path:
-        return self.orch / "verification" / t.feature / t.num / f"round-{t.attempts + 1:02d}.json"
+        return self.rec_dir("verification", t.feature, t.num) / f"round-{t.attempts + 1:02d}.json"
 
     def round(self, t: Ticket) -> dict:
         p = self.round_path(t)
@@ -997,9 +1061,14 @@ class Loom:
             tab = "roadmap"
         else:
             tab = "map" if mp or not tix else "roadmap"
+        un = self.unravel_state(mp)
+        wo = lenses.work_order(tix)
+        for i, t in tix.items():
+            t["critical"], t["ready_now"] = i in wo["critical"], i in wo["ready"]
         return {
             "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
-            "unravel": self.unravel_state(mp),
+            "unravel": un, "lenses": self.lens_state(self.lens_data((un or {}).get("flows"))) if mp else None,
+            "work_order": wo,
             "check_seconds": self.c("dashboard", "check_seconds", 30),
             "generated": iso(), "root": str(self.root), "project": self.root.name, "harness": self.harness, "tier": self.tier,
             "autonomy": self.cfg.get("autonomy", "supervised"),
@@ -1134,6 +1203,131 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. Create them 
 """
 
 
+CONTEXT_MARK = "<!-- weave:context -->"
+
+
+def component_dir(c: dict) -> str | None:
+    """The one folder a Component covers (`dir/**` or `dir/`), or None."""
+    if len(c.get("paths", [])) != 1:
+        return None
+    m = re.fullmatch(r"\.?/?([^*?\[\]]+?)/(?:\*\*(?:/\*)?)?/?", c["paths"][0].strip())
+    return m.group(1) if m else None
+
+
+def links_md(c: dict, data: dict, m: dict, owned: list[str]) -> str:
+    """The generated Links section of a Context file: what code says this Component touches."""
+    name = c["name"]
+    uses = [f"{e['to']} ({e['count']} imports)" for e in data["code_edges"] if e["from"] == name]
+    used = [f"{e['from']} ({e['count']} imports)" for e in data["code_edges"] if e["to"] == name]
+    mapped_out = [f"{e['to']}" + (f" ({e['label']})" if e["label"] else "") for e in m["edges"] if e["from"] == name]
+    mapped_in = [f"{e['from']}" + (f" ({e['label']})" if e["label"] else "") for e in m["edges"] if e["to"] == name]
+    svcs = [s["name"] + (" (possible)" if s["status"] == "possible" else "") for s in data["services"]
+            if any(u["component"] == name for u in s["uses"])]
+    tog = [f"{x['b'] if x['a'] == name else x['a']} ({int(x['degree'] * 100)}%)" for x in data["comp_coupling"] if name in (x["a"], x["b"])]
+    tests = sorted({t for f in owned for t in data["tests"].get(f, [])})
+    imp = data["impact"].get(name)
+    line = lambda label, xs: f"- **{label}:** " + (", ".join(xs) if xs else "none found")  # noqa: E731
+    out = ["<!-- generated by loom from code (`loom draft`, `loom mend`); edit the other sections, not this -->", "",
+           line("Paths", [f"`{p}`" for p in c["paths"]]),
+           line("Uses", uses + [f"{x} (Weave map)" for x in mapped_out if x.split(" (")[0] not in {u.split(" (")[0] for u in uses}]),
+           line("Used by", used + [f"{x} (Weave map)" for x in mapped_in if x.split(" (")[0] not in {u.split(" (")[0] for u in used}]),
+           line("Outside services", svcs), line("Changes together with", tog),
+           line("Tests", [f"`{x}`" for x in tests[:12]] + ([f"+{len(tests) - 12} more"] if len(tests) > 12 else []))]
+    if imp:
+        out.append(f"- **If it changes:** {lenses.summary(imp)} (`loom unravel impact \"{name}\"` names them)")
+    return "\n".join(out)
+
+
+def write_context_files(loom: Loom, m: dict, create_folders: bool) -> list[str]:
+    """Every Component gets a Context file (ADR-0014). Only its Links section is rewritten; prose is left alone.
+    A planned Component whose single folder doesn't exist yet gets the folder and an in-place AGENTS.md (ADR-0015)."""
+    data = loom.lens_data((loom.unravel_state(None) or {}).get("flows"))
+    if not data:
+        return []
+    files = draft.repo_files(loom.root)
+    owned, _, _ = draft.assign(files, m["components"], loom.root)
+    notes = []
+    for c in m["components"]:
+        links = links_md(c, data, m, owned.get(c["name"], []))
+        p = loom.guide_path(c["name"])
+        d = component_dir(c)
+        if not p.exists() and create_folders and c.get("status") == "planned" and d and not (loom.root / d).exists():
+            (loom.root / d).mkdir(parents=True)
+            p = loom.root / d / "AGENTS.md"
+            if not (loom.root / d / "CLAUDE.md").exists():
+                (loom.root / d / "CLAUDE.md").write_text("@AGENTS.md\n")
+        if p.exists():
+            text = p.read_text()
+            new = (unravel.replace_section(text, "Links", links) if "\n## Links" in text else
+                   text.rstrip() + "\n\n## Links\n\n" + links).rstrip() + "\n"
+            if new.rstrip() != text.rstrip():
+                p.write_text(new)
+                notes.append(f"context file {p.relative_to(loom.root)}: links refreshed")
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        inplace = p.name == "AGENTS.md"
+        p.write_text(CONTEXT_TEMPLATE.format(name=c["name"], purpose=c.get("purpose") or "<not written yet>",
+                                             mark=CONTEXT_MARK if inplace else "", links=links))
+        loom.ensure_gitignore()
+        notes.append(f"context file {p.relative_to(loom.root)}: created (links from code; prose not written yet)")
+    return notes
+
+
+CONTEXT_TEMPLATE = """\
+# Component guide: {name}
+
+<!-- weave:guide commit=none level=links -->
+{mark}
+
+This is the Context file for **{name}**: {purpose}. Read it instead of the code around it. The Links section is
+written from code and kept fresh by loom; the prose sections arrive with `/unravel "{name}" guide`.
+
+## Links
+
+{links}
+"""
+
+
+def context_index(loom: Loom, m: dict, old_text: str) -> str:
+    """The Context index for weave-map.md: one row per Component and open Feature (ADR-0014)."""
+    u = loom.unravel_state(m) or {"guides": {}}
+    rows = []
+    for c in m["components"]:
+        p = loom.guide_path(c["name"])
+        if not p.exists():
+            continue
+        g = u["guides"].get(c["name"]) or {}
+        state = "guide, out of date" if g.get("stale") else "guide" if g.get("prose") else "links only (no prose yet)"
+        rows.append({"file": str(p.relative_to(loom.root)), "for": f"Component {c['name']}: {c.get('purpose', '')}",
+                     "load_when": "", "state": state})
+    tix = loom.tickets() if loom.warped else {}
+    for f in loom.features():
+        ts = [t for t in tix.values() if t.feature == f]
+        if ts and all(t.state in ("INTEGRATED", "CANCELLED") for t in ts):
+            continue
+        spec = loom.orch / "features" / f / "spec.md"
+        title = f
+        if spec.exists():
+            mt = re.search(r"^#\s+(.+)$", spec.read_text(), re.M)
+            title = mt.group(1).strip() if mt else f
+        done = sum(t.state == "INTEGRATED" for t in ts)
+        rows.append({"file": f".orchestrator/features/{f}/", "for": f"Feature {title}: spec, Tickets, handovers",
+                     "load_when": "you work one of its Tickets", "state": f"Feature · {done}/{len(ts)} integrated"})
+    return draft.index_md(rows, draft.index_rows(old_text))
+
+
+def write_routing(loom: Loom) -> str:
+    """Add the routing rules to CLAUDE.md or AGENTS.md (the user said yes; ADR-0014). Never AGENTS.md beside a lone CLAUDE.md."""
+    claude, agents = loom.root / "CLAUDE.md", loom.root / "AGENTS.md"
+    target = claude if claude.exists() and not agents.exists() else agents
+    upsert_block(target, agents_block(loom) if loom.warped else routing_block())
+    made = ""
+    if target == agents and not claude.exists():
+        claude.write_text("@AGENTS.md\n")
+        made = " (and CLAUDE.md pointing to it)"
+    return f"routing rules written to {target.relative_to(loom.root)}{made}"
+
+
 def agents_block(loom: Loom) -> str:
     return f"""<!-- weave:start -->
 ## Weave orchestration
@@ -1142,7 +1336,21 @@ Development is orchestrated by the weave skills; the repo is the source of truth
 State lives in `.orchestrator/` and changes only through `loom` (`python3 {shlex.quote(str(LOOM_PATH))} help`).
 Working a Ticket you were handed: follow `{REFERENCE / 'implementer.md'}`.
 Leave `.orchestrator/` files alone except through `loom`.{workspace_note(loom)}
+
+{ROUTING}
 <!-- weave:end -->"""
+
+
+ROUTING = """### Reading only what a task needs
+
+1. Read `.orchestrator/weave-map.md` first. Its Context index lists one Context file per Component and per open Feature.
+2. Open only the Context files your task names: the Components whose paths you will touch, and your Feature's folder.
+3. Never load all of `.orchestrator/`, and never open files under `vendor/` folders."""
+
+
+def routing_block() -> str:
+    """The routing rules alone, for a repo where weave isn't set up (/unravel adds it only on the user's yes)."""
+    return f"<!-- weave:start -->\n## Weave map\n\n{ROUTING}\n<!-- weave:end -->"
 
 
 def workspace_note(loom: Loom) -> str:
@@ -1229,7 +1437,7 @@ def cmd_warp(loom: Loom, a) -> None:
         raise LoomError("the repo has no commits yet; make an initial commit first")
     created = []
     with loom.lock():
-        for d in ("features", "checkpoints", "handovers", "verification", "claims"):
+        for d in ("features", "claims"):
             (loom.orch / d).mkdir(parents=True, exist_ok=True)
         cfg = loom.orch / "config.toml"
         if not cfg.exists():
@@ -1403,6 +1611,12 @@ def cmd_pattern(loom: Loom, a) -> None:
                   f" (details: loom pattern --component \"<name>\")")
         print(f"weave map · {len(m['components'])} Components, {len(m['edges'])} edges · drawn at {m['commit'] or '?'}"
               + (f" · STALE: {m['drift']['reason']}" if m["drift"]["stale"] else ""))
+        if s.get("lenses"):
+            print(lens_line(s["lenses"], m))
+    if s["warped"]:
+        pf = pipeline_facts(loom)
+        if pf["offer"]:
+            print("pipeline · no CI yet; /weave offers a Pipeline Feature while planning (loom pipeline)")
     for f in s["features"]:
         n = len(f["tickets"])
         print(f"\n{f['slug']}  {'approved' if f['approved'] else 'NOT APPROVED'}  "
@@ -1416,7 +1630,7 @@ def cmd_pattern(loom: Loom, a) -> None:
                 extra += f"  rework×{t['attempts']}"
             print(f"  {tid:<14} {t['state']:<22} {t['size'] or '?'} {t['risk'] or '?':<6} {t['title'][:48]}{extra}")
     if s["unravel"] and (s["unravel"]["guides"] or s["unravel"]["flows"]):
-        u = s["unravel"]
+        u = dict(s["unravel"], guides={n: g for n, g in s["unravel"]["guides"].items() if g.get("prose", True)})
         og = [n for n, g in u["guides"].items() if g["stale"]]
         of = [f["title"] for f in u["flows"] if f["stale"]]
         print(f"unravel · {len(u['guides'])} Component guides ({len(og)} out of date), {len(u['flows'])} Flows ({len(of)} out of date)"
@@ -1440,6 +1654,29 @@ def cmd_pattern(loom: Loom, a) -> None:
     print("\nnext:")
     for n in s["next"] or ["nothing to do: plan a Feature with /weave <objective>"]:
         print(f"  - {n}")
+
+
+def lens_line(ls: dict, m: dict) -> str:
+    found = [x for x in ls["services"] if x["status"] == "found"]
+    mapped = {(e["from"], e["to"]) for e in m["edges"]}
+    unlabeled = [e for e in ls["code_edges"] if (e["from"], e["to"]) not in mapped]
+    return (f"links · {len(ls['code_edges'])} code links between Components ({len(unlabeled)} not in the Edges table), "
+            f"{len(found)} Outside services (+{len(ls['services']) - len(found)} possible), "
+            f"{len(ls['comp_coupling'])} pairs that change together · impact: loom unravel impact <Component|file>")
+
+
+def unlabeled_links(loom: Loom) -> list[str]:
+    """Edges and Outside services found by code that have no row in the Edges table yet: words for a model (ADR-0012)."""
+    data = loom.lens_data()
+    if not data:
+        return []
+    m = draft.parse(loom.map_path.read_text())
+    mapped = {(e["from"], e["to"]) for e in m["edges"]}
+    out = [f"{e['from']} → {e['to']}: {e['examples'][0] if e['examples'] else 'imports'}"
+           for e in data["code_edges"] if (e["from"], e["to"]) not in mapped]
+    out += [f"{u['component']} → {s['name']} ({s['kind']}): {u['evidence'][0]['what']}"
+            for s in data["services"] if s["status"] == "found" for u in s["uses"] if (u["component"], s["name"]) not in mapped]
+    return out
 
 
 def print_component(s: dict, name: str) -> None:
@@ -1578,11 +1815,18 @@ def cmd_unravel(loom: Loom, a) -> None:
         if args[0] == "guide":
             c = loom.component(" ".join(args[1:]))
             p = loom.guide_path(c["name"])
-            if p.exists():
+            old = p.read_text() if p.exists() else ""
+            if old and unravel.stamp_of(old).get("level") != "links":
                 raise LoomError(f"{p} already exists; edit it and run `loom unravel check guide \"{c['name']}\"`")
             level = a.level or "guide"
-            p.write_text(unravel.GUIDE_TEMPLATE.format(name=c["name"], level=level,
-                                                       detail_section=unravel.DETAIL_SECTION if level == "detail" else ""))
+            body = unravel.GUIDE_TEMPLATE.format(name=c["name"], level=level,
+                                                 detail_section=unravel.DETAIL_SECTION if level == "detail" else "")
+            links = unravel.sections(old).get("links") if old else None
+            if links:  # a Context file gains its prose; its Links and in-place marker stay
+                body = body.rstrip() + "\n\n## Links\n\n" + links + "\n"
+                if CONTEXT_MARK in old:
+                    body = body.replace(f"level={level} -->", f"level={level} -->\n{CONTEXT_MARK}", 1)
+            p.write_text(body)
         else:
             title = " ".join(args[1:])
             comp = unravel.slug(loom.component(a.component)["name"]) if a.component else "none"
@@ -1641,15 +1885,179 @@ def cmd_unravel(loom: Loom, a) -> None:
             loom.event("unravel-check", None, kind=args[0], target=" ".join(args[1:]), commit=head)
         loom.rebuild(promote=False)
         return
+    if act == "impact":
+        if not args:
+            raise LoomError("usage: loom unravel impact <Component> | <file> [<file> ...]")
+        print(impact_text(loom, *impact_of(loom, args)))
+        return
     if act == "stale":
         u = loom.unravel_state(None) or {"guides": {}, "flows": []}
-        rows = [(f"guide {n}", g["stale"]) for n, g in u["guides"].items()] + [(f"flow {f['slug']}", f["stale"]) for f in u["flows"]]
+        rows = [(f"guide {n}", g["stale"]) for n, g in u["guides"].items() if g.get("prose", True)] + \
+            [(f"flow {f['slug']}", f["stale"]) for f in u["flows"]]
         if not rows:
             print("no Component guides or Flows yet")
         for name, ch in rows:
             print(f"{name}: " + (f"out of date, changed since it was written: {', '.join(ch)}" if ch else "up to date"))
         return
     raise LoomError(f"unknown unravel action '{act}'")
+
+
+def impact_of(loom: Loom, targets: list[str], changed: list[str] | None = None) -> tuple[dict, dict]:
+    """Impact of a Component (by name) or of files: (impact, map)."""
+    if not loom.map_path.exists():
+        raise LoomError("no Weave map yet; draw the Overview first (see reference/mapper.md)")
+    m = draft.parse(loom.map_path.read_text())
+    flows = (loom.unravel_state(None) or {}).get("flows", [])
+    data = loom.lens_data(flows)
+    files = draft.repo_files(loom.root)
+    owned, _, _ = draft.assign(files, m["components"], loom.root)
+    comps, fs = [], list(changed or [])
+    joined = " ".join(targets)
+    names = {c["name"].lower(): c["name"] for c in m["components"]}
+    if joined.lower() in names:
+        comps = [names[joined.lower()]]
+        fs += owned.get(comps[0], [])
+    else:
+        fileset = set(files)
+        for x in targets:
+            x = draft.strip_dot_slash(x)
+            hits = [f for f in files if f == x or f.startswith(x.rstrip("/") + "/")] if x not in fileset else [x]
+            if not hits and x.lower() not in names:
+                raise LoomError(f"'{x}' is neither a Component nor a file in the repo")
+            fs += hits
+            if x.lower() in names:
+                comps.append(names[x.lower()])
+                fs += owned.get(names[x.lower()], [])
+    imp = lenses.impact(data, m, owned, sorted(set(fs)), flows, start_comps=comps)
+    imp["target"] = joined if targets else f"{len(fs)} changed files"
+    return imp, m
+
+
+def impact_text(loom: Loom, imp: dict, m: dict) -> str:
+    """Counts and names only: the evidence lives in the dashboard and the Release checklist (minimal context)."""
+    out = [f"impact of {imp.get('target') or ', '.join(imp['components'])}: {lenses.summary(imp)}"]
+    for key, label in (("must", "must"), ("should", "should"), ("fyi", "fyi")):
+        if imp[key]:
+            names = [f"{i['name']}" + (" (test)" if i["kind"] == "test" else " (journey)" if i["kind"] == "flow" else "")
+                     for i in imp[key][:8]]
+            out.append(f"  {label}: {', '.join(names)}" + (f" … +{len(imp[key]) - 8}" if len(imp[key]) > 8 else ""))
+    out.append("  why each is listed: the dashboard's Impact lens (loom tapestry --show)")
+    return "\n".join(out)
+
+
+def cmd_checklist(loom: Loom, a) -> None:
+    """The Release checklist for a Feature: Impact of its real diff, grouped Must / Should / FYI (ADR-0013)."""
+    loom.require_orch()
+    f = a.feature
+    if f not in loom.features():
+        raise LoomError(f"no Feature '{f}'; Features: {', '.join(loom.features()) or 'none'}")
+    changed: list[str] = []
+    heads = []
+    tix = [t for t in loom.tickets(f).values()]
+    for r in loom.feature_repos(tix):
+        base = a.base or loom.base_of(r)
+        head = a.head or loom.feature_branch(f)
+        out = run(["git", "diff", "--name-only", f"{base}...{head}"], r.path, False)
+        if out.returncode != 0:
+            raise LoomError(f"cannot diff {base}...{head} in {r.name}: {out.stderr.strip()[:200]}")
+        changed += [r.prefix + x for x in out.stdout.split() if x]
+        heads.append(f"{r.name}@{git(r.path, 'rev-parse', '--short', head, check=False) or head}")
+    if not changed:
+        print(f"checklist: {f} changes no files yet")
+        return
+    imp, m = impact_of(loom, [], changed)
+    spec = loom.orch / "features" / f / "spec.md"
+    title = f
+    if spec.exists():
+        mt = re.search(r"^#\s+(.+)$", spec.read_text(), re.M)
+        title = mt.group(1).strip() if mt else f
+    flows = (loom.unravel_state(None) or {}).get("flows", [])
+    path = loom.orch / "features" / f / "release-checklist.md"
+    loom.ensure_gitignore()
+    path.write_text(lenses.checklist_md(title, imp, m, flows, a.base or "base", "+".join(heads)))
+    if loom.warped:
+        loom.event("checklist", None, feature=f, must=len(imp["must"]), should=len(imp["should"]), fyi=len(imp["fyi"]))
+    print(f"checklist {path}\n  {len(changed)} changed files · {lenses.summary(imp)}")
+
+
+CI_FILES = (".github/workflows", ".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "Jenkinsfile", "bitbucket-pipelines.yml")
+
+
+def pipeline_facts(loom: Loom) -> dict:
+    """What a pipeline would run: the suite, then every Proof and Journey command planned so far (ADR-0015)."""
+    found = [r.prefix + x for r in loom.repos() for x in CI_FILES if (r.path / x).exists()]  # every repo in a workspace
+    suite = loom.suite_of(None) if loom.warped else detect_suite(loom.root)
+    proofs: list[str] = []
+    for t in (loom.tickets() if loom.warped else {}).values():
+        if loom.proofs_on(t):
+            proofs += [c for c in t.proof if c not in proofs]
+    for f in loom.features():
+        for c in loom.spec_proof(f)[0]:
+            if c not in proofs:
+                proofs.append(c)
+    decision = loom.c("pipeline", "decision", "ask") if loom.warped else "ask"
+    return {"ci": found, "suite": suite, "proofs": proofs, "decision": decision,
+            "offer": decision == "ask" and not found}
+
+
+def pipeline_yaml(loom: Loom, f: dict) -> str:
+    """A GitHub Actions workflow that runs the suite and the Proofs: plain commands, no weave needed in CI."""
+    r = loom.root
+    setup = []
+    if (r / "pyproject.toml").exists() or (r / "requirements.txt").exists() or (r / "pytest.ini").exists():
+        setup += ["      - uses: actions/setup-python@v5", "        with:", '          python-version: "3.12"']
+        if (r / "requirements.txt").exists():
+            setup.append("      - run: python -m pip install -r requirements.txt")
+        elif (r / "pyproject.toml").exists():
+            setup.append("      - run: python -m pip install -e . pytest")
+    if (r / "package.json").exists():
+        runner = "pnpm" if (r / "pnpm-lock.yaml").exists() else "yarn" if (r / "yarn.lock").exists() else "npm"
+        setup += ["      - uses: actions/setup-node@v4", "        with:", '          node-version: "22"']
+        if runner == "pnpm":
+            setup.insert(len(setup) - 3, "      - uses: pnpm/action-setup@v4")
+        setup.append({"npm": "      - run: npm ci", "pnpm": "      - run: pnpm install --frozen-lockfile",
+                      "yarn": "      - run: yarn install --frozen-lockfile"}[runner])
+    if (r / "go.mod").exists():
+        setup += ["      - uses: actions/setup-go@v5", "        with:", "          go-version-file: go.mod"]
+    run = lambda name, cmds: [f"      - name: {name}", "        run: |"] + [f"          {c}" for c in cmds]  # noqa: E731
+    steps = ["      - uses: actions/checkout@v4"] + setup + (run("Test suite", f["suite"]) if f["suite"] else [
+        "      - run: echo 'no suite configured: set [verify] suite in .orchestrator/config.toml' && exit 1"])
+    if f["proofs"]:
+        steps += run("Proofs and journeys (planned with weave)", f["proofs"])
+    base = loom.base_of(None) if loom.warped else "main"
+    return "\n".join([
+        "# Planned by weave (ADR-0015). Runs the same commands weave verifies with; edit freely.",
+        "name: checks", "", "on:", "  push:", f"    branches: [{base}]", "  pull_request:", "",
+        "permissions:", "  contents: read", "", "jobs:", "  checks:", "    runs-on: ubuntu-latest", "    timeout-minutes: 20",
+        "    steps:", *steps, ""])
+
+
+def cmd_pipeline(loom: Loom, a) -> None:
+    """The CI/CD offer that /weave makes while planning (ADR-0015): status, the user's answer, and a template."""
+    loom.require_orch()
+    f = pipeline_facts(loom)
+    if a.decide:
+        loom.require_warped()
+        with loom.lock():
+            cfg = loom.orch / "config.toml"
+            text = cfg.read_text()
+            line = f'decision = "{a.decide}"'
+            if re.search(r"^\[pipeline\]\s*$", text, re.M):
+                text = re.sub(r"^decision\s*=.*$", line, text, count=1, flags=re.M) if re.search(r"^decision\s*=", text, re.M) \
+                    else re.sub(r"^\[pipeline\]\s*$", "[pipeline]\n" + line, text, count=1, flags=re.M)
+            else:
+                text = text.rstrip() + f"\n\n[pipeline]\n{line}\n"
+            cfg.write_text(text)
+            loom.event("pipeline", None, decision=a.decide)
+        print(f"pipeline: recorded '{a.decide}' in config.toml" + ("; /weave won't offer it again" if a.decide == "declined" else ""))
+        return
+    if a.template:
+        print(pipeline_yaml(loom, f))
+        return
+    print(f"pipeline · decision {f['decision']} · CI found: {', '.join(f['ci']) or 'none'}")
+    print(f"  would run: suite ({len(f['suite'])} commands) + {len(f['proofs'])} Proof and journey commands")
+    if f["offer"]:
+        print("  offer: propose a final Pipeline Feature that depends on every other Feature (see the weave skill)")
 
 
 def cmd_mend(loom: Loom, a) -> None:
@@ -1708,6 +2116,17 @@ def cmd_mend(loom: Loom, a) -> None:
             attrs["cites"] = ",".join(unravel.cited(text, fileset)) or "none"
             path.write_text(unravel.restamp(text, kind, **attrs))
             out += [f"{label}: {c}" for c in ch] or [f"{label}: cited lines unchanged; restamped"]
+        if loom.map_path.exists():
+            m = draft.parse(loom.map_path.read_text())
+            out += write_context_files(loom, m, create_folders=loom.warped)
+            text = loom.map_path.read_text()
+            new = draft.with_diagram(text, m, context_index(loom, m, text))
+            if new != text:
+                loom.map_path.write_text(new)
+                out.append("weave map: Context index refreshed")
+            words = unlabeled_links(loom)
+            if words:
+                left.append(f"weave map: {len(words)} links found by code need words (`loom draft --labels`)")
         if loom.warped and (out or left):
             loom.event("mend", None, changes=len(out), left=len(left))
         loom.rebuild(promote=False)
@@ -1757,6 +2176,15 @@ def cmd_draft(loom: Loom, a) -> None:
     path = loom.map_path
     if a.progress:
         return draft_progress(loom, a)
+    if a.labels:
+        words = unlabeled_links(loom)
+        print("\n".join(["Links found by code with no row in the Edges table. Add each as a row with a short verb label",
+                          "a non-programmer would understand (\"sends invoices to\", \"stores orders in\"); an Outside service",
+                          "needs no Component row, just the edge. Then run `loom draft`."] + [f"  {w}" for w in words])
+              if words else "every link found by code already has a row in the Edges table")
+        return
+    if a.routing:
+        return print(write_routing(loom))
     if a.outline:
         stamped = draft.parse(path.read_text())["detail"] if path.exists() else None
         print(draft.outline(loom.root, loom.detail(a.detail, stamped)))
@@ -1802,10 +2230,19 @@ def cmd_draft(loom: Loom, a) -> None:
         head = workspace.head(loom.root) or "none"
         text = draft.restamp(text, commit=head, drawn=iso(), detail=detail)
         path.write_text(draft.with_diagram(text, m))
+        notes = write_context_files(loom, m, create_folders=loom.warped)
+        path.write_text(draft.with_diagram(path.read_text(), m, context_index(loom, m, text)))
         if loom.warped:
             loom.event("draft", None, components=len(m["components"]), edges=len(m["edges"]), commit=head)
         loom.rebuild(promote=False)
     print(f"weave map {path}\n  {len(m['components'])} Components, {len(m['edges'])} edges, drawn at {head} ({detail})")
+    created = [n for n in notes if n.endswith("not written yet)")]
+    if created:
+        print(f"  {len(created)} Context files created, {len(notes) - len(created)} refreshed; the map's Context index lists them")
+    words = unlabeled_links(loom)
+    if words:
+        print(f"  {len(words)} links found by code have no words yet (`loom draft --labels` lists them for one fast-tier pass)")
+
 
 
 def loom_cmd(role: str, agent: str, ticket: str = "", root: Path | None = None) -> str:
@@ -1902,7 +2339,7 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path) -> str:
 
 
 def guide_paths(loom: Loom, t: Ticket) -> str:
-    if not loom.map_path.exists() or not loom.unravel_dir.exists():
+    if not loom.map_path.exists():
         return ""
     out = []
     for c in draft.parse(loom.map_path.read_text())["components"]:
@@ -1952,7 +2389,7 @@ def git_facts(loom: Loom, t: Ticket) -> str:
 
 
 def write_record(loom: Loom, kind: str, t: Ticket, title: str, body: str) -> Path:
-    p = unique_path(loom.orch / kind / t.feature / t.num, stamp(), ".md")
+    p = unique_path(loom.rec_dir(kind, t.feature, t.num), stamp(), ".md")
     p.write_text(f"# {title}: {t.id}\n\n_{iso()} · {loom.role} · {loom.agent}_\n\n"
                  f"## Git state (captured by loom)\n\n{git_facts(loom, t)}\n\n{body.strip()}\n")
     return p
@@ -2182,7 +2619,7 @@ def cmd_darn(loom: Loom, a) -> None:
         if t.state not in {"AWAITING_VERIFICATION", "VERIFIED"}:
             raise LoomError(f"{t.id} is {t.state}; darn applies to work under or after verification")
         rnd_no = t.attempts + 1
-        p = loom.orch / "verification" / t.feature / t.num / f"round-{rnd_no:02d}-darn.md"
+        p = loom.rec_dir("verification", t.feature, t.num) / f"round-{rnd_no:02d}-darn.md"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(f"# Rework notes: {t.id} round {rnd_no}\n\n_{iso()} · {loom.agent}_\n\n{notes.strip()}\n")
         loom.move(t, "REWORK", "verification failed", notes=str(p.relative_to(loom.root)))
@@ -2252,7 +2689,7 @@ def cmd_bind(loom: Loom, a) -> None:
 
 
 def rework_without_penalty(loom: Loom, t: Ticket, note: str) -> None:
-    p = unique_path(loom.orch / "verification" / t.feature / t.num, f"round-{t.attempts + 1:02d}-integration", "-darn.md")
+    p = unique_path(loom.rec_dir("verification", t.feature, t.num), f"round-{t.attempts + 1:02d}-integration", "-darn.md")
     p.write_text(f"# Integration notes: {t.id}\n\n_{iso()}_\n\n{note}\n")
     loom.move(t, "REWORK", "integration failed", notes=str(p.relative_to(loom.root)))
 
@@ -2294,6 +2731,25 @@ def cmd_cut(loom: Loom, a) -> None:
     print(f"{t.id} CANCELLED (branch {loom.ticket_branch(t)} kept)")
 
 
+def move_records(loom: Loom) -> list[str]:
+    """Move records from the old layout (.orchestrator/<kind>/<slug>/) into each Feature's folder (ADR-0014)."""
+    out = []
+    for kind in Loom.RECORD_KINDS:
+        old_root = loom.orch / kind
+        if not old_root.is_dir():
+            continue
+        for d in sorted(p for p in old_root.iterdir() if p.is_dir()):
+            dest = loom.orch / "features" / d.name / kind
+            if not (loom.orch / "features" / d.name).is_dir():
+                continue  # records for a Feature that no longer exists stay where they are
+            shutil.copytree(d, dest, dirs_exist_ok=True)
+            shutil.rmtree(d)
+            out.append(f"  moved {kind}/{d.name}/ → features/{d.name}/{kind}/")
+        with contextlib.suppress(OSError):
+            old_root.rmdir()  # only when empty
+    return out
+
+
 def cmd_rethread(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_orch()
@@ -2303,6 +2759,7 @@ def cmd_rethread(loom: Loom, a) -> None:
         return
     report = []
     with loom.lock():
+        report += move_records(loom)
         for t in loom.tickets().values():
             c = loom.claim(t.id)
             if t.state == "IN_PROGRESS" and not loom.claim_live(c):
@@ -2783,8 +3240,8 @@ def cmd_adopt(loom: Loom, a) -> None:
                 spec.write_text(re.sub(r"^(\*\*Journey owns:\*\*[ \t]*)(.*)$", lambda m: m.group(1) + ", ".join(
                     pre + g.strip().strip("`") for g in m.group(2).split(",") if g.strip()), spec.read_text(), flags=re.M))
             for kind in ("checkpoints", "handovers", "verification"):
-                if (src / kind / f).is_dir():
-                    shutil.copytree(src / kind / f, loom.orch / kind / f, dirs_exist_ok=True)
+                if (src / kind / f).is_dir():  # a child still on the old layout
+                    shutil.copytree(src / kind / f, loom.orch / "features" / f / kind, dirs_exist_ok=True)
             report.append(f"Feature {f}: {len(tix)} Tickets, now **Repo:** {r.name} with Owns under `{pre}`")
         if (src / "events.jsonl").exists():
             lines = [l for l in (src / "events.jsonl").read_text().splitlines() if l.strip()]
@@ -3102,7 +3559,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--show", action="store_true"); p.add_argument("--no-launch", action="store_true")
     p = sp.add_parser("draft"); p.add_argument("--outline", action="store_true")
     p.add_argument("--new", action="store_true"); p.add_argument("--detail", choices=["standard", "full"])
-    p.add_argument("--progress", action="store_true")
+    p.add_argument("--progress", action="store_true"); p.add_argument("--labels", action="store_true")
+    p.add_argument("--routing", action="store_true")
     p = sp.add_parser("shuttle"); p.add_argument("id", nargs="?"); p.add_argument("--frontier", action="store_true")
     p.add_argument("--force", action="store_true")
     p = sp.add_parser("pick"); p.add_argument("id"); p.add_argument("--beat", action="store_true")
@@ -3118,7 +3576,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("cut"); p.add_argument("id"); p.add_argument("--reason", required=True)
     sp.add_parser("rethread")
     sp.add_parser("mend")
-    p = sp.add_parser("unravel"); p.add_argument("action", choices=["glance", "estimate", "new", "check", "stale"])
+    p = sp.add_parser("checklist"); p.add_argument("feature"); p.add_argument("--base"); p.add_argument("--head")
+    p = sp.add_parser("pipeline"); p.add_argument("--decide", choices=["planned", "later", "declined"])
+    p.add_argument("--template", action="store_true")
+    p = sp.add_parser("unravel"); p.add_argument("action", choices=["glance", "estimate", "new", "check", "stale", "impact"])
     p.add_argument("args", nargs="*"); p.add_argument("--level", choices=["glance", "guide", "detail"])
     p.add_argument("--component")
     p = sp.add_parser("compare"); p.add_argument("actual"); p.add_argument("expected")
@@ -3134,6 +3595,7 @@ COMMANDS = {
     "shuttle": cmd_shuttle, "pick": cmd_pick, "knot": cmd_knot, "splice": cmd_splice,
     "inspect": cmd_inspect, "darn": cmd_darn, "bind": cmd_bind, "snag": cmd_snag,
     "cut": cmd_cut, "rethread": cmd_rethread, "adopt": cmd_adopt, "draft": cmd_draft, "unravel": cmd_unravel, "mend": cmd_mend,
+    "checklist": cmd_checklist, "pipeline": cmd_pipeline,
 }
 
 

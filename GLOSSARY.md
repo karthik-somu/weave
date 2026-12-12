@@ -100,6 +100,22 @@ _Avoid_: map (on its own; a wayfinder map is a plan), diagram, architecture grap
 One named part of the codebase on the Weave map, with a one-line purpose and the paths it covers (none yet if it is only planned).
 _Avoid_: module, service, layer, box
 
+**Context file**:
+The one markdown file per Component (or per Feature) that an agent reads instead of the code around it: its links, written from code, and its prose, written once. It is the only file about that part an agent needs to open.
+_Avoid_: handoff file, notes, README, component doc
+
+**Context index**:
+The table in the Weave map that lists every Context file with its purpose and freshness, so an agent opens only the files its task names. The user may add rows and notes of their own.
+_Avoid_: table of contents, manifest, file map
+
+**Outside service**:
+A system the repo talks to but does not contain, such as a payment provider, a database or a third-party API. It appears on the Weave map with the evidence that it is used.
+_Avoid_: external dependency, third party, integration
+
+**Lens**:
+One way of showing the Weave map that keeps every Component where it is and changes only which links and highlights are visible: Dependencies, Changes together or Impact.
+_Avoid_: view, diagram, tab, mode
+
 **External plan**:
 A plan that lives outside weave and that weave only displays, such as a wayfinder effort in Matt Pocock's local tracker or a repo's own progress docs. Weave never edits it.
 _Avoid_: imported plan, legacy plan, Feature (a Feature is weave's own)
@@ -122,7 +138,15 @@ _Avoid_: report, deep dive, documentation (on its own)
 
 **Flow**:
 One journey through the repo traced step by step across Components, from its trigger to its result, each step citing the code that performs it.
-_Avoid_: trace, call graph, walkthrough
+_Avoid_: trace, call graph, walkthrough, workflow
+
+**Impact**:
+Everything a change can reach (Components, Flows, tests and files that usually change with it), each with the evidence that links it to the change. It is a description, not a verdict.
+_Avoid_: blast radius, risk, ripple
+
+**Release checklist**:
+The list of things to check before a Feature ships, built from its Impact and grouped as Must check, Should check and FYI.
+_Avoid_: QA list, test plan, sign-off
 
 **AI-assisted**:
 Code from commits that explicitly say an AI tool helped write them, by a co-author trailer or a weave integration. Nothing else is inferred, and it is a statement of origin, not of quality.

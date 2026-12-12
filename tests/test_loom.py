@@ -121,7 +121,7 @@ class LoomTestCase(unittest.TestCase):
 class WarpTests(LoomTestCase):
     def test_warp_creates_layout_and_agent_files(self):
         o = self.repo / ".orchestrator"
-        for d in ("features", "checkpoints", "handovers", "verification", "config.toml", "events.jsonl"):
+        for d in ("features", "config.toml", "events.jsonl"):
             self.assertTrue((o / d).exists(), d)
         self.assertIn("STATE.json", (o / ".gitignore").read_text())
         self.assertIn("<!-- weave:start -->", (self.repo / "AGENTS.md").read_text())
@@ -436,7 +436,7 @@ class ReviewAndSourceTests(LoomTestCase):
         self.loom("shuttle", "auth/01")
         self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
         self.loom("inspect", "auth/01")
-        rp = sorted((self.repo / ".orchestrator/verification").rglob("*.json"))[-1]
+        rp = sorted((self.repo / ".orchestrator/features/auth/verification").rglob("*.json"))[-1]
         rec = json.loads(rp.read_text()); rec["model_check"] = {"pass": True, "from": "v0.9"}
         rp.write_text(json.dumps(rec))
         out = self.loom("inspect", "auth/01", "--review", "pass", "--note", "-", stdin="fine")
@@ -792,7 +792,7 @@ class RecoveryTests(LoomTestCase):
         self.assertIn("checkpoint yes", out)
         self.assertEqual(self.state("auth/01")["state"], "PAUSED")
         brief = self.loom("shuttle", "auth/01")
-        self.assertIn("checkpoints/auth/01/", brief)
+        self.assertIn("features/auth/checkpoints/01/", brief)
         self.assertIn("WEAVE_AGENT=implementer-auth-01-d2", brief)  # resumed agent is distinguishable
         self.set_config("stale_minutes = 0", "stale_minutes = 30")
         self.loom("pick", "auth/01", role="implementer", agent="new")
@@ -848,6 +848,12 @@ class DashboardTests(LoomTestCase):
         self.assertIn('<script src="state.js"></script>', html)
         self.assertIn("state.js?t=", html)  # background check, no reload
         self.assertNotIn("location.reload", html)
+        # the vendored Graphviz is inlined (ADR-0012); its only addresses are in its licence comment
+        vendor = (LOOM.parent / "vendor" / "viz-global.js").read_text().replace("</script", "<\\/script")
+        self.assertIn(vendor, html)
+        urls = {u for u in re.findall(r"https?://[\w./-]+", vendor) if not u.startswith("http://www.w3.org/")}  # XML namespaces
+        self.assertEqual(sorted(urls), ["https://libexpat.github.io", "https://www.graphviz.org"])
+        html = html.replace(vendor, "")
         self.assertNotIn("http://", html.replace("http://www.w3.org", ""))
         self.assertNotIn("https://", html)
         s = self.state_js()
@@ -1300,7 +1306,8 @@ class UnravelTests(LoomTestCase):
         self.assertIn("elsewhere: tests/test_routes.py", out)
         self.assertRegex(out, r"AI-assisted \(marked in commits\): \d+% of added lines \(1 commits\)")
         self.assertTrue((r / ".orchestrator/unravel/facts.json").exists())
-        self.assertFalse(list((r / ".orchestrator/unravel").glob("*.md")))  # glance writes no guide
+        for p in (r / ".orchestrator/unravel").glob("*.md"):  # glance writes no prose: only the Context files draft made
+            self.assertIn("level=links", p.read_text())
         self.assertIn("unravel/facts.json", (r / ".orchestrator/.gitignore").read_text())
         out = self.loom("unravel", "glance", cwd=r)  # all
         self.assertEqual(len([l for l in out.splitlines() if " files, " in l]), 3)
@@ -1369,7 +1376,7 @@ class UnravelTests(LoomTestCase):
         sh("git add -A && git commit -qm src", self.repo)
         self.write_map(self.repo, map_md([("Auth", "login", ["src/**"]), ("Docs", "", ["README.md"])]))
         self.loom("draft")
-        (self.repo / ".orchestrator/unravel").mkdir()
+        (self.repo / ".orchestrator/unravel").mkdir(exist_ok=True)
         (self.repo / ".orchestrator/unravel/auth.md").write_text("# Component guide: Auth\n")
         self.plan_two()
         self.assertIn(".orchestrator/unravel/auth.md", self.loom("shuttle", "auth/01"))
@@ -1485,7 +1492,7 @@ class MendTests(LoomTestCase):
     def test_guide_lines_are_reanchored_or_left_untouched(self):
         r = self.drawn([("API", "", ["src/api/**"]), ("Store", "", ["src/store/**"]), ("Web", "", ["web/**", "README.md"])])
         self.add(r, {"src/api/routes.py": "from src.store import db\n\ndef handle(req):\n    return db\n"})
-        (r / ".orchestrator/unravel").mkdir(parents=True)
+        (r / ".orchestrator/unravel").mkdir(parents=True, exist_ok=True)
         g = r / ".orchestrator/unravel/api.md"
         g.write_text(GUIDE_OK.replace("`src/api/routes.py:3`", "`src/api/routes.py:3`").replace("| Models | request types | `src/api/models.kt` |\n", "")
                      .replace("| Routes | Models | builds |\n", "").replace("- `tests/test_routes.py` covers `handle`.", "- No tests yet."))
