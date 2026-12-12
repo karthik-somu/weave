@@ -1,5 +1,5 @@
 {
-  "_about": "Outside services weave recognises without a model (ADR-0012). packages: npm, PyPI and Go module names (a prefix match ending in '/' or '*'); env: environment variable name prefixes; hosts: URL host suffixes. kind 'data' is drawn as a data store, everything else as an Outside service. Add entries freely; order does not matter.",
+  "_about": "Outside services weave recognises without a model (ADR-0012). packages: npm, PyPI, Go, Maven/Gradle, crates.io, NuGet, RubyGems, Packagist and pub.dev names, and the namespaces their code imports (a name ending in '/', '.', '\\\\' or '::' matches as a prefix; '*' as a wildcard); env: environment variable name prefixes; hosts: URL host suffixes. kind 'data' is drawn as a data store, everything else as an Outside service. Add entries freely; order does not matter.",
   "services": [
     {
       "name": "Stripe",
@@ -9,7 +9,14 @@
         "@stripe/*",
         "github.com/stripe/stripe-go/",
         "com.stripe.",
-        "com.stripe:*"
+        "com.stripe:*",
+        "async-stripe",
+        "async_stripe",
+        "Stripe.net",
+        "Stripe.",
+        "stripe/stripe-php",
+        "Stripe\\",
+        "flutter_stripe"
       ],
       "env": [
         "STRIPE_"
@@ -24,7 +31,12 @@
       "packages": [
         "@paypal/*",
         "paypalrestsdk",
-        "paypal-checkout-serversdk"
+        "paypal-checkout-serversdk",
+        "PayPal.",
+        "PayPalCheckoutSdk*",
+        "paypal/*",
+        "paypal-sdk-rest",
+        "PayPal\\"
       ],
       "env": [
         "PAYPAL_"
@@ -38,7 +50,11 @@
       "name": "Razorpay",
       "kind": "payments",
       "packages": [
-        "razorpay"
+        "razorpay",
+        "Razorpay.",
+        "razorpay/razorpay",
+        "Razorpay\\",
+        "razorpay_flutter"
       ],
       "env": [
         "RAZORPAY_"
@@ -55,7 +71,12 @@
         "@anthropic-ai/sdk",
         "@anthropic-ai/*",
         "com.anthropic.",
-        "com.anthropic:*"
+        "com.anthropic:*",
+        "Anthropic.SDK",
+        "Anthropic.",
+        "mozex/anthropic-php",
+        "Anthropic\\",
+        "anthropic_sdk_dart"
       ],
       "env": [
         "ANTHROPIC_"
@@ -72,7 +93,15 @@
         "github.com/openai/openai-go",
         "com.openai.",
         "com.aallam.openai:*",
-        "com.openai:*"
+        "com.openai:*",
+        "OpenAI.",
+        "Azure.AI.OpenAI",
+        "ruby-openai",
+        "openai-php/client",
+        "OpenAI\\",
+        "async-openai",
+        "async_openai",
+        "dart_openai"
       ],
       "env": [
         "OPENAI_"
@@ -88,7 +117,11 @@
         "google-generativeai",
         "google-genai",
         "@google/generative-ai",
-        "@google/genai"
+        "@google/genai",
+        "google_generative_ai",
+        "google-gemini-php/client",
+        "Gemini\\",
+        "gemini-ai"
       ],
       "env": [
         "GEMINI_",
@@ -127,7 +160,12 @@
         "github.com/jackc/pgx/",
         "github.com/lib/pq",
         "org.postgresql.",
-        "org.postgresql:*"
+        "org.postgresql:*",
+        "tokio-postgres",
+        "tokio_postgres",
+        "Npgsql",
+        "Npgsql.",
+        "Npgsql*"
       ],
       "env": [
         "DATABASE_URL",
@@ -151,7 +189,14 @@
         "github.com/go-sql-driver/mysql",
         "com.mysql.",
         "com.mysql:*",
-        "mysql:mysql-connector-java"
+        "mysql:mysql-connector-java",
+        "mysql_async",
+        "MySql.Data",
+        "MySqlConnector",
+        "MySql.",
+        "MySqlConnector.",
+        "mysql1",
+        "mysql_client"
       ],
       "env": [
         "MYSQL_"
@@ -168,7 +213,14 @@
         "github.com/mattn/go-sqlite3",
         "org.xerial:sqlite-jdbc",
         "app.cash.sqldelight:sqlite-driver",
-        "app.cash.sqldelight:android-driver"
+        "app.cash.sqldelight:android-driver",
+        "rusqlite",
+        "Microsoft.Data.Sqlite",
+        "Microsoft.Data.Sqlite.",
+        "System.Data.SQLite",
+        "System.Data.SQLite.",
+        "sqflite",
+        "sqflite_common_ffi"
       ],
       "env": [
         "SQLITE_"
@@ -185,7 +237,14 @@
         "mongoose",
         "go.mongodb.org/mongo-driver/",
         "org.mongodb.",
-        "org.mongodb:*"
+        "org.mongodb:*",
+        "MongoDB.Driver",
+        "MongoDB.",
+        "mongo",
+        "mongoid",
+        "mongodb/mongodb",
+        "MongoDB\\",
+        "mongo_dart"
       ],
       "env": [
         "MONGO"
@@ -206,7 +265,11 @@
         "redis.clients.",
         "io.lettuce.",
         "redis.clients:*",
-        "io.lettuce:*"
+        "io.lettuce:*",
+        "StackExchange.Redis",
+        "StackExchange.Redis.",
+        "predis/predis",
+        "Predis\\"
       ],
       "env": [
         "REDIS_"
@@ -218,7 +281,10 @@
       "kind": "data",
       "packages": [
         "supabase",
-        "@supabase/*"
+        "@supabase/*",
+        "Supabase.",
+        "supabase_flutter",
+        "supabase/*"
       ],
       "env": [
         "SUPABASE_"
@@ -235,7 +301,14 @@
         "firebase-admin",
         "@firebase/*",
         "com.google.firebase.",
-        "com.google.firebase:*"
+        "com.google.firebase:*",
+        "FirebaseAdmin",
+        "FirebaseAdmin.",
+        "firebase_core",
+        "firebase_*",
+        "cloud_firestore",
+        "kreait/firebase-php",
+        "Kreait\\Firebase\\"
       ],
       "env": [
         "FIREBASE_"
@@ -272,7 +345,14 @@
       "kind": "data",
       "packages": [
         "elasticsearch",
-        "@elastic/elasticsearch"
+        "@elastic/elasticsearch",
+        "Elastic.Clients.Elasticsearch",
+        "NEST*",
+        "Elastic.",
+        "Nest.",
+        "elasticsearch/elasticsearch",
+        "Elastic\\Elasticsearch\\",
+        "Elasticsearch\\"
       ],
       "env": [
         "ELASTIC"
@@ -294,7 +374,17 @@
         "software.amazon.awssdk.",
         "com.amazonaws.",
         "software.amazon.awssdk:*",
-        "com.amazonaws:*"
+        "com.amazonaws:*",
+        "aws-sdk-*",
+        "aws_sdk_*",
+        "aws-config",
+        "aws_config",
+        "AWSSDK.*",
+        "Amazon.",
+        "aws/aws-sdk-php",
+        "Aws\\",
+        "amplify_flutter",
+        "amplify_*"
       ],
       "env": [
         "AWS_"
@@ -312,7 +402,16 @@
         "@google-cloud/*",
         "cloud.google.com/go/",
         "com.google.cloud.",
-        "com.google.cloud:*"
+        "com.google.cloud:*",
+        "google_cloud_*",
+        "Google.Cloud.*",
+        "Google.Cloud.",
+        "google/cloud/",
+        "google/cloud-*",
+        "google/cloud",
+        "Google\\Cloud\\",
+        "googleapis",
+        "gcloud"
       ],
       "env": [
         "GOOGLE_APPLICATION_CREDENTIALS",
@@ -329,7 +428,11 @@
       "packages": [
         "azure-*",
         "@azure/*",
-        "github.com/Azure/azure-sdk-for-go/"
+        "github.com/Azure/azure-sdk-for-go/",
+        "azure_*",
+        "Azure.*",
+        "Azure.",
+        "microsoft/azure-storage-*"
       ],
       "env": [
         "AZURE_"
@@ -344,7 +447,9 @@
       "kind": "cloud",
       "packages": [
         "cloudflare",
-        "@cloudflare/*"
+        "@cloudflare/*",
+        "cloudflare/sdk",
+        "Cloudflare\\"
       ],
       "env": [
         "CLOUDFLARE_",
@@ -374,7 +479,13 @@
       "packages": [
         "twilio",
         "com.twilio.",
-        "com.twilio.sdk:*"
+        "com.twilio.sdk:*",
+        "Twilio",
+        "Twilio.",
+        "twilio-ruby",
+        "twilio/sdk",
+        "Twilio\\",
+        "twilio_flutter"
       ],
       "env": [
         "TWILIO_"
@@ -388,7 +499,12 @@
       "kind": "email",
       "packages": [
         "sendgrid",
-        "@sendgrid/*"
+        "@sendgrid/*",
+        "SendGrid",
+        "SendGrid.",
+        "sendgrid-ruby",
+        "sendgrid/sendgrid",
+        "SendGrid\\"
       ],
       "env": [
         "SENDGRID_"
@@ -401,7 +517,12 @@
       "name": "Resend",
       "kind": "email",
       "packages": [
-        "resend"
+        "resend",
+        "Resend.",
+        "resend/resend-php",
+        "Resend\\",
+        "resend-rs",
+        "resend_rs"
       ],
       "env": [
         "RESEND_"
@@ -416,7 +537,10 @@
       "packages": [
         "mailgun",
         "mailgun.js",
-        "mailgun-js"
+        "mailgun-js",
+        "mailgun-ruby",
+        "mailgun/mailgun-php",
+        "Mailgun\\"
       ],
       "env": [
         "MAILGUN_"
@@ -430,7 +554,11 @@
       "kind": "email",
       "packages": [
         "postmark",
-        "postmarker"
+        "postmarker",
+        "PostmarkDotNet",
+        "PostmarkDotNet.",
+        "wildbit/postmark-php",
+        "Postmark\\"
       ],
       "env": [
         "POSTMARK_"
@@ -448,7 +576,13 @@
         "@slack/*",
         "github.com/slack-go/slack",
         "com.slack.api.",
-        "com.slack.api:*"
+        "com.slack.api:*",
+        "slack-morphism",
+        "slack_morphism",
+        "SlackNet",
+        "SlackNet.",
+        "SlackAPI",
+        "slack-ruby-client"
       ],
       "env": [
         "SLACK_"
@@ -463,7 +597,12 @@
       "packages": [
         "discord.py",
         "discord",
-        "discord.js"
+        "discord.js",
+        "serenity",
+        "Discord.Net",
+        "Discord.",
+        "discordrb",
+        "nyxx"
       ],
       "env": [
         "DISCORD_"
@@ -479,7 +618,14 @@
         "python-telegram-bot",
         "telegram",
         "telegraf",
-        "node-telegram-bot-api"
+        "node-telegram-bot-api",
+        "teloxide",
+        "Telegram.Bot",
+        "Telegram.Bot.",
+        "telegram-bot-ruby",
+        "irazasyed/telegram-bot-sdk",
+        "Telegram\\Bot\\",
+        "teledart"
       ],
       "env": [
         "TELEGRAM_"
@@ -496,7 +642,12 @@
         "github",
         "@octokit/*",
         "octokit",
-        "github.com/google/go-github/"
+        "github.com/google/go-github/",
+        "octocrab",
+        "Octokit",
+        "Octokit.",
+        "knplabs/github-api",
+        "Github\\"
       ],
       "env": [
         "GITHUB_TOKEN",
@@ -512,7 +663,12 @@
       "packages": [
         "auth0-python",
         "@auth0/*",
-        "auth0"
+        "auth0",
+        "Auth0.*",
+        "Auth0.",
+        "auth0/auth0-php",
+        "Auth0\\",
+        "auth0_flutter"
       ],
       "env": [
         "AUTH0_"
@@ -525,7 +681,8 @@
       "name": "Clerk",
       "kind": "auth",
       "packages": [
-        "@clerk/*"
+        "@clerk/*",
+        "clerk-sdk-ruby"
       ],
       "env": [
         "CLERK_"
@@ -540,7 +697,10 @@
       "kind": "auth",
       "packages": [
         "okta",
-        "@okta/*"
+        "@okta/*",
+        "Okta.*",
+        "Okta.",
+        "okta/*"
       ],
       "env": [
         "OKTA_"
@@ -558,7 +718,17 @@
         "@sentry/*",
         "github.com/getsentry/sentry-go",
         "io.sentry.",
-        "io.sentry:*"
+        "io.sentry:*",
+        "sentry",
+        "sentry-*",
+        "Sentry",
+        "Sentry.*",
+        "Sentry.",
+        "sentry-ruby",
+        "sentry-rails",
+        "sentry/*",
+        "Sentry\\",
+        "sentry_flutter"
       ],
       "env": [
         "SENTRY_"
@@ -573,7 +743,11 @@
       "packages": [
         "datadog",
         "ddtrace",
-        "dd-trace"
+        "dd-trace",
+        "Datadog.Trace",
+        "Datadog.",
+        "datadog/dd-trace",
+        "datadog_flutter_plugin"
       ],
       "env": [
         "DD_",
@@ -589,7 +763,14 @@
       "packages": [
         "posthog",
         "posthog-js",
-        "posthog-node"
+        "posthog-node",
+        "PostHog",
+        "PostHog.",
+        "posthog-ruby",
+        "posthog/posthog-php",
+        "PostHog\\",
+        "posthog_flutter",
+        "posthog-rs"
       ],
       "env": [
         "POSTHOG_"
@@ -603,7 +784,11 @@
       "kind": "analytics",
       "packages": [
         "analytics-python",
-        "@segment/*"
+        "@segment/*",
+        "analytics-ruby",
+        "segmentio/analytics-php",
+        "Segment\\",
+        "segment_analytics"
       ],
       "env": [
         "SEGMENT_"
@@ -617,7 +802,11 @@
       "kind": "analytics",
       "packages": [
         "mixpanel",
-        "mixpanel-browser"
+        "mixpanel-browser",
+        "mixpanel-csharp",
+        "mixpanel-ruby",
+        "mixpanel/mixpanel-php",
+        "mixpanel_flutter"
       ],
       "env": [
         "MIXPANEL_"
@@ -635,7 +824,12 @@
         "kafkajs",
         "github.com/segmentio/kafka-go",
         "org.apache.kafka.",
-        "org.apache.kafka:*"
+        "org.apache.kafka:*",
+        "rdkafka",
+        "Confluent.Kafka",
+        "Confluent.Kafka.",
+        "ruby-kafka",
+        "karafka"
       ],
       "env": [
         "KAFKA_"
@@ -648,7 +842,14 @@
       "packages": [
         "pika",
         "aio-pika",
-        "amqplib"
+        "amqplib",
+        "lapin",
+        "RabbitMQ.Client",
+        "RabbitMQ.Client.",
+        "bunny",
+        "php-amqplib/php-amqplib",
+        "PhpAmqpLib\\",
+        "dart_amqp"
       ],
       "env": [
         "RABBITMQ_",
@@ -671,7 +872,12 @@
       "name": "Algolia",
       "kind": "api",
       "packages": [
-        "algoliasearch"
+        "algoliasearch",
+        "Algolia.Search",
+        "Algolia.Search.",
+        "algolia",
+        "algolia/algoliasearch-client-php",
+        "Algolia\\"
       ],
       "env": [
         "ALGOLIA_"
@@ -700,7 +906,10 @@
       "kind": "api",
       "packages": [
         "googlemaps",
-        "@googlemaps/*"
+        "@googlemaps/*",
+        "google_maps_flutter",
+        "google_maps_webservice",
+        "google_maps_service"
       ],
       "env": [
         "GOOGLE_MAPS_"
@@ -715,7 +924,12 @@
       "packages": [
         "shopify",
         "ShopifyAPI",
-        "@shopify/*"
+        "@shopify/*",
+        "shopify_api",
+        "shopify/shopify-api",
+        "Shopify\\",
+        "ShopifySharp",
+        "ShopifySharp."
       ],
       "env": [
         "SHOPIFY_"
@@ -729,7 +943,10 @@
       "kind": "api",
       "packages": [
         "notion-client",
-        "@notionhq/client"
+        "@notionhq/client",
+        "Notion.Net",
+        "Notion.",
+        "notion-ruby-client"
       ],
       "env": [
         "NOTION_"
@@ -757,7 +974,11 @@
       "kind": "cloud",
       "packages": [
         "docker",
-        "dockerode"
+        "dockerode",
+        "bollard",
+        "Docker.DotNet",
+        "Docker.DotNet.",
+        "docker-api"
       ],
       "env": [
         "DOCKER_"
@@ -771,7 +992,11 @@
         "com.microsoft.graph.",
         "com.microsoft.graph:*",
         "@microsoft/microsoft-graph-client",
-        "msgraph-sdk"
+        "msgraph-sdk",
+        "Microsoft.Graph",
+        "Microsoft.Graph.",
+        "microsoft/microsoft-graph",
+        "Microsoft\\Graph\\"
       ],
       "env": [
         "MS_GRAPH_",

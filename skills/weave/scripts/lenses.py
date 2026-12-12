@@ -2,8 +2,9 @@
 
 Everything here is deterministic and stdlib-only. No model is called. What it finds:
 
-- **code links**: file imports (Python via `ast`, JS/TS and Go by scanning; dependency-cruiser's JSON when it is
-  installed in the repo), rolled up to Components;
+- **code links**: file imports (Python via `ast`; JS/TS with tsconfig path aliases, Go, Kotlin/Java/Scala, Rust, C#,
+  Ruby, PHP, Dart and C/C++ by scanning; dependency-cruiser's JSON when it is installed in the repo), rolled up to
+  Components;
 - **Outside services**: from imports of known SDKs, environment variable names and URL hosts (services.json);
 - **change coupling**: files that usually change in the same commit (code-maat's method, reimplemented);
 - **Impact**: everything a change can reach, each item with its evidence, grouped Must / Should / FYI;
@@ -38,15 +39,20 @@ def code_stamp() -> str:
             h.update(p.read_bytes())
     return h.hexdigest()[:12]
 JVM_EXT = {".kt", ".kts", ".java", ".scala"}
-CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".go"} | JVM_EXT
+C_EXT = {".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx", ".ipp", ".inl"}
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"}
+CODE_EXT = ({".py", ".go", ".rs", ".cs", ".rb", ".php", ".dart"} | JS_EXT | JVM_EXT | C_EXT)
+# files scanned for setting names and addresses: code, plus languages whose links aren't followed (ADR-0012)
+SOURCE_EXT = CODE_EXT | {".swift", ".m", ".mm", ".ex", ".exs", ".erl", ".hs", ".lua", ".pl", ".pm", ".r", ".jl", ".clj",
+                         ".groovy", ".fs", ".vb", ".sh", ".bash", ".zsh", ".ps1", ".rake", ".erb", ".twig"}
 COUPLING = {"min_revs": 5, "min_shared": 5, "min_coupling": 0.30, "max_changeset": 30}
 MAX_HOPS = 3
 MAX_BYTES = 200_000
 
 ENV_RES = [
-    re.compile(r"""(?:getenv|environ\.get|env\.get|os\.Getenv|LookupEnv|env)\(\s*['"]([A-Z][A-Z0-9_]{2,})['"]"""),
-    re.compile(r"""environ\[\s*['"]([A-Z][A-Z0-9_]{2,})['"]"""),
+    re.compile(r"""(?:getenv|environ\.get|env\.get|os\.Getenv|LookupEnv|env|GetEnvironmentVariable|env::var|env::var_os|"""
+               r"""env!|option_env!|ENV\.fetch|fromEnvironment)\(\s*['"]([A-Z][A-Z0-9_]{2,})['"]"""),
+    re.compile(r"""(?:environ|ENV|\$_ENV|\$_SERVER|environment|env)\[\s*['"]([A-Z][A-Z0-9_]{2,})['"]"""),
     re.compile(r"""process\.env\.([A-Z][A-Z0-9_]{2,})"""),
     re.compile(r"""process\.env\[\s*['"]([A-Z][A-Z0-9_]{2,})['"]"""),
     re.compile(r"""import\.meta\.env\.([A-Z][A-Z0-9_]{2,})"""),
@@ -57,6 +63,19 @@ GO_IMPORT_BLOCK = re.compile(r"^import\s*\(([^)]*)\)", re.M | re.S)
 GO_IMPORT_ONE = re.compile(r'^import\s+(?:\w+\s+)?"([^"]+)"', re.M)
 JVM_PACKAGE = re.compile(r"^\s*package\s+([\w.]+)", re.M)
 JVM_IMPORT = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+)", re.M)
+RUST_MOD = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;", re.M)
+RUST_PATH = re.compile(r"\b(crate|self|super)((?:::\w+)*)(?:::\{([^{}]*)\})?")
+RUST_USE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:use|extern\s+crate)\s+(\w+)((?:::\w+)*)", re.M)
+RUST_LOCAL = {"crate", "self", "super", "std", "core", "alloc"}
+CS_NS = re.compile(r"^\s*namespace\s+([\w.]+)", re.M)
+CS_USING = re.compile(r"^\s*(?:global\s+)?using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)\s*;", re.M)
+RB_REQ = re.compile(r"""^\s*require(_relative)?\s*\(?\s*['"]([^'"]+)['"]""", re.M)
+PHP_NS = re.compile(r"^\s*namespace\s+([\w\\]+)\s*[;{]", re.M)
+PHP_USE = re.compile(r"^use\s+(?:function\s+|const\s+)?\\?([\w\\]+?)\\?(?:\{([^}]*)\})?\s*(?:as\s+\w+\s*)?;", re.M)
+PHP_INC = re.compile(r"""\b(?:require|include)(?:_once)?\s*\(?\s*(?:(?:__DIR__|dirname\(__FILE__\))\s*\.\s*)?['"]([^'"]+\.php)['"]""")
+DART_DIR = re.compile(r"""^\s*(?:import|export|part)\s+['"]([^'"]+)['"]""", re.M)
+C_INC = re.compile(r'^\s*#\s*(?:include|import)\s*"([^"]+)"', re.M)
+JS_TRY = ("", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue", ".svelte", "/index.ts", "/index.tsx", "/index.js")
 GRADLE_DEP = re.compile(r"""(?:implementation|api|compileOnly|runtimeOnly|testImplementation|kapt|ksp)\s*\(?\s*["']([\w.-]+):([\w.-]+)""")
 
 
@@ -105,6 +124,12 @@ def import_graph(root: Path, files: list[str]) -> tuple[list[tuple[str, str]], d
     fileset = set(files)
     pairs: set[tuple[str, str]] = set()
     methods: dict[str, str] = {}
+
+    def link(a: str, bs) -> None:
+        for b in ([bs] if isinstance(bs, str) else list(bs)[:20]):
+            if b and b != a:
+                pairs.add((a, b))
+
     # Python: module names to files
     py_mods: dict[str, str] = {}
     for f in files:
@@ -120,38 +145,70 @@ def import_graph(root: Path, files: list[str]) -> tuple[list[tuple[str, str]], d
         methods["JS/TS"] = "dependency-cruiser (exact)"
     elif js_note:
         methods["JS/TS"] = js_note
+    ts_cfgs = _ts_configs(root, files) if not js_done else {}
     go_mod = _go_module(root)
     go_dirs: dict[str, list[str]] = defaultdict(list)
     for f in files:
         if f.endswith(".go") and not f.endswith("_test.go"):
             go_dirs[str(PurePosixPath(f).parent)].append(f)
-    jvm_pkgs: dict[str, list[str]] = defaultdict(list)  # package -> files, and package.Class -> file
-    jvm_src: dict[str, str] = {}
+    # languages that name packages or namespaces, not files: read them all first and index the names they declare
+    srcs: dict[str, str] = {}
+    names: dict[str, dict[str, list[str]]] = {"jvm": defaultdict(list), "cs": defaultdict(list), "php": defaultdict(list)}
     for f in files:
-        if PurePosixPath(f).suffix in JVM_EXT:
-            src = _read(root, f)
-            if src is None:
-                continue
-            jvm_src[f] = src
-            m = JVM_PACKAGE.search(src)
-            if m:
-                jvm_pkgs[m.group(1)].append(f)
-                jvm_pkgs[m.group(1) + "." + PurePosixPath(f).stem].append(f)
+        ext = PurePosixPath(f).suffix
+        kind = "jvm" if ext in JVM_EXT else "cs" if ext == ".cs" else "php" if ext == ".php" else None
+        if kind is None:
+            continue
+        src = _read(root, f)
+        if src is None:
+            continue
+        srcs[f] = src
+        stem = PurePosixPath(f).stem
+        rx, sep = {"jvm": (JVM_PACKAGE, "."), "cs": (CS_NS, "."), "php": (PHP_NS, "\\")}[kind]
+        for ns in (rx.findall(src)[:1] if kind == "jvm" else rx.findall(src)):
+            names[kind][ns].append(f)
+            names[kind][ns + sep + stem].append(f)
+    rust = _rust_crates(root, files, fileset)
+    dart_pkgs = _dart_packages(root, files)
+    by_name: dict[str, list[str]] = defaultdict(list)  # C/C++: file name -> files
+    for f in files:
+        if PurePosixPath(f).suffix in C_EXT:
+            by_name[PurePosixPath(f).name].append(f)
+    if any(f.endswith(".swift") for f in files):
+        methods["Swift"] = ("not linked: files in one Swift module use each other without import lines, "
+                            "so code alone can't see those links")
     for f in files:
         ext = PurePosixPath(f).suffix
         if ext not in CODE_EXT or (ext in JS_EXT and js_done):
             continue
         if ext in JVM_EXT:
             methods.setdefault("Kotlin/Java", "built-in scan of package and import lines (same-package use is not seen)")
-            for imp in JVM_IMPORT.findall(jvm_src.get(f, "")):
+            for imp in JVM_IMPORT.findall(srcs.get(f, "")):
                 parts = imp.split(".")
                 for i in range(len(parts), 1, -1):  # the class itself, else its package
-                    hit = jvm_pkgs.get(".".join(parts[:i]))
+                    hit = names["jvm"].get(".".join(parts[:i]))
                     if hit:
-                        for g in hit[:20]:
-                            if g != f:
-                                pairs.add((f, g))
+                        link(f, hit)
                         break
+            continue
+        if ext == ".cs":
+            methods.setdefault("C#", "built-in scan of using lines matched to namespace declarations (same-namespace use is not seen)")
+            for imp in CS_USING.findall(srcs.get(f, "")):
+                link(f, names["cs"].get(imp, []))
+            continue
+        if ext == ".php":
+            methods.setdefault("PHP", "built-in scan of use lines matched to namespace declarations, and require/include "
+                                      "of literal paths (same-namespace use is not seen)")
+            src = srcs.get(f, "")
+            for base, group in PHP_USE.findall(src):
+                for item in (group.split(",") if group else [""]):
+                    item = re.split(r"\s+as\s+", item.strip())[0].strip("\\ ")
+                    full = base + ("\\" + item if item else "")
+                    hit = names["php"].get(full) or (names["php"].get(full.rsplit("\\", 1)[0]) if "\\" in full else None)
+                    link(f, hit or [])
+            for spec in PHP_INC.findall(src):
+                rel = spec.lstrip("/")
+                link(f, next((c for c in (_norm(str(PurePosixPath(f).parent / rel)), _norm(rel)) if c in fileset), ""))
             continue
         src = _read(root, f)
         if src is None:
@@ -169,23 +226,17 @@ def import_graph(root: Path, files: list[str]) -> tuple[list[tuple[str, str]], d
             continue
         if ext in JS_EXT:
             methods.setdefault("JS/TS", "built-in scan (install dependency-cruiser in the repo for exact links)")
+            cfg = _nearest(ts_cfgs, f)
+            if cfg and "path aliases" not in methods["JS/TS"]:
+                methods["JS/TS"] = (js_note.replace("built-in scan used", "built-in scan used, with path aliases from "
+                                                    "tsconfig/jsconfig") if js_note else
+                                    "built-in scan, with path aliases from tsconfig/jsconfig "
+                                    "(install dependency-cruiser in the repo for exact links)")
             for spec in draft.JS_IMPORT.findall(src):
-                if not spec.startswith("."):
-                    continue
-                norm: list[str] = []
-                for part in (PurePosixPath(f).parent / spec).as_posix().split("/"):
-                    if part == "..":
-                        if norm:
-                            norm.pop()
-                    elif part not in ("", "."):
-                        norm.append(part)
-                base = "/".join(norm)
-                for c in [base] + [base + e for e in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".vue", ".svelte",
-                                                       "/index.ts", "/index.tsx", "/index.js")]:
-                    if c in fileset:
-                        if c != f:
-                            pairs.add((f, c))
-                        break
+                if spec.startswith("."):
+                    link(f, _js_file(_norm(str(PurePosixPath(f).parent / spec)), fileset) or "")
+                elif cfg:
+                    link(f, _ts_alias(spec, cfg, fileset) or "")
         elif ext == ".go" and go_mod:
             methods.setdefault("Go", "built-in scan of go.mod module paths")
             imps = GO_IMPORT_ONE.findall(src)
@@ -193,10 +244,258 @@ def import_graph(root: Path, files: list[str]) -> tuple[list[tuple[str, str]], d
                 imps += re.findall(r'"([^"]+)"', block)
             for imp in imps:
                 if imp.startswith(go_mod + "/"):
-                    d = imp[len(go_mod) + 1:]
-                    for g in go_dirs.get(d, [])[:20]:
-                        pairs.add((f, g))
+                    link(f, go_dirs.get(imp[len(go_mod) + 1:], []))
+        elif ext == ".rs":
+            methods.setdefault("Rust", "built-in scan of mod declarations and crate::/super::/self:: paths, "
+                                       "and use of the workspace's own crates")
+            for hit in _rust_links(f, src, rust, fileset):
+                link(f, hit)
+        elif ext == ".rb":
+            methods.setdefault("Ruby", "built-in scan of require_relative (and require of files under lib/)")
+            for rel, spec in RB_REQ.findall(src):
+                spec = spec if spec.endswith(".rb") else spec + ".rb"
+                cands = [_norm(str(PurePosixPath(f).parent / spec))] if rel else ["lib/" + spec, spec]
+                link(f, next((c for c in cands if c in fileset), ""))
+        elif ext == ".dart":
+            methods.setdefault("Dart", "built-in scan of relative imports and package: imports of the repo's own packages")
+            for spec in DART_DIR.findall(src):
+                if spec.startswith("package:"):
+                    pkg, _, rest = spec[len("package:"):].partition("/")
+                    if pkg in dart_pkgs:
+                        link(f, next((c for c in [_norm(f"{dart_pkgs[pkg]}/lib/{rest}")] if c in fileset), ""))
+                elif ":" not in spec:
+                    link(f, next((c for c in [_norm(str(PurePosixPath(f).parent / spec))] if c in fileset), ""))
+        elif ext in C_EXT:
+            methods.setdefault("C/C++", 'built-in scan of #include "..." lines, resolved next to the file, then by file name')
+            for spec in C_INC.findall(src):
+                link(f, _c_resolve(f, spec, fileset, by_name) or "")
     return sorted(pairs), methods
+
+
+def _norm(path: str) -> str:
+    """A repo-relative POSIX path with `.` and `..` folded away."""
+    out: list[str] = []
+    for part in path.split("/"):
+        if part == "..":
+            if out:
+                out.pop()
+        elif part not in ("", "."):
+            out.append(part)
+    return "/".join(out)
+
+
+def _js_file(base: str, fileset: set[str]) -> str | None:
+    for e in JS_TRY:
+        if base + e in fileset:
+            return base + e
+    if base.endswith((".js", ".jsx", ".mjs")):  # TypeScript's ESM style: `./x.js` names x.ts
+        stem = base.rsplit(".", 1)[0]
+        return next((stem + e for e in (".ts", ".tsx", ".mts") if stem + e in fileset), None)
+    return None
+
+
+def jsonc(text: str):
+    """JSON with comments and trailing commas, as tsconfig.json allows."""
+    out, i, n, in_str = [], 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            in_str = c != '"'
+        elif c == '"':
+            in_str = True
+            out.append(c)
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return json.loads(re.sub(r",(\s*[}\]])", r"\1", "".join(out)))
+
+
+def _ts_options(root: Path, rel: str, seen: set[str]) -> dict:
+    """compilerOptions paths and baseUrl from one config, following relative `extends` and `references`.
+
+    Returns {"paths": [(pattern, [repo-relative targets])], "base": repo-relative baseUrl or None}."""
+    out: dict = {"paths": [], "base": None}
+    if rel in seen or len(seen) > 8:
+        return out
+    seen.add(rel)
+    src = _read(root, rel)
+    try:
+        cfg = jsonc(src) if src else {}
+    except ValueError:
+        return out
+    if not isinstance(cfg, dict):
+        return out
+    here = str(PurePosixPath(rel).parent)
+    here = "" if here == "." else here
+    ext = cfg.get("extends")
+    for e in ([ext] if isinstance(ext, str) else ext if isinstance(ext, list) else []):
+        if isinstance(e, str) and e.startswith("."):
+            p = _norm(f"{here}/{e}")
+            parent = _ts_options(root, p if p.endswith(".json") else p + ".json", seen)
+            out["paths"] = parent["paths"] or out["paths"]
+            out["base"] = parent["base"] if parent["base"] is not None else out["base"]
+    co = cfg.get("compilerOptions") or {}
+    if isinstance(co.get("baseUrl"), str):
+        out["base"] = _norm(f"{here}/{co['baseUrl']}")
+    if isinstance(co.get("paths"), dict):
+        anchor = out["base"] if out["base"] is not None else here
+        out["paths"] = [(k, [_norm(f"{anchor}/{t}") for t in v if isinstance(t, str)])
+                        for k, v in co["paths"].items() if isinstance(v, list)]
+    for r in cfg.get("references") or []:  # a solution-style tsconfig.json keeps its aliases in tsconfig.app.json
+        if isinstance(r, dict) and isinstance(r.get("path"), str) and not out["paths"]:
+            p = _norm(f"{here}/{r['path']}")
+            sub = _ts_options(root, p if p.endswith(".json") else p + "/tsconfig.json", seen)
+            out["paths"] = sub["paths"]
+            out["base"] = out["base"] if out["base"] is not None else sub["base"]
+    return out
+
+
+def _ts_configs(root: Path, files: list[str]) -> dict[str, dict]:
+    """folder -> its tsconfig.json (else jsconfig.json) options, for every folder that has one."""
+    out: dict[str, dict] = {}
+    for name in ("jsconfig.json", "tsconfig.json"):  # tsconfig wins in a folder that has both
+        for f in files:
+            if PurePosixPath(f).name == name and "node_modules/" not in f:
+                opts = _ts_options(root, f, set())
+                if opts["paths"] or opts["base"] is not None:
+                    d = str(PurePosixPath(f).parent)
+                    out["" if d == "." else d] = opts
+    return out
+
+
+def _nearest(cfgs: dict[str, dict], f: str) -> dict | None:
+    d = str(PurePosixPath(f).parent)
+    d = "" if d == "." else d
+    while True:
+        if d in cfgs:
+            return cfgs[d]
+        if not d:
+            return None
+        d = str(PurePosixPath(d).parent)
+        d = "" if d == "." else d
+
+
+def _ts_alias(spec: str, cfg: dict, fileset: set[str]) -> str | None:
+    """Resolve `@/x`-style imports through `paths`, then bare ones through `baseUrl` (only to files that exist)."""
+    best = None
+    for pat, targets in cfg["paths"]:
+        if "*" in pat:
+            pre, _, post = pat.partition("*")
+            if spec.startswith(pre) and spec.endswith(post) and len(spec) >= len(pre) + len(post):
+                if best is None or len(pre) > best[0]:
+                    best = (len(pre), [t.replace("*", spec[len(pre):len(spec) - len(post)], 1) for t in targets])
+        elif spec == pat:
+            best = (len(pat) + 1, targets)
+            break
+    for t in (best[1] if best else []):
+        hit = _js_file(t, fileset)
+        if hit:
+            return hit
+    if cfg["base"] is not None:
+        return _js_file(_norm(f"{cfg['base']}/{spec}"), fileset)
+    return None
+
+
+def _rust_crates(root: Path, files: list[str], fileset: set[str]) -> dict:
+    """Crate roots (folders holding lib.rs or main.rs) and the workspace's own crate names -> their root folder."""
+    roots = {str(PurePosixPath(f).parent) for f in files if PurePosixPath(f).name in ("lib.rs", "main.rs")}
+    named: dict[str, str] = {}
+    for f in files:
+        if PurePosixPath(f).name == "Cargo.toml":
+            src = _read(root, f) or ""
+            m = re.search(r'^\[package\][^\[]*?^\s*name\s*=\s*"([^"]+)"', src, re.M | re.S)
+            d = str(PurePosixPath(f).parent)
+            src_dir = _norm(f"{'' if d == '.' else d}/src")
+            if m and f"{src_dir}/lib.rs" in fileset:
+                named[m.group(1).replace("-", "_")] = src_dir
+    return {"roots": roots, "named": named}
+
+
+def _rust_resolve(root_dir: str, segs: list[str], fileset: set[str]) -> str | None:
+    for i in range(len(segs), 0, -1):
+        base = "/".join([root_dir] * bool(root_dir) + segs[:i])
+        for c in (base + ".rs", base + "/mod.rs"):
+            if c in fileset:
+                return c
+    return next((c for c in (f"{root_dir}/lib.rs", f"{root_dir}/main.rs") if c in fileset), None)
+
+
+def _rust_links(f: str, src: str, rust: dict, fileset: set[str]) -> list[str]:
+    d = str(PurePosixPath(f).parent)
+    croot = None
+    while True:
+        if d in rust["roots"]:
+            croot = d
+            break
+        if d in (".", ""):
+            break
+        d = str(PurePosixPath(d).parent)
+    out = []
+    if croot is not None:
+        rel = f[len(croot) + 1:] if croot not in (".", "") else f
+        segs = rel[:-3].split("/")
+        if segs[-1] == "mod" or rel in ("lib.rs", "main.rs"):
+            segs = segs[:-1] if segs[-1] == "mod" else []
+        rd = "" if croot == "." else croot
+        for name in RUST_MOD.findall(src):
+            out.append(_rust_resolve(rd, segs + [name], fileset))
+        for head, tail, group in RUST_PATH.findall(src):
+            if not tail and not group:
+                continue
+            path = [p for p in tail.split("::") if p]
+            base = [] if head == "crate" else segs if head == "self" else segs[:-1]
+            while path and path[0] == "super":
+                base, path = base[:-1], path[1:]
+            items = [m.group(1).split("::") for it in (group.split(",") if group else [""])
+                     if (m := re.match(r"\s*(\w+(?:::\w+)*)", it))] or [[]]
+            for item in items:
+                out.append(_rust_resolve(rd, base + path + [x for x in item if x != "self"], fileset))
+    for name, tail in RUST_USE.findall(src):
+        if name in rust["named"] and name not in RUST_LOCAL and rust["named"][name] != croot:
+            out.append(_rust_resolve(rust["named"][name], [p for p in tail.split("::") if p], fileset))
+    return [o for o in out if o]
+
+
+def _dart_packages(root: Path, files: list[str]) -> dict[str, str]:
+    out = {}
+    for f in files:
+        if PurePosixPath(f).name == "pubspec.yaml":
+            m = re.search(r"""^name:\s*['"]?(\w+)""", _read(root, f) or "", re.M)
+            if m:
+                d = str(PurePosixPath(f).parent)
+                out[m.group(1)] = "" if d == "." else d
+    return out
+
+
+def _c_resolve(f: str, spec: str, fileset: set[str], by_name: dict[str, list[str]]) -> str | None:
+    near = _norm(str(PurePosixPath(f).parent / spec))
+    if near in fileset:
+        return near
+    cands = [c for c in by_name.get(PurePosixPath(spec).name, []) if c == spec or c.endswith("/" + spec)]
+    if not cands:
+        return None
+    here = PurePosixPath(f).parts
+    def shared(c: str) -> int:
+        n = 0
+        for a, b in zip(here, PurePosixPath(c).parts):
+            if a != b:
+                break
+            n += 1
+        return n
+    return max(sorted(cands), key=shared)
 
 
 def _py_resolve(f: str, level: int, name: str, fileset: set[str], py_mods: dict[str, str]) -> str | None:
@@ -278,7 +577,7 @@ def load_services(extra: Path | None = None) -> list[dict]:
 
 def _pkg_match(name: str, pats: list[str]) -> bool:
     for p in pats:
-        if p.endswith("/") and name.startswith(p):
+        if p.endswith(("/", ".", "\\", "::")) and name.startswith(p):  # a prefix: Go path, JVM/.NET or PHP namespace
             return True
         if "*" in p and fnmatch.fnmatchcase(name, p):
             return True
@@ -288,7 +587,8 @@ def _pkg_match(name: str, pats: list[str]) -> bool:
 
 
 def imported_packages(src: str, ext: str) -> set[str]:
-    """Names of outside packages a file imports (top-level for Python, package for JS, path for Go)."""
+    """Names of outside packages a file imports (top-level for Python, package for JS, path for Go, namespace for
+    JVM/.NET/PHP with a trailing separator, crate for Rust, gem for Ruby, package for Dart)."""
     out: set[str] = set()
     if ext == ".py":
         for level, alts in py_modules(src):
@@ -309,6 +609,20 @@ def imported_packages(src: str, ext: str) -> set[str]:
         out |= {i if i.endswith("/") else i + "/" for i in imps} | set(imps)
     elif ext in JVM_EXT:
         out |= {i + "." for i in JVM_IMPORT.findall(src)}  # matched by prefixes like "com.stripe."
+    elif ext == ".cs":
+        for ns in CS_USING.findall(src):
+            out |= {ns, ns + "."}
+    elif ext == ".php":
+        for base, group in PHP_USE.findall(src):
+            out.add(base + "\\")
+    elif ext == ".rs":
+        out |= {name for name, _ in RUST_USE.findall(src) if name not in RUST_LOCAL}
+    elif ext == ".rb":
+        for rel, spec in RB_REQ.findall(src):
+            if not rel:
+                out |= {spec, spec.split("/")[0], spec + "/"}
+    elif ext == ".dart":
+        out |= {spec[len("package:"):].split("/")[0] for spec in DART_DIR.findall(src) if spec.startswith("package:")}
     return out
 
 
@@ -319,7 +633,8 @@ def manifest_packages(root: Path, files: list[str]) -> set[str]:
         name = PurePosixPath(f).name
         src = None
         if name in ("package.json", "requirements.txt", "pyproject.toml", "go.mod", "Pipfile", "build.gradle", "build.gradle.kts",
-                    "pom.xml", "libs.versions.toml") or (
+                    "pom.xml", "libs.versions.toml", "Cargo.toml", "Gemfile", "composer.json", "pubspec.yaml",
+                    "Directory.Packages.props", "packages.config") or name.endswith(".csproj") or (
                 name.startswith("requirements") and name.endswith(".txt")):
             src = _read(root, f)
         if not src:
@@ -335,6 +650,39 @@ def manifest_packages(root: Path, files: list[str]) -> set[str]:
             out |= {f"{g}:{a}" for g, a in re.findall(r"""["']([\w.-]+):([\w.-]+):[\w.$-]+["']""", src)}
         elif name == "pom.xml":
             out |= {f"{g}:{a}" for g, a in re.findall(r"<groupId>([\w.-]+)</groupId>\s*<artifactId>([\w.-]+)</artifactId>", src)}
+        elif name == "Cargo.toml":
+            section = ""
+            for line in src.splitlines():
+                h = re.match(r"^\s*\[([^\]]+)\]", line)
+                if h:
+                    section = h.group(1)
+                    dep = re.match(r"(?:.*\.)?(?:dev-|build-)?dependencies\.([\w-]+)$", section)
+                    if dep:
+                        out |= {dep.group(1), dep.group(1).replace("-", "_")}
+                    continue
+                k = re.match(r"^\s*([\w-]+)\s*=", line)
+                if k and re.search(r"(?:^|\.)(?:dev-|build-)?dependencies$", section):
+                    out |= {k.group(1), k.group(1).replace("-", "_")}
+        elif name.endswith(".csproj") or name in ("Directory.Packages.props", "packages.config"):
+            out |= set(re.findall(r"""<(?:PackageReference|PackageVersion)\s+Include\s*=\s*["']([^"']+)["']""", src))
+            out |= set(re.findall(r"""<package\s+id\s*=\s*["']([^"']+)["']""", src))
+        elif name == "Gemfile":
+            out |= set(re.findall(r"""^\s*gem\s+['"]([^'"]+)['"]""", src, re.M))
+        elif name == "composer.json":
+            with contextlib.suppress(ValueError):
+                d = json.loads(src)
+                for k in ("require", "require-dev"):
+                    out |= {x for x in (d.get(k) or {}) if "/" in x}
+        elif name == "pubspec.yaml":
+            section = ""
+            for line in src.splitlines():
+                top = re.match(r"^(\w+):", line)
+                if top:
+                    section = top.group(1)
+                    continue
+                k = re.match(r"^  (\w+):", line)
+                if k and section in ("dependencies", "dev_dependencies", "dependency_overrides"):
+                    out.add(k.group(1))
         elif name == "go.mod":
             out |= {m + "/" for m in re.findall(r"^\s*(?:require\s+)?([\w.-]+\.[\w.-]+/\S+)\s+v", src, re.M)}
         else:
@@ -364,7 +712,7 @@ def find_services(root: Path, files: list[str], owned: dict[str, list[str]], ser
     env_files = [f for f in files if PurePosixPath(f).name.startswith(".env") or PurePosixPath(f).name in ("env.example", "example.env")]
     for f in files:
         ext = PurePosixPath(f).suffix
-        if ext not in CODE_EXT and f not in env_files:
+        if ext not in SOURCE_EXT and f not in env_files:
             continue
         src = _read(root, f)
         if src is None:
@@ -372,7 +720,7 @@ def find_services(root: Path, files: list[str], owned: dict[str, list[str]], ser
         comp = comp_of.get(f)
         pk = imported_packages(src, ext) if ext in CODE_EXT else set()
         envs = set(ENV_FILE_RE.findall(src)) if f in env_files else {m for rx in ENV_RES for m in rx.findall(src)}
-        hosts = {h.lower() for h in HOST_RE.findall(src)} if ext in CODE_EXT else set()
+        hosts = {h.lower() for h in HOST_RE.findall(src)} if ext in SOURCE_EXT else set()
         owner = {}  # each address belongs to the service with the most specific match (fcm.googleapis.com is Firebase)
         for h in hosts:
             best = max(((len(x), s["name"]) for s in services for x in s.get("hosts", []) if h == x or h.endswith("." + x)),
@@ -457,7 +805,7 @@ def build(root: Path, m: dict, files: list[str], owned: dict[str, list[str]], hi
                 cur["pairs"].append(x)
     tests = test_map(pairs, files)
     data = {
-        "methods": methods or {"code": "no Python, JS/TS or Go files found; links come from the Weave map only"},
+        "methods": methods or {"code": "no code in a language weave reads was found; links come from the Weave map only"},
         "pairs": pairs,
         "code_edges": [{"from": a, "to": b, "count": n, "examples": examples[(a, b)]} for (a, b), n in sorted(code_edges.items())],
         "services": services,

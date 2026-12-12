@@ -53,6 +53,121 @@ class ImportGraphTests(unittest.TestCase):
     def test_unparseable_python_falls_back_to_a_scan(self):
         self.assertEqual(lenses.py_modules("from .x import y\nthis is not python ("), [(1, "x")])
 
+    def graph(self, files: dict[str, str]):
+        write(self.root, files)
+        return lenses.import_graph(self.root, sorted(files))
+
+    def test_typescript_path_aliases_without_dependency_cruiser(self):
+        pairs, methods = self.graph({
+            # comments and trailing commas, as tsconfig allows; "/*" inside a string is not a comment
+            "tsconfig.json": '{\n  // aliases\n  "extends": "./tsconfig.base.json",\n  "compilerOptions": {\n'
+                             '    "paths": {"@/*": ["./src/*"], "#ui": ["./src/ui/index.ts"],},\n  },\n}\n',
+            "tsconfig.base.json": '{"compilerOptions": {"baseUrl": "."}}',
+            "src/ui/index.ts": "export const b = 1\n", "src/lib/util.ts": "export const x = 1\n",
+            "src/lib/esm.ts": "export const e = 1\n", "src/shared/date.ts": "export const d = 1\n",
+            "src/app.ts": 'import { x } from "@/lib/util"\nimport { b } from "#ui"\nimport "./lib/esm.js"\n'
+                          'import { d } from "src/shared/date"\nimport React from "react"\n',
+            "web/jsconfig.json": '{"compilerOptions": {"paths": {"~/*": ["./*"]}}}',
+            "web/a.js": 'import b from "~/b"\n', "web/b.js": "export default 1\n",
+        })
+        for pair in [("src/app.ts", "src/lib/util.ts"), ("src/app.ts", "src/ui/index.ts"), ("src/app.ts", "src/lib/esm.ts"),
+                     ("src/app.ts", "src/shared/date.ts"),  # baseUrl, inherited through extends
+                     ("web/a.js", "web/b.js")]:  # the nearest config wins
+            self.assertIn(pair, pairs)
+        self.assertEqual(len(pairs), 5)  # react is not a repo file
+        self.assertIn("path aliases", methods["JS/TS"])
+
+    def test_solution_style_tsconfig_reads_aliases_from_its_references(self):
+        pairs, _ = self.graph({
+            "tsconfig.json": '{"files": [], "references": [{"path": "./tsconfig.app.json"}]}',
+            "tsconfig.app.json": '{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}',
+            "src/a.tsx": 'import { B } from "@/components/B"\n', "src/components/B/index.tsx": "export const B = 1\n",
+        })
+        self.assertEqual(pairs, [("src/a.tsx", "src/components/B/index.tsx")])
+
+    def test_jsonc_reader(self):
+        self.assertEqual(lenses.jsonc('{"a": "x//y", /* c */ "b": [1, 2,], // end\n}'), {"a": "x//y", "b": [1, 2]})
+
+    def test_rust_mod_and_crate_paths(self):
+        pairs, methods = self.graph({
+            "Cargo.toml": '[workspace]\nmembers = ["core"]\n\n[package]\nname = "app"\n',
+            "src/main.rs": "mod api;\nmod store;\nuse core_lib::model::User;\nfn main() {}\n",
+            "src/api.rs": "mod routes;\nuse crate::store::{db, cache::Cache};\n",
+            "src/api/routes.rs": "use super::super::store::db;\nuse self::helpers;\n",
+            "src/store/mod.rs": "pub mod db;\npub mod cache;\n", "src/store/db.rs": "", "src/store/cache.rs": "",
+            "core/Cargo.toml": '[package]\nname = "core-lib"\n', "core/src/lib.rs": "pub mod model;\n",
+            "core/src/model.rs": "pub struct User;\n",
+        })
+        for pair in [("src/main.rs", "src/api.rs"), ("src/main.rs", "src/store/mod.rs"), ("src/api.rs", "src/api/routes.rs"),
+                     ("src/api.rs", "src/store/db.rs"), ("src/api.rs", "src/store/cache.rs"),
+                     ("src/api/routes.rs", "src/store/db.rs"), ("src/store/mod.rs", "src/store/db.rs"),
+                     ("src/main.rs", "core/src/model.rs"),  # a workspace crate, by its name with - as _
+                     ("core/src/lib.rs", "core/src/model.rs")]:
+            self.assertIn(pair, pairs)
+        self.assertIn("Rust", methods)
+
+    def test_csharp_using_matches_namespaces(self):
+        pairs, methods = self.graph({
+            "Api/Controllers/Orders.cs": "using System;\nusing Shop.Data;\nusing static Shop.Util.Money;\n"
+                                         "namespace Shop.Api;\nclass Orders {}\n",
+            "Data/Db.cs": "namespace Shop.Data\n{\n  class Db {}\n}\n", "Data/Repo.cs": "namespace Shop.Data;\nclass Repo {}\n",
+            "Util/Money.cs": "namespace Shop.Util;\nstatic class Money {}\n", "Util/Other.cs": "namespace Shop.Util;\n",
+        })
+        self.assertEqual(pairs, [("Api/Controllers/Orders.cs", "Data/Db.cs"), ("Api/Controllers/Orders.cs", "Data/Repo.cs"),
+                                 ("Api/Controllers/Orders.cs", "Util/Money.cs")])  # the static class, not its namespace
+        self.assertIn("namespace", methods["C#"])
+
+    def test_ruby_require_relative(self):
+        pairs, methods = self.graph({
+            "app/main.rb": "require_relative 'models/user'\nrequire_relative '../lib/thing.rb'\nrequire 'json'\nrequire 'billing/invoice'\n",
+            "app/models/user.rb": "", "lib/thing.rb": "", "lib/billing/invoice.rb": "",
+        })
+        self.assertEqual(pairs, [("app/main.rb", "app/models/user.rb"), ("app/main.rb", "lib/billing/invoice.rb"),
+                                 ("app/main.rb", "lib/thing.rb")])
+        self.assertIn("require_relative", methods["Ruby"])
+
+    def test_php_use_and_require(self):
+        pairs, methods = self.graph({
+            "src/Http/Controller.php": "<?php\nnamespace App\\Http;\n\nuse App\\Models\\User;\nuse App\\Services\\{Mailer, Billing as B};\n"
+                                       "use Stripe\\StripeClient;\nrequire_once __DIR__ . '/../helpers.php';\n"
+                                       "class Controller { use Traits\\Loggable; }\n",
+            "src/Models/User.php": "<?php\nnamespace App\\Models;\nclass User {}\n",
+            "src/Services/Mailer.php": "<?php\nnamespace App\\Services;\nclass Mailer {}\n",
+            "src/Services/Billing.php": "<?php\nnamespace App\\Services;\nclass Billing {}\n",
+            "src/helpers.php": "<?php\nfunction h() {}\n",
+        })
+        self.assertEqual(pairs, [("src/Http/Controller.php", "src/Models/User.php"),
+                                 ("src/Http/Controller.php", "src/Services/Billing.php"),
+                                 ("src/Http/Controller.php", "src/Services/Mailer.php"),
+                                 ("src/Http/Controller.php", "src/helpers.php")])
+        self.assertIn("PHP", methods)
+
+    def test_dart_package_and_relative_imports(self):
+        pairs, methods = self.graph({
+            "app/pubspec.yaml": "name: shop_app\ndependencies:\n  flutter:\n    sdk: flutter\n",
+            "app/lib/main.dart": "import 'package:shop_app/screens/home.dart';\nimport 'package:flutter/material.dart';\n"
+                                 "import 'dart:async';\nexport 'util.dart';\npart 'main.g.dart';\n",
+            "app/lib/screens/home.dart": "import '../util.dart';\n", "app/lib/util.dart": "", "app/lib/main.g.dart": "",
+        })
+        self.assertEqual(pairs, [("app/lib/main.dart", "app/lib/main.g.dart"), ("app/lib/main.dart", "app/lib/screens/home.dart"),
+                                 ("app/lib/main.dart", "app/lib/util.dart"), ("app/lib/screens/home.dart", "app/lib/util.dart")])
+        self.assertIn("Dart", methods)
+
+    def test_c_includes_resolve_next_to_the_file_then_by_name(self):
+        pairs, methods = self.graph({
+            "src/net/socket.c": '#include "socket.h"\n#include "util/log.h"\n#include <stdio.h>\n#include "missing.h"\n',
+            "src/net/socket.h": "", "include/util/log.h": "", "other/util/log.h.bak": "",
+            "src/app/main.cpp": '#include "config.hpp"\n', "src/app/config.hpp": "", "vendor/x/config.hpp": "",
+        })
+        self.assertEqual(pairs, [("src/app/main.cpp", "src/app/config.hpp"), ("src/net/socket.c", "include/util/log.h"),
+                                 ("src/net/socket.c", "src/net/socket.h")])
+        self.assertIn("C/C++", methods)
+
+    def test_swift_is_named_as_not_linked(self):
+        pairs, methods = self.graph({"App/View.swift": "import SwiftUI\n", "App/Model.swift": "struct M {}\n"})
+        self.assertEqual(pairs, [])
+        self.assertIn("not linked", methods["Swift"])
+
 
 class ServicesTests(unittest.TestCase):
     def setUp(self):
@@ -80,6 +195,59 @@ class ServicesTests(unittest.TestCase):
         self.assertEqual(found["OpenAI API"]["status"], "possible")  # listed in a manifest, never imported
         self.assertEqual(found["OpenAI API"]["uses"], [])
         self.assertEqual(found["PostgreSQL"]["kind"], "data")
+
+    def found(self, files: dict[str, str], owned: dict[str, list[str]]) -> dict:
+        write(self.root, files)
+        return {s["name"]: s for s in lenses.find_services(self.root, sorted(files), owned, lenses.load_services())}
+
+    def test_sdk_imports_in_every_language(self):
+        found = self.found({
+            "rs/pay.rs": "use stripe::Client;\n", "cs/Mail.cs": "using SendGrid;\nusing SendGrid.Helpers.Mail;\n",
+            "rb/sms.rb": "require 'twilio-ruby'\n", "php/Db.php": "<?php\nuse MongoDB\\Client;\n",
+            "dart/main.dart": "import 'package:firebase_core/firebase_core.dart';\n",
+            "kt/Pay.kt": "import com.anthropic.client.AnthropicClient\n",  # JVM namespaces match as prefixes too
+        }, {"Rs": ["rs/pay.rs"], "Cs": ["cs/Mail.cs"], "Rb": ["rb/sms.rb"], "Php": ["php/Db.php"],
+            "Dart": ["dart/main.dart"], "Kt": ["kt/Pay.kt"]})
+        for svc, comp in [("Stripe", "Rs"), ("SendGrid", "Cs"), ("Twilio", "Rb"), ("MongoDB", "Php"), ("Firebase", "Dart"),
+                          ("Anthropic API", "Kt")]:
+            self.assertEqual(found[svc]["status"], "found", svc)
+            self.assertEqual([u["component"] for u in found[svc]["uses"]], [comp])
+
+    def test_settings_and_addresses_in_any_source_file(self):
+        found = self.found({
+            "ios/Api.swift": 'let u = URL(string: "https://api.openai.com/v1")!\n',
+            "deploy.sh": 'curl https://api.stripe.com/v1/charges\n',
+            "rs/cfg.rs": 'let k = std::env::var("SENTRY_DSN");\n', "rb/cfg.rb": "k = ENV.fetch('POSTHOG_KEY')\n",
+            "cs/Cfg.cs": 'var k = Environment.GetEnvironmentVariable("ALGOLIA_APP_ID");\n',
+            "README.md": "See https://api.twilio.com for details\n",  # docs are not sources
+        }, {"Ios": ["ios/Api.swift"], "Ops": ["deploy.sh"], "Rs": ["rs/cfg.rs"], "Rb": ["rb/cfg.rb"], "Cs": ["cs/Cfg.cs"]})
+        self.assertEqual(found["OpenAI API"]["status"], "found")
+        self.assertEqual(found["Stripe"]["uses"][0]["component"], "Ops")
+        self.assertEqual(found["Sentry"]["uses"][0]["evidence"][0]["what"], "rs/cfg.rs reads SENTRY_DSN")
+        self.assertEqual(found["PostHog"]["uses"][0]["component"], "Rb")
+        self.assertEqual(found["Algolia"]["uses"][0]["component"], "Cs")
+        self.assertNotIn("Twilio", found)
+
+    def test_manifests_of_every_ecosystem(self):
+        write(self.root, {
+            "Cargo.toml": '[package]\nname = "x"\n\n[dependencies]\nasync-stripe = "0.37"\nserde = "1"\n\n'
+                          '[dependencies.aws-sdk-s3]\nversion = "1"\n\n[target.\'cfg(unix)\'.dev-dependencies]\nrusqlite = "0.31"\n',
+            "Api/Api.csproj": '<Project><ItemGroup><PackageReference Include="Npgsql" Version="8" /></ItemGroup></Project>',
+            "Gemfile": "source 'https://rubygems.org'\ngem 'sentry-ruby'\ngem \"rails\", \"~> 7\"\n",
+            "composer.json": '{"require": {"php": "^8.2", "predis/predis": "^2"}, "require-dev": {"phpunit/phpunit": "^10"}}',
+            "app/pubspec.yaml": "name: app\ndependencies:\n  flutter:\n    sdk: flutter\n  supabase_flutter: ^2.0.0\n"
+                                "dev_dependencies:\n  test: any\nflutter:\n  uses-material-design: true\n",
+        })
+        files = ["Api/Api.csproj", "Cargo.toml", "Gemfile", "app/pubspec.yaml", "composer.json"]
+        declared = lenses.manifest_packages(self.root, files)
+        for name in ["async-stripe", "aws_sdk_s3", "rusqlite", "Npgsql", "sentry-ruby", "rails", "predis/predis",
+                     "supabase_flutter", "test"]:
+            self.assertIn(name, declared)
+        for name in ["x", "version", "php", "uses-material-design", "sdk"]:
+            self.assertNotIn(name, declared)
+        found = {s["name"]: s for s in lenses.find_services(self.root, files, {}, lenses.load_services())}
+        for svc in ["Stripe", "Amazon Web Services", "SQLite", "PostgreSQL", "Sentry", "Redis", "Supabase"]:
+            self.assertEqual(found[svc]["status"], "possible", svc)
 
 
 class CouplingTests(unittest.TestCase):
@@ -391,7 +559,7 @@ class DepcruiseTests(unittest.TestCase):
         write(self.root, {
             "tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["src/*"]}}}',
             "src/lib/util.ts": "export const x = 1\n",
-            "src/api/routes.ts": 'import { x } from "@/lib/util"\n',  # an alias the built-in scan can't resolve
+            "src/api/routes.ts": 'import { x } from "@/lib/util"\n',  # an alias
         })
         self.files = ["src/api/routes.ts", "src/lib/util.ts", "tsconfig.json"]
 
@@ -421,8 +589,9 @@ class DepcruiseTests(unittest.TestCase):
     def test_an_empty_result_falls_back_and_says_why(self):
         self.fake([])
         pairs, methods = lenses.import_graph(self.root, self.files)
-        self.assertEqual(pairs, [])  # the alias stays unresolved by the built-in scan
+        self.assertEqual(pairs, [("src/api/routes.ts", "src/lib/util.ts")])  # the built-in scan reads the alias too
         self.assertIn("read no files", methods["JS/TS"])
+        self.assertIn("path aliases", methods["JS/TS"])
 
     def test_the_repos_own_config_wins(self):
         (self.root / ".dependency-cruiser.cjs").write_text("module.exports = {}\n")
