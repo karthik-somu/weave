@@ -176,7 +176,8 @@ class DotTests(unittest.TestCase):
         dot = lenses.map_dot(m, data)
         self.assertEqual(dot, lenses.map_dot(m, data))  # deterministic
         self.assertIn('class="uses map code"', dot)  # the table edge and the code edge are one line
-        self.assertIn('label="SQL"', dot)  # the stored word wins over "imports ×3"
+        self.assertIn('label="SQL"', dot)  # stored words only; the count is in the hover text
+        self.assertIn("API imports Store 3×", dot)
         self.assertIn("shape=cylinder", dot)  # data store
         self.assertIn('class="together"', dot)
         self.assertIn("constraint=false", dot)  # coupling never moves Components

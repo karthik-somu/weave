@@ -385,7 +385,8 @@ async function drawLens() {
   }
   wrap.replaceChildren(svg);
   if (!wrap.classList.contains('zoomable')) { svg.removeAttribute('width'); svg.removeAttribute('height'); }
-  else { svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%'); }
+  else { svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%');
+    const vb = svg.viewBox.baseVal; if (vb && vb.width) wrap.style.height = Math.max(320, Math.min(window.innerHeight * 0.75, wrap.clientWidth * vb.height / vb.width + 16)) + "px"; }
   wireMap();
 }
 function impactPanel() {

@@ -611,8 +611,10 @@ class Loom:
         flows = flows or []
         head = workspace.head(self.root) or "none"
         cfg = {"coupling": self.c("lenses", "coupling", {})} if self.warped else {}
+        extra = self.orch / "services.json"
         key = hashlib.sha1(json.dumps([head, text, [[s["component"] for s in f.get("steps", [])] + [f["title"]] for f in flows],
-                                       cfg], sort_keys=True).encode()).hexdigest()[:16]
+                                       cfg, lenses.code_stamp(), extra.read_text() if extra.exists() else ""],
+                                      sort_keys=True).encode()).hexdigest()[:16]
         cache_p = self.orch / "lenses.json"
         with contextlib.suppress(OSError, ValueError):
             cached = json.loads(cache_p.read_text())
@@ -1983,7 +1985,7 @@ CI_FILES = (".github/workflows", ".gitlab-ci.yml", ".circleci", "azure-pipelines
 
 def pipeline_facts(loom: Loom) -> dict:
     """What a pipeline would run: the suite, then every Proof and Journey command planned so far (ADR-0015)."""
-    found = [x for x in CI_FILES if (loom.root / x).exists()]
+    found = [r.prefix + x for r in loom.repos() for x in CI_FILES if (r.path / x).exists()]  # every repo in a workspace
     suite = loom.suite_of(None) if loom.warped else detect_suite(loom.root)
     proofs: list[str] = []
     for t in (loom.tickets() if loom.warped else {}).values():

@@ -27,7 +27,18 @@ import draft
 import unravel
 
 HERE = Path(__file__).resolve().parent
-CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".go"}
+
+
+def code_stamp() -> str:
+    """Changes when this module or the services list changes, so cached links are redrawn after an upgrade."""
+    import hashlib
+    h = hashlib.sha1()
+    for p in (Path(__file__), HERE / "services.json"):
+        with contextlib.suppress(OSError):
+            h.update(p.read_bytes())
+    return h.hexdigest()[:12]
+JVM_EXT = {".kt", ".kts", ".java", ".scala"}
+CODE_EXT = {".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte", ".go"} | JVM_EXT
 JS_EXT = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte"}
 COUPLING = {"min_revs": 5, "min_shared": 5, "min_coupling": 0.30, "max_changeset": 30}
 MAX_HOPS = 3
@@ -44,6 +55,9 @@ ENV_FILE_RE = re.compile(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]{2,})\s*=", re.M)
 HOST_RE = re.compile(r"""https?://([a-z0-9][a-z0-9.-]*\.[a-z]{2,})""", re.I)
 GO_IMPORT_BLOCK = re.compile(r"^import\s*\(([^)]*)\)", re.M | re.S)
 GO_IMPORT_ONE = re.compile(r'^import\s+(?:\w+\s+)?"([^"]+)"', re.M)
+JVM_PACKAGE = re.compile(r"^\s*package\s+([\w.]+)", re.M)
+JVM_IMPORT = re.compile(r"^\s*import\s+(?:static\s+)?([\w.]+)", re.M)
+GRADLE_DEP = re.compile(r"""(?:implementation|api|compileOnly|runtimeOnly|testImplementation|kapt|ksp)\s*\(?\s*["']([\w.-]+):([\w.-]+)""")
 
 
 # ---------------------------------------------------------------- reading files
@@ -109,9 +123,33 @@ def import_graph(root: Path, files: list[str]) -> tuple[list[tuple[str, str]], d
     for f in files:
         if f.endswith(".go") and not f.endswith("_test.go"):
             go_dirs[str(PurePosixPath(f).parent)].append(f)
+    jvm_pkgs: dict[str, list[str]] = defaultdict(list)  # package -> files, and package.Class -> file
+    jvm_src: dict[str, str] = {}
+    for f in files:
+        if PurePosixPath(f).suffix in JVM_EXT:
+            src = _read(root, f)
+            if src is None:
+                continue
+            jvm_src[f] = src
+            m = JVM_PACKAGE.search(src)
+            if m:
+                jvm_pkgs[m.group(1)].append(f)
+                jvm_pkgs[m.group(1) + "." + PurePosixPath(f).stem].append(f)
     for f in files:
         ext = PurePosixPath(f).suffix
         if ext not in CODE_EXT or (ext in JS_EXT and js_done):
+            continue
+        if ext in JVM_EXT:
+            methods.setdefault("Kotlin/Java", "built-in scan of package and import lines (same-package use is not seen)")
+            for imp in JVM_IMPORT.findall(jvm_src.get(f, "")):
+                parts = imp.split(".")
+                for i in range(len(parts), 1, -1):  # the class itself, else its package
+                    hit = jvm_pkgs.get(".".join(parts[:i]))
+                    if hit:
+                        for g in hit[:20]:
+                            if g != f:
+                                pairs.add((f, g))
+                        break
             continue
         src = _read(root, f)
         if src is None:
@@ -245,6 +283,8 @@ def imported_packages(src: str, ext: str) -> set[str]:
         for block in GO_IMPORT_BLOCK.findall(src):
             imps += re.findall(r'"([^"]+)"', block)
         out |= {i if i.endswith("/") else i + "/" for i in imps} | set(imps)
+    elif ext in JVM_EXT:
+        out |= {i + "." for i in JVM_IMPORT.findall(src)}  # matched by prefixes like "com.stripe."
     return out
 
 
@@ -254,7 +294,8 @@ def manifest_packages(root: Path, files: list[str]) -> set[str]:
     for f in files:
         name = PurePosixPath(f).name
         src = None
-        if name in ("package.json", "requirements.txt", "pyproject.toml", "go.mod", "Pipfile") or (
+        if name in ("package.json", "requirements.txt", "pyproject.toml", "go.mod", "Pipfile", "build.gradle", "build.gradle.kts",
+                    "pom.xml", "libs.versions.toml") or (
                 name.startswith("requirements") and name.endswith(".txt")):
             src = _read(root, f)
         if not src:
@@ -264,6 +305,12 @@ def manifest_packages(root: Path, files: list[str]) -> set[str]:
                 d = json.loads(src)
                 for k in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
                     out |= set((d.get(k) or {}).keys())
+        elif name in ("build.gradle", "build.gradle.kts", "libs.versions.toml"):
+            out |= {f"{g}:{a}" for g, a in GRADLE_DEP.findall(src)}
+            out |= {f"{g}:{a}" for g, a in re.findall(r"""module\s*=\s*["']([\w.-]+):([\w.-]+)""", src)}
+            out |= {f"{g}:{a}" for g, a in re.findall(r"""["']([\w.-]+):([\w.-]+):[\w.$-]+["']""", src)}
+        elif name == "pom.xml":
+            out |= {f"{g}:{a}" for g, a in re.findall(r"<groupId>([\w.-]+)</groupId>\s*<artifactId>([\w.-]+)</artifactId>", src)}
         elif name == "go.mod":
             out |= {m + "/" for m in re.findall(r"^\s*(?:require\s+)?([\w.-]+\.[\w.-]+/\S+)\s+v", src, re.M)}
         else:
@@ -302,6 +349,12 @@ def find_services(root: Path, files: list[str], owned: dict[str, list[str]], ser
         pk = imported_packages(src, ext) if ext in CODE_EXT else set()
         envs = set(ENV_FILE_RE.findall(src)) if f in env_files else {m for rx in ENV_RES for m in rx.findall(src)}
         hosts = {h.lower() for h in HOST_RE.findall(src)} if ext in CODE_EXT else set()
+        owner = {}  # each address belongs to the service with the most specific match (fcm.googleapis.com is Firebase)
+        for h in hosts:
+            best = max(((len(x), s["name"]) for s in services for x in s.get("hosts", []) if h == x or h.endswith("." + x)),
+                       default=None)
+            if best:
+                owner[h] = best[1]
         for svc in services:
             hit = next((p for p in sorted(pk) if _pkg_match(p, svc.get("packages", []))), None)
             if hit:
@@ -309,7 +362,7 @@ def find_services(root: Path, files: list[str], owned: dict[str, list[str]], ser
             ev = next((e for e in sorted(envs) if any(e.startswith(x) for x in svc.get("env", []))), None)
             if ev:
                 note(svc, comp, "setting", f"{f} reads {ev}")
-            h = next((h for h in sorted(hosts) if any(h == x or h.endswith("." + x) for x in svc.get("hosts", []))), None)
+            h = next((h for h in sorted(hosts) if owner.get(h) == svc["name"]), None)
             if h:
                 note(svc, comp, "address", f"{f} calls {h}")
     declared = manifest_packages(root, files)
@@ -610,13 +663,25 @@ def map_dot(m: dict, data: dict) -> str:
                    f'label={_q(_cut(s["name"], 28))}, tooltip={_q(s["name"] + " (" + s["kind"] + ")" + (" · possible" if s["status"] == "possible" else ""))}];')
     mapped = {(e["from"], e["to"]): e for e in m["edges"] if e["from"] in ids and e["to"] in ids}
     code = {(e["from"], e["to"]): e for e in data["code_edges"] if e["from"] in ids and e["to"] in ids}
-    for k in sorted(set(mapped) | set(code), key=lambda k: (list(ids).index(k[0]), list(ids).index(k[1]))):
-        e, ce = mapped.get(k), code.get(k)
-        cls = "uses" + (" map" if e else "") + (" code" if ce else "")
-        label = (e or {}).get("label") or (f"imports ×{ce['count']}" if ce else "")
-        tip = "; ".join(([f"the Weave map: {k[0]} → {k[1]}"] if e else []) + ((ce or {}).get("examples") or []))
-        out.append(f'  {ids[k[0]]} -> {ids[k[1]]} [id={_q("e-" + ids[k[0]] + "-" + ids[k[1]])}, class={_q(cls)}, '
-                   f'label={_q(_cut(label, 30))}, tooltip={_q(tip)}];')
+    order = list(ids)
+    done: set = set()
+    for k in sorted(set(mapped) | set(code), key=lambda k: (order.index(k[0]), order.index(k[1]))):
+        if k in done:
+            continue
+        back = (k[1], k[0])
+        both = back in mapped or back in code
+        done |= {k, back}
+        es = [x for x in (mapped.get(k), mapped.get(back)) if x]
+        cs = [x for x in (code.get(k), code.get(back)) if x]
+        cls = "uses" + (" map" if es else "") + (" code" if cs else "")
+        words = [x["label"] for x in es if x.get("label")]
+        label = " / ".join(dict.fromkeys(words))  # stored words only; counts go in the hover text
+        n = sum(x["count"] for x in cs)
+        tip = "; ".join([f"the Weave map: {x['from']} → {x['to']}" for x in es]
+                        + [f"{x['from']} imports {x['to']} {x['count']}×" for x in cs] + [ex for x in cs for ex in x.get("examples", [])[:2]])
+        width = 1 + min(2.5, (n ** 0.5) / 4) if n else 1
+        out.append(f'  {ids[k[0]]} -> {ids[k[1]]} [id={_q("e-" + ids[k[0]] + "-" + ids[k[1]])}, class={_q(cls + (" both" if both else ""))}, '
+                   f'label={_q(_cut(label, 30))}, tooltip={_q(tip)}, penwidth={width:.2f}' + (", dir=both" if both else "") + "];")
     for s in data["services"]:
         for u in s["uses"]:
             if u["component"] in ids:
