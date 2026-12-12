@@ -115,9 +115,11 @@ def import_graph(root: Path, files: list[str]) -> tuple[list[tuple[str, str]], d
             parts = mod.split(".")
             for i in range(len(parts)):
                 py_mods.setdefault(".".join(parts[i:]), f)
-    js_done = _depcruise(root, fileset, pairs)
+    js_done, js_note = _depcruise(root, fileset, pairs)
     if js_done:
         methods["JS/TS"] = "dependency-cruiser (exact)"
+    elif js_note:
+        methods["JS/TS"] = js_note
     go_mod = _go_module(root)
     go_dirs: dict[str, list[str]] = defaultdict(list)
     for f in files:
@@ -220,26 +222,48 @@ def _go_module(root: Path) -> str | None:
     return None
 
 
-def _depcruise(root: Path, fileset: set[str], pairs: set) -> bool:
-    """Use dependency-cruiser's JSON when the repo has it installed. Never downloads anything."""
+DEPCRUISE_CONFIGS = (".dependency-cruiser.js", ".dependency-cruiser.cjs", ".dependency-cruiser.mjs", ".dependency-cruiser.json")
+
+
+def _depcruise(root: Path, fileset: set[str], pairs: set) -> tuple[bool, str]:
+    """Use dependency-cruiser's JSON when the repo has it installed. Never downloads anything, never writes in the repo.
+
+    Returns (used, note). The repo's own config is used when it has one; otherwise a temporary config that only
+    points at tsconfig.json (so path aliases resolve) and stops at node_modules. An empty result is not trusted."""
     exe = root / "node_modules" / ".bin" / "depcruise"
     if not exe.exists():
-        return False
-    srcs = sorted({f.split("/")[0] for f in fileset if PurePosixPath(f).suffix in JS_EXT and "/" in f})
-    if not srcs:
-        return False
-    try:
-        out = subprocess.run([str(exe), "--output-type", "json", *srcs], cwd=root, capture_output=True,
-                             text=True, timeout=120)
-        data = json.loads(out.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return False
+        return False, ""
+    js = sorted(f for f in fileset if PurePosixPath(f).suffix in JS_EXT and not f.startswith("node_modules/"))
+    if not js:
+        return False, ""
+    targets = sorted({f.split("/")[0] for f in js if "/" in f}) + [f for f in js if "/" not in f]
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg = next((root / c for c in DEPCRUISE_CONFIGS if (root / c).exists()), None)
+        if cfg is None:
+            cfg = Path(tmp) / "weave-depcruise.cjs"
+            opts = {"doNotFollow": {"path": "node_modules"}, "tsPreCompilationDeps": True}
+            if (root / "tsconfig.json").exists():
+                opts["tsConfig"] = {"fileName": "tsconfig.json"}
+            cfg.write_text("module.exports = " + json.dumps({"options": opts}) + ";\n")
+        try:
+            out = subprocess.run([str(exe), "--config", str(cfg), "--output-type", "json", *targets], cwd=root,
+                                 capture_output=True, text=True, timeout=180)
+            data = json.loads(out.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return False, "dependency-cruiser is installed but didn't run; built-in scan used"
+    found = 0
     for m in data.get("modules", []):
+        if m.get("source") in fileset:
+            found += 1
         for d in m.get("dependencies", []):
             a, b = m.get("source"), d.get("resolved")
             if a in fileset and b in fileset and a != b:
                 pairs.add((a, b))
-    return True
+    if not found:  # e.g. a TypeScript version it doesn't support: it reads nothing and says nothing
+        return False, ("dependency-cruiser read no files (check `npx depcruise --info` for an unsupported "
+                       "TypeScript version); built-in scan used")
+    return True, ""
 
 
 # ---------------------------------------------------------------- Outside services

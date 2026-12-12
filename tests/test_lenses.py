@@ -380,3 +380,52 @@ class PipelineTests(LoomTestCase):
         (self.repo / ".github/workflows/ci.yml").write_text("name: ci\n")
         self.assertNotIn("offer:", self.loom("pipeline"))
         self.assertIn("CI found: .github/workflows", self.loom("pipeline"))
+
+
+class DepcruiseTests(unittest.TestCase):
+    """dependency-cruiser is used only when the repo has it installed; a stand-in script plays it here (no Node needed)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        write(self.root, {
+            "tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["src/*"]}}}',
+            "src/lib/util.ts": "export const x = 1\n",
+            "src/api/routes.ts": 'import { x } from "@/lib/util"\n',  # an alias the built-in scan can't resolve
+        })
+        self.files = ["src/api/routes.ts", "src/lib/util.ts", "tsconfig.json"]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def fake(self, modules: list) -> Path:
+        exe = self.root / "node_modules/.bin/depcruise"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        log = self.root.parent / (self.root.name + "-args.txt")
+        payload = json.dumps({"modules": modules}).replace("'", "'\\''")
+        exe.write_text(f"#!/bin/sh\necho \"$@\" > '{log}'\ncat \"$2\" >> '{log}'\necho '{payload}'\n")
+        exe.chmod(0o755)
+        return log
+
+    def test_exact_links_from_dependency_cruiser(self):
+        log = self.fake([{"source": "src/api/routes.ts", "dependencies": [{"resolved": "src/lib/util.ts"}]},
+                         {"source": "src/lib/util.ts", "dependencies": []}])
+        pairs, methods = lenses.import_graph(self.root, self.files)
+        self.assertEqual(pairs, [("src/api/routes.ts", "src/lib/util.ts")])
+        self.assertEqual(methods["JS/TS"], "dependency-cruiser (exact)")
+        args = log.read_text()
+        self.assertIn("--config", args)
+        self.assertIn('"tsConfig": {"fileName": "tsconfig.json"}', args)  # weave's temporary config, outside the repo
+        self.assertFalse(any(p.name.startswith("weave-depcruise") for p in self.root.rglob("*")))
+
+    def test_an_empty_result_falls_back_and_says_why(self):
+        self.fake([])
+        pairs, methods = lenses.import_graph(self.root, self.files)
+        self.assertEqual(pairs, [])  # the alias stays unresolved by the built-in scan
+        self.assertIn("read no files", methods["JS/TS"])
+
+    def test_the_repos_own_config_wins(self):
+        (self.root / ".dependency-cruiser.cjs").write_text("module.exports = {}\n")
+        log = self.fake([{"source": "src/lib/util.ts", "dependencies": []}])
+        lenses.import_graph(self.root, self.files)
+        self.assertIn(str(self.root / ".dependency-cruiser.cjs"), log.read_text())
