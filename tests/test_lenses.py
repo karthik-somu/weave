@@ -220,7 +220,7 @@ class LoomLensTests(LoomTestCase):
         self.assertEqual([x["name"] for x in s["lenses"]["services"]], ["Stripe"])
         self.assertNotIn("pairs", s["lenses"])  # file-level lists stay in the cache
         self.assertIn("lenses.json", (r / ".orchestrator/.gitignore").read_text().split())
-        self.assertFalse((r / ".orchestrator/unravel").exists())  # the cache creates no unravel folder
+        self.assertFalse((r / ".orchestrator/unravel/lenses.json").exists())  # the cache lives beside state.js
 
     def test_checklist_from_a_feature_diff(self):
         r = self.build()
@@ -256,3 +256,100 @@ class LoomLensTests(LoomTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ContextTests(LoomLensTests):
+    """Context files, the Context index and the routing block (ADRs 0014, 0015)."""
+    test_pattern_impact_and_dashboard_state = None
+    test_checklist_from_a_feature_diff = None
+    test_unlabeled_links_are_listed_for_words = None
+
+    def test_every_component_gets_a_context_file_with_links_from_code(self):
+        r = self.build()
+        p = r / ".orchestrator/unravel/payments.md"
+        text = p.read_text()
+        self.assertIn("level=links", text)
+        self.assertIn("- **Uses:** Store (1 imports)", text)
+        self.assertIn("- **Used by:** Web (1 imports)", text)
+        self.assertIn("- **Outside services:** Stripe", text)
+        self.assertIn("If it changes:", text)
+        # prose added by hand survives a refresh; only Links is rewritten
+        p.write_text(text.replace("## Links", "## Purpose\n\nTakes card payments.\n\n## Links"))
+        (r / "pay/refund.py").write_text("from store import db\n")
+        sh("git add -A && git commit -qm refund", r)
+        out = self.loom("mend", cwd=r)
+        self.assertIn("links refreshed", out)
+        text = p.read_text()
+        self.assertIn("Takes card payments.", text)
+        self.assertIn("- **Uses:** Store (2 imports)", text)
+        self.assertNotIn("payments", self.loom("pattern", cwd=r).split("unravel ·")[-1].split("\n")[0].lower())
+
+    def test_new_guide_keeps_the_links(self):
+        r = self.build()
+        self.loom("unravel", "new", "guide", "Payments", cwd=r)
+        text = (r / ".orchestrator/unravel/payments.md").read_text()
+        self.assertIn("## Purpose", text)
+        self.assertIn("- **Uses:** Store", text)
+        self.assertNotIn("level=links", text)
+
+    def test_index_lists_files_and_keeps_the_users_rows(self):
+        r = self.build()
+        mp = r / ".orchestrator/weave-map.md"
+        text = mp.read_text()
+        self.assertIn("## Context index", text)
+        self.assertIn("| `.orchestrator/unravel/payments.md` | Component Payments: takes money |  | links only (no prose yet) |", text)
+        text = text.replace("| `.orchestrator/unravel/store.md` | Component Store: keeps data |  |",
+                            "| `.orchestrator/unravel/store.md` | Component Store: keeps data | schema changes |")
+        text = text.rstrip() + "\n| `docs/api.md` | the public API contract | API work | mine |\n"
+        mp.write_text(text)
+        self.loom("draft", cwd=r)
+        text = mp.read_text()
+        self.assertIn("| `.orchestrator/unravel/store.md` | Component Store: keeps data | schema changes |", text)
+        self.assertIn("| `docs/api.md` | the public API contract | API work | user-added |", text)
+        self.assertEqual(text.count("## Context index"), 1)
+        self.assertEqual(text.count("## Diagram"), 1)
+
+    def test_routing_block_goes_into_the_existing_instruction_file(self):
+        r = self.build()
+        before = (r / "AGENTS.md").read_text()
+        self.assertIn("Read `.orchestrator/weave-map.md` first", before)  # warp writes it with the weave block
+        out = self.loom("draft", "--routing", cwd=r)
+        self.assertIn("routing rules written to AGENTS.md", out)
+        self.assertEqual((r / "AGENTS.md").read_text().count("Reading only what a task needs"), 1)
+
+    def test_routing_alone_in_an_unwarped_repo(self):
+        r = self.base / "plain"
+        write(r, {"a.py": "x = 1\n", "CLAUDE.md": "# Rules\n"})
+        sh("git init -q -b main && git config user.email t@t && git config user.name t && git add . && git commit -qm init", r)
+        self.loom("draft", "--routing", cwd=r)
+        text = (r / "CLAUDE.md").read_text()
+        self.assertTrue(text.startswith("# Rules"))
+        self.assertIn("## Weave map", text)
+        self.assertFalse((r / "AGENTS.md").exists())  # never AGENTS.md beside a lone CLAUDE.md
+
+    def test_planned_component_gets_a_folder_with_an_in_place_context_file(self):
+        r = self.build()
+        mp = r / ".orchestrator/weave-map.md"
+        mp.write_text(mp.read_text().replace("| Tests | checks | `tests/**` |",
+                                             "| Tests | checks | `tests/**` |\n| Mailer | sends receipts | `mailer/**` | planned |"))
+        self.loom("draft", cwd=r)
+        agents = r / "mailer/AGENTS.md"
+        self.assertIn("<!-- weave:context -->", agents.read_text())
+        self.assertEqual((r / "mailer/CLAUDE.md").read_text(), "@AGENTS.md\n")
+        self.assertFalse((r / ".orchestrator/unravel/mailer.md").exists())
+        self.assertIn("| `mailer/AGENTS.md` | Component Mailer: sends receipts |", mp.read_text())
+        # an existing folder is never given an AGENTS.md: weave doesn't add files to code it didn't create
+        self.assertFalse((r / "store/AGENTS.md").exists())
+
+    def test_rethread_moves_old_records_into_the_feature_folder(self):
+        r = self.build()
+        d = r / ".orchestrator/features/speed/issues"
+        d.mkdir(parents=True)
+        (d / "01-db.md").write_text("# 01: db\n\n**Blocked by:** None\n\n**Owns:** store/db.py\n")
+        old = r / ".orchestrator/handovers/speed/01"
+        old.mkdir(parents=True)
+        (old / "x.md").write_text("# Handover\n")
+        out = self.loom("rethread", cwd=r)
+        self.assertIn("moved handovers/speed/ → features/speed/handovers/", out)
+        self.assertTrue((r / ".orchestrator/features/speed/handovers/01/x.md").exists())
+        self.assertFalse((r / ".orchestrator/handovers").exists())

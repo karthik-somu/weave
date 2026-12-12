@@ -558,9 +558,10 @@ function partsDiagram(parts, edges) {
 function componentPanel() {
   if (!SEL) return "";
   const c = S.map.components.find(x => x.name === SEL); if (!c) return "";
-  const f = U().facts[SEL], g = U().guides[SEL], ws = work(c);
+  const f = U().facts[SEL], cf = U().guides[SEL], g = cf && cf.prose !== false ? cf : null, ws = work(c);
   let h = `<div class="card cpanel" id="cpanel"><h2>${esc(c.name)} ${c.status === "planned" ? xpill("planned", "var(--m-planned)") : ""}</h2>
-    <p class="muted">${esc(c.purpose)} · ${c.paths.map(code).join(", ") || "no paths yet"}${(c.aliases || []).length ? ` · also called ${c.aliases.map(esc).join(", ")}` : ""}</p>`;
+    <p class="muted">${esc(c.purpose)} · ${c.paths.map(code).join(", ") || "no paths yet"}${(c.aliases || []).length ? ` · also called ${c.aliases.map(esc).join(", ")}` : ""}</p>
+    ${cf ? `<p class="muted">Context file: <code>${esc(cf.path)}</code>${g ? "" : " (links from code; prose not written yet)"}</p>` : ""}`;
   if (g) {
     h += g.stale.length ? `<p class="bad">This guide was written before these files changed: ${g.stale.map(code).join(", ")}</p>` : "";
     h += `<h3>Purpose</h3><p>${cites(g.purpose)}</p><h3>Inside</h3>${partsDiagram(g.parts, g.edges)}
