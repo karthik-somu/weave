@@ -1,0 +1,14 @@
+# Research notes
+
+Facts about outside tools that weave (`loom`) depends on, with what the trial confirmed and what is still open. Terms as in `GLOSSARY.md`. Design: `docs/proposals/multi-harness.md`, `docs/adr/0018-one-repo-dispatches-to-many-harnesses.md`.
+
+| Note | About | Read |
+|---|---|---|
+| [t3-code.md](t3-code.md) | T3 Code as a Host: `t3 project`/`t3 thread` calls, instance ids | 2026-12-12, trial 2026-12-13 |
+| [orca.md](orca.md) | Orca as a Host: `agent launch`, `worker-start`, repo setup (untested) | 2026-12-12/13 |
+| [herdr.md](herdr.md) | herdr as a Host: workspace, `agent start`, `agent prompt` (untested) | 2026-12-12 |
+| [local-models.md](local-models.md) | Context windows from Ollama, llama.cpp, LM Studio (untested) | 2026-12-12/13 |
+| [acp.md](acp.md) | Agent Client Protocol client in `acp.py` | 2026-12-12, trial 2026-12-13 |
+| [codex.md](codex.md) | Codex's model catalog and how loom reaches Codex | trial 2026-12-13 |
+
+Each note lists where the docs disagree with what loom's code calls.
