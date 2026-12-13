@@ -302,6 +302,28 @@ exit 0""")
         self.assertNotIn("agent launch", log)
         self.assertEqual(self.session()["ref"], "dsp_1")
 
+    def test_an_orca_chat_session_also_starts_orchestration_workers(self):
+        self.orca()
+        del self.env["ORCA_TERMINAL_HANDLE"]   # an agent Orca runs as a chat has a session id instead (trial)
+        self.env["ORCA_AGENT_SESSION_ID"] = "5dc35da7"
+        self.loom("shuttle", "auth/01")
+        self.assertIn("orchestration worker-start --spec-file ", self.calls.read_text())
+
+    def test_worker_show_says_ended_or_waiting(self):
+        import harness as H
+        show = self.base / "show.json"
+        fake_bin(self.bin, "orca", f"cat {show}")
+        real = {"ok": True, "result": {"dispatchId": "ctx_4b", "state": "succeeded", "stage": "settled",
+                                       "liveness": "live", "activity": "idle", "waitingOnHuman": "unknown"}}  # trial
+        show.write_text(json.dumps(real))
+        env = dict(os.environ, PATH=self.env["PATH"])
+        probe = [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import harness; "
+                 "print(harness.session_state('orca', 'ctx_4b', 'worker')[0])", str(LOOM.parent)]
+        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, text=True).stdout.strip(), "ended")
+        real["result"].update(state="running", stage="working", waitingOnHuman="yes")
+        show.write_text(json.dumps(real))
+        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, text=True).stdout.strip(), "stopped")
+
     def test_a_refused_worker_start_falls_back_to_agent_launch(self):
         self.orca(worker_start_rc=1)
         out = self.loom("shuttle", "auth/01")

@@ -38,6 +38,7 @@ Provider instance ids (`HOSTS["t3"]["ids"]`): `claudeAgent`, `codex`, `opencode`
 
 - `t3 thread start --json` prints the launch result, which includes `threadId` (and `runId`); loom keeps the `threadId` (`harness.py:launch_t3`).
 - `t3 thread show <id> --json` prints `{thread, messages, error}`; `thread` has `status`, `pendingRequestCount`, `providerInstanceId`, `model`, `worktreePath` (CLI source in the bundle). `loom wait` reads it read-only (`harness.py:session_state`): a pending request means stopped (waiting for an answer).
+- Confirmed by the v0.15 trial (2026-12-13, T3 Code v0.1.15): `thread start --json` returned a `threadId` of the form `mcp:<uuid>`; `thread show <id> --json` gave `status: running`, `pendingRequestCount: 0`, `providerInstanceId: opencode`, the model, and `worktreePath: null` (the thread ran in the folder loom passed, not a T3 worktree). An OpenCode thread wrote its note and `loom wait` collected it. At `bind`, T3 again refused to remove the project while its thread exists (`invalid_command`).
 - Unconfirmed: the full set of `thread.status` values. loom treats running/starting/pending/working/busy/streaming/queued as working, failed/error/cancelled/interrupted/archived/deleted/rolled_back as ended, and any other value (idle, ready, completed) as stopped at its prompt.
 ## Gotchas
 

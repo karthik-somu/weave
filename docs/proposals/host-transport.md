@@ -83,7 +83,7 @@ The note is removed once it is recorded, so the next Session starts clean. The r
 
 - **Worktrees:** loom always makes the worktree and passes it on: T3 folder, Orca `path:`, `hc --cwd`, Hermes `dir:`.
 - **Orca:**
-  - When the Orchestrator runs inside Orca (`ORCA_TERMINAL_HANDLE`), loom dispatches with `orca orchestration worker-start --spec-file <brief> --worktree path:<wt> --agent <id> [--model m] --task-title "<ID> <role>" --json`. Orca 1.4.309 accepts `--spec-file` without a Task, and `path:` as the worktree; the v0.13 note said otherwise.
+  - When the Orchestrator runs inside Orca (`ORCA_TERMINAL_HANDLE` in a terminal, `ORCA_AGENT_SESSION_ID` in an agent chat), loom dispatches with `orca orchestration worker-start --spec-file <brief> --worktree path:<wt> --agent <id> [--model m] --task-title "<ID> <role>" --json`. Orca 1.4.309 accepts `--spec-file` without a Task, and `path:` as the worktree; the v0.13 note said otherwise.
   - If worker-start is refused (for example, orchestration mode is off), loom falls back to `orca agent launch`. loom never turns the experimental setting on.
 - **Hermes kanban** (a Host for the Hermes Harness only):
   - Launch: `hermes kanban create "<ID> <role>" --body-file <brief> --assignee <profile> --workspace dir:<wt> [--model m] --idempotency-key weave-<agent> --json`, which returns `id`.
@@ -167,7 +167,15 @@ A throwaway repo in the session scratchpad (`textkit`, one Feature with three S 
 **Hermes kanban.** A kanban worker ran the tests, committed and wrote its note with no approval prompt, so `"hermes"` is in the default `[run] hosts`. The kanban Reviewer's verdict note arrived while its card still said `running`: the board is not the record.
 
 **Not covered here:**
-- **T3 Code and Orca** were not running. Their state reading (`t3 thread show`, `orca orchestration worker-show`) and Orca's worker-start path are tested only against fake CLIs built from their help and source.
+- **Orca's orchestration workers.** Orca's worker-start path and `worker-show` reading are tested only against a fake CLI built from Orca's help. See the follow-up below.
+
+**Follow-up the same day, with T3 Code and Orca running:**
+- **T3 Code:** an OpenCode Ticket ran in a T3 thread. `thread start` returned a `threadId` (`mcp:<uuid>`), `thread show` reported `status: running`, and `loom wait` collected the note. The Reviewer was Claude Code, native. The Ticket was integrated. At `bind`, T3 again kept the project, because a thread still exists in it.
+- **Orca:** an OpenCode Ticket dispatched from a Session the user ran in Orca went through `agent launch` and wrote its note, and `loom wait` collected it. loom never tried `worker-start`, because that Session had no `ORCA_TERMINAL_HANDLE`. An agent chat in Orca carries `ORCA_AGENT_SESSION_ID` instead, and loom now treats that as being inside Orca too.
+- **Orca orchestration workers, retested from the agent chat (an OpenCode Session):**
+  - more/03 was pinned to OpenCode and went to a native sub-agent, because native comes before Hosts. That is correct routing, and it showed an OpenCode Orchestrator works.
+  - more/04 was pinned to Claude Code and went through `orchestration worker-start` (`via: worker`) as a supervised Claude Code worker in weave's worktree. It committed and wrote its note, and `loom wait` collected it.
+  - `worker-show` reported `state: succeeded`, `stage: settled`, which loom reads as ended. Orca reports waiting as `waitingOnHuman`, now read as stopped.
 - **ACP** is tested only with the tests' fake agent.
 
 ## Built differently

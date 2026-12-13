@@ -62,7 +62,7 @@ HOSTS: dict[str, dict] = {
            "down": "No running T3 Code server",
            "ids": {"claude-code": "claudeAgent", "codex": "codex", "opencode": "opencode", "antigravity": "antigravity",
                    "cursor": "cursor", "kiro": "kiro"}},
-    "orca": {"title": "Orca", "bin": "orca", "alt_bin": "orca-ide", "env": ["ORCA_TERMINAL_HANDLE", "ORCA_CLI_COMMAND"],
+    "orca": {"title": "Orca", "bin": "orca", "alt_bin": "orca-ide", "env": ["ORCA_TERMINAL_HANDLE", "ORCA_AGENT_SESSION_ID", "ORCA_CLI_COMMAND"],
              "probe": ["status", "--json"],
              # Orca's `--agent` ids; before routing, loom checks the id against `orca agent installed --json`
              "ids": {"claude-code": "claude", "codex": "codex", "opencode": "opencode", "antigravity": "antigravity",
@@ -490,7 +490,9 @@ def launch_orca(p: Profile, model: str, wt: Path, brief: str, cfg: dict, brief_f
         model_args = ["--model", model]
     elif model:
         note = f"Orca runs {agent} with its own model setting, not {model}"
-    if env.get("ORCA_TERMINAL_HANDLE") and brief_file:
+    # a coordinator is an Orca terminal (ORCA_TERMINAL_HANDLE) or an agent chat Orca runs (ORCA_AGENT_SESSION_ID,
+    # trial 2026-12-13); worker-start's --from defaults to either
+    if (env.get("ORCA_TERMINAL_HANDLE") or env.get("ORCA_AGENT_SESSION_ID")) and brief_file:
         r = _run([exe, "orchestration", "worker-start", "--spec-file", str(brief_file), "--worktree", f"path:{wt}",
                   "--agent", agent, *model_args, "--task-title", title or wt.name, "--json"], cwd=wt)
         if r.returncode == 0:
@@ -646,7 +648,9 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
             return "working", st
         res = d.get("result") or d
         wait = (res.get("observation") or {}).get("agentWait") if isinstance(res.get("observation"), dict) else None
-        st = str(json_find(json.dumps(res), "status", "state")).lower()
+        if str(res.get("waitingOnHuman", "")).lower() in {"yes", "true", "waiting"} or res.get("waitingOnHuman") is True:
+            wait = wait or "waitingOnHuman"   # worker-show's field (Orca 1.4.309, trial); "unknown" when it can't tell
+        st = str(res.get("state") or json_find(json.dumps(res), "status", "state")).lower()
         if wait:
             return "stopped", "it is waiting for an answer in Orca"
         if st in {"settled", "finished", "succeeded", "failed", "completed", "stopped", "released", "abandoned"}:
