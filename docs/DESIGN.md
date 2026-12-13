@@ -1,10 +1,10 @@
 # weave — design
 
-v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map and live dashboard (v0.2) in a second one on 2026-11-27, and External plans and the progress digest (v0.3) in a third the same day. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
+v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map and live dashboard (v0.2) in a second one on 2026-11-27, and External plans and the progress digest (v0.3) in a third the same day, and many Harnesses from one repo (v0.13) in a grilling session on 2026-12-13. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
 
 ## Shape
 
-- Harness-agnostic Agent Skills (`SKILL.md` format). Built first for Claude Code; usable from Codex, Cursor, OpenCode, Hermes via manual dispatch.
+- Harness-agnostic Agent Skills (`SKILL.md` format). Built first for Claude Code; from v0.13 one repo routes work to every installed Harness (Codex, OpenCode, Antigravity, Hermes, …) natively, through a running Host, over ACP, or by a pasted brief (ADR-0018).
 - No background process: every invocation rebuilds its picture from the repo, does bounded work, writes back (ADR-0001).
 - Three thin skills, each `disable-model-invocation: true` (zero context until typed). Shared phase files and the `loom` script live once in the repo; skills read them on demand.
 - `loom` — Python 3 stdlib-only CLI. The only thing that changes state (ADR-0003).
@@ -19,7 +19,7 @@ v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map 
 
 ## `loom` commands
 
-`warp [--repo NAME=FOLDER]` (init; `--repo` makes a hub, ADR-0011) · `adopt <repo> [--clean]` (move a child's own weave state into its hub) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID>` (dispatch / print tier-3 prompt) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack) · `thread <slug> --proofs` (Proof offers with costs) · `inspect <ID> --proof [--brief]` (Prover brief / run the Proof) · `inspect --feature <slug> [--brief]` (Feature re-run / journey Prover) · `compare` (numbers within a tolerance) · `unravel impact <C|file>` (what a change reaches) · `checklist <slug>` (Release checklist from a Feature's diff) · `pipeline [--decide …|--template]` (the CI/CD offer) · `draft --labels | --routing` (links needing words / the routing rules alone). · `selvage [--write]` (Claude Code settings that block reading `.env` files). `loom help` shows plain meanings.
+`warp [--repo NAME=FOLDER]` (init; `--repo` makes a hub, ADR-0011) · `adopt <repo> [--clean]` (move a child's own weave state into its hub) · `pattern` (text status) · `tapestry` (HTML dashboard) · `shuttle <ID> [--no-launch]` (dispatch: print the brief, or start it in a Host / over ACP) · `pick <ID> [--beat]` (Claim + heartbeat) · `knot <ID>` (Checkpoint) · `splice <ID>` (Handover) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild; migrates and refreshes Harness profiles; settles verdicts recorded by remote Reviewers) · `host [orca --allow]` (Harness profiles and Hosts / set Orca up after the user agreed) · `wait <ID…>` (block until a Ticket reports through loom, no tokens) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack) · `thread <slug> --proofs` (Proof offers with costs) · `inspect <ID> --proof [--brief]` (Prover brief / run the Proof) · `inspect --feature <slug> [--brief]` (Feature re-run / journey Prover) · `compare` (numbers within a tolerance) · `unravel impact <C|file>` (what a change reaches) · `checklist <slug>` (Release checklist from a Feature's diff) · `pipeline [--decide …|--template]` (the CI/CD offer) · `draft --labels | --routing` (links needing words / the routing rules alone) · `selvage [--write]` (Claude Code settings that block reading `.env` files). `loom help` shows plain meanings.
 
 ## Outside skills (ADR-0002)
 
@@ -69,7 +69,7 @@ Ticket ID `<feature>/NN`. Extension fields (bold-line style): `Owns`, `Size` (S/
 
 ## Execution
 
-Dispatch tier from Harness profile (ADR-0005): native parallel sub-agents in worktrees → sequential in-session → manual bootstrap prompt. Branch per Ticket `weave/<feature>-<NN>`; concurrency 3; overlapping `Owns` never run together. Every worktree loom makes is first set up from the repo's `.worktreeinclude` and `t3.json`, as committed on the base branch; a failed setup stops the command (ADR-0012). VERIFIED → merged into `weave/<feature>` → full suite → INTEGRATED. Feature → `main` is always the human's, via PR. Implementers Checkpoint and hand over at ~⅔ context.
+Routing (ADR-0018, extending ADR-0005): loom picks a Harness profile per dispatch: it must have the Tier's model, allow the role, be under its cap, and fit (`context × ⅔ − overhead − the brief's reading ≥ room[Size]`); the Home Harness with native sub-agents wins ties, then `[run] prefer`. Reviewers, Provers and Test authors prefer a Harness other than the Implementer's, then another model, and never block. Route, in order: native sub-agents of the Home Harness (or sequential) → a running Host (T3 Code, Orca, herdr; the one you're inside first; never started by loom; always loom's worktree) → `acp` where the user set it (`acp.py`, approves every request, logs it) → manual (`Paste into:`; `dispatch = "vscode"` opens VS Code with the brief). Briefs and Claims carry `WEAVE_HARNESS` / `WEAVE_MODEL` and the window. Launched Sessions report through loom; `loom wait` returns when one does; session briefs and logs (`features/<slug>/sessions/`) are gitignored and removed at `bind`. Branch per Ticket `weave/<feature>-<NN>`; concurrency 3; overlapping `Owns` never run together. Every worktree loom makes is first set up from the repo's `.worktreeinclude` and `t3.json`, as committed on the base branch; a failed setup stops the command (ADR-0012). VERIFIED → merged into `weave/<feature>` → full suite → INTEGRATED. Feature → `main` is always the human's, via PR. Implementers Checkpoint and hand over at ~⅔ of the window their brief states.
 
 ## Verification
 
@@ -90,7 +90,7 @@ Plan approval · scope change · escalation after 2 reworks · human review of `
 
 ## Models
 
-Tiers `deep` / `standard` / `fast`, mapped per Harness. Orchestrator `deep`, Implementer per Ticket (default `standard`), Reviewer and Prover `standard` and preferably a different model from the Implementer's.
+Tiers `deep` / `standard` / `fast`, mapped per Harness profile (`[harness.<name>] models`). Orchestrator `deep`, Implementer per Ticket (default `standard`), Reviewer and Prover `standard` on another Harness where one fits. Context windows come from published data with no model: a local server's loaded window → the Harness's default → models.dev → OpenRouter → weave's snapshot; unknown is asked, never guessed. loom fills and refreshes only lines it marked `# loom:`. Sizes are free room: XS 12k (Tier fast, ≤ 2 Owns paths), S 40k, M 100k.
 
 ## Weave map
 
@@ -161,12 +161,13 @@ There is no server (ADR-0006).
 - **v0.10:** Lenses (Dependencies, Changes together, Impact) drawn offline by a vendored Graphviz; Outside services and change coupling found by code; `loom unravel impact` and the Release checklist; critical path on the Graph; Context files with a Context index and routing rules; records per Feature; greenfield Component folders with in-place `AGENTS.md`; the Pipeline offer (ADRs 0012–0015).
 - **v0.11:** worktree setup from the repo's own `.worktreeinclude` and `t3.json` (ADR-0016), for every worktree loom makes; secrets redacted from records, output and the dashboard; `run.env` to limit what commands see; `loom selvage` (Claude Code rules against reading `.env` files).
 - **v0.12:** links for Rust, C#, Ruby, PHP, Dart and C/C++; TypeScript path aliases without dependency-cruiser; Outside services in every source file and in Cargo, NuGet, Gem, Composer and pub manifests; Cited links, links code can't see, proposed by a model and kept only with checked lines (ADR-0017).
-- **v0.13 (planned):** setup Ticket (`verify-<app>` skill + control CLI), feature-map links, verify-skill freshness.
-- **v2:** keeping formal models current (`maintain-formal-verification-skill`), `statechart`, Codex profile, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
+- **v0.13:** many Harnesses from one repo (ADR-0018): Harness profiles with context windows from published data, routing by a fit check with Size XS, Reviewer on another Harness, Hosts (T3 Code, Orca, herdr), the ACP client, VS Code hand-over, `loom wait`, `loom host`, `rethread` migration of `[models.*]`, install into every skills folder present.
+- **v0.14 (planned):** setup Ticket (`verify-<app>` skill + control CLI), feature-map links, verify-skill freshness.
+- **v2:** keeping formal models current (`maintain-formal-verification-skill`), `statechart`, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when
 
-`loom` unit tests (stdlib `unittest`) pass, and an end-to-end trial on a throwaway repo plans a small Feature, dispatches 2 Tickets in parallel, sends one through rework, and resumes a deliberately killed Session. From v0.7, every skill step also works with the network blocked, using a Skill pack or the stand-ins. From v0.8, each release can be switched off in `config.toml` (or reverted) on a repo that used it, and the previous version still works there.
+`loom` unit tests (stdlib `unittest`) pass, and an end-to-end trial on a throwaway repo plans a small Feature, dispatches 2 Tickets in parallel, sends one through rework, and resumes a deliberately killed Session. From v0.7, every skill step also works with the network blocked, using a Skill pack or the stand-ins. From v0.8, a release that adds token cost or changes what passes verification can be switched off in `config.toml` (or reverted) on a repo that used it, and the previous version still works there; a release that does neither needs no switch (v0.13: with one Harness it behaves as before). Where an older, simpler behaviour is worth keeping, it stays usable under its own name.
 
 ## Packaging
 

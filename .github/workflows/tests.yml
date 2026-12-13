@@ -24,6 +24,8 @@ jobs:
         python: ["3.11", "3.15"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # the v0.12 equivalence test runs the v0.10 loom from history
 
       - uses: actions/setup-python@v7
         with:

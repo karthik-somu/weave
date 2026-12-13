@@ -24,6 +24,16 @@ def sh(cmd: str, cwd: Path) -> str:
     return subprocess.run(cmd, shell=True, cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+def isolated_path(base: Path) -> dict:
+    """PATH with only git, python3 and the system tools, so no installed Harness or Host leaks into a test."""
+    b = base / "bin"
+    b.mkdir(exist_ok=True)
+    for name, target in (("git", shutil.which("git")), ("python3", sys.executable)):
+        if target and not (b / name).exists():
+            (b / name).symlink_to(target)
+    return {"PATH": f"{b}:/usr/bin:/bin"}
+
+
 TICKET = """\
 # {num}: {title}
 
@@ -62,6 +72,8 @@ class LoomTestCase(unittest.TestCase):
            "&& echo hi > README.md && git add . && git commit -qm init", self.repo)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_"))}
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
+        # Deterministic Harnesses and Hosts: only git and python on PATH, no Hosts probed, no catalogue fetched
+        self.env.update(isolated_path(self.base), WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", CODEX_HOME=str(Path(self.base) / "codex-home"))
         self.loom("warp")
 
     def tearDown(self):

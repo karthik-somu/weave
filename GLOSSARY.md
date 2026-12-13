@@ -20,6 +20,18 @@ _Avoid_: conversation, chat, run
 The agent environment a Session runs in (Claude Code, Codex, Cursor, OpenCode, Hermes).
 _Avoid_: provider, platform, environment, IDE
 
+**Harness profile**:
+One `[harness.<name>]` table in `config.toml` saying what a Harness can do and how to reach it: its models per Tier, its context window, its own overhead, the roles it may take.
+_Avoid_: provider config, model map
+
+**Home Harness**:
+The Harness the Orchestrator's own Session runs in. Only it can dispatch to native sub-agents.
+_Avoid_: main harness, primary provider
+
+**Host**:
+An app the user has open that can run Sessions in many Harnesses and show them, such as T3 Code, Orca or herdr. weave uses one only while it is running, and always with weave's own worktree.
+_Avoid_: provider, multiplexer, IDE (on its own)
+
 **Feature**:
 A coherent objective that has been broken into Tickets, with its own spec and feature branch.
 _Avoid_: epic, milestone, project

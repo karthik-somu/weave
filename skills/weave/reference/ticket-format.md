@@ -24,13 +24,14 @@ A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**
 ## Fields
 
 - **Owns**: comma-separated paths or globs this Ticket may change, tests included. Anything else in the diff fails verification. Tickets whose Owns overlap run one after another, so draw Owns tight to keep parallel lanes open. Keep Owns inside one Component's paths in `.orchestrator/weave-map.md` where you can, so the Weave map shows the work in the right place.
-- **Size**: the Session budget. **S** fits comfortably in one Session; **M** fills most of one. **L** is a signal to split. Judge by files read and touched, test scope, and how much is unknown.
+- **Size**: the free room a Session needs, in tokens of context after its Harness's own prompt and the brief's reading: **XS** about 12k, **S** about 40k, **M** about 100k (`[run] room` changes them). **L** is a signal to split. Judge by files read and touched, test scope, and how much is unknown. **XS** is for mechanical work only (Tier `fast`, at most two paths in Owns), so small-window Harnesses such as a local model can take it; draft XS splits only when such a Harness is set up. `loom thread` checks that some Harness fits every Ticket.
 - **Risk**: **high** for auth, payments, data migrations, security, or anything production-facing; it adds a separate test author and a human review. **medium** for shared or public interfaces. **low** otherwise.
 - **Tier**: model strength for the Implementer: `deep` for subtle or cross-cutting work, `standard` by default, `fast` for mechanical changes.
 - **Verify**: commands run from the worktree root that exit 0 on success. Keep them targeted to this Ticket so they are fast; the full suite runs at integration.
 - **Test contract**: one line per acceptance criterion naming the test and what it asserts. Written now, before any code, by the Orchestrator.
 - **Source** (optional): the path of the External Ticket this Ticket takes over, such as `.scratch/<effort>/issues/12-x.md`. The dashboard then shows that issue as taken over. Never edit the source file.
 - **Repo** (workspace only, then required): the one repo this Ticket changes: a child's name from `[workspace] repos`, or `hub` for the hub's own files. Every Owns path then starts with that repo's folder (`northwind-infra/stacks/edge/**`), and Verify runs from that repo's worktree root, so Verify paths drop the folder (`docker compose -f stacks/edge/compose.yml config -q`). Work that touches two repos is two Tickets, the second `Blocked by` the first when it needs the first's result. A Feature may span repos.
+- **Harness** (optional): pin the Implementer to one Harness profile from `config.toml` (`codex`, `opencode`, …) instead of loom's choice. `loom thread` refuses a pin that doesn't fit, and shows where every other Ticket goes.
 - **Blocked by**: Ticket numbers in this Feature (`01, 03`) or `<feature>/<NN>` across Features.
 - **(existing)**: end a Test contract line with `(existing)` when its test covers behaviour that is already there. Every other line's test must fail on the Feature branch without this Ticket's work; loom checks this (the can-fail check).
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -127,6 +128,11 @@ class WorkspaceCase(unittest.TestCase):
                             "hub/status.sh": "echo ok\n"})
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_"))}
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
+        b = self.base / "bin"
+        b.mkdir()
+        (b / "git").symlink_to(shutil.which("git"))
+        (b / "python3").symlink_to(sys.executable)
+        self.env.update(PATH=f"{b}:/usr/bin:/bin", WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", CODEX_HOME=f"{b}/../codex-home")
         self.loom("warp", "--repo", "plan=northwind-plan", "--repo", "infra=northwind-infra")
 
     def tearDown(self):

@@ -19,10 +19,12 @@ One folder over several git repos? Make it a **hub** with `loom warp --repo NAME
 ## Install
 
 ```bash
-./install.sh                    # symlinks into ~/.claude/skills
-./install.sh ~/.agents/skills   # any other harness that reads SKILL.md folders
+./install.sh                    # symlinks into ~/.claude/skills and ~/.agents/skills (+ ~/.hermes/skills, ~/.gemini/config/skills if present)
+./install.sh DIR [DIR...]       # only these skills folders
 ./install.sh --only unravel     # just /unravel: understand a repo you've been handed, without running weave
 ```
+
+`~/.agents/skills` is read by Codex, OpenCode and Gemini, and by Antigravity in a workspace. Each skill ships `agents/openai.yaml` so Codex, which ignores `disable-model-invocation`, also keeps it out of context until you type it. Antigravity (and probably Gemini) has no such switch, so there the skill descriptions may cost a little context.
 
 Requires git and Python 3.11+.
 
@@ -32,7 +34,8 @@ Requires git and Python 3.11+.
 - **Outside skills**: `loom fibre <name>` fetches the current version of a skill weave follows, caches it for 24 hours, and the agent follows it inline. A bare name comes from [mattpocock/skills](https://github.com/mattpocock/skills). `pstack:<name>`, `cursor-team-kit:<name>` and `cli-for-agent:<name>` come from those folders of [cursor/plugins](https://github.com/cursor/plugins). Planning uses `grill-with-docs`, `to-spec` and `to-tickets`. Implementation uses `tdd`, review uses `code-review`, and bugs go through `triage` and `diagnosing-bugs`. The Reviewer also follows `pstack:blast-radius` for `Risk: medium` and `high`, and `pstack:benchmark-checklist` when a criterion states a measured number. Its brief names them only then, so nothing else loads.
 - **No network needed**: weave works where GitHub can't be reached (ADR-0002). On a machine with access, `loom fibre --pack DIR` copies every skill weave can name, each with its licence, into a **Skill pack**. Carry the folder over and set `[fibre] pack` in `.orchestrator/config.toml` (or `WEAVE_FIBRE_PACK`). While it's set, the pack always wins. Without a pack, fibre tries the network with a 3-second probe and stops trying for an hour after a failure. `[fibre] offline = true` (or `WEAVE_FIBRE_OFFLINE=1`) skips the network entirely. It then uses the cache, a locally installed copy, and finally weave's own short **stand-in** (`skills/weave/reference/fallback/`), which the agent declares. The Verification tab shows which source each Ticket's skills came from, with stand-ins in amber.
 - **Proofs (optional)**: while planning, `/weave` lists the Tickets that could get a Proof, each with a token estimate, and asks you. A **Proof** shows the work running from outside, through the app's real surface (a command, an endpoint, a script that prints numbers), written by a **Prover** who didn't build it. Once written, loom re-runs Proofs for free: after rework, and on the whole Feature branch before it offers a PR. Numeric Proofs compare output with a committed reference within a stated tolerance (`loom compare`). Every new test, and every Proof, must also fail without the work, which loom checks for free (the **can-fail check**). See ADR-0010.
-- **Any harness**: if the harness has no native sub-agents, `loom shuttle <ID>` prints a self-contained brief you can paste into a new session in Codex, Cursor, OpenCode, Hermes or anything else that can run a shell command.
+- **Many Harnesses at once (v0.13, ADR-0018)**: `config.toml` holds one **Harness profile** per Harness you have installed (Claude Code, Codex, OpenCode, Antigravity, Hermes and others): its models per tier, its context window, its own overhead, the roles it may take. loom fills the windows from published data with no model call: the window a local Ollama, LM Studio or llama.cpp server has actually loaded, then the Harness's own default, then [models.dev](https://models.dev), then OpenRouter, then a small snapshot shipped with weave. It never guesses. loom then picks a Harness for each Ticket by a fixed rule: it must offer the Ticket's tier and allow the role, and its window, minus its overhead and the brief's reading, must leave the room the Ticket's Size needs. Size **XS** lets a small local model take mechanical work. Reviewers and Provers go to a different Harness from the Implementer's where one fits. The plan shows every choice, and `**Harness:**` pins one.
+- **How Sessions start**: sub-agents of the Harness you're in when it has them; otherwise a running **Host** (T3 Code, Orca or herdr) starts a thread in the chosen Harness and model, in weave's own worktree, so you can watch it there. loom never starts a Host, and asks you once before setting Orca up (`loom host orca --allow`). Where you set `dispatch = "acp"`, weave's own small ACP client (`acp.py`, plain Python) runs the Session headless and logs every permission it approves. Otherwise `loom shuttle <ID>` prints a brief to paste into any Harness, and `dispatch = "vscode"` opens the worktree in VS Code with the brief in chat. loom installs nothing. Every Session reports through loom, and `loom wait <ID>` returns when one does. `loom host` shows your Harnesses and Hosts.
 - **Weave map**: `.orchestrator/weave-map.md` describes the repo's architecture as Components (name, purpose, paths, built or planned) and the edges between them, plus a Mermaid diagram that renders on GitHub and in IDE previews. One sub-agent draws it, and it's committed, so later Sessions reuse it instead of re-reading the code. `loom` notices for free when new code falls outside it and offers a refresh.
 - **Existing plans**: weave shows plans it didn't create, read-only, and never edits them (ADR-0007). Matt Pocock's local tracker (`.scratch/<effort>/map.md` and `issues/`) is parsed directly, for free. Free-form progress docs (handovers, session tables, roadmaps) are summarised once into `.orchestrator/PROGRESS.md`, with each milestone citing its source line. That summary is refreshed when those docs change. `/weave` can take over chosen issues as weave Tickets that link back to the original.
 - **Plans on the Weave map**: `loom` links each plan item to the Components it touches, for free. It checks commits that name the item (`S10: …`, `Ticket 41: …`) and the files they changed, then file paths the item mentions, then Component names and their **Also called** terms. Components then take the colour of their most urgent work. Items that touch no code are listed as "not tied to code". `loom pattern` prints one summary line; `loom pattern --component "<name>"` lists one Component's work.
@@ -153,7 +156,6 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | Key | Default | What it does |
 |---|---|---|
 | `autonomy` | `"supervised"` | `"autonomous"` skips the plan-approval and scope-change gates |
-| `harness` | `"auto"` | `auto` detects Claude Code or Codex; or force `claude-code`, `codex`, `manual` |
 | `gates.plan_approval` | `true` | You approve the Tickets before any work starts |
 | `gates.scope_change` | `true` | You approve changes to a Ticket's Owns or criteria mid-flight |
 | `gates.human_review_high_risk` | `true` | `Risk: high` Tickets need your review before they count as verified |
@@ -164,7 +166,20 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `run.env` | `"inherit"` | What commands loom runs see: `inherit` (your whole shell environment) or `minimal` (basics plus `run.env_allow`) |
 | `run.env_allow` | `[]` | With `minimal`, extra variable names to pass on (`*` matches) |
 | `worktree.setup` | `true` | Set up new worktrees from `.worktreeinclude` and `t3.json` |
-| `run.tier` | `"auto"` | Dispatch tier: `native` (sub-agents), `sequential` (one session), `manual` (paste briefs) |
+| `run.tier` | `"auto"` | How the Home Harness dispatches: `native` (its sub-agents), `sequential` (one session), `manual` (paste briefs) |
+| `run.home` | `"auto"` | The Harness the Orchestrator runs in: detected (Claude Code, Codex, OpenCode, Gemini, Hermes), or set; `WEAVE_HARNESS` overrides. The pre-v0.13 top-level `harness` key still works |
+| `run.prefer` | `[]` | Tie-break order between Harnesses that fit equally |
+| `run.hosts` | `["t3", "orca", "herdr"]` | Hosts weave may use when one is running; the one you're inside goes first |
+| `run.room` | `{ XS = 12000, S = 40000, M = 100000 }` | Tokens of free context each Size needs |
+| `harness.<name>.models` | per Harness | `{ deep = …, standard = …, fast = … }`; a Harness without a tier's model never gets that tier |
+| `harness.<name>.context` | looked up | Context window to plan against (loom fills and refreshes lines it marked `# loom:`; yours win) |
+| `harness.<name>.overhead` | per Harness | Tokens its own system prompt and tools take |
+| `harness.<name>.roles` | every role | Roles it may take: `implementer`, `test-author`, `reviewer`, `prover` |
+| `harness.<name>.concurrency` | none | At most this many of its Sessions at once |
+| `harness.<name>.dispatch` | loom decides | `"acp"`: start Sessions over ACP (approves every request) · `"manual"` · `"vscode"` |
+| `harness.<name>.acp` | from the ACP registry | Its ACP launch command, when installed |
+| `harness.<name>.hosts` | known ids | The Host's name for this Harness, e.g. `{ t3 = "codex" }` |
+| `host.orca.allowed` | unset | Set by `loom host orca --allow` after you agree |
 | `git.base` | your branch at warp | Branch that feature branches start from and PRs target |
 | `git.worktree_dir` | `"../<repo>.weave"` | Where Ticket worktrees go |
 | `verify.suite` | detected | Full test suite, run after every merge into the feature branch |
@@ -185,7 +200,6 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `map.detail` | `"standard"` | `standard`: at most 12 Components and a light outline. `full`: no limit, deeper outline, 2–3× the mapping tokens, plus pan, zoom and search on the dashboard |
 | `unravel.confirm_above` | `150000` | A single guide or Flow estimated above this many tokens asks first (`all guide` and `all detail` always ask) |
 | `unravel.ai_patterns` | `[]` | Extra regexes that mark a commit as AI-assisted, on top of the built-in co-author trailers |
-| `models.<harness>.deep`, `.standard`, `.fast` | opus / sonnet / haiku | Concrete model for each tier, per harness |
 
 On a repo that has a Weave map but no `config.toml` yet, you choose the detail when `/unravel` asks to map it. Say *full* for a large repo. Set `WEAVE_NO_BROWSER=1` to stop `loom` opening a browser on a given machine.
 

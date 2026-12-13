@@ -1,0 +1,4 @@
+- Never edit `.orchestrator/` state files by hand; change state only through the `loom` script.
+- Do not edit `STATE.json` or `dashboard.html`; they are rebuilt by `loom` and gitignored.
+- Edit the Components and Edges tables in `weave-map.md`; let `loom` regenerate the Mermaid diagram.
+- Never edit plans weave did not create; treat them as read-only.

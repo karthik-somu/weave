@@ -210,7 +210,7 @@ const TABS = {
     return `<div class="card"><b>Claims</b> <span class="muted">· an agent actively holding a Ticket (separate from Ticket state)</span>
       <table><tr><th>Agent</th><th>Ticket</th><th>Role</th><th>Harness</th><th>Last heartbeat</th><th>Checkpoint</th></tr>
       ${claims.map(t => `<tr><td>${t.claim_live?"⟳":"✗ stale"} ${esc(t.claim.agent)}</td><td><code>${t.id}</code> ${pill(t.state)}</td>
-        <td>${esc(t.claim.role)}</td><td>${esc(t.claim.harness)}</td><td>${ago(t.claim.beat)}</td><td>${t.last_checkpoint?`<code>${esc(t.last_checkpoint.split("/").pop())}</code>`:'<span class="muted">none</span>'}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">No live agents.</td></tr>'}
+        <td>${esc(t.claim.role)}</td><td>${esc(t.claim.harness)}${t.claim.model?` · ${esc(t.claim.model)}`:""}</td><td>${ago(t.claim.beat)}</td><td>${t.last_checkpoint?`<code>${esc(t.last_checkpoint.split("/").pop())}</code>`:'<span class="muted">none</span>'}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">No live agents.</td></tr>'}
       </table></div>
       <div class="card"><b>Recent activity</b><table><tr><th>When</th><th>Agent</th><th>Event</th><th>Ticket</th></tr>
       ${S.events_tail.slice().reverse().slice(0,40).map(e => `<tr><td>${ago(e.ts)}</td><td>${esc(e.agent)}</td><td>${esc(e.ev)}${e.data&&e.data.to?` → ${esc(e.data.to)}`:""}</td><td>${e.ticket?`<code>${esc(e.ticket)}</code>`:""}</td></tr>`).join("")}
@@ -219,7 +219,7 @@ const TABS = {
   verification() {
     return T.map(t => { const r = t.rounds[t.rounds.length-1] || {}; const m = r.machine;
       return `<div class="card"><b><code>${t.id}</code> ${esc(t.title)}</b> ${pill(t.state)}
-        <span class="muted">· round ${r.round||0} · rework ×${t.attempts}${t.tests_by?` · tests by ${esc(t.tests_by)}`:""}</span>
+        <span class="muted">· round ${r.round||0} · rework ×${t.attempts}${t.tests_by?` · tests by ${esc(t.tests_by)}`:""}${(t.ran_on||{}).implementer?` · built on ${esc(t.ran_on.implementer)}`:""}</span>
         <table><tr><th>Acceptance criteria</th><th>Verify commands (last run)</th>${t.proof.length ? `<th>Proof ${pmark(t)}</th>` : ""}<th>Review</th></tr><tr>
         <td>${t.criteria.map(c => `${c.done?"☑":"☐"} ${esc(c.text)}`).join("<br>") || '<span class="muted">none</span>'}
           ${t.test_contract?"":'<br><span class="bad">no Test contract</span>'}</td>
@@ -231,10 +231,10 @@ const TABS = {
           ${m && m.can_fail ? `<br>${m.can_fail.pass ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>'} can fail without the implementation` : ""}</td>
         ${t.proof.length ? `<td>${t.proof.map(v => { const c = r.proof && r.proof.checks.find(c => c.cmd === v);
             return `${c ? (c.rc===0?'<span class="ok">✓</span>':'<span class="bad">✗</span>') : '<span class="muted">·</span>'} <code>${esc(v)}</code>${t.proof_existing.includes(v) ? ' <span class="muted">(existing)</span>' : ""}`; }).join("<br>")}
-          ${r.proof && r.proof.by ? `<br><span class="muted">by ${esc(r.proof.by)}</span>` : ""}
+          ${r.proof && r.proof.by ? `<br><span class="muted">by ${esc(r.proof.by)}${(t.ran_on||{}).prover?` (${esc(t.ran_on.prover)})`:""}</span>` : ""}
           ${r.proof && r.proof.can_fail ? `<br>${r.proof.can_fail.pass ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>'} can fail without the implementation` : ""}
           ${r.proof && (r.proof.product_changed||[]).length ? `<br><span class="bad">Prover changed product code: ${r.proof.product_changed.map(esc).join(", ")}</span>` : ""}</td>` : ""}
-        <td>${r.review ? `${r.review.verdict==="pass"?'<span class="ok">✓ pass</span>':'<span class="bad">✗ fail</span>'} ${esc(r.review.by)}` : '<span class="muted">pending</span>'}
+        <td>${r.review ? `${r.review.verdict==="pass"?'<span class="ok">✓ pass</span>':'<span class="bad">✗ fail</span>'} ${esc(r.review.by)}${(t.ran_on||{}).reviewer?` (${esc(t.ran_on.reviewer)})`:""}` : '<span class="muted">pending</span>'}
           ${r.human ? `<br>human: ${r.human.verdict==="pass"?'<span class="ok">✓</span>':'<span class="bad">✗</span>'}` : (t.risk==="high"?'<br><span class="muted">human review required</span>':"")}</td>
         </tr></table>
         ${(t.skills||[]).length ? `<div class="muted">Skills followed: ${t.skills.map(k => `<code>${esc(k.skill)}</code> ${

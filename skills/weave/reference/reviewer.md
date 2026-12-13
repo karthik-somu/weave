@@ -13,3 +13,5 @@ You are the independent check on one Ticket's work, with a fresh context. You re
 3. **Reply** with findings, most severe first, each as: severity · file:line · defect · the change that fixes it. Then end with exactly one line:
 
    `VERDICT: pass` (no finding that should block integration) or `VERDICT: fail`
+
+   If your brief says to record your verdict yourself, run that command first, with the findings on stdin.
