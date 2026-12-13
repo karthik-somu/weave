@@ -31,10 +31,10 @@ What weave uses it for: starting one Session of any ACP agent on one Brief, with
 - A permission option's `kind` is `allow_once`, `allow_always`, `reject_once` or `reject_always` (ACP schema).
 - `opencode acp` takes only `--login` (run auth login instead) (OpenCode source, commands.ts).
 
-## Where the schema disagrees with loom's code
+## Where the schema disagreeds with loom's code (fixed 2026-12-13)
 
-1. **Grouped model options**: a select option's `options` may be a flat list or a list of groups, each with its own `options` (ACP schema, `SessionConfigSelectOptions`). `set_model` reads only the flat form; with groups it finds no values and logs "model not among the agent's choices", so the agent runs its default model.
-2. **`category` is UX only**: the schema says it must not be required for correctness and may be missing (ACP schema). loom finds the model option only by `category == "model"`; an agent that omits it gets no model set (logged as "offers no model option").
+1. **Grouped model options**: a select option's `options` may be a flat list or a list of groups, each with its own `options` (ACP schema, `SessionConfigSelectOptions`). `set_model` reads only the flat form; with groups it finds no values and logs "model not among the agent's choices", so the agent runs its default model. **Fixed:** `acp.py:set_model` flattens groups.
+2. **`category` is UX only**: the schema says it must not be required for correctness and may be missing (ACP schema). loom finds the model option only by `category == "model"`; an agent that omits it gets no model set (logged as "offers no model option"). **Fixed:** `set_model` falls back to an option whose id or name is `model`.
 
 ## Unconfirmed
 

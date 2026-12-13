@@ -6,6 +6,7 @@ or by a brief the user pastes. Launch commands for outside tools live here, as d
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -34,7 +35,9 @@ KNOWN: dict[str, dict] = {
               "acp": ["codex-acp"], "model_flag": "-m", "overhead": 15_000,
               "models": {"deep": "gpt-6.3-astra", "standard": "gpt-6.2-sol", "fast": "gpt-6-luna"}},
     "opencode": {"bin": "opencode", "env": ["OPENCODE"], "native": True, "acp": ["opencode acp"],
-                 "model_flag": "-m", "overhead": 10_000},
+                 "model_flag": "", "overhead": 10_000,
+                 # 2.x: no model flag in its TUI; a private server reads the model from inline config (trial)
+                 "model_env": "OPENCODE_CONFIG_CONTENT", "tui_args": ["--standalone"]},
     "antigravity": {"bin": "agy", "env": [], "native": True, "acp": ["agy acp"], "model_flag": "--model",
                     "overhead": 15_000},
     "gemini": {"bin": "gemini", "env": ["GEMINI_CLI"], "native": False, "acp": ["gemini --acp"],
@@ -61,12 +64,22 @@ HOSTS: dict[str, dict] = {
                    "cursor": "cursor", "kiro": "kiro"}},
     "orca": {"title": "Orca", "bin": "orca", "alt_bin": "orca-ide", "env": ["ORCA_TERMINAL_HANDLE", "ORCA_CLI_COMMAND"],
              "probe": ["status", "--json"],
+             # Orca's `--agent` ids; before routing, loom checks the id against `orca agent installed --json`
              "ids": {"claude-code": "claude", "codex": "codex", "opencode": "opencode", "antigravity": "antigravity",
-                     "hermes": "hermes", "copilot": "copilot", "cursor": "cursor", "goose": "goose", "kiro": "kiro"}},
-    "herdr": {"title": "herdr", "bin": "herdr", "env": ["HERDR_ENV"], "probe": ["status"],
+                     "hermes": "hermes", "copilot": "copilot", "cursor": "cursor"},
+             "bundle": ["/Applications/Orca.app/Contents/Resources/bin/orca",
+                        "~/Applications/Orca.app/Contents/Resources/bin/orca"],
+             "running": lambda out: (json.loads(out).get("result") or {}).get("app", {}).get("running", True)},
+    # herdr-core's CLI `hc` (not the older `herdr` multiplexer); ids are the command each Harness runs as
+    "herdr": {"title": "herdr", "bin": "hc", "alt_bin": "herdr-core", "env": ["HC_TERMINAL_ID"],
+              "probe": ["server", "status", "--json"],
               "ids": {"claude-code": "claude", "codex": "codex", "opencode": "opencode", "antigravity": "agy",
                       "gemini": "gemini", "hermes": "hermes", "copilot": "copilot", "cursor": "cursor", "kiro": "kiro"}},
 }
+# agents Orca applies `--model` to (orca-orchestration docs); OpenCode only when Orca can verify its CLI
+ORCA_MODEL_AGENTS = {"claude", "codex", "copilot", "cursor", "antigravity", "grok", "muse", "pi", "opencode"}
+HERDR_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")   # hc: 1-32 of a-z 0-9 - _ (a letter first, to be safe)
+HC_READY_TRIES = 3     # each `hc wait` checks in after 45 s (under LAUNCH_TIMEOUT); this many tries to get ready
 PROBE_TIMEOUT = 5
 LAUNCH_TIMEOUT = 60
 
@@ -254,6 +267,18 @@ def choose(profs: dict[str, Profile], cfg: dict, home: str, *, tier: str, size: 
 
 def host_bin(name: str) -> str | None:
     h = HOSTS[name]
+    if name == "orca":
+        if (cmd := os.environ.get("ORCA_CLI_COMMAND", "").strip()):
+            with_args = shlex.split(cmd)
+            if with_args and (exe := shutil.which(with_args[0])):
+                return exe
+        if sys.platform.startswith("linux"):   # bare `orca` there is the GNOME screen reader
+            return shutil.which(h["alt_bin"])
+        found = shutil.which(h["bin"]) or shutil.which(h["alt_bin"])
+        if found or sys.platform != "darwin":
+            return found
+        # Orca's CLI ships inside the app; it is on PATH only after "Install CLI" or in Orca's own terminals
+        return next((str(b) for b in (Path(x).expanduser() for x in h["bundle"]) if os.access(b, os.X_OK)), None)
     return shutil.which(h["bin"]) or (shutil.which(h["alt_bin"]) if h.get("alt_bin") else None)
 
 
@@ -274,7 +299,13 @@ def host_running(name: str) -> bool:
     except (OSError, subprocess.TimeoutExpired):
         return False
     if r.returncode == 0:
-        return True
+        check = HOSTS[name].get("running")
+        if not check:
+            return True
+        try:
+            return bool(check(r.stdout))
+        except (ValueError, AttributeError, TypeError):
+            return True   # unreadable but it answered: count it as up, and let the launch report a real failure
     down = HOSTS[name].get("down")
     return bool(down) and down not in (r.stdout + r.stderr)
 
@@ -299,6 +330,21 @@ def host_cfg(cfg: dict, host: str) -> dict:
     return ((cfg.get("host") or {}).get(host) or {})
 
 
+_ORCA_AGENTS: dict[str, set[str] | None] = {}
+
+
+def orca_agents() -> set[str] | None:
+    """Agent ids this Orca can launch (`orca agent installed --json`), or None when it can't say."""
+    if "ids" not in _ORCA_AGENTS:
+        _ORCA_AGENTS["ids"] = None
+        exe = host_bin("orca")
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired, ValueError, AttributeError, TypeError):
+            r = subprocess.run([exe, "agent", "installed", "--json"], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+            if r.returncode == 0:
+                _ORCA_AGENTS["ids"] = {a["id"] for a in json.loads(r.stdout)["result"]["agents"] if a.get("id")}
+    return _ORCA_AGENTS["ids"]
+
+
 def pick_host(cfg: dict, p: Profile, environ: dict | None = None) -> tuple[str | None, list[str]]:
     """The first running Host that can run this Harness. loom never starts a Host."""
     notes = []
@@ -310,6 +356,8 @@ def pick_host(cfg: dict, p: Profile, environ: dict | None = None) -> tuple[str |
         if h == "orca" and not host_cfg(cfg, "orca").get("allowed"):
             notes.append("Orca is running but not set up for weave: ask the user, then `loom host orca --allow`")
             continue
+        if h == "orca" and (have := orca_agents()) is not None and host_id(h, p) not in have:
+            continue   # this Orca can't launch that agent
         return h, notes
     return None, notes
 
@@ -360,9 +408,7 @@ def launch_t3(p: Profile, model: str, wt: Path, brief: str) -> dict:
     _run([exe, "project", "add", str(wt)])   # already known → harmless failure; thread start reports a real one
     r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, "--model", model, "--json",
               str(wt), "-"], cwd=wt, stdin=brief)   # T3's CLI wants flags before its arguments
-    if r.returncode == 2:
-        return {"ok": True, "waiting": True, "out": r.stdout.strip()[-400:]}
-    if r.returncode != 0:
+    if r.returncode != 0:   # exit 2 means "waiting" only with --wait, which loom never passes
         raise HarnessError(f"t3 thread start failed ({r.returncode}): {(r.stderr or r.stdout).strip()[-400:]}")
     return {"ok": True, "out": r.stdout.strip()[-400:]}
 
@@ -384,19 +430,40 @@ def t3_forget(wt: Path) -> str:
     return why[-160:] or f"exit {r.returncode}"
 
 
+ORCA_SEE_WORKTREE = 15.0   # seconds to wait for Orca to notice a worktree loom just made
+
+
+def orca_sees(exe: str, wt: Path, wait: float = ORCA_SEE_WORKTREE) -> bool:
+    """Orca finds new git worktrees on its own a moment later, and refuses `path:` until it has (trial)."""
+    import time
+    want = os.path.realpath(wt)
+    end = time.time() + wait
+    while True:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired, ValueError, AttributeError, TypeError, KeyError):
+            r = subprocess.run([exe, "worktree", "ps", "--json"], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+            if any(os.path.realpath(w.get("path") or "") == want for w in json.loads(r.stdout)["result"]["worktrees"]):
+                return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.5)
+
+
 def launch_orca(p: Profile, model: str, wt: Path, brief: str, cfg: dict) -> dict:
     exe = host_bin("orca") or "orca"
+    if not orca_sees(exe, wt):
+        raise HarnessError(f"Orca hasn't picked up the worktree {wt} after {int(ORCA_SEE_WORKTREE)}s")
     agent = host_id("orca", p) or p.name
-    if host_cfg(cfg, "orca").get("orchestration") and inside_host() == "orca":
-        cmd = [exe, "orchestration", "worker-start", "--agent", agent, "--model", model,
-               "--worktree", f"path:{wt}", "--prompt", brief, "--json"]
-    else:
-        cmd = [exe, "agent", "launch", "--agent", agent, "--worktree", f"path:{wt}", "--model", model,
-               "--prompt", brief, "--json"]
-    r = _run(cmd, cwd=wt)
+    # Always `agent launch`: `orchestration worker-start` needs an Orca Task and can't target weave's worktree
+    cmd = [exe, "agent", "launch", "--agent", agent, "--worktree", f"path:{wt}"]
+    note = ""
+    if model and agent in ORCA_MODEL_AGENTS:
+        cmd += ["--model", model]
+    elif model:
+        note = f"Orca runs {agent} with its own model setting, not {model}"
+    r = _run(cmd + ["--prompt", brief, "--json"], cwd=wt)
     if r.returncode != 0:
         raise HarnessError(f"orca failed ({r.returncode}): {(r.stderr or r.stdout).strip()[-400:]}")
-    return {"ok": True, "out": r.stdout.strip()[-400:]}
+    return {"ok": True, "out": r.stdout.strip()[-400:], **({"note": note} if note else {})}
 
 
 def orca_allow(root: Path) -> list[str]:
@@ -413,38 +480,58 @@ def orca_allow(root: Path) -> list[str]:
     return done
 
 
-def model_args(p: Profile, model: str) -> list[str]:
-    return [p.model_flag, model] if p.model_flag and model else []
+def agent_argv(p: Profile, command: str, model: str) -> list[str]:
+    """The command that starts this Harness's interactive CLI on `model` (in a Host terminal)."""
+    k = KNOWN.get(p.name, {})
+    argv = [command, *k.get("tui_args", [])]
+    if model and p.model_flag:
+        argv += [p.model_flag, model]
+    elif model and k.get("model_env"):
+        argv = ["env", f"{k['model_env']}={json.dumps({'model': model})}", *argv]
+    return argv
+
+
+def herdr_name(agent: str) -> str:
+    """herdr agent names match [a-z][a-z0-9_-]{0,31}: keep loom's name when it fits, else shorten it uniquely."""
+    name = re.sub(r"[^a-z0-9_-]+", "-", agent.lower()).strip("-")
+    if not name or not name[0].isalpha():
+        name = "w-" + name
+    if HERDR_NAME.match(name):
+        return name
+    import hashlib
+    tag = hashlib.sha1(agent.encode()).hexdigest()[:6]
+    return f"{name[:25].rstrip('-_')}-{tag}"
 
 
 def launch_herdr(p: Profile, model: str, wt: Path, brief_file: Path, agent: str, log: Path) -> dict:
-    """herdr's `agent start` blocks until the agent is ready, so the sequence runs in a detached helper."""
-    cmd = [sys.executable, str(Path(__file__).resolve()), "herdr-launch", "--wt", str(wt), "--agent", agent,
-           "--kind", host_id("herdr", p) or p.name, "--brief", str(brief_file), "--", *model_args(p, model)]
+    """hc: start the agent in a terminal that stays alive, wait until it is ready, then send the Brief.
+    Waiting can take a minute, so the sequence runs in a detached helper."""
+    cmd = [sys.executable, str(Path(__file__).resolve()), "herdr-launch", "--wt", str(wt), "--agent", herdr_name(agent),
+           "--brief", str(brief_file), "--", *agent_argv(p, host_id("herdr", p) or p.name, model)]
     return {"ok": True, "pid": detach(cmd, wt, log)}
 
 
-def herdr_sequence(wt: str, agent: str, kind: str, brief: str, margs: list[str]) -> int:
-    exe = host_bin("herdr") or "herdr"
-    r = _run([exe, "workspace", "create", "--cwd", wt, "--label", agent, "--no-focus"])
-    if r.returncode != 0:
-        print(r.stdout + r.stderr)
-        return 1
-    try:
-        res = json.loads(r.stdout)["result"]
-        pane = (res.get("root_pane") or {}).get("pane_id") or (res.get("root_pane") or {}).get("id")
-    except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
-        pane = None
-    if not pane:
-        print(f"herdr: no pane id in {r.stdout[:300]}")
-        return 1
-    steps = [[exe, "agent", "start", agent, "--kind", kind, "--pane", str(pane), *(["--", *margs] if margs else [])],
-             [exe, "agent", "prompt", agent, brief]]
-    for cmd in steps:
+def herdr_sequence(wt: str, agent: str, brief: str, argv: list[str]) -> int:
+    exe = host_bin("herdr") or "hc"
+    steps = [("run", [exe, "run", "--bg", "--json", "--name", agent, "--cwd", wt, "--outlive-parent", *argv])]
+    steps += [("wait", [exe, "wait", agent, "--timeout", "45", "--json"])] * HC_READY_TRIES
+    steps += [("send", [exe, "send", agent, brief, "--json"])]
+    reason = ""
+    for what, cmd in steps:
+        if what == "wait" and reason and reason != "timeout":
+            continue   # it was ready at the last wait
         r = _run(cmd)
-        print(r.stdout + r.stderr)
+        print(f"hc {what}: {(r.stdout + r.stderr).strip()[:400]}")
         if r.returncode != 0:
             return 1
+        if what == "wait":
+            try:
+                reason = str(json.loads(r.stdout).get("reason") or "")
+            except (ValueError, AttributeError):
+                reason = "unreadable"
+            if reason == "exit":   # `ended` is the wait ending; `reason: exit` is the program ending (trial)
+                print(f"hc: {agent} exited before it was given the Brief")
+                return 1
     return 0
 
 
@@ -470,12 +557,12 @@ def main(argv: list[str]) -> int:
     if argv[:1] == ["herdr-launch"]:
         import argparse
         ap = argparse.ArgumentParser()
-        ap.add_argument("cmd"); ap.add_argument("--wt"); ap.add_argument("--agent"); ap.add_argument("--kind")
+        ap.add_argument("cmd"); ap.add_argument("--wt"); ap.add_argument("--agent")
         ap.add_argument("--brief")
         cut = argv.index("--") if "--" in argv else len(argv)   # model args after `--` (argparse differs by version)
         a = ap.parse_args(argv[:cut])
-        return herdr_sequence(a.wt, a.agent, a.kind, Path(a.brief).read_text(), argv[cut + 1:])
-    print("usage: harness.py herdr-launch --wt W --agent A --kind K --brief F -- [model args]", file=sys.stderr)
+        return herdr_sequence(a.wt, a.agent, Path(a.brief).read_text(), argv[cut + 1:])   # the agent's command
+    print("usage: harness.py herdr-launch --wt W --agent A --brief F -- <agent command…>", file=sys.stderr)
     return 2
 
 

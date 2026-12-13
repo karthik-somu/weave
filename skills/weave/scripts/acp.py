@@ -146,10 +146,16 @@ def match_model(values: list[str], model: str) -> str | None:
 
 def set_model(c: Client, session: str, options: list, model: str) -> bool | None:
     """True when set; False when the agent has a model option without this model; None when it has none."""
-    for o in options or []:
-        if o.get("category") != "model":
-            continue
-        values = {str(v.get("value")): v for v in o.get("options") or [] if isinstance(v, dict)}
+    options = [o for o in options or [] if isinstance(o, dict)]
+    # `category` is display-only and may be missing (ACP schema): fall back to an option called "model"
+    found = [o for o in options if o.get("category") == "model"] or \
+        [o for o in options if "model" in {str(o.get("id", "")).lower(), str(o.get("name", "")).lower()}]
+    for o in found[:1]:
+        flat = []
+        for v in o.get("options") or []:   # a flat list, or groups that each hold their own options
+            if isinstance(v, dict):
+                flat += [x for x in v.get("options") or [] if isinstance(x, dict)] if "options" in v else [v]
+        values = {str(v.get("value")): v for v in flat}
         names = {str(v.get("name")): str(v.get("value")) for v in values.values() if v.get("name")}
         pick = match_model(list(values), model) or names.get(model)
         if not pick:

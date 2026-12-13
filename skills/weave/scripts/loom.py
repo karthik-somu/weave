@@ -2967,10 +2967,11 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
         return "\n".join(notes + [f"note: launching in {title} failed: {exc}",
                                    f"Paste into: {who} (a new Session, in any folder)", "", text])
     loom.event("launch", t.id, role=d.role, agent_id=agent, route=d.route, harness=d.harness, model=d.model,
-               ok=True, **{k: v for k, v in res.items() if k in {"pid", "waiting"}})
-    waiting = " It is waiting for an answer in T3 Code." if res.get("waiting") else ""
+               ok=True, **{k: v for k, v in res.items() if k in {"pid", "note"}})
+    if res.get("note"):
+        notes = notes + [f"note: {res['note']}"]
     return "\n".join(notes + [
-        f"Launched {d.role} {agent} for {t.id} in {title} · {who}.{waiting}",
+        f"Launched {d.role} {agent} for {t.id} in {title} · {who}.",
         f"Brief: {bf}" + (f" · log: {log}" if d.route in {"acp", "herdr", "vscode"} else ""),
         f"It reports through loom; `loom wait {t.id}` returns when it does."])
 
@@ -3535,6 +3536,9 @@ def cmd_host(loom: Loom, a) -> None:
         extra = " · you are inside it" if h == inner else ""
         if h == "orca" and exe and not H.host_cfg(loom.cfg, "orca").get("allowed"):
             extra += " · not set up: ask the user, then `loom host orca --allow`"
+        if h == "orca" and H.host_cfg(loom.cfg, "orca").get("orchestration"):
+            extra += (" · [host.orca] orchestration is ignored: worker-start needs an Orca Task and can't use "
+                      "weave's worktree, so loom uses `agent launch`")
         print(f"host {H.HOSTS[h]['title']}: {state}{extra}")
 
 

@@ -10,8 +10,10 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -121,7 +123,8 @@ def ollama(model: str) -> Window | None:
     try:
         _, raw, _ = _get(f"{host}/api/show", LOCAL_TIMEOUT, {"Content-Type": "application/json"},
                          json.dumps({"model": model}).encode())
-        info = json.loads(raw).get("model_info") or {}
+        show = json.loads(raw)
+        info = show.get("model_info") or {}
         arch = info.get("general.architecture", "")
         maximum = info.get(f"{arch}.context_length") or next(
             (v for k, v in info.items() if k.endswith(".context_length")), None)
@@ -133,11 +136,16 @@ def ollama(model: str) -> Window | None:
             if m.get("name") == model or m.get("model") == model:
                 if m.get("context_length"):
                     return Window(int(m["context_length"]), "ollama (loaded)", maximum)
+    # a Modelfile's `PARAMETER num_ctx` sets this model's window (Ollama API docs, /api/show `parameters`)
+    if (m := re.search(r"^\s*num_ctx\s+(\d+)", str(show.get("parameters") or ""), re.M)):
+        ctx = min(int(m[1]), maximum) if maximum else int(m[1])
+        return Window(ctx, "ollama (the model's num_ctx)", maximum)
     env = os.environ.get("OLLAMA_CONTEXT_LENGTH", "")
     if env.isdigit() and int(env) > 0:
         ctx = min(int(env), maximum) if maximum else int(env)
         return Window(ctx, "ollama (OLLAMA_CONTEXT_LENGTH)", maximum)
-    # Ollama sizes the default by GPU memory (4k / 32k / 256k); loom can't see that, so it plans for the smallest
+    # Ollama sizes the default by VRAM: 4k under 24 GiB, 32k to 48, 256k above (docs.ollama.com/context-length).
+    # loom can't see VRAM, so it plans for the smallest
     ctx = min(4096, maximum) if maximum else 4096
     return Window(ctx, "ollama (default; load the model to see its real window)", maximum)
 
@@ -159,14 +167,48 @@ def lmstudio(model: str) -> Window | None:
     return None
 
 
+def _llamacpp_same(mid, model: str) -> bool:
+    """A llama-server's model id is its alias or the GGUF path it was started with."""
+    mid = str(mid or "")
+    return bool(mid) and model in (mid, Path(mid).name, Path(mid).stem)
+
+
 def llamacpp(model: str) -> Window | None:
     base = os.environ.get("LLAMACPP_HOST", "http://127.0.0.1:8080")
     try:
-        _, raw, _ = _get(f"{base}/props", LOCAL_TIMEOUT)
-        n = (json.loads(raw).get("default_generation_settings") or {}).get("n_ctx")
+        _, raw, _ = _get(f"{base}/v1/models", LOCAL_TIMEOUT)
+        listed = [m.get("id") for m in json.loads(raw).get("data") or [] if isinstance(m, dict)]
     except NET_ERRORS:
         return None
-    return Window(int(n), "llama.cpp (loaded)") if n else None
+    try:
+        _, raw, _ = _get(f"{base}/props", LOCAL_TIMEOUT)
+        props = json.loads(raw)
+    except urllib.error.HTTPError:
+        props = None   # router mode: /props needs ?model= (llama.cpp server README)
+    except NET_ERRORS:
+        return None
+    if props is not None:   # one model per server: answer only for that model
+        if not any(_llamacpp_same(i, model) for i in listed):
+            return None
+        n = (props.get("default_generation_settings") or {}).get("n_ctx")
+        return Window(int(n), "llama.cpp (loaded)") if n else None
+    q = urllib.parse.urlencode({"model": model, "autoload": "false"})   # never load a model just to ask
+    with contextlib.suppress(*NET_ERRORS):
+        _, raw, _ = _get(f"{base}/props?{q}", LOCAL_TIMEOUT)
+        if (n := (json.loads(raw).get("default_generation_settings") or {}).get("n_ctx")):
+            return Window(int(n), "llama.cpp router (loaded)")
+    with contextlib.suppress(*NET_ERRORS):
+        _, raw, _ = _get(f"{base}/models", LOCAL_TIMEOUT)
+        for m in json.loads(raw).get("data") or []:
+            if isinstance(m, dict) and m.get("id") == model:
+                mem = m.get("memory") or {}
+                eff = (mem.get("effective") or {}).get("n_ctx")
+                top = (mem.get("max") or {}).get("n_ctx")
+                if eff:
+                    return Window(int(eff), "llama.cpp router (loaded)", top)
+                if top:
+                    return Window(int(top), "llama.cpp router (maximum; not loaded)", int(top))
+    return None
 
 
 # ---------------------------------------------------------------- lookup

@@ -35,7 +35,7 @@ Provider instance ids (`HOSTS["t3"]["ids"]`): `claudeAgent`, `codex`, `opencode`
 
 ## Gotchas
 
-- Exit code 2 means "waiting for an answer" only with `--wait`; loom does not pass `--wait` (outside-agents docs; thread.ts `waitFlag`). Without it, `thread start` prints the launch JSON and returns. An exit 2 from a usage error would then be mis-read as "waiting". **Docs disagree with code.**
+- Exit code 2 means "waiting for an answer" only with `--wait`; loom does not pass `--wait` (outside-agents docs; thread.ts `waitFlag`). Without it, `thread start` prints the launch JSON and returns. loom used to read exit 2 as "waiting"; **fixed 2026-12-13**: any non-zero exit is now a failed launch (`launch_t3`).
 - `--model` defaults to the project's default model; `--provider` should be passed with `--model` (thread.ts).
 - `--option id=value` exists for reasoning effort (`reasoningEffort=high` for Codex, `effort=high` for Claude); loom does not use it (outside-agents docs).
 - `--worktree <base-ref>` makes T3's own worktree; loom must not pass it, since weave owns the worktree (thread.ts).

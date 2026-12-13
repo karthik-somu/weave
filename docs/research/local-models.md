@@ -21,12 +21,12 @@ All in `skills/weave/scripts/models.py`. Local requests time out after 2 s (`LOC
 - llama.cpp `GET /props` returns `default_generation_settings`, which includes `n_ctx`; `-c/--ctx-size` sets it, 0 means the model's own (llama.cpp server README).
 - LM Studio `GET /api/v1/models` returns `models[]` with `key`, `max_context_length` (may be null), and `loaded_instances[]` whose `config.context_length` is the loaded window; port 1234 in the examples (LM Studio REST docs).
 
-## Where the docs disagree with loom's code
+## Where the docs disagreed with loom's code (fixed 2026-12-13)
 
-1. **Ollama `/api/ps` shows no `context_length`** in the downloaded API doc's example (fields: name, model, size, digest, details, expires_at, size_vram) (Ollama API docs). If the running version doesn't return it, loom never sees the loaded window and falls back to `OLLAMA_CONTEXT_LENGTH` or 4096. The doc notes it is moving to docs.ollama.com/api, so a newer version may differ.
-2. **`OLLAMA_CONTEXT_LENGTH` and the GPU-memory default (4k/32k/256k)** that loom assumes are not in the downloaded API doc. Unconfirmed from that source.
-3. **A Modelfile's `PARAMETER num_ctx`** (shown in `/api/show`'s `parameters`/`modelfile`) also sets the window (Ollama API docs). loom doesn't read it.
-4. **llama.cpp router mode** needs `GET /props?model=<name>` and loads the model on request by default (llama.cpp README). loom calls `/props` with no model, and ignores the model name altogether: any llama-server on port 8080 answers for any `llamacpp/<name>`.
+1. **Ollama `/api/ps` shows no `context_length`** in the downloaded API doc's example (fields: name, model, size, digest, details, expires_at, size_vram) (Ollama API docs). If the running version doesn't return it, loom never sees the loaded window and falls back to `OLLAMA_CONTEXT_LENGTH` or 4096. The doc notes it is moving to docs.ollama.com/api, so a newer version may differ. **Fixed:** settled by the current docs: `/api/ps` returns `context_length` (docs.ollama.com/api/ps, read 2026-12-13). No change.
+2. **`OLLAMA_CONTEXT_LENGTH` and the GPU-memory default (4k/32k/256k)** that loom assumes are not in the downloaded API doc. Unconfirmed from that source. **Fixed:** settled by the current docs: `OLLAMA_CONTEXT_LENGTH` is documented, and the default follows VRAM: 4k under 24 GiB, 32k to 48, 256k above (docs.ollama.com/context-length, docs.ollama.com/faq). No change.
+3. **A Modelfile's `PARAMETER num_ctx`** (shown in `/api/show`'s `parameters`/`modelfile`) also sets the window (Ollama API docs). loom doesn't read it. **Fixed:** `models.ollama` reads `num_ctx` from `/api/show` `parameters`, after a loaded window and before `OLLAMA_CONTEXT_LENGTH`.
+4. **llama.cpp router mode** needs `GET /props?model=<name>` and loads the model on request by default (llama.cpp README). loom calls `/props` with no model, and ignores the model name altogether: any llama-server on port 8080 answers for any `llamacpp/<name>`. **Fixed:** `models.llamacpp` reads `/v1/models` and answers only for the server's own model (id, file name or stem); in router mode it asks `/props?model=…&autoload=false`, then the router's measured `memory` in `/models`, and never loads a model.
 
 ## Gotchas
 
@@ -46,3 +46,4 @@ All in `skills/weave/scripts/models.py`. Local requests time out after 2 s (`LOC
 - Ollama API docs (`docs/api.md`, github.com/ollama/ollama; read 2026-12-12).
 - llama.cpp server README (github.com/ggml-org/llama.cpp, tools/server; read 2026-12-12).
 - LM Studio REST docs, https://lmstudio.ai/docs/developer/rest/list (read 2026-12-13).
+- Ollama docs, https://docs.ollama.com/context-length, https://docs.ollama.com/faq, https://docs.ollama.com/api/ps (read 2026-12-13).

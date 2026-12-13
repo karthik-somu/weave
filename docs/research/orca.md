@@ -1,6 +1,6 @@
 # Orca
 
-What weave uses it for: a Host. When Orca is running and the user has agreed (`loom host orca --allow`), loom starts a Ticket's Session as an Orca agent in weave's own worktree. All facts here are from the docs and not yet tested; the user will test Orca next.
+What weave uses it for: a Host. When Orca is running and the user has agreed (`loom host orca --allow`), loom starts a Ticket's Session as an Orca agent in weave's own worktree. Tested 2026-12-13 with Orca 1.4.309: Codex ran a whole Ticket this way.
 
 ## What loom calls
 
@@ -8,16 +8,24 @@ All in `skills/weave/scripts/harness.py` unless noted.
 
 | Call | Where | Purpose |
 |---|---|---|
-| `orca status --json` (or `orca-ide`) | `HOSTS["orca"]["probe"]`, `host_running` | Is Orca up? loom counts exit 0 as running. |
+| `orca status --json` (`$ORCA_CLI_COMMAND`, else `orca`; on Linux `orca-ide`) | `HOSTS["orca"]["probe"]`, `host_running` | Is Orca up? Exit 0 and `result.app.running` not false. |
 | `orca repo add --path <root> --json` | `orca_allow` (from `loom.py:cmd_host`) | Register the repo, once, after the user agrees. |
 | `orca repo set --repo path:<root> --external-worktree-visibility show --json` | `orca_allow` | Show weave's worktrees (made with `git worktree add`) in Orca's sidebar. |
 | `orca agent launch --agent <id> --worktree path:<wt> --model <m> --prompt <brief> --json` | `launch_orca` | Start one agent in an existing worktree. The Brief is passed as an argument. |
-| `orca orchestration worker-start --agent <id> --model <m> --worktree path:<wt> --prompt <brief> --json` | `launch_orca` | Used instead only when `[host.orca] orchestration = true` and loom runs inside Orca. |
 | env `ORCA_TERMINAL_HANDLE`, `ORCA_CLI_COMMAND` | `HOSTS["orca"]["env"]`, `inside_host` | Detects that loom runs inside Orca. |
 
-Agent ids (`HOSTS["orca"]["ids"]`): `claude`, `codex`, `opencode`, `antigravity`, `hermes`, `copilot`, `cursor`, `goose`, `kiro`.
+Agent ids (`HOSTS["orca"]["ids"]`): `claude`, `codex`, `opencode`, `antigravity`, `copilot`, `cursor` (the documented ones).
 
-## From the docs (untested)
+## Confirmed by the trial (2026-12-13)
+
+- Orca's CLI ships inside the app (`/Applications/Orca.app/Contents/Resources/bin/orca`) and is on PATH only after installing it or in Orca's own terminals. `host_bin` falls back to the app bundle on macOS.
+- `orca status --json` gives `result.app.running` as the docs say.
+- `orca agent installed --json` on this machine: `claude`, `codex`, `opencode`, `opencode2`, `pi`, `antigravity`, `hermes`. The docs' list missed `hermes`, so loom asks Orca (`orca_agents`) before routing there instead of trusting a fixed list.
+- `repo add --path` and `repo set --external-worktree-visibility show` worked as written.
+- Orca finds a new git worktree on its own a moment after loom makes it, and refuses `path:<wt>` until then ("orca failed (1): … List the exact values … with `orca worktree ps --json`"). loom now waits up to 15 s until `orca worktree ps --json` lists the path (`orca_sees`).
+- `agent launch --agent codex --worktree path:<wt> --model gpt-6-luna --prompt <brief>` ran Codex on that model, and it reported through loom.
+
+## From the docs
 
 - `agent launch` starts a fresh agent in a worktree that already exists and takes `--prompt`, `--model`, `--effort` (orca-cli docs).
 - Worktree selectors include `path:<absolutePath>`; `path:` also matches folder workspaces (orca-cli docs).
@@ -27,13 +35,13 @@ Agent ids (`HOSTS["orca"]["ids"]`): `claude`, `codex`, `opencode`, `antigravity`
 - Orca injects the project's environment variables and secrets into each agent it starts (orca-secrets docs).
 - Orchestration commands need Settings -> Experimental -> orchestration, and print `{"ok":true,"result":{...}}` with `--json`; failures exit non-zero with `error: <code>: <message>` on stderr (orca-orchestration docs).
 
-## Where the docs disagree with loom's code
+## Where the docs disagreed with loom's code (fixed 2026-12-13)
 
-1. **`worker-start` needs `--task <taskId>`** in every documented example, and its `--worktree` takes `current`, `new-child` or `new-top-level`, not `path:` (orca-orchestration docs). loom passes neither a Task nor a documented worktree value. The orca-cli docs also say not to use `task-create` for plain handoffs. Expect loom's orchestration path to fail as written.
-2. **`orca status --json` can exit 0 while Orca is not running**: the docs say it reports `result.app.running: false` (orch.md). loom treats any exit 0 as running.
-3. **`--model` is honoured only for some agents**: Claude, Codex, Copilot, Cursor, Antigravity, Grok, Muse, Pi. OpenCode takes it only in an existing worktree when Orca can verify its CLI version; other agents use their own config (orca-orchestration docs). So `hermes`, `goose`, `kiro` may ignore or refuse loom's `--model`. Older Orca hosts refuse `--model` altogether (orca-cli docs).
-4. **`hermes`, `goose`, `kiro` are not among the documented agent ids** (orca-orchestration docs). Unknown until `orca agent installed --json` is run.
-5. **The executable**: the docs say to use `ORCA_CLI_COMMAND` when set, and on Linux outside Orca's terminals to use `orca-ide`, never bare `orca`, which is the GNOME screen reader (orch.md). loom tries `orca` first and only reads `ORCA_CLI_COMMAND` for detection. On Linux the probe could start the screen reader.
+1. **`worker-start` needs `--task <taskId>`** in every documented example, and its `--worktree` takes `current`, `new-child` or `new-top-level`, not `path:` (orca-orchestration docs). loom passes neither a Task nor a documented worktree value. The orca-cli docs also say not to use `task-create` for plain handoffs. Expect loom's orchestration path to fail as written. **Fixed:** loom always uses `agent launch`; `[host.orca] orchestration` is ignored, and `loom host` says so (`harness.py:launch_orca`).
+2. **`orca status --json` can exit 0 while Orca is not running**: the docs say it reports `result.app.running: false` (orch.md). loom treats any exit 0 as running. **Fixed:** the probe reads `result.app.running` (`HOSTS["orca"]["running"]`, `host_running`).
+3. **`--model` is honoured only for some agents**: Claude, Codex, Copilot, Cursor, Antigravity, Grok, Muse, Pi. OpenCode takes it only in an existing worktree when Orca can verify its CLI version; other agents use their own config (orca-orchestration docs). So `hermes`, `goose`, `kiro` may ignore or refuse loom's `--model`. Older Orca hosts refuse `--model` altogether (orca-cli docs). **Fixed:** `--model` goes only to agents in `ORCA_MODEL_AGENTS`; for others the launch prints a note that Orca uses the agent's own model setting.
+4. **`hermes`, `goose`, `kiro` are not among the documented agent ids** (orca-orchestration docs). Unknown until `orca agent installed --json` is run. **Fixed:** `hermes`, `goose` and `kiro` are dropped from Orca's ids, so loom routes them elsewhere; a profile can still name one with `hosts = { orca = "…" }`.
+5. **The executable**: the docs say to use `ORCA_CLI_COMMAND` when set, and on Linux outside Orca's terminals to use `orca-ide`, never bare `orca`, which is the GNOME screen reader (orch.md). loom tries `orca` first and only reads `ORCA_CLI_COMMAND` for detection. On Linux the probe could start the screen reader. **Fixed:** `host_bin` tries `ORCA_CLI_COMMAND` first, and on Linux only `orca-ide`.
 
 ## Gotchas
 

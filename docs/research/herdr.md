@@ -1,6 +1,8 @@
-# herdr
+# herdr (herdr-core, `hc`)
 
-What weave uses it for: a Host. When herdr is running, loom opens a herdr workspace in weave's worktree, starts the Harness's CLI there, and types the Brief into it. All facts here are from the docs and not yet tested; the user will test herdr next.
+What weave uses it for: a Host. When herdr's server is running, loom starts the Harness's interactive CLI in an `hc` terminal in weave's own worktree, waits until it is ready, and sends it the Brief. Tested 2026-12-13 with `hc` 0.1.23: OpenCode ran a whole Ticket this way.
+
+herdr's current release is **herdr-core**, CLI `hc` (also installed as `herdr-core`). It is not `herdr`, the older terminal multiplexer, whose `workspace` / `agent start` / `agent prompt` commands loom used before; loom no longer supports that one (hc manual: `hc --skill`).
 
 ## What loom calls
 
@@ -8,49 +10,30 @@ All in `skills/weave/scripts/harness.py`.
 
 | Call | Where | Purpose |
 |---|---|---|
-| `herdr status` | `HOSTS["herdr"]["probe"]`, `host_running` | Is herdr up? Exit 0 = running. |
-| `herdr workspace create --cwd <wt> --label <agent> --no-focus` | `herdr_sequence` | Make a workspace; loom reads the pane id from `.result.root_pane.pane_id` (or `.id`). |
-| `herdr agent start <agent> --kind <kind> --pane <pane> [-- <model flag> <model>]` | `herdr_sequence` | Start the Harness CLI in that pane; the model flag comes from the profile's `model_flag` (`model_args`). |
-| `herdr agent prompt <agent> <brief>` | `herdr_sequence` | Type the Brief and Enter. |
-| env `HERDR_ENV` | `HOSTS["herdr"]["env"]`, `inside_host` | Detects that loom runs inside a herdr pane. |
+| `hc server status --json` | `HOSTS["herdr"]["probe"]`, `host_running` | Is herdr up? JSON with `live`, `version`; exit 0 (trial). |
+| env `HC_TERMINAL_ID` | `HOSTS["herdr"]["env"]`, `inside_host` | loom runs inside an hc terminal. |
+| `hc run --bg --json --name <n> --cwd <wt> --outlive-parent <agent command…>` | `herdr_sequence` | Start the agent in the worktree; returns `{"address": "t5", …}` (trial). |
+| `hc wait <n> --timeout 45 --json` (up to 3 times) | `herdr_sequence` | Until the agent is ready. |
+| `hc send <n> <brief> --json` | `herdr_sequence` | Paste the Brief and press enter; `{"started": true}` (trial). |
 
-`launch_herdr` runs the sequence in a detached helper (`harness.py herdr-launch ...`), because `agent start` blocks until the agent is ready. Output goes to the Session log.
+The agent command comes from `agent_argv`: the Harness's CLI (`HOSTS["herdr"]["ids"]`, e.g. `codex`, `opencode`, `claude`) and its model. The sequence runs in a detached helper (`harness.py herdr-launch`), because waiting can take a minute.
 
-Kinds (`HOSTS["herdr"]["ids"]`): `claude`, `codex`, `opencode`, `agy` (Antigravity), `gemini`, `hermes`, `copilot`, `cursor`, `kiro`.
+## Confirmed by the trial (2026-12-13)
 
-## From the docs (untested)
-
-- `workspace create` prints JSON with `.result.workspace`, `.result.tab`, `.result.root_pane`; the pane id is `.result.root_pane.pane_id` (herdr agent-automation docs).
-- `agent start` needs an existing pane at its shell prompt; arguments after `--` go unchanged to the agent's executable (agent-automation docs).
-- `agent start` returns only once the agent is detected and ready; default wait 30 s, `--timeout` 3000-300000 ms. If the agent shows a dialog at startup it returns `agent_not_ready` (agent-automation docs).
-- All of loom's kinds are in the supported list (agent-automation docs).
-- `agent prompt` submits the text plus Enter, using bracketed paste when the terminal has it; it returns `agent_blocked` without typing if the agent shows a dialog (agent-automation docs).
-- Errors print JSON to stderr and exit 1; bad CLI syntax exits 2 (agent-automation docs).
-- herdr sets `HERDR_ENV=1` in its panes (herdr agent-skill docs).
-
-## Where the docs disagree with loom's code
-
-1. **`herdr status` is not documented** in the pages read (agent-automation and agent-skill docs). If it doesn't exist, the probe always fails and loom never uses herdr.
-2. **Agent names must match `[a-z][a-z0-9_-]{0,31}`** (agent-automation docs). loom names agents like `implementer-<feature>-<num>-d<n>` (`loom.py` around line 2887), which can pass 32 characters for a long Feature name, and `agent start` would then refuse.
+- `hc wait`'s `ended: true` means the *wait* ended, not the program. An agent at its prompt gives `reason: "status"`, `status: "idle"`; a program that quit gives `reason: "exit"` with `exit_code`. A wait that runs out gives `reason: "timeout"` (a check-in, not a failure).
+- `hc send` to a ready agent pastes multi-line text and submits it.
+- hc recognises the agent (`status.app: "opencode"`, `state: working`) even when it is started through `env …`.
+- OpenCode 2.x has no model flag in its TUI. loom passes the model as `env OPENCODE_CONFIG_CONTENT={"model": …} opencode --standalone`; `--standalone` gives it a private server that reads that config (without it, the TUI joins OpenCode's shared background service).
+- Names: 1–32 of `a-z 0-9 - _` (`hc run --help`). `harness.py:herdr_name` keeps loom's name when it fits, else shortens it with a hash.
 
 ## Gotchas
 
-- A trust or login dialog at startup makes `agent start` fail with `agent_not_ready`; the helper then stops and the Brief is never sent.
-- `agent prompt` without `--wait` returns once submitted; loom relies on the Session reporting through loom, not on herdr's state.
-- The Brief is one argv string typed into a TUI; a very long Brief may be slow to paste or hit argv limits.
-- `agent read --lines N` on full-screen agents (Claude Code, OpenCode) scrolls their alternate screen and only works while idle (agent-automation docs). loom doesn't read, but a person debugging might.
-- A pane id changes if the pane is moved; agent names stay valid (agent-automation docs).
-
-## What to check when testing
-
-- `herdr status`: does it exist, and does it exit non-zero with herdr closed.
-- `workspace create ... --no-focus` output: is the pane id at `.result.root_pane.pane_id`.
-- `agent start` for `claude`, `codex`, `opencode` with `-- --model X` / `-- -m X`: is the model applied.
-- A long Feature name: does the agent name exceed 32 characters and get refused.
-- First run in a new worktree: does Claude Code's folder-trust dialog block `agent start`.
-- A multi-line Brief through `agent prompt`: does it arrive whole and submit once.
-- The Session reports back through loom and `loom wait` wakes.
+- Run agents interactively, never in a one-shot print mode, so people can watch and steer them (hc manual).
+- A send to an agent that is still booting can be dropped: wait first (hc manual). loom does.
+- The agent's terminal stays after the Handover; `hc kill <name>` and `hc rm <name>` clear it. loom doesn't yet.
+- Permission prompts in the agent's TUI show as `status: blocked`; someone has to answer them in herdr.
 
 ## Sources
 
-- herdr docs: Agent automation, Agent skill file (from herdrdev/herdr; read 2026-12-12).
+- `hc --help`, `hc run --help`, `hc wait --help`, `hc --skill` (hc 0.1.23, read 2026-12-13).
+- herdr docs for the older `herdr` CLI: agent automation, agent skill file (read 2026-12-12), and https://github.com/herdrdev/herdr/blob/master/skills/herdr/SKILL.md (read 2026-12-13).

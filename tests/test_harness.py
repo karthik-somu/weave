@@ -10,6 +10,7 @@ import sys
 import tempfile
 import textwrap
 import time
+from unittest import mock
 import unittest
 from pathlib import Path
 
@@ -54,10 +55,11 @@ FAKE_ACP = textwrap.dedent('''\
 
 
 def fake_bin(d: Path, name: str, body: str = "exit 0") -> Path:
-    p = d / name
-    p.write_text(f"#!/bin/sh\n{body}\n")
-    p.chmod(0o755)
-    return p
+    for n in [name] + (["orca-ide"] if name == "orca" else []):   # on Linux loom runs only `orca-ide`
+        p = d / n
+        p.write_text(f"#!/bin/sh\n{body}\n")
+        p.chmod(0o755)
+    return d / name
 
 
 def wait_for(cond, seconds=20.0):
@@ -218,6 +220,207 @@ class AcpClientTests(unittest.TestCase):
 
     def test_a_missing_agent_is_a_launch_error(self):
         self.assertEqual(acp.run("/nonexistent/agent acp", tempfile.gettempdir(), "x", timeout=2), 2)
+
+
+def serve(routes: dict):
+    """Answer loom's HTTP calls from `routes` (path with query → (status, json)), with no sockets: CI runs the
+    tests with no network at all, loopback included. Returns (base url, calls, stop)."""
+    import urllib.error
+    calls = []
+
+    def fake_get(url, timeout, headers=None, data=None):
+        path = "/" + url.split("//", 1)[1].split("/", 1)[1]
+        calls.append(path)
+        status, body = routes.get(path, (404, {"error": "not found"}))
+        if status >= 400:
+            raise urllib.error.HTTPError(url, status, "error", {}, None)
+        return status, json.dumps(body).encode(), {}
+
+    patch = mock.patch.object(M, "_get", fake_get)
+    patch.start()
+    return "http://127.0.0.1:9", calls, patch.stop
+
+
+class FakeClient:
+    def __init__(self):
+        self.sent = []
+
+    def request(self, method, params):
+        self.sent.append((method, params))
+        return {}
+
+
+class DocDisagreementTests(unittest.TestCase):
+    """Where the tools' own docs disagreed with what loom called (docs/research)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bin = Path(self.tmp.name) / "bin"; self.bin.mkdir()
+        self.calls = Path(self.tmp.name) / "calls"
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "XDG_CACHE_HOME": self.tmp.name}
+        self.env = mock.patch.dict(os.environ, env)
+        self.env.start()
+        for v in ("ORCA_CLI_COMMAND", "ORCA_TERMINAL_HANDLE", "OLLAMA_CONTEXT_LENGTH"):
+            os.environ.pop(v, None)
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def log(self) -> str:
+        return self.calls.read_text() if self.calls.exists() else ""
+
+    # T3 Code: exit 2 means "waiting" only with --wait, which loom doesn't pass
+    def test_t3_exit_2_is_a_failure_not_waiting(self):
+        fake_bin(self.bin, "t3", 'echo "usage: bad flag" >&2; exit 2')
+        with self.assertRaises(H.HarnessError):
+            H.launch_t3(H.Profile("codex"), "m", Path(self.tmp.name), "brief")
+
+    # Orca
+    def test_orca_status_exit_0_with_app_not_running_is_down(self):
+        fake_bin(self.bin, "orca", """echo '{"ok":true,"result":{"app":{"running":false}}}'""")
+        self.assertFalse(H.host_running("orca"))
+        fake_bin(self.bin, "orca", """echo '{"ok":true,"result":{"app":{"running":true}}}'""")
+        self.assertTrue(H.host_running("orca"))
+
+    def test_orca_cli_command_wins_and_linux_never_runs_bare_orca(self):
+        fake_bin(self.bin, "orca"); ide = fake_bin(self.bin, "orca-ide")
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertEqual(H.host_bin("orca"), str(ide))
+        (self.bin / "orca-ide").unlink()
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertIsNone(H.host_bin("orca"))   # bare `orca` on Linux is the GNOME screen reader
+        mine = fake_bin(self.bin, "my-orca")
+        os.environ["ORCA_CLI_COMMAND"] = str(mine)
+        with mock.patch.object(sys, "platform", "linux"):
+            self.assertEqual(H.host_bin("orca"), str(mine))
+
+    def test_orca_routes_only_agents_this_orca_has(self):
+        H._ORCA_AGENTS.clear(); self.addCleanup(H._ORCA_AGENTS.clear)
+        fake_bin(self.bin, "orca", """case "$1 $2" in
+  "agent installed") echo '{"ok":true,"result":{"agents":[{"id":"claude"},{"id":"hermes"}]}}' ;;
+  *) echo '{"ok":true,"result":{"app":{"running":true}}}' ;;
+esac""")
+        cfg = {"host": {"orca": {"allowed": True}}, "run": {"hosts": ["orca"]}}
+        env = {"WEAVE_HOSTS": "orca"}
+        self.assertEqual(H.pick_host(cfg, H.Profile("hermes"), env)[0], "orca")
+        self.assertIsNone(H.pick_host(cfg, H.Profile("codex"), env)[0])   # not in this Orca
+        self.assertIsNone(H.host_id("orca", H.Profile("goose")))
+
+    def test_orca_launch_waits_until_orca_sees_the_new_worktree(self):
+        wt = Path(self.tmp.name); n = Path(self.tmp.name) / "n"
+        fake_bin(self.bin, "orca", f'''printf "%s\\n" "$*" >> {self.calls}
+if [ "$1 $2" = "worktree ps" ]; then
+  echo x >> {n}
+  if [ $(wc -l < {n}) -ge 3 ]; then echo '{{"result":{{"worktrees":[{{"path":"{wt}"}}]}}}}'
+  else echo '{{"result":{{"worktrees":[]}}}}'; fi
+else echo "{{}}"; fi''')
+        H.launch_orca(H.Profile("codex"), "m", wt, "brief", {})
+        self.assertEqual(self.log().count("worktree ps"), 3)
+        self.assertLess(self.log().index("worktree ps"), self.log().index("agent launch"))
+        self.assertFalse(H.orca_sees(str(self.bin / "orca"), Path("/nowhere"), 0.2))
+
+    def test_orca_cli_inside_the_mac_app_when_not_on_path(self):
+        app = Path(self.tmp.name) / "Orca.app/Contents/Resources/bin"; app.mkdir(parents=True)
+        cli = fake_bin(app, "orca")
+        with mock.patch.dict(H.HOSTS["orca"], {"bundle": [str(cli)]}), mock.patch.object(sys, "platform", "darwin"):
+            self.assertEqual(H.host_bin("orca"), str(cli))
+
+    def test_orca_launch_uses_agent_launch_and_passes_model_only_where_honoured(self):
+        wt = Path(self.tmp.name)
+        fake_bin(self.bin, "orca", f'''printf "%s\\n" "$*" >> {self.calls}
+[ "$1 $2" = "worktree ps" ] && echo '{{"result":{{"worktrees":[{{"path":"{wt}"}}]}}}}' || echo "{{}}"''')
+        cfg = {"host": {"orca": {"allowed": True, "orchestration": True}}}
+        os.environ["ORCA_TERMINAL_HANDLE"] = "t1"
+        H.launch_orca(H.Profile("codex"), "gpt-x", wt, "the brief", cfg)
+        self.assertIn(f"agent launch --agent codex --worktree path:{wt} --model gpt-x", self.log())
+        self.assertNotIn("worker-start", self.log())
+        res = H.launch_orca(H.Profile("gemini", hosts={"orca": "gemini"}), "gem-x", wt, "the brief", {})
+        self.assertNotIn("--model gem-x", self.log())
+        self.assertIn("own model setting", res.get("note", ""))
+
+    # herdr
+    def test_opencode_gets_its_model_through_inline_config(self):
+        argv = H.agent_argv(H.Profile("opencode"), "opencode", "opencode/flint")
+        self.assertEqual(argv, ["env", 'OPENCODE_CONFIG_CONTENT={"model": "opencode/flint"}', "opencode", "--standalone"])
+        self.assertEqual(H.agent_argv(H.Profile("codex", model_flag="-m"), "codex", "luna"), ["codex", "-m", "luna"])
+
+    def test_herdr_is_herdr_core_hc_and_probes_its_server(self):
+        self.assertEqual((H.HOSTS["herdr"]["bin"], H.HOSTS["herdr"]["probe"]), ("hc", ["server", "status", "--json"]))
+        core = fake_bin(self.bin, "herdr-core")
+        self.assertEqual(H.host_bin("herdr"), str(core))   # installs may only have herdr-core
+
+    def test_herdr_agent_names_fit_its_pattern(self):
+        long = "implementer-a-very-long-feature-name-indeed-07-d2"
+        n = H.herdr_name(long)
+        self.assertRegex(n, r"^[a-z][a-z0-9_-]{0,31}$")
+        self.assertNotEqual(n, H.herdr_name(long.replace("d2", "d3")))   # still unique per dispatch
+        self.assertEqual(H.herdr_name("reviewer-auth-01"), "reviewer-auth-01")
+        self.assertRegex(H.herdr_name("9Bad Name"), r"^[a-z][a-z0-9_-]{0,31}$")
+
+    # ACP
+    def test_acp_model_choices_may_come_in_groups(self):
+        c = FakeClient()
+        opts = [{"id": "model", "category": "model", "type": "select", "options": [
+            {"group": "fast", "name": "Fast", "options": [{"value": "small"}]},
+            {"group": "big", "name": "Big", "options": [{"value": "large"}]}]}]
+        self.assertTrue(acp.set_model(c, "s1", opts, "large"))
+        self.assertEqual(c.sent[-1][1]["value"], "large")
+
+    def test_acp_model_option_found_without_a_category(self):
+        c = FakeClient()
+        opts = [{"id": "mode", "name": "Mode", "type": "select", "options": [{"value": "plan"}]},
+                {"id": "model", "name": "Model", "type": "select", "options": [{"value": "large"}]}]
+        self.assertTrue(acp.set_model(c, "s1", opts, "large"))
+        self.assertEqual(c.sent[-1][1]["configId"], "model")
+
+    # Ollama: a Modelfile's num_ctx sets the window when the model isn't loaded
+    def test_ollama_reads_num_ctx_from_the_modelfile(self):
+        url, _, stop = serve({
+            "/api/show": (200, {"model_info": {"general.architecture": "qwen", "qwen.context_length": 131072},
+                                "parameters": "num_keep 24\nnum_ctx                        16384\nstop \"x\""}),
+            "/api/ps": (200, {"models": []})})
+        self.addCleanup(stop)
+        os.environ["OLLAMA_HOST"] = url
+        w = M.ollama("qwen")
+        self.assertEqual((w.context, w.maximum), (16384, 131072))
+        self.assertIn("num_ctx", w.source)
+
+    # llama.cpp
+    def test_llamacpp_single_server_answers_only_for_its_own_model(self):
+        url, _, stop = serve({
+            "/v1/models": (200, {"data": [{"id": "../models/Qwen3-8B-Q4_K_M.gguf", "meta": {"n_ctx_train": 40960}}]}),
+            "/props": (200, {"default_generation_settings": {"n_ctx": 8192}})})
+        self.addCleanup(stop)
+        os.environ["LLAMACPP_HOST"] = url
+        self.assertEqual(M.llamacpp("Qwen3-8B-Q4_K_M").context, 8192)
+        self.assertIsNone(M.llamacpp("some-other-model"))
+
+    def test_llamacpp_router_mode_asks_for_the_model_without_loading_it(self):
+        mid = "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M"
+        q = "/props?model=ggml-org%2Fgemma-3-4b-it-GGUF%3AQ4_K_M&autoload=false"
+        url, calls, stop = serve({
+            "/v1/models": (200, {"data": [{"id": mid}]}),
+            "/props": (400, {"error": "model name is missing from the request"}),
+            q: (200, {"default_generation_settings": {"n_ctx": 4096}})})
+        self.addCleanup(stop)
+        os.environ["LLAMACPP_HOST"] = url
+        self.assertEqual(M.llamacpp(mid).context, 4096)
+        self.assertIn(q, calls)
+        self.assertNotIn(f"/props?model={mid}", calls)   # never a request that would load it
+
+    def test_llamacpp_router_unloaded_model_uses_the_routers_measured_window(self):
+        mid = "org/m:Q4"
+        url, _, stop = serve({
+            "/v1/models": (200, {"data": []}),
+            "/props": (400, {"error": "model name is missing from the request"}),
+            "/models": (200, {"data": [{"id": mid, "status": {"value": "unloaded"},
+                                        "memory": {"max": {"n_ctx": 131072}, "effective": None}}]})})
+        self.addCleanup(stop)
+        os.environ["LLAMACPP_HOST"] = url
+        w = M.llamacpp(mid)
+        self.assertEqual((w.context, w.maximum), (131072, 131072))
+        self.assertIn("not loaded", w.source)
 
 
 class RoutingRepoTests(LoomTestCase):
@@ -469,11 +672,13 @@ class RoutingRepoTests(LoomTestCase):
         self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
         self.assertIn("auth/01: now AWAITING_VERIFICATION", w.communicate(timeout=30)[0])
 
-    def test_herdr_opens_a_pane_at_the_worktree_and_sends_the_brief(self):
-        calls = self.base / "herdr-calls"
-        fake_bin(self.bin, "herdr", f'''printf "%s\\n" "$*" >> {calls}
-case "$1 $2" in
-  "workspace create") echo '{{"result": {{"root_pane": {{"pane_id": "p7"}}}}}}' ;;
+    def test_herdr_starts_the_agent_in_the_worktree_waits_then_sends_the_brief(self):
+        calls = self.base / "hc-calls"
+        fake_bin(self.bin, "hc", f'''printf "%s\\n" "$*" >> {calls}
+case "$1" in
+  run) echo '{{"address":"t4","name":"x","state":"live"}}' ;;
+  wait) echo '{{"ended":true,"exit_code":null,"reason":"status","status":"idle","terminal":"t4"}}' ;;
+  send) echo '{{"started":true}}' ;;
 esac
 exit 0''')
         self.env["WEAVE_HOSTS"] = "herdr"
@@ -490,10 +695,12 @@ exit 0''')
         self.ticket("auth", 1, "Login form")
         self.loom("thread", "auth", "--approve")
         self.assertIn("in herdr · codex · sol", self.loom("shuttle", "auth/01"))
-        self.assertTrue(wait_for(lambda: calls.exists() and "agent prompt" in calls.read_text()))
+        self.assertTrue(wait_for(lambda: calls.exists() and "send implementer-auth-01-d1" in calls.read_text()))
         log = calls.read_text()
-        self.assertIn(f"workspace create --cwd {os.path.realpath(self.wt('auth/01'))}", log)
-        self.assertIn("agent start implementer-auth-01-d1 --kind codex --pane p7 -- -m sol", log)
+        wt = os.path.realpath(self.wt("auth/01"))
+        self.assertIn(f"run --bg --json --name implementer-auth-01-d1 --cwd {wt} --outlive-parent codex -m sol", log)
+        self.assertEqual(log.count("\nwait "), 1)   # ready at the first wait: no more waiting
+        self.assertLess(log.index("wait implementer"), log.index("send implementer"))
 
     def test_vscode_opens_the_worktree_and_hands_the_brief_to_chat(self):
         calls = self.base / "code-calls"
