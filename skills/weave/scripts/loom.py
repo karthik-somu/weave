@@ -11,6 +11,7 @@ import contextlib
 import datetime as dt
 import fnmatch
 import hashlib
+import io
 import json
 import os
 import re
@@ -60,7 +61,13 @@ TRANSITIONS = {
 }
 DISPATCHABLE = {"READY", "PAUSED", "REWORK"}
 ROLES = {"orchestrator", "implementer", "test-author", "reviewer", "prover"}
-LOOM_VERSION = "0.12.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+# v0.15 (ADR-0019): a worker runs no loom; it writes one note file in its worktree's .weave/, and loom collects it
+NOTE_DIR = ".weave"
+NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer": "review.md", "prover": "proof.md"}
+NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
+              "proof.md": ("PROOF: pass", "PROOF: fail")}
+ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
+LOOM_VERSION = "0.15.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json"]
@@ -82,9 +89,10 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   draft [--outline | --new] [--progress]
                                validate the Weave map or PROGRESS.md        (architecture map, progress)
   shuttle <ID> | --frontier [--no-launch]  dispatch (print the brief, or start it in a Host / over ACP) (dispatch)
-  pick <ID> [--beat]           claim a Ticket / send a heartbeat            (claim)
-  knot <ID> --note F           write a Checkpoint                           (checkpoint)
-  splice <ID> --note F [--done] write a Handover and release the Claim     (handover)
+  collect [<ID>...]            record what workers' note files say        (collect handover, verdict, proof)
+  pick <ID> [--beat]           claim a Ticket / heartbeat (briefs before v0.15) (claim)
+  knot <ID> --note F           write a Checkpoint (briefs before v0.15)     (checkpoint)
+  splice <ID> --note F [--done] write a Handover (briefs before v0.15)      (handover)
   inspect <ID> [--brief | --review pass|fail | --human pass|fail]
                                run checks / Reviewer brief / record verdict (verify)
   inspect <ID> --proof [--brief]  run the Proof / print the Prover brief    (prove)
@@ -97,7 +105,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   cut <ID> --reason R          cancel                                       (cancel)
   rethread                     recover stale Claims, rebuild indexes, refresh Harness profiles (recover)
   host [orca --allow]          Harness profiles and Hosts / set Orca up    (where work can run)
-  wait <ID>... [--timeout S]   block until a Ticket reports through loom   (wait, no tokens)
+  wait <ID>... [--timeout S]   block until a Session reports or stops, then collect (wait, no tokens)
   mend                         refresh the Weave map, progress, guides by code (refresh, free)
   selvage [--write]            Claude Code settings that stop agents reading .env files (block secrets)
   fibre <skill> [--cat]        fetch an outside skill (pstack:<name> etc.)  (fetch skill)
@@ -343,6 +351,20 @@ class Ticket:
         self.path.write_text("\n".join(lines).rstrip() + "\n")
         self.reload()
 
+    def tick(self, texts: list[str]) -> int:
+        """Tick the acceptance criteria whose text is in `texts` (loom only; ADR-0003)."""
+        want = {x.strip() for x in texts}
+        lines, n = self.text.splitlines(), 0
+        for i, line in enumerate(lines):
+            m = CRITERION_RE.match(line)
+            if m and m["x"] == " " and m["text"].strip() in want:
+                lines[i] = line.replace("[ ]", "[x]", 1)
+                n += 1
+        if n:
+            self.path.write_text("\n".join(lines).rstrip() + "\n")
+            self.reload()
+        return n
+
 
 def parse_lists(text: str) -> tuple[dict[str, list[str]], set[str]]:
     """Commands under each list field (Verify, Proof, Journey...), and which are marked (existing)."""
@@ -386,14 +408,15 @@ max_rework = 2                # rework cycles before escalating to the human
 
 [run]
 concurrency = 3       # Tickets in flight at once
-stale_minutes = 30    # a Claim with no heartbeat for this long is stale
+stale_minutes = 30    # a Claim with no heartbeat for this long is stale (Claims a worker made with `pick`)
+session_timeout = 240 # minutes with no change to a Session's note before loom counts it as gone (v0.15)
 command_timeout = 900 # seconds per verification or setup command
 env = "inherit"       # what commands loom runs see: "inherit" (your whole shell environment) | "minimal" (basics + env_allow)
 env_allow = []        # with "minimal": extra variable names to pass on; * matches, e.g. ["DATABASE_URL", "AWS_*"]
 tier = "auto"         # auto | native | sequential | manual (how the Home Harness dispatches)
 home = "auto"         # the Harness the Orchestrator runs in: auto (WEAVE_HARNESS, then detected) | a [harness.*] name
 prefer = []           # tie-break order between Harnesses that fit equally, e.g. ["claude-code", "codex"]
-hosts = ["t3", "orca", "herdr"]   # Hosts weave may use when one is running; the one you're inside goes first
+hosts = ["t3", "orca", "herdr", "hermes"]   # Hosts weave may use when running; the one you're inside goes first (hermes: kanban, Hermes only)
 # room = {{ XS = 12000, S = 40000, M = 100000 }}  # tokens of free room each Size needs
 
 [git]
@@ -817,8 +840,17 @@ class Loom:
         return json.loads(p.read_text()) if p.exists() else None
 
     def claim_live(self, c: dict | None) -> bool:
+        """A Claim `pick` made lives on heartbeats (v0.13). One loom made at dispatch (ADR-0019) lives until its
+        Session is known to have ended, or `session_timeout` minutes pass with no change to its note."""
         if not c:
             return False
+        if c.get("by") == "loom":
+            if c.get("ended"):
+                return False
+            last = parse_iso(c["beat"]).timestamp()
+            with contextlib.suppress(OSError):
+                last = max(last, (Path(c.get("worktree", "")) / NOTE_DIR / "handover.md").stat().st_mtime)
+            return time.time() - last < 60 * self.c("run", "session_timeout", 240)
         age = (now() - parse_iso(c["beat"])).total_seconds()
         return age < 60 * self.c("run", "stale_minutes", 30)
 
@@ -847,6 +879,7 @@ class Loom:
 
     def ensure_worktree(self, path: Path, branch: str, start: str | None = None, repo: Repo | None = None) -> None:
         repo = repo or workspace.hub(self.root)
+        self.exclude_notes(repo)
         if path.exists():
             self.setup_worktree(path, repo)  # an earlier attempt may have been cut off before it finished
             return
@@ -861,6 +894,18 @@ class Loom:
         except BaseException:  # never leave a half-set-up worktree behind; its branch keeps any commits
             self.drop_worktree(path, repo)
             raise
+
+    def exclude_notes(self, repo: Repo) -> None:
+        """Keep workers' note files out of git without touching a tracked file: the repo's own info/exclude."""
+        common = git(repo.path, "rev-parse", "--git-common-dir", check=False)
+        if not common:
+            return
+        p = (repo.path / common).resolve() / "info" / "exclude"
+        text = p.read_text() if p.exists() else ""
+        if f"{NOTE_DIR}/" not in text.splitlines():
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text + ("" if text.endswith("\n") or not text else "\n")
+                         + f"# weave: workers' note files (ADR-0019)\n{NOTE_DIR}/\n")
 
     def drop_worktree(self, path: Path, repo: Repo) -> None:
         git(repo.path, "worktree", "remove", "--force", str(path), check=False)
@@ -1166,6 +1211,7 @@ class Loom:
                 "branch": self.ticket_branch(t),
                 "repo": t.repo if self.ws else "",
                 "harness": t.get("harness").strip("` "), "ran_on": ran_on.get(t.id, {}),
+                "note": self.note_state(t, c),
             }
         feats = []
         for f in self.features():
@@ -1219,6 +1265,20 @@ class Loom:
             "next": self.next_steps(tix, feats, mp, prog),
         })
 
+    def note_state(self, t: Ticket, c: dict | None) -> dict | None:
+        """The live note of the Session working on `t` (ADR-0019): read from its worktree, never recorded here."""
+        roles = {"IN_PROGRESS": [(c or {}).get("role") or "implementer"],
+                 "AWAITING_VERIFICATION": ["reviewer", "prover"]}.get(t.state, [])
+        for role in roles:
+            np = self.ticket_worktree(t) / NOTE_DIR / NOTES.get(role, "handover.md")
+            with contextlib.suppress(OSError):
+                text = np.read_text()
+                return {"role": role, "status": note_status(text)[:160],
+                        "changed": iso(dt.datetime.fromtimestamp(np.stat().st_mtime, dt.timezone.utc)),
+                        "final": note_kind(note_status(text)) != "working" if role in {"implementer", "test-author"}
+                        else bool(last_mark(text, "VERDICT" if role == "reviewer" else "PROOF"))}
+        return None
+
     # -- scheduling
     def frontier(self, tix: dict | None = None) -> list[str]:
         tix = tix if tix is not None else self.snapshot()["tickets"]
@@ -1255,8 +1315,11 @@ class Loom:
                     nxt.append(f"human: open a PR in {r.name} ({workspace.origin(r) or 'no origin remote'}): "
                                f"{f['branch']} → {self.base_of(r)}  (cd {shlex.quote(str(r.path))})")
         for t in tix.values():
-            if t["state"] == "IN_PROGRESS" and t["claim_live"]:
-                nxt.append(f"wait: {t['id']} in progress ({t['claim']['agent']}, beat {ago(t['claim']['beat'])})")
+            if t.get("note") and t["note"]["final"]:
+                nxt.append(f"collect: {t['id']}'s {t['note']['role']} has finished its note → loom collect {t['id']}")
+            elif t["state"] == "IN_PROGRESS" and t["claim_live"]:
+                nxt.append(f"wait: {t['id']} in progress ({t['claim']['agent']}"
+                           + (f", {t['note']['status']}" if t.get("note") else f", started {ago(t['claim']['started'])}") + ")")
             elif t["state"] == "IN_PROGRESS" and not t["claim_live"]:
                 nxt.append(f"recover: {t['id']} has no live Claim → loom rethread")
             elif t["state"] == "AWAITING_VERIFICATION":
@@ -1800,6 +1863,10 @@ def cmd_pattern(loom: Loom, a) -> None:
             extra = ""
             if t["claim"]:
                 extra = f"  {'⟳' if t['claim_live'] else '✗ stale'} {t['claim']['agent']} {ago(t['claim']['beat'])}"
+            if t.get("note"):
+                n = t["note"]
+                extra += (f"  · {n['role']} note: {n['status'] or '(empty)'} ({ago(n['changed'])})"
+                          + ("  → finished, not yet checked: loom collect" if n["final"] else ""))
             if t["attempts"]:
                 extra += f"  rework×{t['attempts']}"
             print(f"  {tid:<14} {t['state']:<22} {t['size'] or '?':<2} {t['risk'] or '?':<6} {t['title'][:48]}{extra}")
@@ -2824,18 +2891,6 @@ def reading_tokens(loom: Loom, t: Ticket, role: str) -> int:
     return chars // 4 + 1000
 
 
-def loom_cmd(role: str, agent: str, ticket: str = "", root: Path | None = None, harness: str = "", model: str = "") -> str:
-    """The prefix a brief hands out. In a workspace it names the hub: a child's worktree has no .orchestrator/."""
-    tk = f" WEAVE_TICKET={shlex.quote(ticket)}" if ticket else ""
-    wr = f"WEAVE_ROOT={shlex.quote(str(root))} " if root else ""
-    hm = (f" WEAVE_HARNESS={shlex.quote(harness)}" if harness else "") + (f" WEAVE_MODEL={shlex.quote(model)}" if model else "")
-    return f"{wr}WEAVE_ROLE={role} WEAVE_AGENT={agent}{tk}{hm} python3 {shlex.quote(str(LOOM_PATH))}"
-
-
-def hub_root(loom: Loom) -> Path | None:
-    return loom.root if loom.ws else None
-
-
 def repo_lines(loom: Loom, t: Ticket) -> list[str]:
     """Brief lines for a workspace Ticket: which repo, how its paths map, whose rules apply."""
     if not loom.ws:
@@ -2847,7 +2902,7 @@ def repo_lines(loom: Loom, t: Ticket) -> list[str]:
     return [f"- Repo: {r.name}, its own git repo ({r.path}). Ticket and Weave map paths start with `{r.prefix}`: "
             f"that prefix is your worktree's root, so `{r.prefix}x` is `x` here.",
             f"- Rules: the rules in its own {' and '.join(rules)} apply; weave adds nothing to that repo. Weave state stays in the hub "
-            f"({loom.orch}); change it only through loom."]
+            f"({loom.orch}); only loom changes it."]
 
 
 def cmd_shuttle(loom: Loom, a) -> None:
@@ -2867,9 +2922,14 @@ def cmd_shuttle(loom: Loom, a) -> None:
     with loom.lock():
         t = loom.ticket(a.id)
         s = loom.snapshot()
-        if t.state not in DISPATCHABLE:
+        c = loom.claim(t.id)
+        again = a.force and t.state == "IN_PROGRESS" and c and c.get("by") == "loom"
+        if t.state == "IN_PROGRESS" and c and c.get("by") == "loom" and not again:
+            raise LoomError(f"{t.id} is already dispatched to {c['agent']} (started {ago(c['started'])}). If that Session "
+                            f"never started, `loom shuttle {t.id} --force` dispatches it again")
+        if t.state not in DISPATCHABLE and not again:
             raise LoomError(f"{t.id} is {t.state}; only READY, PAUSED or REWORK Tickets can be dispatched")
-        if loom.claim_live(loom.claim(t.id)):
+        if loom.claim_live(c) and not again:
             raise LoomError(f"{t.id} already has a live Claim")
         if a.id and t.id not in loom.frontier(s["tickets"]) and not a.force:
             raise LoomError(f"{t.id} is not on the frontier (dependencies, file overlap or concurrency); "
@@ -2885,10 +2945,20 @@ def cmd_shuttle(loom: Loom, a) -> None:
             raise LoomError(f"{t.id} fits no Harness: " + "; ".join(d.choice.why))
         dispatches = sum(1 for e in loom.events()[0] if e.get("ev") == "shuttle" and e.get("ticket") == t.id)
         agent = f"{role}-{t.feature}-{t.num}-d{dispatches + 1}"
+        text = brief(loom, t, role, agent, wt, d)
         loom.event("shuttle", t.id, role=role, agent_id=agent, tier=loom.tier, worktree=str(wt),
                    harness=d.harness, model=d.model, route=d.route)
+        (wt / NOTE_DIR).mkdir(exist_ok=True)
+        old = wt / NOTE_DIR / NOTES[role]
+        old.unlink(missing_ok=True)   # a note from an earlier Session was collected or is stale
+        p = loom.claim_path(t.id)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"agent": agent, "role": role, "by": "loom", "harness": d.harness, "model": d.model,
+                                 "route": d.route, "started": iso(), "beat": iso(), "worktree": str(wt)}))
+        if t.state != "IN_PROGRESS":
+            loom.move(t, "IN_PROGRESS", f"dispatched to {agent}")
         loom.rebuild(promote=False)
-    print(hand_over(loom, t, d, agent, brief(loom, t, role, agent, wt, d), wt, launch=not a.no_launch))
+    print(hand_over(loom, t, d, agent, text, wt, launch=not a.no_launch))
 
 
 def needs_test_author(loom: Loom, t: dict) -> bool:
@@ -2934,6 +3004,7 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
     """Print the brief for the Orchestrator (native, sequential, manual) or start the Session (Hosts, ACP, VS Code)."""
     notes = [f"note: {n}" for n in d.notes] + [f"note: {w}" for w in d.choice.why if w.startswith("no other Harness")]
     who = f"{d.harness or 'any Harness'} · {d.model}"
+    save_session(loom, t, agent, d)
     if d.route in {"native", "sequential"}:
         return "\n".join(notes + [text]) if notes else text
     if d.route == "manual":
@@ -2955,9 +3026,11 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
         if d.route == "t3":
             res = H.launch_t3(p, d.model, wt, text)
         elif d.route == "orca":
-            res = H.launch_orca(p, d.model, wt, text, loom.cfg)
+            res = H.launch_orca(p, d.model, wt, text, loom.cfg, bf, f"{t.id} {d.role}")
         elif d.route == "herdr":
             res = H.launch_herdr(p, d.model, wt, bf, agent, log)
+        elif d.route == "hermes":
+            res = H.launch_hermes(p, d.model, wt, bf, agent, f"{t.id} {d.role}", loom.cfg)
         elif d.route == "acp":
             res = H.launch_acp(p, d.model, wt, bf, log)
         else:
@@ -2970,10 +3043,23 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
                ok=True, **{k: v for k, v in res.items() if k in {"pid", "note"}})
     if res.get("note"):
         notes = notes + [f"note: {res['note']}"]
+    if res.get("ref") or res.get("via"):
+        save_session(loom, t, agent, d, ref=res.get("ref", ""), via=res.get("via", ""))
     return "\n".join(notes + [
         f"Launched {d.role} {agent} for {t.id} in {title} · {who}.",
         f"Brief: {bf}" + (f" · log: {log}" if d.route in {"acp", "herdr", "vscode"} else ""),
-        f"It reports through loom; `loom wait {t.id}` returns when it does."])
+        f"It writes its note in the worktree; `loom wait {t.id}` returns when it reports or stops, and collects it."])
+
+
+def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", via: str = "") -> None:
+    """What loom knows about one dispatched Session: its route and the Host's handle on it (gitignored)."""
+    p = session_files(loom, t, agent)[0].with_name(f"{t.num}-{agent}.json")
+    old = {}
+    with contextlib.suppress(OSError, json.JSONDecodeError):
+        old = json.loads(p.read_text())
+    p.write_text(json.dumps({"agent": agent, "role": d.role, "route": d.route, "harness": d.harness, "model": d.model,
+                             "started": old.get("started") or iso(), "ref": ref or old.get("ref", ""),
+                             "via": via or old.get("via", "")}))
 
 
 def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path, d: Dispatch | None = None) -> str:
@@ -2998,13 +3084,45 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path, d: Dispatch | 
         f"- Component guides (read these before exploring the code): {guide_paths(loom, t) or 'none'}",
         f"- Model tier: {t.tier} ({d.model if d else loom.model_for(t.tier)})",
         *([d.line()] if d else []),
+        *skill_lines(loom, t, role, ROLE_SKILLS[role]),
+        report_line(wt, role),
         "",
-        "Run every loom command with exactly this prefix:",
-        f"  {loom_cmd(role, agent, t.id, hub_root(loom), *((d.harness, d.model) if d else ()))}",
-        "",
-        f"Begin: cd {shlex.quote(str(wt))} && {loom_cmd(role, agent, t.id, hub_root(loom), *((d.harness, d.model) if d else ()))} pick {t.id}",
+        f"Begin: cd {shlex.quote(str(wt))}",
+        "Then read your Instructions.",
     ]
     return "\n".join(lines)
+
+
+def report_line(wt: Path, role: str) -> str:
+    return (f"- Report: write {wt / NOTE_DIR / NOTES[role]} as your Instructions say. Run no loom commands: "
+            f"loom records your work from that note and your commits.")
+
+
+def skill_lines(loom: Loom, t: Ticket, role: str, names: list[str]) -> list[str]:
+    """Skills a brief gives, resolved now (ADR-0002 order), so the worker only reads files (ADR-0019)."""
+    out = []
+    for name in names:
+        try:
+            path, source = fibre_fetch(name)
+        except LoomError as exc:
+            out.append(f"- Skill `{name}`: not available ({exc}); carry on without it and say so in your note")
+            continue
+        loom.event("fibre", t.id, skill=name, source=source, role=role)
+        out.append(f"- Follow skill `{name}` inline: {path}" + ("  (weave's short stand-in, not the original: say so in your note)"
+                                                         if source.startswith("stand-in") else ""))
+        text = ""
+        with contextlib.suppress(OSError):
+            text = path.read_text()
+        plugin = name.rpartition(":")[0]
+        for other in FIBRE_ALL:
+            if other in names or other == name or other.rpartition(":")[0] != plugin:
+                continue
+            bare = other.rpartition(":")[2]
+            if re.search(rf"(?<![\w-]){re.escape(bare)}(?![\w-])", text):
+                with contextlib.suppress(LoomError):
+                    op, _ = fibre_fetch(other)
+                    out.append(f"    - where it names `{bare}`: {op}")
+    return out
 
 
 def guide_paths(loom: Loom, t: Ticket) -> str:
@@ -3031,7 +3149,7 @@ def cmd_pick(loom: Loom, a) -> None:
             loom.claim_path(t.id).write_text(json.dumps(c))
             print(f"beat {t.id}")
             return
-        if c and loom.claim_live(c) and c["agent"] != loom.agent:
+        if c and loom.claim_live(c) and c["agent"] != loom.agent and c.get("by") != "loom":
             raise LoomError(f"{t.id} is claimed by {c['agent']} (last beat {ago(c['beat'])})")
         if t.state != "IN_PROGRESS":
             loom.move(t, "IN_PROGRESS", f"picked by {loom.agent}")
@@ -3058,9 +3176,10 @@ def git_facts(loom: Loom, t: Ticket) -> str:
             f"Uncommitted:\n```\n{status}\n```\n\nCommitted vs `{fb}`:\n```\n{stat}\n```")
 
 
-def write_record(loom: Loom, kind: str, t: Ticket, title: str, body: str) -> Path:
+def write_record(loom: Loom, kind: str, t: Ticket, title: str, body: str, by: tuple[str, str] | None = None) -> Path:
     p = unique_path(loom.rec_dir(kind, t.feature, t.num), stamp(), ".md")
-    text = (f"# {title}: {t.id}\n\n_{iso()} · {loom.role} · {loom.agent}_\n\n"
+    role, agent = by or (loom.role, loom.agent)
+    text = (f"# {title}: {t.id}\n\n_{iso()} · {role} · {agent}_\n\n"
             f"## Git state (captured by loom)\n\n{git_facts(loom, t)}\n\n{body.strip()}\n")
     p.write_text(loom.clean(text, loom.ticket_worktree(t)))
     return p
@@ -3113,6 +3232,180 @@ def cmd_splice(loom: Loom, a) -> None:
     print(f"handover {p} · {t.id} now {t.state}")
 
 
+# ---------------------------------------------------------------- collecting workers' notes (v0.15, ADR-0019)
+
+def note_path(loom: Loom, t: Ticket, role: str) -> Path:
+    return loom.ticket_worktree(t) / NOTE_DIR / NOTES[role]
+
+
+def note_status(text: str) -> str:
+    """The note's first non-empty line: `IN PROGRESS: …`, `DONE` or `NOT DONE` (anything else is shown as is)."""
+    return next((l.strip() for l in text.splitlines() if l.strip()), "")
+
+
+def note_kind(first: str) -> str:
+    up = first.upper().lstrip("#* ").rstrip("*. ")
+    if up.startswith("NOT DONE"):
+        return "not-done"
+    if up.startswith("DONE"):
+        return "done"
+    return "working"
+
+
+def last_mark(text: str, word: str) -> str | None:
+    """`VERDICT: pass` / `PROOF: fail` on the note's last such line → 'pass' | 'fail'."""
+    found = re.findall(rf"^\W*{word}:\s*(pass|fail)\b", text, re.M | re.I)
+    return found[-1].lower() if found else None
+
+
+def cited_criteria(t: Ticket, text: str) -> list[str]:
+    """Criteria the note gives evidence for, under its `## Acceptance criteria` heading."""
+    m = re.search(r"^##\s*Acceptance criteria[^\n]*\n(?P<b>.*?)(?=^##\s|\Z)", text, re.M | re.S | re.I)
+    body = (m["b"] if m else "").lower()
+    return [c["text"] for c in t.criteria if not c["done"] and c["text"].lower()[:40] in body]
+
+
+def session_of(loom: Loom, t: Ticket, role: str) -> dict:
+    """The latest Session loom dispatched for `t` in `role` (sessions/<NN>-<agent>.json), else {}."""
+    d = loom.orch / "features" / t.feature / "sessions"
+    best: dict = {}
+    for f in sorted(d.glob(f"{t.num}-*.json")) if d.is_dir() else []:
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            s = json.loads(f.read_text())
+            if s.get("role") == role and s.get("started", "") >= best.get("started", ""):
+                best = s
+    return best
+
+
+def unsaved(loom: Loom, t: Ticket) -> list[str]:
+    """Work a DONE note left out of git: changes to tracked files, and new files inside Owns. New files elsewhere
+    (`__pycache__/`, build output) don't reach the diff loom checks, so they don't count (trial 2026-12-13)."""
+    wt = loom.ticket_worktree(t)
+    if not wt.exists():
+        return []
+    r = loom.repo_of(t)
+    out = []
+    for line in git(wt, "status", "--porcelain", "--untracked-files=all", check=False).splitlines():
+        path = line[3:].split(" -> ")[-1].strip('"')
+        if not line.startswith("??") or loom.owned(r, path, t.owns):
+            out.append(path)
+    return out
+
+
+def collect_work(loom: Loom, t: Ticket, ended: bool = False) -> str:
+    """Record an Implementer's or Test author's note. Call under the lock. '' when there is nothing to say."""
+    if t.state != "IN_PROGRESS":
+        return ""
+    c = loom.claim(t.id) or {}
+    role = c.get("role") if c.get("role") in {"implementer", "test-author"} else "implementer"
+    by = (role, c.get("agent") or role)
+    np = note_path(loom, t, role)
+    text = np.read_text() if np.exists() else ""
+    first = note_status(text)
+    kind = note_kind(first) if text else "working"
+    if kind == "working" and not ended:
+        return f"{t.id}: still working" + (f" ({first})" if first else " (no note yet)")
+    wt = loom.ticket_worktree(t)
+    dirty = unsaved(loom, t)
+    commits = int(git(wt, "rev-list", "--count", f"{loom.feature_branch(t.feature)}..HEAD", check=False) or 0) \
+        if wt.exists() else 0
+    if kind == "working":
+        body = (f"## Summary\nThe Session ended without a final note. Last status: {first or 'none'}.\n\n" + text)
+        say = (f"{t.id} stopped without finishing: its Session ended without a final note"
+               + (f" (last status: {first})" if first else "") + f". `loom shuttle {t.id}` resumes it from its commits.")
+        to, why = "PAUSED", "session ended without a note"
+    elif kind == "not-done":
+        body, to, why = text, "PAUSED", "worker stopped before finishing"
+        write_record(loom, "checkpoints", t, "Checkpoint", text, by)
+        say = f"{t.id} paused: its worker stopped before finishing and left a checkpoint. `loom shuttle {t.id}` resumes it."
+    elif dirty:
+        body, to, why = text, "PAUSED", "done but uncommitted"
+        say = (f"{t.id} said it was done, but {len(dirty)} changed file(s) were not committed ({', '.join(dirty[:3])}), "
+               f"so it can't be checked. `loom shuttle {t.id}` resumes it from its note.")
+        write_record(loom, "checkpoints", t, "Checkpoint", f"## Problems\nSaid DONE with uncommitted work: "
+                     f"{', '.join(dirty)}. Commit it (or remove it), then finish.\n\n{text}", by)
+    elif not commits:
+        body, to, why = text, "PAUSED", "done but no commits"
+        say = f"{t.id} said it was done but made no commits, so there is nothing to check. `loom shuttle {t.id}` resumes it."
+        write_record(loom, "checkpoints", t, "Checkpoint", f"## Problems\nSaid DONE with no commits on the branch.\n\n{text}", by)
+    else:
+        body = text
+        if role == "test-author":
+            to, why = "READY", "failing tests authored"
+            say = f"{t.id}: its failing tests are written ({commits} commit(s)); it is ready for an Implementer."
+        else:
+            to, why = "AWAITING_VERIFICATION", "worker reports done"
+            say = f"{t.id} is done ({commits} commit(s)) and ready to be checked: loom inspect {t.id}"
+    p = write_record(loom, "handovers", t, "Handover", body, by)
+    if to == "READY":
+        t.set_field("Tests by", by[1])
+    elif to == "AWAITING_VERIFICATION":
+        t.tick(cited_criteria(t, text))
+    loom.move(t, to, why)
+    with contextlib.suppress(FileNotFoundError):
+        loom.claim_path(t.id).unlink()
+    np.unlink(missing_ok=True)
+    loom.event("collect", t.id, role=role, agent_id=by[1], done=to != "PAUSED", path=str(p.relative_to(loom.root)))
+    return say
+
+
+def collect_review(loom: Loom, t: Ticket, ended: bool = False) -> str:
+    """Record a Reviewer's verdict from its note. Call under the lock."""
+    np = note_path(loom, t, "reviewer")
+    if t.state != "AWAITING_VERIFICATION" or not np.exists():
+        return ""
+    text = np.read_text()
+    verdict = last_mark(text, "VERDICT")
+    if not verdict:
+        return (f"{t.id}: its Reviewer ended without a verdict; dispatch another with `loom inspect {t.id} --brief`"
+                if ended else f"{t.id}: the Reviewer is still writing")
+    rnd = loom.round(t)
+    agent = session_of(loom, t, "reviewer").get("agent") or f"reviewer-{t.feature}-{t.num}"
+    rnd["review"] = {"verdict": verdict, "by": agent, "at": iso(), "notes": text}
+    loom.save_round(t, rnd)
+    np.unlink()
+    loom.event("inspect-review", t.id, verdict=verdict)
+    result = decide(loom, t, rnd)
+    if result == "VERIFIED":
+        loom.move(t, "VERIFIED", "machine checks and recorded verdicts passed")
+        return f"{t.id}: the Reviewer passed it, so it is VERIFIED: loom bind {t.id}"
+    return f"{t.id}: the Reviewer's verdict is {verdict} → {result}"
+
+
+def collect(loom: Loom, ids: list[str], ended: set[str] = frozenset()) -> list[str]:
+    """Turn every finished note among `ids` into records; returns one plain sentence per outcome."""
+    out, proofs = [], []
+    with loom.lock():
+        for tid in ids:
+            t = loom.ticket(tid)
+            for say in (collect_work(loom, t, tid in ended), collect_review(loom, t, tid in ended)):
+                if say:
+                    out.append(say)
+            pp = note_path(loom, t, "prover")
+            if t.state == "AWAITING_VERIFICATION" and pp.exists() and last_mark(pp.read_text(), "PROOF"):
+                proofs.append((t, pp))
+        loom.rebuild()
+    for t, pp in proofs:   # inspect_proof takes the lock itself
+        keep = pp.with_suffix(".collected")
+        pp.rename(keep)
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                inspect_proof(loom, argparse.Namespace(id=t.id, brief=False, note=str(keep), no_launch=True))
+            out.append(f"{t.id}: its Prover finished; loom ran the Proof:\n" + buf.getvalue().rstrip())
+        finally:
+            keep.unlink(missing_ok=True)
+    return out
+
+
+def cmd_collect(loom: Loom, a) -> None:
+    loom.require_role("orchestrator")
+    loom.require_warped()
+    ids = a.ids or [t.id for t in loom.tickets().values() if t.state in {"IN_PROGRESS", "AWAITING_VERIFICATION"}]
+    for line in collect(loom, ids) or ["nothing to collect"]:
+        print(loom.clean(line))
+
+
 def changed_files(loom: Loom, t: Ticket) -> tuple[list[str], list[str], list[str]]:
     wt = loom.ticket_worktree(t)
     rng = f"{loom.feature_branch(t.feature)}...HEAD"
@@ -3146,8 +3439,9 @@ def cmd_inspect(loom: Loom, a) -> None:
         d = plan_dispatch(loom, t, "reviewer", loom.dispatched(t) if loom.dispatched(t)[0] else
                           (loom.harness, loom.model_for(t.tier)))
         agent = f"reviewer-{t.feature}-{t.num}"
-        prefix = loom_cmd("reviewer", agent, t.id, hub_root(loom), d.harness, d.model)
         loom.event("dispatch", t.id, role="reviewer", agent_id=agent, harness=d.harness, model=d.model, route=d.route)
+        (wt / NOTE_DIR).mkdir(exist_ok=True)
+        (wt / NOTE_DIR / NOTES["reviewer"]).unlink(missing_ok=True)
         print(hand_over(loom, t, d, agent, "\n".join([
             f"You are the independent Reviewer for Ticket {t.id} ({t.title}). Read only; change nothing.",
             "",
@@ -3159,16 +3453,15 @@ def cmd_inspect(loom: Loom, a) -> None:
             f"- Diff to review: git -C {shlex.quote(str(wt))} diff {loom.feature_branch(t.feature)}...HEAD",
             f"- Machine checks: {loom.round_path(t) if rnd else 'not run yet'}",
             f"- Implementer handover: {loom.records('handovers', t)[-1] if loom.records('handovers', t) else 'none'}",
-            f"- Loom prefix (use it, verbatim, for every loom command): {prefix}",
             *([d.line().split(", and also")[0].replace("checkpoint near", "plan to finish within")] if d.harness else []),
-            *reviewer_extras(t),
+            *skill_lines(loom, t, "reviewer", ROLE_SKILLS["reviewer"]),
+            *reviewer_extras(loom, t),
             *([f"- Proof: passed (see `proof` in the machine-check record). Also check the Proof tests drive the "
                f"real surface the Ticket names (a command, an endpoint, the UI), not internals."]
               if loom.proofs_on(t) and rnd.get("proof") else []),
-            *([f"- Record your verdict yourself when done: `{prefix} inspect {t.id} --review pass|fail --note -` "
-               "with your findings on stdin (each: file:line, expected vs actual)."] if d.remote else []),
+            report_line(wt, "reviewer"),
             "",
-            "End your reply with exactly one line: VERDICT: pass  or  VERDICT: fail",
+            "End your note, and your reply, with exactly one line: VERDICT: pass  or  VERDICT: fail",
         ]), wt, launch=not getattr(a, "no_launch", False)))
         return
     with loom.lock():
@@ -3217,16 +3510,17 @@ PERF_RE = re.compile(r"\b(p50|p9\d|latency|throughput|faster|slower|speed-?up|re
                      r"|\d\s*(ms|µs|us|ns|sec|seconds|%|x|×|kb|mb|gb|rps|qps|ops/s|req/s|fps)(?!\w)", re.I)
 
 
-def reviewer_extras(t: Ticket) -> list[str]:
+def reviewer_extras(loom: Loom, t: Ticket) -> list[str]:
     """Skills the Reviewer follows only when this Ticket calls for them, so nothing else loads."""
     out = []
     if t.risk in {"medium", "high"}:
-        out.append(f"- Also follow `pstack:blast-radius` (Risk: {t.risk}): fibre it with your prefix. Prove the "
-                   "one fact the change is safe because of by running real code. Any script goes in a scratch "
-                   "folder outside the worktree; change nothing inside it. Report the fact as a finding if unproven.")
+        out += skill_lines(loom, t, "reviewer", ["pstack:blast-radius"])
+        out.append(f"    - why (Risk: {t.risk}): prove the one fact the change is safe because of by running real code. "
+                   "Any script goes in a scratch folder outside the worktree; change nothing inside it. Report the "
+                   "fact as a finding if unproven.")
     if any(PERF_RE.search(c["text"]) for c in t.criteria):
-        out.append("- Also follow `pstack:benchmark-checklist` (a criterion states a measured number): fibre it "
-                   "with your prefix and vet that number before you accept it.")
+        out += skill_lines(loom, t, "reviewer", ["pstack:benchmark-checklist"])
+        out.append("    - why: a criterion states a measured number; vet that number before you accept it.")
     return out
 
 
@@ -3376,13 +3670,22 @@ def bind_cleanup(loom: Loom, t: Ticket) -> list[str]:
     out = []
     d = loom.orch / "features" / t.feature / "sessions"
     gone = [f for f in d.glob(f"{t.num}-*")] if d.is_dir() else []
+    sessions = []
+    for f in gone:
+        if f.suffix == ".json":
+            with contextlib.suppress(OSError, json.JSONDecodeError):
+                sessions.append(json.loads(f.read_text()))
     for f in gone:
         with contextlib.suppress(OSError):
             f.unlink()
     with contextlib.suppress(OSError):
         d.rmdir()
+    herdr = sorted({s.get("ref") for s in sessions if s.get("route") == "herdr" and s.get("ref")})
     if gone:
         out.append(f"removed {len(gone)} session file(s) (the Handover is the record)")
+    closed = [n for n in herdr if not H.herdr_close(n)]
+    if closed:
+        out.append(f"closed {len(closed)} herdr terminal(s): {', '.join(closed)}")
     evs = loom.events()[0]
     if any(e.get("ev") == "launch" and e.get("ticket") == t.id and (e.get("data") or {}).get("route") == "t3" for e in evs):
         why = H.t3_forget(loom.ticket_worktree(t))
@@ -3469,6 +3772,10 @@ def cmd_rethread(loom: Loom, a) -> None:
         print("rethread: nothing to recover (no Features yet)")
         return
     report = []
+    open_ids = [t.id for t in loom.tickets().values() if t.state in {"IN_PROGRESS", "AWAITING_VERIFICATION"}]
+    gone = {tid for tid in open_ids if (c := loom.claim(tid)) and c.get("by") == "loom"
+            and (not loom.claim_live(c) or live_session(loom, loom.ticket(tid))[1] == "ended")}
+    report += [f"  {x}" for x in collect(loom, open_ids, ended=gone) if "still working" not in x]
     with loom.lock():
         report += move_records(loom)
         for t in loom.tickets().values():  # verdicts recorded by Reviewers and Provers in other Harnesses
@@ -3536,9 +3843,11 @@ def cmd_host(loom: Loom, a) -> None:
         extra = " · you are inside it" if h == inner else ""
         if h == "orca" and exe and not H.host_cfg(loom.cfg, "orca").get("allowed"):
             extra += " · not set up: ask the user, then `loom host orca --allow`"
-        if h == "orca" and H.host_cfg(loom.cfg, "orca").get("orchestration"):
-            extra += (" · [host.orca] orchestration is ignored: worker-start needs an Orca Task and can't use "
-                      "weave's worktree, so loom uses `agent launch`")
+        if h == "orca" and exe:
+            extra += (" · from inside Orca, dispatch starts orchestration workers (when Orca's experimental "
+                      "orchestration is on), else `agent launch`")
+        if h == "hermes" and exe:
+            extra += " · for the Hermes Harness only (kanban board)"
         print(f"host {H.HOSTS[h]['title']}: {state}{extra}")
 
 
@@ -3563,31 +3872,69 @@ def failed_sessions(loom: Loom, t: Ticket) -> list[tuple[Path, str, float]]:
     return out
 
 
+def live_session(loom: Loom, t: Ticket) -> tuple[str, str, str]:
+    """(role, state, detail) of the Session working on `t` now, as its Host reports it (read-only, ADR-0019)."""
+    if t.state == "IN_PROGRESS":
+        roles = [(loom.claim(t.id) or {}).get("role") or "implementer"]
+    elif t.state == "AWAITING_VERIFICATION":
+        roles = ["prover", "reviewer"] if (loom.round(t).get("proof_start") and not loom.round(t).get("proof")) \
+            else ["reviewer"]
+    else:
+        return "", "unknown", ""
+    for role in roles:
+        s = session_of(loom, t, role)
+        if s:
+            st, detail = H.session_state(s.get("route", ""), s.get("ref", ""), s.get("via", ""))
+            return role, st, detail
+    return roles[0], "unknown", ""
+
+
 def cmd_wait(loom: Loom, a) -> None:
-    """Block until any named Ticket reports through loom, or its Claim goes stale. Reads files only: no tokens."""
+    """Block until a named Ticket's Session finishes its note, stops or ends, then collect it. Reads files and
+    asks Hosts read-only: no tokens (ADR-0019)."""
     loom.require_role("orchestrator")
     loom.require_warped()
     tickets = [loom.ticket(i) for i in a.ids]
     start = {t.id: wait_mark(loom, t) for t in tickets}
     failed_before = {t.id: {(str(p), m) for p, _, m in failed_sessions(loom, t)} for t in tickets}
+    stopped = {t.id: False for t in tickets}   # one already stopped is reported at once: nobody may know yet
     poll = float(os.environ.get("WEAVE_WAIT_POLL", "5"))
     deadline = time.time() + a.timeout
     seen_claim: dict[str, bool] = {}
+
+    def done(lines: list[str]) -> None:
+        print("\n".join(loom.clean(x) for x in lines))
+
     while True:
         for t in tickets:
             t.reload()
+            note = loom.note_state(t, loom.claim(t.id))
+            if note and note["final"]:
+                return done(collect(loom, [t.id]) or [f"{t.id}: its {note['role']} finished its note"])
             mark = wait_mark(loom, t)
             # splice writes the Handover just before the state moves: a Handover alone, still working, is mid-write
             if mark != start[t.id] and not (mark[0] == "working" and mark[2:] == start[t.id][2:]):
                 print(f"{t.id}: now {t.state}" + (" (a verdict or Proof was recorded)" if mark[0] == start[t.id][0] else ""))
                 return
+            role, st, detail = live_session(loom, t)
+            if st == "ended":
+                said = collect(loom, [t.id], ended={t.id})
+                return done([f"{t.id}: a Session ended without reporting ({detail})"] + said if not note else said or
+                            [f"{t.id}: its {role} Session ended ({detail}) without a final note; dispatch it again"])
+            if st == "stopped" and not stopped[t.id]:
+                return done([f"{t.id}: its {role} stopped ({detail}). Its note says: "
+                             f"{note['status'] if note else 'nothing yet'}. Look at it in its Host; once it has "
+                             f"finished its note, `loom collect {t.id}` records it."])
+            stopped[t.id] = st == "stopped"
             for log, code, m in failed_sessions(loom, t):
                 if (str(log), m) not in failed_before[t.id]:
-                    print(f"{t.id}: a Session ended without reporting (exit {code}); see {log}")
-                    return
+                    said = collect(loom, [t.id], ended={t.id})
+                    return done([f"{t.id}: a Session ended without reporting (exit {code}); see {log}"] + said)
             c = loom.claim(t.id)
             live = loom.claim_live(c)
             if seen_claim.get(t.id) and not live and t.state == "IN_PROGRESS":
+                if c and c.get("by") == "loom":
+                    return done(collect(loom, [t.id], ended={t.id}))
                 print(f"{t.id}: its Claim went stale (the Session ended without a Handover) → loom rethread")
                 return
             seen_claim[t.id] = seen_claim.get(t.id, False) or live
@@ -3719,14 +4066,12 @@ def prover_brief(loom: Loom, t: Ticket, wt: Path, agent: str, d: Dispatch | None
         *([d.line()] if d and d.harness else []),
     ]
     if t.get("formal").lower() in {"yes", "true"} and loom.c("proof", "formal", "off") == "ask":
-        lines.append("- Also follow `pstack:create-formal-verification-skill` (this Ticket opted in): fibre it with "
-                     "your prefix. Put the model and its check command inside Owns and report the check's result.")
-    pre = loom_cmd("prover", agent, t.id, hub_root(loom), *((d.harness, d.model) if d else ()))
-    if d and d.remote:
-        lines.append(f"- When your Proof tests are committed, run them through loom yourself: `{pre} inspect {t.id} "
-                     "--proof --note -` with a short summary on stdin.")
-    lines += ["", "Run every loom command with exactly this prefix:", f"  {pre}",
-              "", "End your reply with exactly one line: PROOF: pass  or  PROOF: fail"]
+        lines += skill_lines(loom, t, "prover", ["pstack:create-formal-verification-skill"])
+        lines.append("    - why: this Ticket opted in. Put the model and its check command inside Owns and report "
+                     "the check's result.")
+    lines += [f"- Numbers: `python3 {shlex.quote(str(LOOM_PATH))} compare <output> <reference>` (the one loom command "
+              "you may run; it changes nothing)", report_line(wt, "prover"),
+              "", "End your note, and your reply, with exactly one line: PROOF: pass  or  PROOF: fail"]
     return "\n".join(lines)
 
 
@@ -3756,6 +4101,8 @@ def inspect_proof(loom: Loom, a) -> None:
                               (loom.harness, loom.model_for(t.tier)))
             loom.event("dispatch", t.id, role="prover", agent_id=rnd["prover"], harness=d.harness, model=d.model,
                        route=d.route)
+            (wt / NOTE_DIR).mkdir(exist_ok=True)
+            (wt / NOTE_DIR / NOTES["prover"]).unlink(missing_ok=True)
             print(hand_over(loom, t, d, rnd["prover"], prover_brief(loom, t, wt, rnd["prover"], d), wt,
                             launch=not getattr(a, "no_launch", False)))
             return
@@ -3842,7 +4189,9 @@ def inspect_feature(loom: Loom, a) -> None:
                 "- Journey commands (each must exit 0 when you finish):", *[f"    - `{c}`" for c in journey],
                 f"- Where your files may go: {where}",
                 f"- Model tier: standard ({loom.model_for('standard')})",
-                "", "Run every loom command with exactly this prefix:", f"  {loom_cmd('prover', agent, root=hub_root(loom))}",
+                f"- Numbers: `python3 {shlex.quote(str(LOOM_PATH))} compare <output> <reference>` (the one loom "
+                "command you may run; it changes nothing)",
+                "- Report: commit your files, then reply as your Instructions say. Run no other loom command.",
                 "", "End your reply with exactly one line: PROOF: pass  or  PROOF: fail"]))
             return
         for r, iw in iws.values():
@@ -4437,6 +4786,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cite", metavar="FILE", help="proposals, one per line: From | To | label | evidence ('-' for stdin)")
     p = sp.add_parser("shuttle"); p.add_argument("id", nargs="?"); p.add_argument("--frontier", action="store_true")
     p.add_argument("--force", action="store_true"); p.add_argument("--no-launch", action="store_true")
+    p = sp.add_parser("collect"); p.add_argument("ids", nargs="*")
     p = sp.add_parser("pick"); p.add_argument("id"); p.add_argument("--beat", action="store_true")
     p = sp.add_parser("knot"); p.add_argument("id"); p.add_argument("--note")
     p = sp.add_parser("splice"); p.add_argument("id"); p.add_argument("--note"); p.add_argument("--done", action="store_true")
@@ -4473,7 +4823,7 @@ COMMANDS = {
     "inspect": cmd_inspect, "darn": cmd_darn, "bind": cmd_bind, "snag": cmd_snag,
     "cut": cmd_cut, "rethread": cmd_rethread, "adopt": cmd_adopt, "draft": cmd_draft, "unravel": cmd_unravel, "mend": cmd_mend,
     "checklist": cmd_checklist, "pipeline": cmd_pipeline, "selvage": cmd_selvage,
-    "host": cmd_host, "wait": cmd_wait,
+    "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect,
 }
 
 

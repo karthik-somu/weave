@@ -320,17 +320,17 @@ class FeatureEndToEndTests(WorkspaceCase):
         self.ticket("audit", 3, "Hub status", "hub", "hub/**", "test -f hub/intake.sh")
 
     def work(self, tid: str, wt: Path, files: dict[str, str], via_brief: str | None = None):
-        agent = f"implementer-{tid}"
-        env = {}
-        if via_brief:  # the brief's prefix carries WEAVE_ROOT; run pick from inside the child worktree
-            self.assertIn(f"WEAVE_ROOT={self.hub}", via_brief)
-            env = {"WEAVE_ROOT": str(self.hub)}
-        self.loom("pick", tid, role="implementer", agent=agent, cwd=wt, env=env)
+        """A v0.15 worker in a child repo's worktree: commits and writes its note there; the hub collects it."""
+        if via_brief:
+            self.assertIn(f"{wt}/.weave/handover.md", via_brief)
+            self.assertNotIn("WEAVE_ROOT", via_brief)
         for rel, body in files.items():
             (wt / rel).parent.mkdir(parents=True, exist_ok=True)
             (wt / rel).write_text(body)
         sh("git add -A && git commit -qm work", wt)
-        self.loom("splice", tid, "--note", "-", "--done", role="implementer", agent=agent, cwd=wt, stdin="Done.")
+        (wt / ".weave").mkdir(exist_ok=True)
+        (wt / ".weave/handover.md").write_text("DONE\n\n## Summary\nDone.")
+        self.assertIn(f"{tid} is done", self.loom("collect", tid))
 
     def test_feature_runs_end_to_end_in_each_child(self):
         self.loom("thread", "audit", "--approve")
@@ -415,10 +415,11 @@ class FeatureEndToEndTests(WorkspaceCase):
         self.work("audit/01", wt1, {"docs/intake.md": "x\n", "tests/test_intake.sh": "test -f docs/intake.md\n"})
         self.loom("inspect", "audit/01")
         brief = self.loom("inspect", "audit/01", "--proof", "--brief")
-        self.assertIn(f"WEAVE_ROOT={self.hub}", brief)
+        self.assertIn(f"{wt1}/.weave/proof.md", brief)
         (wt1 / "tests/proof.sh").write_text("test -f docs/intake.md\n")
         sh("git add -A && git commit -qm proof", wt1)
-        self.assertIn("needs Reviewer", self.loom("inspect", "audit/01", "--proof"))
+        (wt1 / ".weave/proof.md").write_text("sh tests/proof.sh: 0\n\nPROOF: pass")
+        self.assertIn("needs Reviewer", self.loom("collect", "audit/01"))
         self.loom("inspect", "audit/01", "--review", "pass")
         self.loom("bind", "audit/01")
         out = self.loom("inspect", "--feature", "audit")

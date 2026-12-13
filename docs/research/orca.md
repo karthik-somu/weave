@@ -43,6 +43,14 @@ Agent ids (`HOSTS["orca"]["ids"]`): `claude`, `codex`, `opencode`, `antigravity`
 4. **`hermes`, `goose`, `kiro` are not among the documented agent ids** (orca-orchestration docs). Unknown until `orca agent installed --json` is run. **Fixed:** `hermes`, `goose` and `kiro` are dropped from Orca's ids, so loom routes them elsewhere; a profile can still name one with `hosts = { orca = "…" }`.
 5. **The executable**: the docs say to use `ORCA_CLI_COMMAND` when set, and on Linux outside Orca's terminals to use `orca-ide`, never bare `orca`, which is the GNOME screen reader (orch.md). loom tries `orca` first and only reads `ORCA_CLI_COMMAND` for detection. On Linux the probe could start the screen reader. **Fixed:** `host_bin` tries `ORCA_CLI_COMMAND` first, and on Linux only `orca-ide`.
 
+
+## Orchestration workers (v0.15, read 2026-12-13 from `orca orchestration worker-start --help`, Orca 1.4.309)
+
+- `worker-start` now takes `--spec <text>` or `--spec-file <path|->` instead of `--task`; "With --spec and no bound Run, a coordinator gets a new Run bound to it". So no Orca Task is needed first.
+- `--worktree` takes any selector, including `path:<path>` ("Worktree selector such as … path:<path>, or active/current"). Current and existing worktrees never rerun setup.
+- loom uses it only when the Orchestrator runs in an Orca terminal (`ORCA_TERMINAL_HANDLE`): `orca orchestration worker-start --spec-file <brief> --worktree path:<wt> --agent <id> [--model m] --task-title "<ID> <role>" --json` (`harness.py:launch_orca`). Any refusal falls back to `agent launch`, with a note.
+- `orca orchestration worker-show --dispatch <id> --json` is what `loom wait` reads; `observation.agentWait` non-null means the worker is waiting on a human (help text).
+- Unconfirmed until a trial with Orca running: the receipt field holding the Dispatch id (loom reads `dispatchId`, `dispatch_id`, else the first `id`), the status words worker-show uses for a finished worker (loom treats settled, finished, succeeded, failed, completed, stopped, released, abandoned as ended), and whether the coordinator is woken without the worker sending `worker_done`.
 ## Gotchas
 
 - `runtime_unavailable` is usually transient while Orca restarts; retry after a few seconds (orch.md).

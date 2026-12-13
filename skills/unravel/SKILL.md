@@ -26,7 +26,7 @@ The level defaults to `glance`, which is free. Spend tokens only at the level th
 
 - **No argument.** Report the Overview briefly:
   - the Weave map's Components;
-  - one line per Feature, per External plan, and for the progress digest;
+  - one line per Feature, per External plan, and for the progress digest, plus each working Session's note status from `pattern` (describe it only; `/weave-run` records it);
   - any out-of-date guides or Flows.
 
   Then name the depths: `/unravel <Component>`, `flow "<journey>"`, `all`, each with `guide` or `detail`. If `pattern` lists weave work to act on, say that `/weave-run` handles it.

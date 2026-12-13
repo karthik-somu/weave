@@ -496,7 +496,9 @@ class RoutingRepoTests(LoomTestCase):
         self.loom("thread", "auth", "--approve")
         out = self.loom("shuttle", "auth/01")
         self.assertIn("- Harness: claude-code · sonnet · window 1000k: checkpoint near 666k", out)
-        self.assertIn("WEAVE_HARNESS=claude-code WEAVE_MODEL=sonnet", out)
+        c = self.state("auth/01")["claim"]   # v0.15: loom claims at dispatch and records Harness and model
+        self.assertEqual((c["harness"], c["model"], c["route"]), ("claude-code", "sonnet", "native"))
+        self.assertNotIn("WEAVE_HARNESS", out)
         self.assertNotIn("Paste into", out)
 
     def test_a_ticket_that_fits_no_harness_is_refused_at_planning(self):
@@ -537,10 +539,10 @@ class RoutingRepoTests(LoomTestCase):
         self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
         self.loom("inspect", "auth/01")
         rb = self.loom("inspect", "auth/01", "--brief")
-        self.assertIn("WEAVE_HARNESS=claude-code", rb)   # not the Implementer's Harness
-        self.assertNotIn("Record your verdict yourself", rb)   # native: the Orchestrator records it
+        self.assertIn("- Harness: claude-code · sonnet", rb)   # not the Implementer's Harness
+        self.assertIn(".weave/review.md", rb)   # every route reports by note (v0.15)
 
-    def test_a_remote_reviewer_records_its_own_verdict_and_rethread_settles(self):
+    def test_a_pasted_reviewer_writes_a_note_and_rethread_settles(self):
         self.ticket("auth", 1, "Login form")
         self.loom("thread", "auth", "--approve")
         self.loom("shuttle", "auth/01")
@@ -548,7 +550,19 @@ class RoutingRepoTests(LoomTestCase):
         self.loom("inspect", "auth/01")
         self.env.pop("CLAUDECODE")   # an Orchestrator with no native sub-agents: the Reviewer brief is pasted
         rb = self.loom("inspect", "auth/01", "--brief")
-        self.assertIn("Record your verdict yourself", rb)
+        self.assertIn("Paste into", rb)
+        self.assertNotIn("WEAVE_ROLE", rb)
+        (self.wt("auth/01") / ".weave/review.md").write_text("no findings\n\nVERDICT: pass\n")
+        self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")  # only loom records it
+        self.assertIn("VERIFIED", self.loom("rethread"))
+        self.assertEqual(self.state("auth/01")["state"], "VERIFIED")
+
+    def test_a_reviewer_from_an_older_brief_still_records_its_own_verdict(self):
+        self.ticket("auth", 1, "Login form")
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
+        self.loom("inspect", "auth/01")
         self.loom("inspect", "auth/01", "--review", "pass", "--note", "-", role="reviewer", stdin="fine")
         self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")  # only the Orchestrator verifies
         self.assertIn("VERIFIED (its Reviewer recorded the verdict)", self.loom("rethread"))
@@ -578,7 +592,9 @@ class RoutingRepoTests(LoomTestCase):
         wt = os.path.realpath(self.wt("auth/01"))
         self.assertIn(f"project add {wt}", log)
         self.assertIn(f"thread start --provider codex --model sol --json {wt} -", log)
-        self.assertIn("WEAVE_HARNESS=codex WEAVE_MODEL=sol", Path(f"{calls}.stdin").read_text())
+        self.assertIn(".weave/handover.md", Path(f"{calls}.stdin").read_text())
+        self.assertNotIn("WEAVE_", Path(f"{calls}.stdin").read_text())
+        self.assertEqual(self.state("auth/01")["claim"]["harness"], "codex")
         sessions = self.repo / ".orchestrator/features/auth/sessions"
         self.assertTrue(list(sessions.glob("01-*.brief.md")))
         self.assertIn("features/*/sessions/", (self.repo / ".orchestrator/.gitignore").read_text())
@@ -641,7 +657,7 @@ class RoutingRepoTests(LoomTestCase):
         self.assertIn("external-worktree-visibility show", calls.read_text())
         self.assertIn("allowed = true", (self.repo / ".orchestrator/config.toml").read_text())
 
-    def test_acp_session_is_started_detached_and_wait_sees_the_handover(self):
+    def test_acp_session_is_started_detached_and_wait_collects_its_note(self):
         agent = self.base / "agent.py"
         agent.write_text(FAKE_ACP)
         self.profiles(f'''
@@ -663,14 +679,17 @@ class RoutingRepoTests(LoomTestCase):
         logf = next((self.repo / ".orchestrator/features/auth/sessions").glob("*.log"))
         self.assertTrue(wait_for(lambda: "stopped: end_turn" in logf.read_text()), logf.read_text())
         self.assertIn("approved: edit a file", logf.read_text())
-        # loom wait returns once the Session reports through loom
+        # what the agent left: a commit and its note (v0.15); loom wait collects it
+        (wt / "src").mkdir()
+        (wt / "src/login_form.py").write_text("x = 1\n")
+        sh("git add src && git commit -qm work", wt)
+        (wt / ".weave/handover.md").write_text("DONE\n\n## Summary\nbuilt")
         env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", WEAVE_WAIT_POLL="0.2")
         env.pop("WEAVE_HARNESS")
-        w = subprocess.Popen([sys.executable, str(LOOM), "wait", "auth/01", "--timeout", "30"], cwd=self.repo, env=env,
-                             stdout=subprocess.PIPE, text=True)
-        time.sleep(0.5)
-        self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
-        self.assertIn("auth/01: now AWAITING_VERIFICATION", w.communicate(timeout=30)[0])
+        w = subprocess.run([sys.executable, str(LOOM), "wait", "auth/01", "--timeout", "30"], cwd=self.repo, env=env,
+                           capture_output=True, text=True)
+        self.assertIn("auth/01 is done", w.stdout)
+        self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")
 
     def test_herdr_starts_the_agent_in_the_worktree_waits_then_sends_the_brief(self):
         calls = self.base / "hc-calls"
@@ -752,11 +771,12 @@ exit 0''')
 
 
 class EquivalenceTests(LoomTestCase):
-    """A single-Harness repo gets the v0.10 brief, plus the Harness line and the two prefix variables."""
+    """A single-Harness repo gets the v0.10 brief, less the loom prefix (v0.15: workers run no loom), plus the
+    Harness line (v0.13) and the Skill, Report and Begin lines (v0.15, ADR-0019)."""
 
     OLD = "ffdb564"
 
-    def test_brief_matches_v010_apart_from_the_new_harness_details(self):
+    def test_brief_matches_v010_apart_from_the_harness_and_note_lines(self):
         root = LOOM.parent.parent.parent.parent
         if subprocess.run(["git", "cat-file", "-e", f"{self.OLD}^{{commit}}"], cwd=root, capture_output=True).returncode:
             self.skipTest("v0.10 commit not in this checkout (shallow clone)")
@@ -790,11 +810,19 @@ class EquivalenceTests(LoomTestCase):
                 out = out.replace(str(path), name)
             outs.append(out.splitlines())
         old_lines, new_lines = outs
-        new_lines = [re.sub(r" WEAVE_HARNESS=\S+ WEAVE_MODEL=\S+", "", l) for l in new_lines]
+        gone = [l for l in old_lines if l not in new_lines]
+        self.assertEqual(len(gone), 3, gone)   # the prefix heading, the prefix, `Begin: … pick`
+        self.assertEqual(gone[0], "Run every loom command with exactly this prefix:")
+        self.assertTrue(gone[1].strip().startswith("WEAVE_ROLE=implementer"), gone)
+        self.assertTrue(gone[2].startswith("Begin: cd ") and gone[2].endswith("pick auth/01"), gone)
         extra = [l for l in new_lines if l not in old_lines]
-        self.assertEqual([l for l in old_lines if l not in new_lines], [])
-        self.assertEqual(len(extra), 1, extra)
-        self.assertTrue(extra[0].startswith("- Harness: claude-code · sonnet"), extra)
+        kinds = ["- Harness: claude-code · sonnet", "- Follow skill `tdd` inline: ", "    - where it names `",
+                 "- Report: write BASE/proj.weave/auth-01/.weave/handover.md ", "Begin: cd BASE/proj.weave/auth-01",
+                 "Then read your Instructions."]
+        for line in extra:
+            self.assertTrue(any(line.startswith(k) for k in kinds), line)
+        for k in kinds[:2] + kinds[3:]:
+            self.assertTrue(any(l.startswith(k) for l in extra), k)
 
 
 if __name__ == "__main__":

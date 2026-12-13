@@ -10,5 +10,6 @@ Facts about outside tools that weave (`loom`) depends on, with what the trial co
 | [local-models.md](local-models.md) | Context windows from Ollama, llama.cpp, LM Studio (untested) | 2026-12-12/13 |
 | [acp.md](acp.md) | Agent Client Protocol client in `acp.py` | 2026-12-12, trial 2026-12-13 |
 | [codex.md](codex.md) | Codex's model catalog and how loom reaches Codex | trial 2026-12-13 |
+| [hermes-kanban.md](hermes-kanban.md) | Hermes Kanban board: not a Host for Codex/other CLIs; a Host for Hermes itself from v0.15 | 2026-12-13 |
 
 Each note lists where the docs disagree with what loom's code calls.

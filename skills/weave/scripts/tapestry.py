@@ -192,13 +192,13 @@ const TABS = {
     return `<div class="board">${cols.map(s => `<div class="col"><h3>${s.replace(/_/g," ").toLowerCase()} · ${T.filter(t=>t.state===s).length}</h3>
       ${T.filter(t => t.state === s).map(t => `<div class="tk" style="--c:${col(s)}"><b><code>${t.id}</code></b> ${pmark(t)}
         <div class="t">${esc(t.title)}</div><div class="muted">${t.size||"?"} · ${t.risk||"?"} risk · ${t.tier}
-        ${t.attempts ? ` · rework ×${t.attempts}` : ""}${t.claim ? `<br>${t.claim_live ? "⟳" : "✗ stale"} ${esc(t.claim.agent)} · ${ago(t.claim.beat)}` : ""}</div></div>`).join("")}
+        ${t.attempts ? ` · rework ×${t.attempts}` : ""}${t.claim ? `<br>${t.claim_live ? "⟳" : "✗ stale"} ${esc(t.claim.agent)} · ${ago(t.claim.beat)}` : ""}${noteLine(t)}</div></div>`).join("")}
       </div>`).join("")}</div>${externalBoard()}`;
   },
   graph() {
     let h = "";
     if (T.length) h += `<div class="card"><b>weave Tickets</b><div class="legend">${ORDER.map(s => pill(s)).join("")}</div>` + depGraph(
-      T.map(t => ({id: t.id, label: `${t.id} · ${t.state.replace(/_/g," ").toLowerCase()}${t.ready_now ? " · can start" : ""}`, sub: t.title, title: t.title, color: col(t.state), deps: t.deps, done: t.state === "INTEGRATED", critical: t.critical, ready: t.ready_now})),
+      T.map(t => ({id: t.id, label: `${t.id} · ${t.note && t.note.final ? "stopped, not yet checked" : t.state.replace(/_/g," ").toLowerCase()}${t.ready_now ? " · can start" : ""}`, sub: t.title, title: t.title, color: col(t.state), deps: t.deps, done: t.state === "INTEGRATED", critical: t.critical, ready: t.ready_now})),
       workNote()) + `</div>`;
     for (const x of EXT()) h += `<div class="card"><b>${esc(x.title)}</b> <span class="muted">· External plan</span><div class="legend">${Object.keys(BCOL).map(k => xpill(k, BCOL[k])).join("")}</div>` + depGraph(
       x.tickets.map(t => ({id: t.id, label: `${t.num} · ${t.bucket}`, sub: t.title, title: `${t.title}\n${t.status}`, color: BCOL[t.bucket], deps: t.deps, done: t.bucket === "done"})),
@@ -206,11 +206,13 @@ const TABS = {
     return h || '<p class="muted">No Tickets yet.</p>';
   },
   agents() {
-    const claims = T.filter(t => t.claim);
-    return `<div class="card"><b>Claims</b> <span class="muted">· an agent actively holding a Ticket (separate from Ticket state)</span>
-      <table><tr><th>Agent</th><th>Ticket</th><th>Role</th><th>Harness</th><th>Last heartbeat</th><th>Checkpoint</th></tr>
-      ${claims.map(t => `<tr><td>${t.claim_live?"⟳":"✗ stale"} ${esc(t.claim.agent)}</td><td><code>${t.id}</code> ${pill(t.state)}</td>
-        <td>${esc(t.claim.role)}</td><td>${esc(t.claim.harness)}${t.claim.model?` · ${esc(t.claim.model)}`:""}</td><td>${ago(t.claim.beat)}</td><td>${t.last_checkpoint?`<code>${esc(t.last_checkpoint.split("/").pop())}</code>`:'<span class="muted">none</span>'}</td></tr>`).join("") || '<tr><td colspan="6" class="muted">No live agents.</td></tr>'}
+    const live = T.filter(t => t.claim || t.note);
+    return `<div class="card"><b>Sessions</b> <span class="muted">· who is working on what, and what its note says now (loom records it when the Session finishes)</span>
+      <table><tr><th>Agent</th><th>Ticket</th><th>Role</th><th>Where</th><th>Status (from its note)</th><th>Last change</th><th>Checkpoint</th></tr>
+      ${live.map(t => { const c = t.claim || {}, n = t.note || {}; return `<tr><td>${t.claim ? (t.claim_live?"⟳":"✗ gone") : "·"} ${esc(c.agent || n.role || "")}</td><td><code>${t.id}</code> ${pill(t.state)}</td>
+        <td>${esc(c.role || n.role || "")}</td><td>${c.route ? esc(HOST[c.route] || c.route) + " · " : ""}${esc(c.harness || "")}${c.model?` · ${esc(c.model)}`:""}</td>
+        <td>${n.status ? esc(n.status) : '<span class="muted">no note yet</span>'}${n.final ? ' <span class="bad">stopped, not yet checked</span>' : ""}</td>
+        <td>${ago(n.changed || c.beat)}</td><td>${t.last_checkpoint?`<code>${esc(t.last_checkpoint.split("/").pop())}</code>`:'<span class="muted">none</span>'}</td></tr>`; }).join("") || '<tr><td colspan="7" class="muted">No Sessions working.</td></tr>'}
       </table></div>
       <div class="card"><b>Recent activity</b><table><tr><th>When</th><th>Agent</th><th>Event</th><th>Ticket</th></tr>
       ${S.events_tail.slice().reverse().slice(0,40).map(e => `<tr><td>${ago(e.ts)}</td><td>${esc(e.agent)}</td><td>${esc(e.ev)}${e.data&&e.data.to?` → ${esc(e.data.to)}`:""}</td><td>${e.ticket?`<code>${esc(e.ticket)}</code>`:""}</td></tr>`).join("")}
@@ -237,10 +239,12 @@ const TABS = {
         <td>${r.review ? `${r.review.verdict==="pass"?'<span class="ok">✓ pass</span>':'<span class="bad">✗ fail</span>'} ${esc(r.review.by)}${(t.ran_on||{}).reviewer?` (${esc(t.ran_on.reviewer)})`:""}` : '<span class="muted">pending</span>'}
           ${r.human ? `<br>human: ${r.human.verdict==="pass"?'<span class="ok">✓</span>':'<span class="bad">✗</span>'}` : (t.risk==="high"?'<br><span class="muted">human review required</span>':"")}</td>
         </tr></table>
-        ${(t.skills||[]).length ? `<div class="muted">Skills followed: ${t.skills.map(k => `<code>${esc(k.skill)}</code> ${
+        ${(t.skills||[]).length ? `<div class="muted">Skills given: ${t.skills.map(k => `<code>${esc(k.skill)}</code> ${
           k.source.startsWith("stand-in") ? `<span class="standin" title="${esc(k.source)}">stand-in</span>` : esc(k.source.split(" (")[0])}`).join(" · ")}</div>` : ""}</div>`; }).join("") || '<p class="muted">No Tickets yet.</p>';
   },
 };
+const HOST = {native: "sub-agent", sequential: "this Session", manual: "pasted", t3: "T3 Code", orca: "Orca", herdr: "herdr", hermes: "Hermes kanban", acp: "ACP", vscode: "VS Code"};
+function noteLine(t) { const n = t.note; return n ? `<br>${n.final ? '<span class="bad">stopped, not yet checked</span>' : esc(n.status || "no note yet")} · ${ago(n.changed)}` : ""; }
 const BCOL = {"open": "var(--s-ready)", "in progress": "var(--s-progress)", "done": "var(--s-integrated)", "other": "var(--s-planned)"};
 const MCOL = {"done": "var(--s-integrated)", "in progress": "var(--s-progress)", "next": "var(--s-ready)", "later": "var(--s-planned)", "blocked": "var(--s-blocked)"};
 const MBUCKET = {"done": "done", "in progress": "in progress", "next": "open", "later": "open", "blocked": "other"};

@@ -75,6 +75,11 @@ HOSTS: dict[str, dict] = {
               "probe": ["server", "status", "--json"],
               "ids": {"claude-code": "claude", "codex": "codex", "opencode": "opencode", "antigravity": "agy",
                       "gemini": "gemini", "hermes": "hermes", "copilot": "copilot", "cursor": "cursor", "kiro": "kiro"}},
+    # Hermes Agent's kanban board (v0.15): a Host for the Hermes Harness only; its id is the assignee profile
+    # ([host.hermes] profile overrides). A kanban worker committed with no approval prompt (trial 2026-12-13)
+    "hermes": {"title": "Hermes kanban", "bin": "hermes", "env": [], "probe": ["gateway", "status"],
+               "running": lambda out: "is running" in out and "not running" not in out,
+               "ids": {"hermes": "default"}},
 }
 # agents Orca applies `--model` to (orca-orchestration docs); OpenCode only when Orca can verify its CLI
 ORCA_MODEL_AGENTS = {"claude", "codex", "copilot", "cursor", "antigravity", "grok", "muse", "pi", "opencode"}
@@ -316,13 +321,15 @@ def host_order(cfg: dict, environ: dict | None = None) -> list[str]:
     if "WEAVE_HOSTS" in env:
         listed = [x.strip() for x in env["WEAVE_HOSTS"].split(",") if x.strip()]
     else:
-        listed = list((cfg.get("run") or {}).get("hosts", ["t3", "orca", "herdr"]))
+        listed = list((cfg.get("run") or {}).get("hosts", ["t3", "orca", "herdr", "hermes"]))
     inner = inside_host(env)
     order = ([inner] if inner and inner in listed else []) + [h for h in listed if h != inner]
     return [h for h in order if h in HOSTS]
 
 
-def host_id(host: str, p: Profile) -> str | None:
+def host_id(host: str, p: Profile, cfg: dict | None = None) -> str | None:
+    if host == "hermes" and p.name == "hermes":
+        return p.hosts.get(host) or host_cfg(cfg or {}, "hermes").get("profile") or HOSTS[host]["ids"]["hermes"]
     return p.hosts.get(host) or HOSTS[host]["ids"].get(p.name)
 
 
@@ -410,7 +417,28 @@ def launch_t3(p: Profile, model: str, wt: Path, brief: str) -> dict:
               str(wt), "-"], cwd=wt, stdin=brief)   # T3's CLI wants flags before its arguments
     if r.returncode != 0:   # exit 2 means "waiting" only with --wait, which loom never passes
         raise HarnessError(f"t3 thread start failed ({r.returncode}): {(r.stderr or r.stdout).strip()[-400:]}")
-    return {"ok": True, "out": r.stdout.strip()[-400:]}
+    return {"ok": True, "out": r.stdout.strip()[-400:], "ref": json_find(r.stdout, "threadId")}
+
+
+def json_find(text: str, *keys: str) -> str:
+    """The first string value under any of `keys`, anywhere in a JSON document; '' when there is none."""
+    def walk(o):
+        if isinstance(o, dict):
+            for k in keys:
+                if isinstance(o.get(k), (str, int)) and o.get(k) != "":
+                    return str(o[k])
+            for v in o.values():
+                if (f := walk(v)):
+                    return f
+        elif isinstance(o, list):
+            for v in o:
+                if (f := walk(v)):
+                    return f
+        return ""
+    try:
+        return walk(json.loads(text))
+    except ValueError:
+        return ""
 
 
 def t3_forget(wt: Path) -> str:
@@ -448,22 +476,35 @@ def orca_sees(exe: str, wt: Path, wait: float = ORCA_SEE_WORKTREE) -> bool:
         time.sleep(0.5)
 
 
-def launch_orca(p: Profile, model: str, wt: Path, brief: str, cfg: dict) -> dict:
+def launch_orca(p: Profile, model: str, wt: Path, brief: str, cfg: dict, brief_file: Path | None = None,
+                title: str = "", environ: dict | None = None) -> dict:
+    """Inside Orca (the Orchestrator runs in an Orca terminal), a supervised orchestration worker in weave's
+    worktree, so Orca wakes the coordinator (v0.15). Elsewhere, or when Orca refuses it, `agent launch`."""
     exe = host_bin("orca") or "orca"
+    env = os.environ if environ is None else environ
     if not orca_sees(exe, wt):
         raise HarnessError(f"Orca hasn't picked up the worktree {wt} after {int(ORCA_SEE_WORKTREE)}s")
     agent = host_id("orca", p) or p.name
-    # Always `agent launch`: `orchestration worker-start` needs an Orca Task and can't target weave's worktree
-    cmd = [exe, "agent", "launch", "--agent", agent, "--worktree", f"path:{wt}"]
-    note = ""
+    model_args, note = [], ""
     if model and agent in ORCA_MODEL_AGENTS:
-        cmd += ["--model", model]
+        model_args = ["--model", model]
     elif model:
         note = f"Orca runs {agent} with its own model setting, not {model}"
-    r = _run(cmd + ["--prompt", brief, "--json"], cwd=wt)
+    if env.get("ORCA_TERMINAL_HANDLE") and brief_file:
+        r = _run([exe, "orchestration", "worker-start", "--spec-file", str(brief_file), "--worktree", f"path:{wt}",
+                  "--agent", agent, *model_args, "--task-title", title or wt.name, "--json"], cwd=wt)
+        if r.returncode == 0:
+            ref = json_find(r.stdout, "dispatchId", "dispatch_id") or json_find(r.stdout, "id")
+            return {"ok": True, "out": r.stdout.strip()[-400:], "ref": ref, "via": "worker",
+                    **({"note": note} if note else {})}
+        why = (r.stderr or r.stdout).strip().splitlines()
+        note = "; ".join(x for x in [note, f"Orca refused an orchestration worker ({why[-1][:160] if why else r.returncode}), "
+                                           "so loom used `agent launch`"] if x)
+    r = _run([exe, "agent", "launch", "--agent", agent, "--worktree", f"path:{wt}", *model_args,
+              "--prompt", brief, "--json"], cwd=wt)
     if r.returncode != 0:
         raise HarnessError(f"orca failed ({r.returncode}): {(r.stderr or r.stdout).strip()[-400:]}")
-    return {"ok": True, "out": r.stdout.strip()[-400:], **({"note": note} if note else {})}
+    return {"ok": True, "out": r.stdout.strip()[-400:], "via": "launch", **({"note": note} if note else {})}
 
 
 def orca_allow(root: Path) -> list[str]:
@@ -508,7 +549,111 @@ def launch_herdr(p: Profile, model: str, wt: Path, brief_file: Path, agent: str,
     Waiting can take a minute, so the sequence runs in a detached helper."""
     cmd = [sys.executable, str(Path(__file__).resolve()), "herdr-launch", "--wt", str(wt), "--agent", herdr_name(agent),
            "--brief", str(brief_file), "--", *agent_argv(p, host_id("herdr", p) or p.name, model)]
-    return {"ok": True, "pid": detach(cmd, wt, log)}
+    return {"ok": True, "pid": detach(cmd, wt, log), "ref": herdr_name(agent)}
+
+
+def herdr_close(name: str) -> str:
+    """End a Ticket's hc terminal, then remove it. '' when done, else why not."""
+    exe = host_bin("herdr")
+    if not exe:
+        return "hc is not installed"
+    why = ""
+    for verb in ("kill", "rm"):
+        try:
+            r = _run([exe, verb, name, "--json"])
+        except HarnessError as exc:
+            return str(exc)
+        if r.returncode != 0 and verb == "rm":
+            why = (r.stderr or r.stdout).strip()[-160:] or f"exit {r.returncode}"
+    return why
+
+
+def launch_hermes(p: Profile, model: str, wt: Path, brief_file: Path, agent: str, title: str, cfg: dict) -> dict:
+    """A Hermes kanban card in weave's worktree (`dir:`), assigned to a Hermes profile; the gateway runs it."""
+    exe = host_bin("hermes") or "hermes"
+    cmd = [exe, "kanban", "create", title, "--body-file", str(brief_file), "--assignee", host_id("hermes", p, cfg) or "default",
+           "--workspace", f"dir:{wt}"]
+    if model:
+        cmd += ["--model", model]
+    r = _run(cmd + ["--idempotency-key", f"weave-{agent}", "--json"], cwd=wt)
+    if r.returncode != 0:
+        raise HarnessError(f"hermes kanban create failed ({r.returncode}): {(r.stderr or r.stdout).strip()[-400:]}")
+    return {"ok": True, "out": r.stdout.strip()[-400:], "ref": json_find(r.stdout, "id")}
+
+
+# ---------------------------------------------------------------- is a Session still going? (v0.15, read-only)
+
+T3_WORKING = {"running", "starting", "pending", "working", "busy", "streaming", "queued"}
+T3_ENDED = {"failed", "error", "cancelled", "canceled", "interrupted", "archived", "deleted", "rolled_back"}
+KANBAN_WORKING = {"triage", "todo", "ready", "running", "scheduled"}
+KANBAN_ENDED_RUNS = {"crashed", "timed_out", "gave_up"}
+
+
+def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
+    """(state, detail) of one Session from its Host, read-only. state: working | stopped (its turn ended; it may
+    be waiting for someone) | ended (gone) | unknown (no Host, no handle, or the Host didn't answer)."""
+    if route == "acp":
+        p = Path(ref) if ref else None
+        if p and p.exists():
+            return "ended", f"exit {p.read_text().strip()}"
+        return "unknown", ""
+    if not ref or route not in HOSTS or not (exe := host_bin(route)):
+        return "unknown", ""
+    cmd = {"t3": ["thread", "show", ref, "--json"], "herdr": ["get", ref, "--json"],
+           "orca": ["orchestration", "worker-show", "--dispatch", ref, "--json"],
+           "hermes": ["kanban", "show", ref, "--json"]}[route]
+    if route == "orca" and via != "worker":
+        return "unknown", ""   # `agent launch` gives no handle Orca can report on
+    try:
+        r = subprocess.run([exe, *cmd], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        d = json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return "unknown", ""
+    if r.returncode != 0:
+        gone = any(w in (r.stdout + r.stderr).lower() for w in ("no such", "not found", "unknown terminal", "no terminal"))
+        return ("ended", "the Host no longer has it") if gone else ("unknown", "")
+    try:
+        if route == "herdr":
+            if d.get("exit_code") is not None or d.get("state") not in (None, "live"):
+                return "ended", f"its program exited ({d.get('exit_code')})"
+            raw = d.get("status")   # hc 0.1.23 gives {app, state, msg}; a plain program gives null (trial)
+            st = raw.get("state") if isinstance(raw, dict) else raw
+            if st == "blocked":
+                return "stopped", "it is waiting for a permission answer in herdr"
+            if st in {"done", "error"} or (st == "idle" and (d.get("turn") or 0) >= 1):
+                msg = raw.get("msg") if isinstance(raw, dict) else ""
+                what = {"error": "hit an error", "done": "finished its turn"}.get(st, "is idle")
+                return "stopped", f"it {what} at its prompt" + (f": {msg[:200]}" if msg else "")
+            return "working", st or ""
+        if route == "t3":
+            th = d.get("thread") or {}
+            st = str(th.get("status") or "").lower()
+            if (th.get("pendingRequestCount") or 0) > 0:
+                return "stopped", "it is waiting for an answer in T3 Code"
+            if st in T3_ENDED:
+                return "ended", f"its thread is {st}"
+            if st in T3_WORKING or not st:
+                return "working", st
+            return "stopped", f"its thread is {st}"
+        if route == "hermes":
+            st = str((d.get("task") or {}).get("status") or "")
+            runs = d.get("runs") or []
+            last = str((runs[-1] if runs else {}).get("outcome") or (runs[-1] if runs else {}).get("status") or "")
+            if st in {"done", "archived"} or last in KANBAN_ENDED_RUNS:
+                return "ended", f"its card is {st}" + (f" (last run {last})" if last else "")
+            if st in {"blocked", "review"}:
+                return "stopped", f"its card is {st} on the Hermes board"
+            return "working", st
+        res = d.get("result") or d
+        wait = (res.get("observation") or {}).get("agentWait") if isinstance(res.get("observation"), dict) else None
+        st = str(json_find(json.dumps(res), "status", "state")).lower()
+        if wait:
+            return "stopped", "it is waiting for an answer in Orca"
+        if st in {"settled", "finished", "succeeded", "failed", "completed", "stopped", "released", "abandoned"}:
+            return "ended", f"its worker is {st}"
+        return "working", st
+    except (AttributeError, TypeError, IndexError):
+        return "unknown", ""
 
 
 def herdr_sequence(wt: str, agent: str, brief: str, argv: list[str]) -> int:
@@ -542,7 +687,7 @@ def launch_acp(p: Profile, model: str, wt: Path, brief_file: Path, log: Path) ->
            "--brief", str(brief_file), "--exit-file", str(log.with_suffix(".exit"))]
     if p.acp_model_flag:
         cmd += ["--model-flag", p.acp_model_flag]
-    return {"ok": True, "pid": detach(cmd, wt, log)}
+    return {"ok": True, "pid": detach(cmd, wt, log), "ref": str(log.with_suffix(".exit"))}
 
 
 def launch_vscode(wt: Path, brief_file: Path, log: Path) -> dict:

@@ -18,16 +18,16 @@ Repeat until nothing is dispatchable, awaiting verification, or verified-but-unb
    - nothing to dispatch, verify or integrate → say so and stop; `/unravel` shows the repo and its plans.
 2. **Verify** every `AWAITING_VERIFICATION` Ticket (below).
 3. **Bind** every `VERIFIED` Ticket: `loom bind <ID>`. A conflict or suite failure returns it to `REWORK` on its own.
-4. **Dispatch.** `loom shuttle --frontier` lists what may start now and the Harness loom chose for each. For each ID, `loom shuttle <ID>` either starts the Session itself (it prints `Launched …`: a running Host such as T3 Code, Orca or herdr, or ACP) or prints a brief to hand over:
+4. **Dispatch.** `loom shuttle --frontier` lists what may start now and the Harness loom chose for each. For each ID, `loom shuttle <ID>` claims the Ticket and either starts the Session itself (it prints `Launched …`: a running Host such as T3 Code, Orca, herdr or Hermes kanban, or ACP) or prints a brief to hand over. Workers run no loom: each commits and writes one note file that loom collects.
    - **a plain brief** (native): one background sub-agent per brief, all in one message, prompt = the brief verbatim, model = the one the brief names. Loom already made the worktree, so request no extra isolation. Under `tier = "sequential"`, become that agent yourself, then return to this loop.
    - **`Paste into:`** (manual): give the user each brief in its own code block, then stop until they say it is done. **`Call delegate_task`**: do as it says. A `note:` about Orca not being set up → ask the user; on yes, `loom host orca --allow`.
-5. **Wait** for sub-agents, then loop. Sessions loom launched report through loom: run `loom wait <IDs…>` in the background if your Harness wakes you when it ends, else stop and let the next `/weave-run` pick them up. A Ticket left `IN_PROGRESS` is handled by the next rethread.
+5. **Wait, then collect.** After sub-agents return, or your Host wakes you (T3 `delegate_task`, Orca's coordinator, `hc wait --children any`), run `loom collect <IDs…>`. Otherwise run `loom wait <IDs…>` in the background if your Harness wakes you when it ends (it collects itself), else stop and let the next `/weave-run` collect. Pass on collect's sentences as written; a "stopped" Session may be asking something in its Host. Then loop.
 
 ## Verify
 
 1. `loom inspect <ID>` runs the Verify commands and checks scope and deleted tests.
-2. When `inspect` says a Prover is needed, dispatch one with the brief `loom inspect <ID> --proof --brief` prints (never the Implementer's model if another is available), then record it with `loom inspect <ID> --proof --note -`.
-3. Machine checks (and any Proof) pass → `loom inspect <ID> --brief` (loom picks another Harness than the Implementer's where it can) and hand over the Reviewer the same way as in Dispatch. For a plain brief, record its verdict and findings: `loom inspect <ID> --review pass|fail --note -`; a launched or pasted Reviewer records its own, and `loom rethread` settles it.
+2. When `inspect` says a Prover is needed, dispatch one with the brief `loom inspect <ID> --proof --brief` prints (never the Implementer's model if another is available); `loom collect <ID>` runs its Proof once its note is written.
+3. Machine checks (and any Proof) pass → `loom inspect <ID> --brief` (loom picks another Harness than the Implementer's where it can) and hand over the Reviewer the same way as in Dispatch. Every Reviewer writes its verdict in its note; `loom collect <ID>` records it.
 4. `Risk: high` → show the user the diff summary and the review; record their answer with `--human pass|fail`.
 5. Any failure → `loom darn <ID> --note -` with **actionable** rework notes: each defect, where (file:line), expected vs actual, and what to change. When darn reports an escalation, stop and bring the snag to the user.
 

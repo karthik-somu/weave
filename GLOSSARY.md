@@ -29,7 +29,7 @@ The Harness the Orchestrator's own Session runs in. Only it can dispatch to nati
 _Avoid_: main harness, primary provider
 
 **Host**:
-An app the user has open that can run Sessions in many Harnesses and show them, such as T3 Code, Orca or herdr. weave uses one only while it is running, and always with weave's own worktree.
+An app the user has open that can run Sessions in many Harnesses and show them, such as T3 Code, Orca, herdr or Hermes's kanban board. A Host carries, shows and wakes Sessions; it never records whether work passed. weave uses one only while it is running, and always with weave's own worktree.
 _Avoid_: provider, multiplexer, IDE (on its own)
 
 **Feature**:
@@ -37,7 +37,7 @@ A coherent objective that has been broken into Tickets, with its own spec and fe
 _Avoid_: epic, milestone, project
 
 **Claim**:
-An agent's live assertion that it is working a Ticket right now, kept fresh by a heartbeat. A Claim is a fact about an agent, not a Ticket state.
+The record that a Session is working a Ticket right now. loom writes it when it dispatches the Ticket. It lives until the Session finishes its note, its Host says it ended, or it goes quiet for `session_timeout`. Before v0.15 a worker made it with `pick` and kept it fresh by heartbeats. A Claim is a fact about a Session, not a Ticket state.
 _Avoid_: assignment, dispatch, lock
 
 **Checkpoint**:
@@ -45,8 +45,16 @@ A recorded snapshot of a Ticket's progress (work done, git ref, test results, ne
 _Avoid_: save point, snapshot
 
 **Handover**:
-The structured report an Implementer leaves when its Session ends, whether the Ticket is finished or not.
+The structured report loom records when an Implementer's Session ends, whether the Ticket is finished or not: the worker's Note plus the git facts loom captures.
 _Avoid_: summary, hand-off note, completion report
+
+**Note**:
+The one file a worker writes in its worktree's `.weave/` folder instead of running loom: `handover.md` (status line `IN PROGRESS: …`, then `DONE` or `NOT DONE`), `review.md` (ends `VERDICT: pass|fail`) or `proof.md` (ends `PROOF: pass|fail`). Git ignores it; loom collects it into records.
+_Avoid_: report file, status file
+
+**Collect**:
+loom reading Notes and turning them into Handovers, Checkpoints, verdicts and Proofs, and moving the Ticket (`loom collect`, also run by `wait` and `rethread`).
+_Avoid_: sync, ingest
 
 **Test contract**:
 The named test cases and verification commands the Orchestrator attaches to a Ticket before any implementation starts. Each case names the Seam it tests at. Approving the plan confirms those Seams.

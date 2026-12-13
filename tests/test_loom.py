@@ -73,7 +73,7 @@ class LoomTestCase(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_"))}
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
         # Deterministic Harnesses and Hosts: only git and python on PATH, no Hosts probed, no catalogue fetched
-        self.env.update(isolated_path(self.base), WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", CODEX_HOME=str(Path(self.base) / "codex-home"))
+        self.env.update(isolated_path(self.base), WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", WEAVE_FIBRE_OFFLINE="1", CODEX_HOME=str(Path(self.base) / "codex-home"))
         self.loom("warp")
 
     def tearDown(self):
@@ -418,7 +418,7 @@ class ReviewAndSourceTests(LoomTestCase):
         low = self.awaiting()
         self.assertNotIn("blast-radius", low)
         self.assertNotIn("benchmark-checklist", low)
-        self.assertIn("WEAVE_TICKET=auth/01", low)
+        self.assertIn("Follow skill `code-review`", low)
 
     def test_medium_risk_and_a_measured_criterion_add_them(self):
         out = self.awaiting(risk="medium", criterion="Login renders in under 200 ms")
@@ -428,15 +428,10 @@ class ReviewAndSourceTests(LoomTestCase):
     def test_skill_sources_are_recorded_per_ticket(self):
         self.ticket("auth", 1, "Login form")
         self.loom("thread", "auth", "--approve")
-        brief = self.loom("shuttle", "auth/01")
-        self.assertIn("WEAVE_TICKET=auth/01", brief)
-        env = dict(self.env, WEAVE_ROLE="implementer", WEAVE_AGENT="i", WEAVE_TICKET="auth/01",
-                   WEAVE_FIBRE_OFFLINE="1", HOME=str(self.base))
-        r = subprocess.run([sys.executable, str(LOOM), "fibre", "tdd"], cwd=self.repo, env=env,
-                           capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("stand-in", r.stdout)
-        self.loom("rethread")
+        self.env["HOME"] = str(self.base)   # no local copies: the offline stand-in
+        brief = self.loom("shuttle", "auth/01")   # v0.15: loom resolves the brief's skills and records them
+        self.assertIn("Follow skill `tdd` inline", brief)
+        self.assertIn("stand-in", brief)
         self.assertEqual([k["skill"] for k in self.state("auth/01")["skills"]], ["tdd"])
         self.assertTrue(self.state("auth/01")["skills"][0]["source"].startswith("stand-in"))
 
@@ -534,7 +529,7 @@ class ProofTests(LoomTestCase):
         self.assertEqual(self.state("auth/01")["proof_mark"], "planned")
         brief, out = self.prove()
         self.assertIn("Prover for Ticket auth/01", brief)
-        self.assertIn("WEAVE_ROLE=prover", brief)
+        self.assertIn(".weave/proof.md", brief)
         self.assertIn("prover.md", brief)
         self.assertIn(self.PROOF, brief)
         self.assertIn("✓ proof: " + self.PROOF, out)
@@ -805,7 +800,7 @@ class RecoveryTests(LoomTestCase):
         self.assertEqual(self.state("auth/01")["state"], "PAUSED")
         brief = self.loom("shuttle", "auth/01")
         self.assertIn("features/auth/checkpoints/01/", brief)
-        self.assertIn("WEAVE_AGENT=implementer-auth-01-d2", brief)  # resumed agent is distinguishable
+        self.assertEqual(self.state("auth/01")["claim"]["agent"], "implementer-auth-01-d2")  # resumed agent is distinguishable
         self.set_config("stale_minutes = 0", "stale_minutes = 30")
         self.loom("pick", "auth/01", role="implementer", agent="new")
         self.assertEqual(self.state("auth/01")["state"], "IN_PROGRESS")

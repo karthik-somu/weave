@@ -33,6 +33,12 @@ Provider instance ids (`HOSTS["t3"]["ids"]`): `claudeAgent`, `codex`, `opencode`
 - Whether `--json` without `--wait` ever exits 2 (see Gotchas).
 - `delegate_task` taking an existing folder instead of making its own worktree (outside-agents docs say only that it can use "an isolated git worktree").
 
+
+## Thread state (v0.15, read 2026-12-13 from the T3 Code desktop bundle's CLI)
+
+- `t3 thread start --json` prints the launch result, which includes `threadId` (and `runId`); loom keeps the `threadId` (`harness.py:launch_t3`).
+- `t3 thread show <id> --json` prints `{thread, messages, error}`; `thread` has `status`, `pendingRequestCount`, `providerInstanceId`, `model`, `worktreePath` (CLI source in the bundle). `loom wait` reads it read-only (`harness.py:session_state`): a pending request means stopped (waiting for an answer).
+- Unconfirmed: the full set of `thread.status` values. loom treats running/starting/pending/working/busy/streaming/queued as working, failed/error/cancelled/interrupted/archived/deleted/rolled_back as ended, and any other value (idle, ready, completed) as stopped at its prompt.
 ## Gotchas
 
 - Exit code 2 means "waiting for an answer" only with `--wait`; loom does not pass `--wait` (outside-agents docs; thread.ts `waitFlag`). Without it, `thread start` prints the launch JSON and returns. loom used to read exit 2 as "waiting"; **fixed 2026-12-13**: any non-zero exit is now a failed launch (`launch_t3`).

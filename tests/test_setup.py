@@ -81,7 +81,7 @@ class CopyTests(SetupCase):
         (wt / ".env").write_text("the agent's own\n")
         marker = Path(sh("git rev-parse --absolute-git-dir", wt).strip()) / wtsetup.MARKER
         marker.unlink()  # as if setup had never finished
-        self.loom("shuttle", "auth/01")
+        self.loom("shuttle", "auth/01", "--force")
         self.assertEqual((wt / ".env").read_text(), "the agent's own\n")
 
     def test_refuses_to_write_through_a_symlink_out_of_the_worktree(self):
@@ -115,7 +115,7 @@ class CopyTests(SetupCase):
         self.assertIn(".env", out)
         self.assertNotIn(DB, out)
         sh("git worktree remove --force " + str(self.wt("auth/01")), self.repo)
-        out = self.loom("shuttle", "auth/01")
+        out = self.loom("shuttle", "auth/01", "--force")
         self.assertTrue((self.wt("auth/01") / ".env").exists())
         self.assertNotIn("warning", out)
 
@@ -145,7 +145,7 @@ class ScriptTests(SetupCase):
         self.assertEqual(self.state("auth/01")["state"], "READY")
         self.assertIn("setup failed", self.loom("shuttle", "auth/01", ok=False))  # the folder alone isn't "ready"
         flag.touch()
-        self.assertIn("You are the implementer", self.loom("shuttle", "auth/01"))
+        self.assertIn("You are the implementer", self.loom("shuttle", "auth/01", "--force"))
 
     def test_a_worktree_left_half_set_up_is_not_ready(self):
         runs = self.base / "runs"
@@ -154,7 +154,7 @@ class ScriptTests(SetupCase):
         sh(f"git branch weave/auth && git worktree add -q -b weave/auth-01 {self.wt('auth/01')} weave/auth", self.repo)
         self.loom("shuttle", "auth/01")  # the folder was there, but setup had never finished in it
         self.assertEqual(runs.read_text(), "x\n")
-        self.loom("shuttle", "auth/01")
+        self.loom("shuttle", "auth/01", "--force")
         self.assertEqual(runs.read_text(), "x\n")  # ready now: not run again
 
     def test_timeout_names_the_command(self):
@@ -215,7 +215,7 @@ class ScriptTests(SetupCase):
         sh("git worktree remove --force " + str(self.wt("auth/01")), self.repo)
         self.commit({"t3.json": t3(on_create("exit 1"))})
         self.set_config("setup = true", "setup = false")
-        self.assertIn("You are the implementer", self.loom("shuttle", "auth/01"))
+        self.assertIn("You are the implementer", self.loom("shuttle", "auth/01", "--force"))
 
     def test_integration_worktree_is_set_up_before_the_suite(self):
         self.commit({".gitignore": ".env\n", ".worktreeinclude": ".env\n"})
