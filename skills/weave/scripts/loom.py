@@ -37,6 +37,7 @@ import wtsetup  # noqa: E402  (sibling module: worktree setup from harness files
 import workspace  # noqa: E402  (sibling module: a hub over child repos, ADR-0011)
 import lenses  # noqa: E402  (sibling module: links found by code, ADRs 0012-0013)
 import cited  # noqa: E402  (sibling module: Cited links, ADR-0017)
+import nodes  # noqa: E402  (sibling module: Nodes and where Components run, ADR-0020 Stage B)
 import harness as H  # noqa: E402  (sibling module: Harness profiles, routing and Hosts, ADR-0018)
 import models as M  # noqa: E402  (sibling module: context windows from published data)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
@@ -67,8 +68,8 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.16.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
-DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json",
+LOOM_VERSION = "0.17.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json"]
 # keys whose values loom itself reads back or matches on (IDs, paths, states); redaction leaves them alone
@@ -88,6 +89,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   tapestry [--show | --open]   write the dashboard / show it in a browser   (dashboard)
   draft [--outline | --new] [--progress]
                                validate the Weave map or PROGRESS.md        (architecture map, progress)
+  draft --nodes | --node FILE   where things run: the opt-in Terraform, Helm and Kubernetes pass (Nodes)
   shuttle <ID> | --frontier [--no-launch]  dispatch (print the brief, or start it in a Host / over ACP) (dispatch)
   collect [<ID>...]            record what workers' note files say        (collect handover, verdict, proof)
   pick <ID> [--beat]           claim a Ticket / heartbeat (briefs before v0.15) (claim)
@@ -694,7 +696,8 @@ class Loom:
         head = workspace.head(self.root) or "none"
         cfg = {"coupling": self.c("lenses", "coupling", {})} if self.warped else {}
         extra = self.orch / "services.json"
-        key = hashlib.sha1(json.dumps([head, text, [[s["component"] for s in f.get("steps", [])] + [f["title"]] for f in flows],
+        dstore = self.orch / "deploy.json"
+        key = hashlib.sha1(json.dumps([head, text, dstore.read_text() if dstore.exists() else "", deployment_on(self), [[s["component"] for s in f.get("steps", [])] + [f["title"]] for f in flows],
                                        cfg, lenses.code_stamp(), extra.read_text() if extra.exists() else ""],
                                       sort_keys=True).encode()).hexdigest()[:16]
         cache_p = self.orch / "lenses.json"
@@ -705,6 +708,11 @@ class Loom:
         files = draft.repo_files(self.root)
         owned, _, _ = draft.assign(files, m["components"], self.root)
         data = lenses.build(self.root, m, files, owned, unravel.git_history(self.root), flows, cfg)
+        if deployment_on(self):
+            with contextlib.suppress(OSError, ValueError):
+                data["deploy"] = nodes.lens(m["nodes"], m["runs_on"],
+                                            nodes.scan(self.root, files, m["components"], owned, lenses.SOURCE_EXT),
+                                            deploy_pending(self, m, files))
         with contextlib.suppress(OSError):
             self.ensure_gitignore()
             cache_p.write_text(json.dumps({"key": key, "data": data}))
@@ -715,7 +723,7 @@ class Loom:
         if not data:
             return None
         return {k: data[k] for k in ("methods", "code_edges", "services", "comp_coupling", "impact", "inside", "dot")} | \
-            {"cited": data.get("cited", [])}
+            {"cited": data.get("cited", []), "deploy": data.get("deploy")}
 
     @property
     def progress_path(self) -> Path:
@@ -1364,6 +1372,11 @@ class Loom:
                 if todo["components"]:
                     nxt.append(f"cited links: {len(todo['components'])} Components could get links code can't see, "
                                f"about {todo['tokens'] // 1000}k tokens → loom draft --cited (ask first)")
+            with contextlib.suppress(LoomError, OSError, ValueError):
+                todo = deploy_pending(self, draft.parse(self.map_path.read_text()))
+                if todo["files"]:
+                    nxt.append(f"nodes: {len(todo['files'])} Terraform, Helm or Kubernetes files could add Nodes, "
+                               f"about {todo['tokens'] // 1000}k tokens → loom draft --nodes (ask first)")
         return nxt
 
 
@@ -1470,6 +1483,12 @@ def links_md(c: dict, data: dict, m: dict, owned: list[str]) -> str:
            line("Used by", used + [f"{x} (Weave map)" for x in mapped_in if x.split(" (")[0] not in {u.split(" (")[0] for u in used}]),
            line("Outside services", svcs), line("Changes together with", tog),
            line("Tests", [f"`{x}`" for x in tests[:12]] + ([f"+{len(tests) - 12} more"] if len(tests) > 12 else []))]
+    runs = [f"{r['node']}" for r in m.get("runs_on", []) if r["component"] == name and not r["stale"]]
+    defines = [f"{n['name']} ({n['is']})" for n in m.get("nodes", []) if n["defined_by"] == name and not n["stale"]]
+    if runs or defines:  # ADR-0020 Stage B: where it runs, from the Deployment and Runs on tables
+        out.append(line("Runs on", runs))
+        if defines:
+            out.append(line("Defines", defines[:12] + ([f"+{len(defines) - 12} more"] if len(defines) > 12 else [])))
     if imp:
         out.append(f"- **If it changes:** {lenses.summary(imp)} (`loom unravel impact \"{name}\"` names them)")
     return "\n".join(out)
@@ -1928,6 +1947,8 @@ def cmd_pattern(loom: Loom, a) -> None:
               + (f" · STALE: {m['drift']['reason']}" if m["drift"]["stale"] else ""))
         if s.get("lenses"):
             print(lens_line(s["lenses"], m))
+            if (s["lenses"].get("deploy") or {}).get("nodes"):
+                print(deploy_line(s["lenses"]["deploy"]))
     if s["warped"]:
         pf = pipeline_facts(loom)
         if pf["offer"]:
@@ -2259,7 +2280,7 @@ def impact_text(loom: Loom, imp: dict, m: dict) -> str:
     out = [f"impact of {imp.get('target') or ', '.join(imp['components'])}: {lenses.summary(imp)}"]
     for key, label in (("must", "must"), ("should", "should"), ("fyi", "fyi")):
         if imp[key]:
-            names = [f"{i['name']}" + (" (test)" if i["kind"] == "test" else " (journey)" if i["kind"] == "flow" else "")
+            names = [f"{i['name']}" + {"test": " (test)", "flow": " (journey)", "node": " (Node)"}.get(i["kind"], "")
                      for i in imp[key][:8]]
             out.append(f"  {label}: {', '.join(names)}" + (f" … +{len(imp[key]) - 8}" if len(imp[key]) > 8 else ""))
     out.append("  why each is listed: the dashboard's Impact lens (loom tapestry --show)")
@@ -2440,9 +2461,10 @@ def cmd_mend(loom: Loom, a) -> None:
         if loom.map_path.exists():
             text0 = loom.map_path.read_text()
             text1, notes_c = refresh_cited(loom, text0)
+            text1, notes_d = refresh_deploy(loom, text1, files)
             if text1 != text0:
                 loom.map_path.write_text(draft.with_diagram(text1, draft.parse(text1), root=loom.root))
-            out += notes_c
+            out += notes_c + [f"deployment: {x}" for x in notes_d]
             m = draft.parse(loom.map_path.read_text())
             out += write_context_files(loom, m, create_folders=loom.warped)
             text = loom.map_path.read_text()
@@ -2458,6 +2480,12 @@ def cmd_mend(loom: Loom, a) -> None:
                 offer = (f"optional: {len(todo['components'])} Components could get Cited links (links code can't see), "
                          f"about {todo['tokens'] // 1000}k tokens for one fast-tier pass (`loom draft --cited`; ask first)"
                          if todo["components"] else "")
+            with contextlib.suppress(LoomError, OSError, ValueError):
+                todo = deploy_pending(loom, m, files)
+                if todo["files"]:
+                    offer = "\n".join(x for x in (offer, f"optional: {len(todo['files'])} Terraform, Helm or Kubernetes files could "
+                                                   f"add Nodes, about {todo['tokens'] // 1000}k tokens for one fast-tier pass "
+                                                   "(`loom draft --nodes`; ask first)") if x)
         if loom.warped and (out or left):
             loom.event("mend", None, changes=len(out), left=len(left))
         loom.rebuild(promote=False)
@@ -2666,6 +2694,152 @@ def cited_brief(loom: Loom, todo: dict, m: dict) -> str:
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------- Nodes: Deployment and Runs on (ADR-0020 Stage B)
+
+def deployment_on(loom: Loom) -> bool:
+    return str(loom.c("lenses", "deployment", "on")).lower() not in ("off", "false", "no")
+
+
+def deploy_store(loom: Loom) -> dict:
+    """`.orchestrator/deploy.json` (derived): when each Terraform, Helm or Kubernetes file was last read by the model
+    pass, and the proposals loom turned down."""
+    with contextlib.suppress(OSError, ValueError):
+        d = json.loads((loom.orch / "deploy.json").read_text())
+        return {"asked": d.get("asked", {}), "rejected": d.get("rejected", [])}
+    return {"asked": {}, "rejected": []}
+
+
+def save_deploy_store(loom: Loom, d: dict) -> None:
+    loom.ensure_gitignore()
+    d["rejected"] = d["rejected"][-200:]
+    (loom.orch / "deploy.json").write_text(json.dumps(d, indent=1, sort_keys=True) + "\n")
+
+
+def deploy_scan(loom: Loom, m: dict, files: list[str] | None = None) -> dict:
+    files = files if files is not None else draft.repo_files(loom.root)
+    owned, _, _ = draft.assign(files, m["components"], loom.root)
+    return nodes.scan(loom.root, files, m["components"], owned, lenses.SOURCE_EXT)
+
+
+def deploy_pending(loom: Loom, m: dict, files: list[str] | None = None) -> dict:
+    """Terraform, Helm and Kubernetes files the opt-in model pass would read: changed since it last read them, or
+    cited by a stale row. Offered only when such files exist."""
+    if not deployment_on(loom):
+        return {"files": [], "tokens": 0, "stale": []}
+    files = files if files is not None else draft.repo_files(loom.root)
+    asked = deploy_store(loom)["asked"]
+    stale = sorted({ev["file"] for r in m.get("nodes", []) + m.get("runs_on", []) if r["stale"]
+                    and (ev := nodes.parse_cited(r["evidence"]))})
+    todo = [f for f in nodes.model_files(loom.root, files) if f in stale or asked.get(f) != nodes.fingerprint(loom.root, f)]
+    return {"files": todo, "tokens": nodes.estimate(loom.root, todo, unravel.AGENT_OVERHEAD), "stale": stale}
+
+
+def refresh_deploy(loom: Loom, text: str, files: list[str] | None = None) -> tuple[str, list[str]]:
+    """Free, on `draft` and `mend`: re-read loom's own rows (add new facts, drop gone ones), re-check cited rows
+    against their lines, and leave the user's rows alone. A map gains the tables only when there is something to put
+    in them, so a repo with nothing deployed keeps the map it had."""
+    if not deployment_on(loom):
+        return text, []
+    m = draft.parse(text)
+    fresh = deploy_scan(loom, m, files)
+    ns, rs, notes = nodes.merge(m["nodes"], m["runs_on"], fresh)
+    ns, rs, notes2 = nodes.recheck(loom.root, ns, rs, {c["name"] for c in m["components"]})
+    if not (ns or rs or m["has_deployment"]):
+        return text, []
+    new = nodes.replace(text, ns, rs)
+    if new == text or not (notes or notes2 or not m["has_deployment"]):
+        return text, []
+    return new, notes + notes2
+
+
+def deploy_brief(loom: Loom, todo: dict, m: dict) -> str:
+    out = ["Nodes from Terraform, Helm and Kubernetes (ADR-0020). One fast-tier pass, about "
+           f"{todo['tokens'] // 1000}k tokens. Read only the files listed below. Propose where things run: environments, "
+           "clusters, hosts, containers, functions and data stores they define, and which Component runs on each.", "",
+           "Write one proposal per line to a file:",
+           "  Deployment | <Node> | <Is> | <Inside: a Node, or -> | <Defined by: the Component owning the file> | `file:LINE` (`literal`)",
+           "  Runs on | <Component> | <Node> | `file:LINE` (`literal`)",
+           f"Is is one of: {', '.join(nodes.KINDS)}. A Deployment line must name the Node (its name, or a word of it). A Runs on",
+           "line cites the file that defines the Node with a literal naming the Component (its name, an Also called word",
+           "or a file name), such as the image a manifest runs, or a line in the Component itself. Copy the literal exactly",
+           "as it is on the line. Propose a Node before the rows that are Inside it or run on it. Then run",
+           "`loom draft --node <file>`: loom checks every line and keeps only the rows that pass. Propose nothing you can't cite.",
+           "", "## Files to read"]
+    for f in todo["files"]:
+        out.append(f"  {f}" + (" (a row citing it went stale)" if f in todo["stale"] else ""))
+    if m["nodes"]:
+        out += ["", "## Nodes already in the Deployment table (reuse these names; Inside may name them)"]
+        out += [f"  {n['name']} ({n['is']}" + (f", inside {n['inside']}" if n["inside"] else "") + ")" for n in m["nodes"]]
+    comps = ", ".join(f"{c['name']} ({c.get('type', 'code')}: {', '.join(c['paths']) or 'planned'})" for c in m["components"])
+    out += ["", f"Components on the Weave map: {comps}"]
+    return "\n".join(out)
+
+
+def read_node_proposals(src: str) -> list[dict]:
+    text = sys.stdin.read() if src == "-" else Path(src).read_text()
+    out = []
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        kind = cells[0].strip("`* ").lower() if cells else ""
+        if kind == "deployment" and len(cells) >= 6:
+            out.append({"kind": "node", "name": cells[1].strip("`* "), "is": cells[2].strip("`* ").lower(),
+                        "inside": "" if cells[3].strip("`* -") == "" else cells[3].strip("`* "),
+                        "defined_by": cells[4].strip("`* -") and cells[4].strip("`* "), "evidence": cells[5]})
+        elif kind == "runs on" and len(cells) >= 4:
+            out.append({"kind": "runs", "component": cells[1].strip("`* "), "node": cells[2].strip("`* "), "evidence": cells[3]})
+    return out
+
+
+def add_deploy(loom: Loom, text: str, proposals: list[dict]) -> tuple[str, list[str], list[str]]:
+    """Check the model's rows strictly; write the ones that pass as `cited:` rows. Returns (text, kept, turned down).
+    A row of the user's or loom's own reading with the same Node (or Component and Node) is never replaced."""
+    m = draft.parse(text)
+    _, owned, comp_of, comps = cited_context(loom, m)
+    ns, rs = list(m["nodes"]), list(m["runs_on"])
+    by = {n["name"]: n for n in ns}
+    store = deploy_store(loom)
+    seen = {(r.get("what", ""), r["evidence"]) for r in store["rejected"]}
+    ok, bad = [], []
+    for pr in sorted(proposals, key=lambda p: p["kind"] != "node"):
+        what = (f"Node {pr['name']}" if pr["kind"] == "node" else f"{pr['component']} runs on {pr['node']}")
+        cur = by.get(pr["name"]) if pr["kind"] == "node" else next(
+            (r for r in rs if (r["component"], r["node"]) == (pr["component"], pr["node"])), None)
+        if cur and not (cur["origin"] == "cited" and cur["stale"]):
+            bad.append(f"{what}: already in the table ({cur['origin'] if cur['origin'] != 'user' else 'your row'}), so not used")
+            continue
+        good, ev, reason = nodes.check_proposal(loom.root, pr["kind"], pr, comps, comp_of, owned, by, cited.points_to)
+        if not good:
+            if (what, pr["evidence"]) not in seen:
+                store["rejected"].append({"what": what, "evidence": pr["evidence"], "reason": reason, "at": iso()})
+                seen.add((what, pr["evidence"]))
+            bad.append(f"{what}: {reason}")
+            continue
+        if pr["kind"] == "node":
+            row = {"name": pr["name"], "is": pr["is"], "inside": pr["inside"], "defined_by": pr["defined_by"],
+                   "evidence": ev, "origin": "cited", "stale": False}
+            ns = [row if x is cur else x for x in ns] if cur else ns + [row]
+            by[row["name"]] = row
+        else:
+            row = {"component": pr["component"], "node": pr["node"], "evidence": ev, "origin": "cited", "stale": False}
+            rs = [row if x is cur else x for x in rs] if cur else rs + [row]
+        ok.append(f"{what}: {ev}")
+    save_deploy_store(loom, store)
+    return (nodes.replace(text, ns, rs) if ok else text), ok, bad
+
+
+def deploy_line(dep: dict) -> str:
+    f = dep["fresh"]
+
+    def part(name: str, x: dict) -> str:
+        bits = [f"{x['read']} read by loom"] + ([f"{x['cited']} cited"] if x["cited"] else []) + \
+               ([f"{x['stale']} stale"] if x["stale"] else []) + ([f"{x['yours']} yours"] if x["yours"] else [])
+        return f"{name} {x['rows']} ({', '.join(bits)})" + (f", {x['behind']} to re-read" if x["behind"] else "")
+    envs = dep["envs"]
+    return (f"deployment · {part('Nodes', f['nodes'])} · {part('Runs on rows', f['runs_on'])} · "
+            + (f"environments: {', '.join(envs)}" if envs else "one environment")
+            + (" · loom mend re-reads them (free)" if f["nodes"]["behind"] or f["runs_on"]["behind"] else ""))
+
+
 def read_proposals(src: str) -> list[dict]:
     text = sys.stdin.read() if src == "-" else Path(src).read_text()
     out = []
@@ -2707,6 +2881,15 @@ def cmd_draft(loom: Loom, a) -> None:
         todo = cited_pending(loom, m)
         return print(cited_brief(loom, todo, m) if todo["components"] else
                      "no Component needs reading: each was read since its files last changed, or its guide covers it")
+    if a.nodes:
+        if not path.exists():
+            raise LoomError("no Weave map yet; draw it first")
+        if not deployment_on(loom):
+            return print("Nodes are off (`[lenses] deployment` in config.toml)")
+        m = draft.parse(path.read_text())
+        todo = deploy_pending(loom, m)
+        return print(deploy_brief(loom, todo, m) if todo["files"] else
+                     "no Terraform, Helm or Kubernetes file needs reading: none in the repo, or each was read since it last changed")
     if a.outline:
         stamped = draft.parse(path.read_text())["detail"] if path.exists() else None
         print(draft.outline(loom.root, loom.detail(a.detail, stamped)))
@@ -2766,6 +2949,18 @@ def cmd_draft(loom: Loom, a) -> None:
             m = draft.parse(text)
         text, notes_c = refresh_cited(loom, text)
         cite_notes += notes_c
+        if a.node:
+            if not deployment_on(loom):
+                raise LoomError("Nodes are off (`[lenses] deployment` in config.toml)")
+            todo = deploy_pending(loom, draft.parse(text), files)
+            text, ok, bad = add_deploy(loom, text, read_node_proposals(a.node))
+            store = deploy_store(loom)
+            for f in todo["files"]:  # one pass reads every file listed; none is offered again until it changes
+                store["asked"][f] = nodes.fingerprint(loom.root, f)
+            save_deploy_store(loom, store)
+            cite_notes += [f"kept {x}" for x in ok] + [f"turned down {x}" for x in bad]
+        text, notes_d = refresh_deploy(loom, text, files)
+        cite_notes += notes_d
         m = draft.parse(text)
         text = draft.restamp(text, commit=head, drawn=iso(), detail=detail)
         path.write_text(draft.with_diagram(text, m, root=loom.root))
@@ -2799,6 +2994,11 @@ def cmd_draft(loom: Loom, a) -> None:
         if todo["components"]:
             print(f"  {len(todo['components'])} Components could get Cited links (links code can't see), about "
                   f"{todo['tokens'] // 1000}k tokens for one fast-tier pass (`loom draft --cited`; ask first)")
+    with contextlib.suppress(LoomError, OSError, ValueError):
+        todo = deploy_pending(loom, m, files)
+        if todo["files"]:
+            print(f"  {len(todo['files'])} Terraform, Helm or Kubernetes files could add Nodes, about "
+                  f"{todo['tokens'] // 1000}k tokens for one fast-tier pass (`loom draft --nodes`; ask first)")
 
 
 
@@ -4892,6 +5092,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--progress", action="store_true"); p.add_argument("--labels", action="store_true")
     p.add_argument("--routing", action="store_true"); p.add_argument("--cited", action="store_true")
     p.add_argument("--cite", metavar="FILE", help="proposals, one per line: From | To | label | evidence ('-' for stdin)")
+    p.add_argument("--nodes", action="store_true", help="the brief for the opt-in Terraform, Helm and Kubernetes pass")
+    p.add_argument("--node", metavar="FILE", help="its proposals: Deployment | … or Runs on | … lines ('-' for stdin)")
     p = sp.add_parser("shuttle"); p.add_argument("id", nargs="?"); p.add_argument("--frontier", action="store_true")
     p.add_argument("--force", action="store_true"); p.add_argument("--no-launch", action="store_true")
     p = sp.add_parser("collect"); p.add_argument("ids", nargs="*")

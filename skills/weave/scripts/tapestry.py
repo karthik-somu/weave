@@ -75,7 +75,7 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .mapwrap.zoomable { overflow: hidden; height: 70vh; cursor: grab; border: 1px solid var(--line); touch-action: none; }
 .mapwrap svg text.sub { fill: var(--muted); font-size: 10.5px; }
 .mapwrap svg .elabel { fill: var(--muted); font-size: 10px; }
-.mapwrap svg g.dim { opacity: .2; }
+.mapwrap svg g.dim, .mapwrap svg g.qdim { opacity: .2; }  /* qdim: the search box's own, so it never undoes a Lens's */
 @keyframes pulse { 0%,100% { stroke-opacity: 1; } 50% { stroke-opacity: .35; } }
 .mapwrap svg rect.active { animation: pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .mapwrap svg rect.active { animation: none; } }
@@ -110,7 +110,7 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .vizwrap svg g.node, .vizwrap svg g.edge { transition: opacity .15s; }
 .vizwrap svg g.node { cursor: pointer; }
 .vizwrap svg .hide { display: none; }
-.vizwrap svg .dim { opacity: .15; }
+.vizwrap svg .dim, .vizwrap svg .qdim { opacity: .15; }
 .vizwrap svg g.hit-start path, .vizwrap svg g.hit-start polygon { stroke: var(--accent) !important; stroke-width: 4 !important; }
 .vizwrap svg g.hit-must path, .vizwrap svg g.hit-must polygon { stroke: var(--m-blocked) !important; stroke-width: 3 !important; }
 .vizwrap svg g.hit-should path, .vizwrap svg g.hit-should polygon { stroke: var(--m-attention) !important; stroke-width: 3 !important; }
@@ -123,6 +123,12 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .imp li { margin: 2px 0; }
 .imp .why { color: var(--muted); font-size: 12px; }
 .badge { display: inline-block; font-size: 10px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); margin-left: 4px; }
+.vizwrap svg g.ntag { cursor: pointer; }
+.vizwrap svg g.ntag rect { fill: var(--bg); stroke: #2f8f9a; stroke-width: 1; }
+.vizwrap svg g.ntag text { font-size: 8px; fill: var(--ink); }
+.vizwrap svg g.ntag.env rect { stroke-dasharray: 2 2; }
+.vizwrap svg g.ntag.sel rect { stroke: var(--accent); stroke-width: 2.2; }
+.envsel { font: inherit; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 2px solid var(--c); vertical-align: -2px; margin-right: 4px; }
 </style>
 </head>
@@ -146,7 +152,7 @@ const PMARK = {planned: ['◇', 'muted', 'Proof planned, not run yet'], passed: 
 const pmark = t => { const m = PMARK[t.proof_mark]; return m ? `<span class="${m[1]}" title="${m[2]}">${m[0]}</span>` : ""; };
 const ago = ts => { if(!ts) return "never"; const s=(Date.now()-Date.parse(ts))/1000; return s<90?`${s|0}s ago`:s<5400?`${s/60|0}m ago`:s<172800?`${s/3600|0}h ago`:`${s/86400|0}d ago`; };
 
-let SEL = null;
+let SEL = null, SELNODE = null, ENV = "";
 const TABS = {
   map() { return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : ""); },
   flows() { return flowsView(); },
@@ -335,7 +341,8 @@ function workNote() {
 }
 const LENSES = {deps: ["Dependencies", "What uses what: Components, the Outside services they talk to, and how they connect."],
   together: ["Changes together", "Files that usually change in the same commit, from git history. These links can exist even when no code imports the other."],
-  impact: ["Impact", "Click a Component to see everything a change to it can reach, and why each one is listed."]};
+  impact: ["Impact", "Click a Component to see everything a change to it can reach, and why each one is listed."],
+  runs: ["Runs on", "Where each Component runs: the tags under it name its Nodes, from the Deployment and Runs on tables. Pick an environment to dim the Components not deployed there; click a tag to select its Node."]};
 const shapeKey = (d, w = 26, h = 16) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${d}</svg>`;
 /* Shape shows Type (ADR-0020); colour still means state. Used by every legend and by the Graph's Tickets. */
 const TYPE_WORD = {code: "code", infra: "infra: deploys or runs things", data: "data: schema and migrations", doc: "doc: documents"};
@@ -359,31 +366,96 @@ function lensKey() {
   const lines = `<span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="var(--muted)" stroke-width="1.5"/>`)} uses / calls</span>
     ${(S.lenses.cited || []).some(x => x.status !== "stale") ? `<span>${shapeKey(`<line x1="1" y1="8" x2="19" y2="8" stroke="var(--muted)" stroke-width="1.5"/><polygon points="19,4 25,8 19,12" fill="var(--panel)" stroke="var(--muted)" stroke-width="1.2"/>`)} uses, found by a model reading the code</span>` : ""}
     <span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="#9b6fe0" stroke-width="1.6" stroke-dasharray="1 3"/>`)} usually changes together</span>`;
+  const runs = LENS === "runs" ? `<div class="keyrow"><b>Runs on</b>
+    <span>${shapeKey(`<rect x="1" y="3" width="24" height="10" rx="3" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1"/>`)} a Node it runs on (click to select it)</span>
+    <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" ${st} opacity=".2"/>`)} not deployed in the chosen environment</span>
+    <span class="muted">No Node is drawn as a box, so every Component stays where it is.</span></div>` : "";
   const imp = LENS === "impact" ? `<div class="keyrow"><b>Impact</b>
     <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--accent)" stroke-width="3"/>`)} what you picked</span>
     <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--m-blocked)" stroke-width="3"/>`)} must check</span>
     <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--m-attention)" stroke-width="3"/>`)} should check</span>
     <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--muted)" stroke-width="2" stroke-dasharray="3 2"/>`)} for your information</span></div>`
     : `<div class="keyrow"><b>Colour</b> outlines show work in flight: blue in progress or queued, amber needs attention, red blocked, green done.</div>`;
-  return `<div class="keyrow"><b>Type</b>${typeKey()}</div><div class="keyrow"><b>Shapes</b>${shapes}</div><div class="keyrow"><b>Lines</b>${lines}</div>${imp}`;
+  return `<div class="keyrow"><b>Type</b>${typeKey()}</div><div class="keyrow"><b>Shapes</b>${shapes}</div><div class="keyrow"><b>Lines</b>${lines}</div>${runs}${imp}`;
 }
 function lensView() {
   const M = S.map, Ls = S.lenses, big = M.components.length + Ls.services.length > 12, d = M.drift || {};
   const found = Ls.services.filter(s => s.status === "found").length;
   return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/unravel</code> to refresh it.</div>` : ""}
     <div class="card"><div class="lenses">${Object.entries(LENSES).map(([k, v]) => `<button data-lens="${k}" class="${k === LENS ? "on" : ""}">${v[0]}</button>`).join("")}</div>
-    <p class="muted" style="margin:4px 0 8px">${LENSES[LENS][1]}</p>${lensKey()}
+    <p class="muted" style="margin:4px 0 8px">${LENSES[LENS][1]}</p>${lensKey()}${LENS === "runs" ? runsHead() : ""}
     <p class="muted">${M.components.length} Components · ${found} Outside services · ${Ls.code_edges.length} code links · ${Ls.comp_coupling.length} pairs that change together · drawn at <code>${esc(M.commit || "?")}</code>
       ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover anything for its evidence; click a Component to open it.</p>
     ${big ? `<div class="mapctl"><input id="mapq" type="search" placeholder="Find a Component…" value="${esc(QUERY)}">
       <button data-z="1.25">+</button><button data-z="0.8">−</button><button data-z="fit">Fit</button></div>` : ""}
     <div class="mapwrap vizwrap${big ? " zoomable" : ""}" id="mapwrap"><p class="muted">Drawing…</p></div>
     <p class="muted" style="font-size:12px">Links found by: ${Object.entries(Ls.methods).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</p></div>
-    ${LENS === "impact" ? impactPanel() : ""}`;
+    ${LENS === "impact" ? impactPanel() : ""}${LENS === "runs" ? nodePanel() : ""}`;
+}
+/* ---------- the Runs on Lens (ADR-0020 Stage B): tags under each Component, an environment filter ---------- */
+const DEP = () => (S.lenses && S.lenses.deploy) || {nodes: [], runs_on: [], envs: [], fresh: null};
+const NODE = name => DEP().nodes.find(n => n.name === name);
+const liveRuns = () => DEP().runs_on.filter(r => !r.stale && NODE(r.node) && !NODE(r.node).stale);
+function freshLine(label, x) {
+  if (!x) return "";
+  const bits = [`${x.read} read by loom`].concat(x.cited ? [`${x.cited} cited from config lines`] : [], x.yours ? [`${x.yours} yours`] : [],
+    x.stale ? [`<span class="bad">${x.stale} stale</span>`] : []);
+  return `<b>${label}</b> ${x.rows} rows (${bits.join(", ")}) · ${x.behind ? `<span class="bad">${x.behind} to re-read: run <code>loom mend</code> (free)</span>` : `<span class="ok">up to date</span>`}`;
+}
+function runsHead() {
+  const D = DEP(), F = D.fresh;
+  if (!D.nodes.length) return `<p class="muted">No Nodes yet. <code>loom draft</code> reads them for free from Dockerfiles, compose files, CI deploy jobs and environment variable names; you can also write rows in the Deployment and Runs on tables yourself.</p>`;
+  if (ENV && !D.envs.includes(ENV)) ENV = "";
+  const pass = F && F.pass && F.pass.files.length ? `<br><span class="muted">${F.pass.files.length} Terraform, Helm or Kubernetes files could add Nodes: one model pass, about ${Math.round(F.pass.tokens / 1000)}k tokens (<code>loom draft --nodes</code>, ask first).</span>` : "";
+  return `<div class="mapctl">${D.envs.length ? `<label class="muted">Environment <select id="envsel" class="envsel"><option value="">every environment</option>${D.envs.map(e => `<option ${e === ENV ? "selected" : ""}>${esc(e)}</option>`).join("")}</select></label>` : `<span class="muted">One environment: the repo names none.</span>`}</div>
+    <p class="muted" style="font-size:12px">${freshLine("Deployment", F && F.nodes)}<br>${freshLine("Runs on", F && F.runs_on)}${pass}</p>`;
+}
+function tagsUnder(svg) {
+  const byC = {}; liveRuns().forEach(r => (byC[r.component] ||= []).push(r));
+  svg.querySelectorAll('g.node').forEach(g => {
+    const n = g.dataset.n; if (!n) return;
+    const rs = (byC[n] || []).filter(r => !ENV || NODE(r.node).env === ENV);
+    if (ENV) { g.classList.toggle('dim', !rs.length); }
+    if (!rs.length) return;
+    const bb = g.getBBox(), NS = "http://www.w3.org/2000/svg";
+    let x = bb.x, y = bb.y + bb.height + 2;
+    rs.slice(0, 6).forEach((r, i) => {
+      const nd = NODE(r.node), label = (i === 5 && rs.length > 6) ? `+${rs.length - 5}` : (ENV && r.node.startsWith(ENV + "/") ? r.node.slice(ENV.length + 1) : r.node);
+      const w = Math.min(120, 8 + label.length * 4.6);
+      if (x > bb.x && x + w > bb.x + bb.width + 10) { x = bb.x; y += 12; }
+      const t = document.createElementNS(NS, "g");
+      t.setAttribute("class", "ntag" + (nd.is === "environment" ? " env" : "") + (SELNODE === r.node ? " sel" : ""));
+      t.dataset.node = r.node;
+      t.innerHTML = `<title>${esc(n)} runs on ${esc(r.node)} (${esc(nd.is)}${nd.env ? ", " + esc(nd.env) : ""}): ${esc(r.evidence || "your row")}</title>
+        <rect x="${x}" y="${y}" width="${w}" height="10" rx="3"/><text x="${x + 4}" y="${y + 7.5}">${esc(label.length > 26 ? label.slice(0, 25) + "…" : label)}</text>`;
+      t.addEventListener('click', ev => { ev.stopPropagation(); SELNODE = SELNODE === r.node ? null : r.node; show();
+        const pn = document.getElementById('nodepanel'); if (pn && SELNODE) pn.scrollIntoView({behavior: "smooth", block: "nearest"}); });
+      g.appendChild(t); x += w + 3;
+    });
+  });
+  if (ENV) svg.querySelectorAll('g.edge').forEach(g => { const [a, b] = (g.dataset.e || "|").split("|");
+    const on = c => liveRuns().some(r => r.component === c && NODE(r.node).env === ENV);
+    if (!(on(a) && on(b))) g.classList.add('dim'); });
+}
+function nodePanel() {
+  const D = DEP(); if (!SELNODE) return "";
+  const n = NODE(SELNODE); if (!n) { SELNODE = null; return ""; }
+  const chain = []; let cur = NODE(n.inside); while (cur && !chain.includes(cur.name)) { chain.push(cur.name); cur = NODE(cur.inside); }
+  const on = D.runs_on.filter(r => r.node === n.name), inner = D.nodes.filter(x => x.inside === n.name);
+  const who = {read: "read by loom", cited: "cited from a config line", user: "your row"}[n.origin] || n.origin;
+  return `<div class="card cpanel" id="nodepanel"><h2>${esc(n.name)} <span class="badge">${esc(n.is)}</span></h2>
+    <p class="muted">Node · ${who}${n.stale ? ' · <span class="bad">stale: its line no longer shows it</span>' : ""}${chain.length ? ` · inside ${chain.map(esc).join(" → ")}` : ""}${n.defined_by ? ` · defined by <b>${esc(n.defined_by)}</b>` : ""}</p>
+    <p>${n.evidence ? `Evidence: ${cites(n.evidence.replace(/^(stale:\s*)?(read|cited):\s*/i, ""))}` : ""}</p>
+    ${(n.ports || []).length ? `<p><b>Ports</b> ${n.ports.map(esc).join(", ")}</p>` : ""}
+    ${(n.depends_on || []).length ? `<p><b>Depends on</b> ${n.depends_on.map(esc).join(", ")}</p>` : ""}
+    ${n.image ? `<p><b>Image</b> <code>${esc(n.image)}</code></p>` : ""}
+    ${inner.length ? `<p><b>Inside it</b> ${inner.map(x => `${esc(x.name)} <span class="muted">(${esc(x.is)})</span>`).join(", ")}</p>` : ""}
+    <h3>Runs on it</h3>${on.length ? `<ul>${on.map(r => `<li><b>${esc(r.component)}</b>${r.stale ? ' <span class="bad">stale</span>' : ""} <span class="muted">${cites((r.evidence || "your row").replace(/^(stale:\s*)?(read|cited):\s*/i, ""))}</span></li>`).join("")}</ul>` : `<p class="muted">No Component is recorded as running on it.</p>`}</div>`;
 }
 async function drawLens() {
   const M = S.map, Ls = S.lenses, wrap = document.getElementById('mapwrap');
   document.querySelectorAll('.lenses button').forEach(b => b.onclick = () => { LENS = b.dataset.lens; show(); });
+  const es = document.getElementById('envsel'); if (es) es.onchange = () => { ENV = es.value; show(); };
   let svg;
   try { svg = await vizSVG(Ls.dot); } catch (e) { VIZ_OK = false; show(); return; }
   if (!document.body.contains(wrap)) return;
@@ -409,6 +481,7 @@ async function drawLens() {
     svg.querySelectorAll('g.edge').forEach(g => { const [a, b] = (g.dataset.e || "|").split("|"); if (!(hit[a] && hit[b])) g.classList.add('dim'); });
   }
   wrap.replaceChildren(svg);
+  if (LENS === "runs") tagsUnder(svg);
   if (!wrap.classList.contains('zoomable')) { svg.removeAttribute('width'); svg.removeAttribute('height'); }
   else { svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%');
     const vb = svg.viewBox.baseVal; if (vb && vb.width) wrap.style.height = Math.max(320, Math.min(window.innerHeight * 0.75, wrap.clientWidth * vb.height / vb.width + 16)) + "px"; }
@@ -417,13 +490,13 @@ async function drawLens() {
 function impactPanel() {
   if (!SEL) return `<div class="card" id="impanel"><p class="muted">Pick a Component on the map to see its Impact.</p></div>`;
   const I = S.lenses.impact[SEL]; if (!I) return "";
-  const kind = {component: "Component", test: "test", flow: "journey", service: "Outside service", file: "file"};
+  const kind = {component: "Component", test: "test", flow: "journey", service: "Outside service", file: "file", node: "Node"};
   const grp = (k, title, note) => `<h4>${title} · ${I[k].length}</h4><p class="muted" style="margin:0 0 4px">${note}</p>` + (I[k].length ? `<ul>${I[k].map(it =>
     `<li><b>${esc(it.name)}</b> <span class="badge">${kind[it.kind] || it.kind}</span><div class="why">${it.why.map(esc).join("; ")}</div></li>`).join("")}</ul>` : `<p class="muted">nothing</p>`);
   return `<div class="card imp" id="impanel"><b>If ${esc(SEL)} changes</b> <span class="muted">· a description of what it reaches, not a verdict · ${I.changed.length} files</span>
     ${grp("must", "Must check", "Uses it directly, tests that cover it, and journeys that pass through it.")}
     ${grp("should", "Should check", "Two or three steps away, or usually changes in the same commit.")}
-    ${grp("fyi", "For your information", "Further away, or Outside services it talks to.")}
+    ${grp("fyi", "For your information", "Further away, Outside services it talks to, or the Nodes it runs on.")}
     <p class="muted" style="font-size:12px">The same lists, for a Feature's real changes: <code>/weave-run</code> writes them as a Release checklist.</p></div>`;
 }
 async function drawInside() {
@@ -445,6 +518,8 @@ function linksSection(name) {
     ${tog.length ? `<b>Changes together with</b> ${tog.map(x => `${esc(x.a === name ? x.b : x.a)} <span class="muted">(${Math.round(100 * x.degree)}%)</span>`).join(", ")}<br>` : ""}
     ${cx.length ? `<b>Found by a model reading the code</b> ${cx.map(x => `${esc(x.from === name ? "uses " + x.to : "used by " + x.from)} <span class="muted">(${cites(x.evidence)})</span>`).join(", ")}` : ""}</p>`;
   if (!out.length && !inn.length && !svc.length && !tog.length && !cx.length) h += `<p class="muted">No links found by code.</p>`;
+  const runs = DEP().runs_on.filter(r => r.component === name && !r.stale), defs = DEP().nodes.filter(x => x.defined_by === name && !x.stale);
+  if (runs.length || defs.length) h += `<h3>Where it runs</h3><p>${runs.length ? `<b>Runs on</b> ${runs.map(r => esc(r.node)).join(", ")}<br>` : ""}${defs.length ? `<b>Defines</b> ${defs.map(x => `${esc(x.name)} <span class="muted">(${esc(x.is)})</span>`).join(", ")}` : ""}</p>`;
   if (ins && ins.edges.length) h += `<h3>Inside: which parts use which</h3><div class="vizwrap" id="vizinside">${tbl(["From", "To", "Imports"], ins.edges.map(e => [code(e.from), code(e.to), e.count]))}</div>`;
   return h;
 }
@@ -553,8 +628,8 @@ function wireMap() {
   wrap.addEventListener('pointerup', () => drag = null);
   const q = document.getElementById('mapq');
   const filter = () => { QUERY = q.value; const s = QUERY.trim().toLowerCase();
-    svg.querySelectorAll('g[data-n]').forEach(g => g.classList.toggle('dim', !!s && !g.dataset.n.toLowerCase().includes(s)));
-    svg.querySelectorAll('g[data-e]').forEach(g => g.classList.toggle('dim', !!s && !g.dataset.e.toLowerCase().includes(s))); };
+    svg.querySelectorAll('g[data-n]').forEach(g => g.classList.toggle('qdim', !!s && !g.dataset.n.toLowerCase().includes(s)));
+    svg.querySelectorAll('g[data-e]').forEach(g => g.classList.toggle('qdim', !!s && !g.dataset.e.toLowerCase().includes(s))); };
   q.oninput = filter; filter();
 }
 

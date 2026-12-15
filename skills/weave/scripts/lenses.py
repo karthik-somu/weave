@@ -910,6 +910,7 @@ def impact(data: dict, m: dict, owned: dict[str, list[str]], changed: list[str],
                 why = (f"{e['from']} → {e['to']}, found by a model reading the code: {cx['evidence']}" if cx else
                        f"the Weave map says {e['from']} uses {e['to']}" + (f" ({e['label']})" if e.get("label") else ""))
                 add("c:" + there, "must", "component", there, why)
+    deployed(m, starts, add)
     cset = set(changed)
     for x in data["coupling"]:
         for here, there in ((x["a"], x["b"]), (x["b"], x["a"])):
@@ -945,6 +946,56 @@ def impact(data: dict, m: dict, owned: dict[str, list[str]], changed: list[str],
     for it in sorted(items.values(), key=lambda i: (i["kind"], i["name"])):
         groups[it["group"]].append({k: it[k] for k in ("kind", "name", "why")})
     return {"changed": sorted(changed)[:200], "components": starts, **groups}
+
+
+def _said(evidence: str) -> str:
+    """A table row's evidence in words: what loom read, or the line a model cited."""
+    e = evidence.strip()
+    if e.lower().startswith("read:"):
+        return "read from " + e[5:].strip()
+    if e.lower().startswith("cited:"):
+        return "found by a model reading " + e[6:].strip()
+    return f"your row: {e}" if e else "your row in the Weave map"
+
+
+def deployed(m: dict, starts: list[str], add) -> None:
+    """Impact through where things run (ADR-0020 Stage B), both ways. A change to the Component that defines a Node
+    reaches that Node, the Nodes inside it, and every Component running on them; a Component's own Impact names the
+    Nodes it runs on and the Component that defines each. A stale cited row counts for nothing."""
+    ns = [n for n in m.get("nodes", []) if not n.get("stale")]
+    rs = [r for r in m.get("runs_on", []) if not r.get("stale")]
+    if not ns:
+        return
+    by = {n["name"]: n for n in ns}
+    kids: dict[str, list[str]] = defaultdict(list)
+    for n in ns:
+        if n["inside"] in by:
+            kids[n["inside"]].append(n["name"])
+    for n in ns:
+        if n["defined_by"] not in starts:
+            continue
+        add("n:" + n["name"], "must", "node", n["name"], f"{n['defined_by']} defines it ({_said(n['evidence'])})")
+        under, q = {n["name"]: 0}, deque([n["name"]])
+        while q:
+            cur = q.popleft()
+            for k in kids.get(cur, []):
+                if k not in under:
+                    under[k] = under[cur] + 1
+                    q.append(k)
+                    add("n:" + k, "should", "node", k, f"inside {cur}, which {n['defined_by']} defines")
+        for r in rs:
+            if r["node"] in under and r["component"] not in starts:
+                where = r["node"] if r["node"] == n["name"] else f"{r['node']}, inside {n['name']}"
+                add("c:" + r["component"], "must" if under[r["node"]] == 0 else "should", "component", r["component"],
+                    f"runs on {where}, which {n['defined_by']} defines ({_said(r['evidence'])})")
+    for r in rs:
+        if r["component"] not in starts or r["node"] not in by:
+            continue
+        nd = by[r["node"]]
+        add("n:" + nd["name"], "fyi", "node", nd["name"], f"{r['component']} runs on it ({_said(r['evidence'])})")
+        if nd["defined_by"] and nd["defined_by"] not in starts:
+            add("c:" + nd["defined_by"], "fyi", "component", nd["defined_by"],
+                f"defines {nd['name']}, where {r['component']} runs ({_said(nd['evidence'])})")
 
 
 def inside(name: str, files: list[str], pairs: list[tuple[str, str]], limit: int = 20) -> dict:
@@ -1153,6 +1204,8 @@ def checklist_md(title: str, imp: dict, m: dict, flows: list[dict], base: str, h
             return f"- [ ] Journey **{it['name']}** still works: it {why}."
         if it["kind"] == "service":
             return f"- [ ] **{it['name']}** is still reachable with the right settings: it is {why}."
+        if it["kind"] == "node":
+            return f"- [ ] Node **{it['name']}** still runs as it should: {why}."
         return f"- [ ] `{it['name']}`: {why}."
 
     out = [f"# Release checklist: {title}", "",

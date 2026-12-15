@@ -13,6 +13,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
+import nodes as nd
 import workspace as ws
 
 DETAIL = {
@@ -51,6 +52,7 @@ TEMPLATE = """\
 |---|---|---|---|
 {edges}
 
+{deployment}
 {diagram_head}
 """
 
@@ -209,7 +211,8 @@ def parse(text: str) -> dict:
         if row[0] or row[1]:
             edges.append({"from": row[0].strip("`* "), "to": row[1].strip("`* "), "label": row[2], "evidence": row[3]})
     commit = attrs.get("commit")
-    return {"components": comps, "edges": edges,
+    nodes, runs, has = nd.parse_tables(text, table)  # ADR-0020 Stage B: where Components run
+    return {"components": comps, "edges": edges, "nodes": nodes, "runs_on": runs, "has_deployment": has,
             "commit": None if commit in (None, "none") else commit,
             "drawn": attrs.get("drawn"), "detail": attrs.get("detail", "standard")}
 
@@ -260,6 +263,9 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None) -
         for end in ("from", "to"):
             if e[end] not in known:
                 errors.append(f"edge {e['from']} → {e['to']}: unknown Component '{e[end]}'")
+    e2, w2 = nd.validate(m.get("nodes", []), m.get("runs_on", []), known)
+    errors += e2
+    warnings += w2
     owned, unmapped, overlapping = assign(files, comps, root)
     docs = (".md", ".txt", ".rst", ".pdf", ".docx", ".png", ".jpg", ".svg")
     for c in comps:
@@ -406,7 +412,7 @@ def index_md(rows: list[dict], old: list[dict]) -> str:
 
 
 def template(repo: str, detail: str) -> str:
-    return TEMPLATE.format(repo=repo, detail=detail, diagram_head=DIAGRAM_HEAD,
+    return TEMPLATE.format(repo=repo, detail=detail, diagram_head=DIAGRAM_HEAD, deployment=nd.template_tables(),
                            overview="<One paragraph: what this repo is and how a request or command flows through it.>",
                            components="| <Name> | <code, infra, data or doc> | <one-line purpose> | `<path/glob>`, `<path/glob>` | built | <2-5 other names the docs use, comma-separated> |",
                            edges="| <From> | <To> | <optional short label, e.g. HTTP> | |")
