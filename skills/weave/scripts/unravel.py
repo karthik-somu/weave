@@ -29,10 +29,13 @@ DOC_EXT = (".md", ".txt", ".rst", ".adoc", ".pdf", ".json", ".yaml", ".yml", ".c
 
 
 def is_test(path: str) -> bool:
-    return not path.lower().endswith(DOC_EXT) and bool(TEST_RE.search(path))
+    return not path.lower().endswith(DOC_EXT) and bool(TEST_RE.search(path) or TEST_CASED_RE.search(path))
 
 
-TEST_RE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+$|[._-](test|spec)\.[a-z]+$|Tests?\.[a-z]+$", re.I)
+TEST_RE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+$|[._-](test|spec)\.[a-z]+$", re.I)
+# Case-sensitive: `FooTest.kt` and Gradle or Kotlin Multiplatform test source sets (`src/jvmTest/`),
+# but not `Latest.kt` or a `latest/` folder
+TEST_CASED_RE = re.compile(r"(^|/)src/[a-z][A-Za-z]*Test/|(^|/|[a-z0-9])Tests?\.[A-Za-z]+$")
 ENTRY_MARKERS = (re.compile(r"""^if __name__ == ['"]__main__['"]""", re.M), re.compile(r"^\s*(?:suspend\s+)?fun main\(", re.M),
                  re.compile(r"^func main\(\)", re.M), re.compile(r"public static void main\("),
                  re.compile(r"^\s*(?:pub\s+)?(?:async\s+)?fn main\(", re.M), re.compile(r"@main\b"))

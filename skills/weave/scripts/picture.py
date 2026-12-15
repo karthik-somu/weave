@@ -120,7 +120,7 @@ FRAME = {"environment": 'style="dashed,rounded"; penwidth=1.4', "cluster": 'styl
          "host": 'style="solid"; penwidth=1.2', "container": 'style="rounded"; penwidth=1',
          "function": 'style="rounded"; penwidth=1', "store": 'style="rounded"; penwidth=1'}
 LEAF = {"store": "cylinder", "function": "component"}
-VERB = {"cloud": "calls"}  # on the map "runs on" a cloud reads fine; here it would say the Component is hosted there
+VERB: dict[str, str] = {}  # words that differ from the map's (lenses.SVC_VERB); none today
 
 
 def _label(name: str, kind: str) -> str:
@@ -249,7 +249,7 @@ def dot(m: dict, dep: dict, services: list[dict], facts: dict[str, dict], env: s
         for u in s["uses"]:
             if (a := first.get(u["component"])):
                 tip = "; ".join(x["what"] for x in u.get("evidence", [])[:3]) or f"{u['component']} uses {s['name']}"
-                out.append(f'  {a} -> {sids[s["name"]]} [class="uses svcedge", label={q(VERB.get(s["kind"]) or lenses.SVC_VERB.get(s["kind"], "uses"))}, '
+                out.append(f'  {a} -> {sids[s["name"]]} [class="uses svcedge", label={q(lenses._cut(lenses.service_verb(m, u, s, VERB), 30))}, '
                            f'tooltip={q(tip)}];')
     for n in here:
         for d in n.get("depends_on") or []:

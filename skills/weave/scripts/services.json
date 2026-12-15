@@ -1,5 +1,5 @@
 {
-  "_about": "Outside services weave recognises without a model (ADR-0012). packages: npm, PyPI, Go, Maven/Gradle, crates.io, NuGet, RubyGems, Packagist and pub.dev names, and the namespaces their code imports (a name ending in '/', '.', '\\\\' or '::' matches as a prefix; '*' as a wildcard); env: environment variable name prefixes; hosts: URL host suffixes. kind 'data' is drawn as a data store, everything else as an Outside service. Add entries freely; order does not matter.",
+  "_about": "Outside services weave recognises without a model (ADR-0012). packages: npm, PyPI, Go, Maven/Gradle, crates.io, NuGet, RubyGems, Packagist and pub.dev names, and the namespaces their code imports (a name ending in '/', '.', '\\\\' or '::' matches as a prefix; '*' as a wildcard); env: environment variable name prefixes; hosts: URL host suffixes. kind 'data' is drawn as a data store, everything else as an Outside service. Add entries freely; order does not matter. uses_as (optional): for a service with several products, the kind to use instead of its own when the evidence is one of these addresses, package prefixes or setting prefixes, so the arrow's words say what the code uses it for (Firebase push sends messages; Firestore stores data).",
   "services": [
     {
       "name": "Stripe",
@@ -298,6 +298,8 @@
       "kind": "data",
       "packages": [
         "firebase",
+        "firebase/",
+        "firebase_admin.",
         "firebase-admin",
         "@firebase/*",
         "com.google.firebase.",
@@ -311,6 +313,7 @@
         "Kreait\\Firebase\\"
       ],
       "env": [
+        "FCM_",
         "FIREBASE_"
       ],
       "hosts": [
@@ -319,7 +322,52 @@
         "fcm.googleapis.com",
         "firestore.googleapis.com",
         "identitytoolkit.googleapis.com"
-      ]
+      ],
+      "uses_as": {
+        "messaging": [
+          "fcm.googleapis.com",
+          "firebase/messaging",
+          "@firebase/messaging",
+          "firebase-messaging",
+          "com.google.firebase.messaging",
+          "com.google.firebase:firebase-messaging",
+          "firebase_messaging",
+          "FirebaseAdmin.Messaging",
+          "FIREBASE_MESSAGING",
+          "FCM_",
+          "firebase_admin.messaging"
+        ],
+        "auth": [
+          "identitytoolkit.googleapis.com",
+          "firebase/auth",
+          "@firebase/auth",
+          "firebase-auth",
+          "com.google.firebase.auth",
+          "com.google.firebase:firebase-auth",
+          "firebase_auth",
+          "FirebaseAdmin.Auth",
+          "firebase_admin.auth"
+        ],
+        "data": [
+          "firestore.googleapis.com",
+          "firebaseio.com",
+          "firebase/firestore",
+          "firebase/database",
+          "firebase/storage",
+          "@firebase/firestore",
+          "@firebase/database",
+          "@firebase/storage",
+          "firebase_admin.firestore",
+          "firebase_admin.db",
+          "firebase_admin.storage",
+          "com.google.firebase.firestore",
+          "com.google.firebase.database",
+          "com.google.firebase.storage",
+          "cloud_firestore",
+          "firebase_database",
+          "firebase_storage"
+        ]
+      }
     },
     {
       "name": "Prisma (database access)",

@@ -776,3 +776,115 @@ class LoomCitedTests(LoomTestCase):
         cfg = r / ".orchestrator/config.toml"
         cfg.write_text(cfg.read_text() + "\n[lenses]\ncited_links = \"off\"\n")
         self.assertIn("cited links are off", self.loom("draft", "--cited", cwd=r))
+
+
+class TestFileLinkTests(unittest.TestCase):
+    """Production code never imports test sources, so no link goes from a non-test file to a test file."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_package_import_does_not_link_main_code_to_tests_in_that_package(self):
+        files = {
+            "app/src/main/kotlin/a/Main.kt": "package com.x.app\n\nimport com.x.core.makeClient\n",
+            "core/src/main/kotlin/core/Client.kt": "package com.x.core\n\nfun makeClient() = 1\n",
+            "core/src/test/kotlin/core/ClientTest.kt": "package com.x.core\n\nimport com.x.app.Main\n",
+            "core/src/jvmTest/kotlin/core/Fixtures.kt": "package com.x.core\n\nval f = 1\n",
+        }
+        write(self.root, files)
+        pairs, _ = lenses.import_graph(self.root, sorted(files))
+        main = "app/src/main/kotlin/a/Main.kt"
+        self.assertIn((main, "core/src/main/kotlin/core/Client.kt"), pairs)
+        self.assertNotIn((main, "core/src/test/kotlin/core/ClientTest.kt"), pairs)
+        self.assertNotIn((main, "core/src/jvmTest/kotlin/core/Fixtures.kt"), pairs)
+        self.assertIn(("core/src/test/kotlin/core/ClientTest.kt", main), pairs)  # a test may import main code
+
+    def test_an_import_links_only_to_files_that_declare_it_never_a_parent_package(self):
+        files = {
+            # SampleDb is generated (no file declares it); cloudEventFor is a top-level function in one file
+            "shared/src/test/kotlin/OutboxTest.kt": "package com.x.outbox\n\nimport com.x.db.SampleDb\nimport com.x.core.cloudEventFor\n",
+            "app/src/main/kotlin/MainActivity.kt": "package com.x\n\nclass MainActivity\n",
+            "shared/src/main/kotlin/core/Events.kt": "package com.x.core\n\nfun cloudEventFor(s: String) = s\n",
+            "app/src/main/kotlin/core/AndroidCore.kt": "package com.x.core\n\nclass AndroidCore\n",
+            "shared/src/main/kotlin/util/All.kt": "package com.x.util\n\nimport com.x.core.*\n",
+        }
+        write(self.root, files)
+        pairs, _ = lenses.import_graph(self.root, sorted(files))
+        test = "shared/src/test/kotlin/OutboxTest.kt"
+        self.assertIn((test, "shared/src/main/kotlin/core/Events.kt"), pairs)
+        self.assertNotIn((test, "app/src/main/kotlin/MainActivity.kt"), pairs)  # not com.x, the db package's parent
+        self.assertNotIn((test, "app/src/main/kotlin/core/AndroidCore.kt"), pairs)  # same package, doesn't declare it
+        wild = "shared/src/main/kotlin/util/All.kt"  # a wildcard import still reaches the whole package
+        self.assertIn((wild, "app/src/main/kotlin/core/AndroidCore.kt"), pairs)
+        self.assertIn((wild, "shared/src/main/kotlin/core/Events.kt"), pairs)
+
+    def test_a_java_static_import_links_to_its_class(self):
+        files = {"a/Use.java": "package com.x.a;\n\nimport static com.x.b.Util.helper;\n",
+                 "b/Util.java": "package com.x.b;\n\npublic class Util { public static int helper() { return 1; } }\n"}
+        write(self.root, files)
+        pairs, _ = lenses.import_graph(self.root, sorted(files))
+        self.assertIn(("a/Use.java", "b/Util.java"), pairs)
+
+    def test_kotlin_multiplatform_test_source_sets_are_tests(self):
+        import unravel
+        for p in ("app/shared/src/jvmTest/kotlin/x/Fixtures.kt", "m/src/commonTest/kotlin/A.kt",
+                  "m/src/androidUnitTest/kotlin/A.kt", "m/src/androidInstrumentedTest/kotlin/A.kt"):
+            self.assertTrue(unravel.is_test(p), p)
+        for p in ("m/src/commonMain/kotlin/A.kt", "docs/latest/notes.kt", "m/src/main/kotlin/Latest.kt"):
+            self.assertFalse(unravel.is_test(p), p)
+
+
+class ServiceVerbTests(unittest.TestCase):
+    """The words on an arrow to an Outside service say what the code uses it for (ADR-0020)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def found(self, files: dict[str, str], owned: dict[str, list[str]]) -> dict:
+        write(self.root, files)
+        return {s["name"]: s for s in lenses.find_services(self.root, sorted(files), owned, lenses.load_services())}
+
+    def dot(self, svcs: dict, edges: list[dict] | None = None) -> str:
+        comps = sorted({u["component"] for s in svcs.values() for u in s["uses"]})
+        m = {"components": [{"name": c, "purpose": "", "status": "built"} for c in comps], "edges": edges or []}
+        return lenses.map_dot(m, {"services": list(svcs.values()), "code_edges": [], "comp_coupling": []})
+
+    def test_push_through_firebase_reads_as_messaging_not_storage(self):
+        svcs = self.found({"core/Push.kt": 'val url = "https://fcm.googleapis.com/v1/projects/p/messages:send"\n'},
+                          {"Core": ["core/Push.kt"]})
+        self.assertEqual(svcs["Firebase"]["uses"][0]["kind"], "messaging")
+        self.assertEqual(svcs["Firebase"]["kind"], "messaging")  # drawn as an Outside service, not a data store
+        dot = self.dot(svcs)
+        self.assertIn('label="sends messages via"', dot)
+        self.assertNotIn("shape=cylinder", dot)
+        self.assertNotIn("stores data in", dot)
+
+    def test_firebase_naming_no_product_says_only_uses(self):
+        svcs = self.found({"core/Push.kt": 'val url = "https://fcm.googleapis.com/v1/x"\n',
+                           "app/Main.kt": "import com.google.firebase.FirebaseApp\n"},
+                          {"Core": ["core/Push.kt"], "App": ["app/Main.kt"]})
+        kinds = {u["component"]: u["kind"] for u in svcs["Firebase"]["uses"]}
+        self.assertEqual(kinds, {"Core": "messaging", "App": "any"})
+        self.assertEqual(svcs["Firebase"]["kind"], "messaging")  # the one product named decides the box
+        dot = self.dot(svcs)
+        self.assertIn('label="sends messages via"', dot)
+        self.assertIn('label="uses"', dot)
+        self.assertNotIn("stores data in", dot)
+
+    def test_firestore_still_reads_as_storage(self):
+        svcs = self.found({"web/db.ts": "import { getFirestore } from 'firebase/firestore'\n"}, {"Web": ["web/db.ts"]})
+        self.assertIn('label="stores data in"', self.dot(svcs))
+
+    def test_a_label_in_the_edges_table_wins(self):
+        svcs = self.found({"core/Push.kt": 'val url = "https://fcm.googleapis.com/v1/x"\n'}, {"Core": ["core/Push.kt"]})
+        dot = self.dot(svcs, [{"from": "Core", "to": "Firebase", "label": "sends task reminders via"}])
+        self.assertIn('label="sends task reminders via"', dot)
+        self.assertNotIn('label="sends messages via"', dot)

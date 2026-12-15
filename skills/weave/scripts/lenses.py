@@ -127,7 +127,10 @@ def import_graph(root: Path, files: list[str]) -> tuple[list[tuple[str, str]], d
     methods: dict[str, str] = {}
 
     def link(a: str, bs) -> None:
-        for b in ([bs] if isinstance(bs, str) else list(bs)[:20]):
+        bs = [bs] if isinstance(bs, str) else list(bs)
+        if not unravel.is_test(a):  # code never imports test sources; a package import would otherwise reach them
+            bs = [b for b in bs if not unravel.is_test(b)]
+        for b in bs[:20]:
             if b and b != a:
                 pairs.add((a, b))
 
@@ -185,12 +188,22 @@ def import_graph(root: Path, files: list[str]) -> tuple[list[tuple[str, str]], d
         if ext in JVM_EXT:
             methods.setdefault("Kotlin/Java", "built-in scan of package and import lines (same-package use is not seen)")
             for imp in JVM_IMPORT.findall(srcs.get(f, "")):
-                parts = imp.split(".")
-                for i in range(len(parts), 1, -1):  # the class itself, else its package
-                    hit = names["jvm"].get(".".join(parts[:i]))
-                    if hit:
-                        link(f, hit)
-                        break
+                if imp.endswith("."):  # `import a.b.*`: the whole package
+                    link(f, names["jvm"].get(imp.rstrip("."), []))
+                    continue
+                if (hit := names["jvm"].get(imp)):  # the class's own file
+                    link(f, hit)
+                    continue
+                # else the files of its own package (or class, for a nested name) that declare it; never a parent
+                # package: a generated class (SQLDelight's database) or another module's name gives no link
+                head, _, name = imp.rpartition(".")
+                outer = [g for g in names["jvm"].get(head, []) if PurePosixPath(g).stem == head.rsplit(".", 1)[-1]]
+                if outer:  # a member of a class (Java `import static a.b.Cls.member`, a nested class)
+                    link(f, outer)
+                    continue
+                decl = re.compile(rf"\b(?:fun|val|var|class|interface|object|typealias|enum class)\s+(?:<[^>]*>\s*)?"
+                                  rf"(?:[\w.]+\.)?{re.escape(name)}\b")
+                link(f, [g for g in names["jvm"].get(head, []) if decl.search(srcs.get(g, ""))])
             continue
         if ext == ".cs":
             methods.setdefault("C#", "built-in scan of using lines matched to namespace declarations (same-namespace use is not seen)")
@@ -695,12 +708,32 @@ def manifest_packages(root: Path, files: list[str]) -> set[str]:
     return out
 
 
+def used_as(svc: dict, token: str) -> str | None:
+    """The kind `uses_as` in services.json gives this evidence: an address (or one under it), or a package
+    or setting name that starts with one of the listed prefixes."""
+    t = token.rstrip("/")
+    for kind, marks in (svc.get("uses_as") or {}).items():
+        if any(t == m or t.startswith(m) or t.endswith("." + m) for m in marks):
+            return kind
+    return "any" if svc.get("uses_as") else None  # a service of several products, and this names none of them
+
+
+def use_kind(own: str, marks: set) -> str:
+    """One Component's use of a service: the product its evidence names when there is one, `any` when the
+    service has several products and the evidence names none (the arrow then says only "uses"), else the
+    service's own kind."""
+    named = {m for m in marks if m and m != "any"}
+    if len(named) == 1:
+        return named.pop()
+    return "any" if not named and "any" in marks else own
+
+
 def find_services(root: Path, files: list[str], owned: dict[str, list[str]], services: list[dict]) -> list[dict]:
     """Each Outside service found, with the Components that use it and the evidence for each."""
     comp_of = {f: c for c, fs in owned.items() for f in fs}
     found: dict[str, dict] = {}
 
-    def note(svc: dict, comp: str | None, kind: str, what: str) -> None:
+    def note(svc: dict, comp: str | None, kind: str, what: str, token: str = "") -> None:
         s = found.setdefault(svc["name"], {"name": svc["name"], "kind": svc["kind"], "uses": {}, "possible": []})
         if comp is None:
             if what not in s["possible"]:
@@ -708,7 +741,7 @@ def find_services(root: Path, files: list[str], owned: dict[str, list[str]], ser
             return
         ev = s["uses"].setdefault(comp, [])
         if len(ev) < 6 and (kind, what) not in [(e["kind"], e["what"]) for e in ev]:
-            ev.append({"kind": kind, "what": what})
+            ev.append({"kind": kind, "what": what, "as": used_as(svc, token)})
 
     env_files = [f for f in files if PurePosixPath(f).name.startswith(".env") or PurePosixPath(f).name in ("env.example", "example.env")]
     for f in files:
@@ -729,15 +762,16 @@ def find_services(root: Path, files: list[str], owned: dict[str, list[str]], ser
             if best:
                 owner[h] = best[1]
         for svc in services:
-            hit = next((p for p in sorted(pk) if _pkg_match(p, svc.get("packages", []))), None)
+            # the most specific name (firebase/firestore over firebase) says which product is used
+            hit = max((p for p in sorted(pk) if _pkg_match(p, svc.get("packages", []))), key=len, default=None)
             if hit:
-                note(svc, comp, "import", f"{f} imports {hit.rstrip('/')}")
+                note(svc, comp, "import", f"{f} imports {hit.rstrip('/')}", hit)
             ev = next((e for e in sorted(envs) if any(e.startswith(x) for x in svc.get("env", []))), None)
             if ev:
-                note(svc, comp, "setting", f"{f} reads {ev}")
+                note(svc, comp, "setting", f"{f} reads {ev}", ev)
             h = next((h for h in sorted(hosts) if owner.get(h) == svc["name"]), None)
             if h:
-                note(svc, comp, "address", f"{f} calls {h}")
+                note(svc, comp, "address", f"{f} calls {h}", h)
     declared = manifest_packages(root, files)
     for svc in services:
         hit = next((p for p in sorted(declared) if _pkg_match(p, svc.get("packages", []))), None)
@@ -745,7 +779,12 @@ def find_services(root: Path, files: list[str], owned: dict[str, list[str]], ser
             note(svc, None, "manifest", f"{hit.rstrip('/')} is listed in a dependency manifest")
     out = []
     for s in found.values():
-        s["uses"] = [{"component": c, "evidence": ev} for c, ev in sorted(s["uses"].items())]
+        # a use reads as the product its evidence names (Firebase push: messaging), when all of it agrees
+        s["uses"] = [{"component": c, "evidence": [{k: v for k, v in e.items() if k != "as"} for e in ev],
+                      "kind": use_kind(s["kind"], {e["as"] for e in ev})} for c, ev in sorted(s["uses"].items())]
+        named = {u["kind"] for u in s["uses"]} - {"any"}
+        if len(named) == 1:
+            s["kind"] = named.pop()  # the one product the code names decides the box (push is not a data store)
         # one weak signal alone (a manifest entry, or a single setting name) is only "possible"
         strong = any(e["kind"] in ("import", "address") for u in s["uses"] for e in u["evidence"])
         s["status"] = "found" if strong else "possible"
@@ -1090,7 +1129,19 @@ HEAD = ('  graph [rankdir=LR, nodesep=0.45, ranksep=0.85, bgcolor="transparent",
 DOT_SHAPE = {"code": "box", "infra": "box3d", "data": "cylinder", "doc": "note"}  # ADR-0020: shape shows the Type
 SVC_VERB = {"data": "stores data in", "payments": "takes payments via", "ai": "asks", "email": "sends email via",
             "messaging": "sends messages via", "auth": "signs users in via", "monitoring": "reports to",
-            "analytics": "reports to", "cloud": "runs on", "api": "calls"}  # the map and the Deployment picture share them
+            "analytics": "reports to", "cloud": "calls", "api": "calls"}  # the map and the Deployment picture share them;
+# using a cloud's API isn't running on it: where a Component runs is the Runs on table's job (ADR-0020)
+
+
+def service_verb(m: dict, use: dict, svc: dict, verbs: dict | None = None) -> str:
+    """The words on an arrow to an Outside service: the Edges table's label for that pair when the user or
+    the mapper wrote one, else the verb for what the code uses it for."""
+    row = next((e for e in m.get("edges", []) if e["from"] == use["component"] and e["to"] == svc["name"]
+                and e.get("label")), None)
+    if row:
+        return row["label"]
+    kind = use.get("kind") or svc["kind"]
+    return (verbs or {}).get(kind) or SVC_VERB.get(kind, "uses")
 
 
 def map_dot(m: dict, data: dict, framed: list[dict] | None = None) -> str:
@@ -1157,7 +1208,7 @@ def map_dot(m: dict, data: dict, framed: list[dict] | None = None) -> str:
         for u in s["uses"]:
             if u["component"] in ids:
                 tip = "; ".join(e["what"] for e in u["evidence"][:3])
-                verb = SVC_VERB.get(s["kind"], "uses")
+                verb = service_verb(m, u, s)
                 out.append(f'  {ids[u["component"]]} -> {sids[s["name"]]} [id={_q("e-" + ids[u["component"]] + "-" + sids[s["name"]])}, '
                            f'class="uses svcedge", label={_q(verb)}, tooltip={_q(tip)}];')
     for x in data["comp_coupling"]:
