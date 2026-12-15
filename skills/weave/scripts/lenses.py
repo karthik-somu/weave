@@ -35,7 +35,7 @@ def code_stamp() -> str:
     """Changes when this module or the services list changes, so cached links are redrawn after an upgrade."""
     import hashlib
     h = hashlib.sha1()
-    for p in (Path(__file__), HERE / "services.json", HERE / "cited.py"):
+    for p in (Path(__file__), HERE / "services.json", HERE / "cited.py", HERE / "nodes.py", HERE / "picture.py"):
         with contextlib.suppress(OSError):
             h.update(p.read_bytes())
     return h.hexdigest()[:12]
@@ -1088,6 +1088,9 @@ HEAD = ('  graph [rankdir=LR, nodesep=0.45, ranksep=0.85, bgcolor="transparent",
 
 
 DOT_SHAPE = {"code": "box", "infra": "box3d", "data": "cylinder", "doc": "note"}  # ADR-0020: shape shows the Type
+SVC_VERB = {"data": "stores data in", "payments": "takes payments via", "ai": "asks", "email": "sends email via",
+            "messaging": "sends messages via", "auth": "signs users in via", "monitoring": "reports to",
+            "analytics": "reports to", "cloud": "runs on", "api": "calls"}  # the map and the Deployment picture share them
 
 
 def map_dot(m: dict, data: dict, framed: list[dict] | None = None) -> str:
@@ -1154,9 +1157,7 @@ def map_dot(m: dict, data: dict, framed: list[dict] | None = None) -> str:
         for u in s["uses"]:
             if u["component"] in ids:
                 tip = "; ".join(e["what"] for e in u["evidence"][:3])
-                verb = {"data": "stores data in", "payments": "takes payments via", "ai": "asks", "email": "sends email via",
-                        "messaging": "sends messages via", "auth": "signs users in via", "monitoring": "reports to",
-                        "analytics": "reports to", "cloud": "runs on", "api": "calls"}.get(s["kind"], "uses")
+                verb = SVC_VERB.get(s["kind"], "uses")
                 out.append(f'  {ids[u["component"]]} -> {sids[s["name"]]} [id={_q("e-" + ids[u["component"]] + "-" + sids[s["name"]])}, '
                            f'class="uses svcedge", label={_q(verb)}, tooltip={_q(tip)}];')
     for x in data["comp_coupling"]:

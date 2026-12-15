@@ -539,6 +539,7 @@ def scan(root: Path, files: list[str], comps: list[dict], owned: dict[str, list[
     compose = sorted((f for f in files if COMPOSE_RE.match(PurePosixPath(f).name)), key=lambda f: (compose_env(f) is not None, f))
     base_build: dict[str, tuple[str, str | None, str]] = {}  # service → (context, dockerfile, evidence)
     built_by_compose: set[str] = set()
+    base_stores: set[str] = set()
     for f in compose:
         lines = _lines(root, f)
         if not lines:
@@ -550,7 +551,10 @@ def scan(root: Path, files: list[str], comps: list[dict], owned: dict[str, list[
             if not env and name in nodes and nodes[name]["_ev"] and not nodes[name]["_ev"][0].startswith(f"read: `{f}:"):
                 name = f"{svc} ({PurePosixPath(folder).name or repo})"
             ctx = _join(folder, s["build"]) if s["build"] else ""
-            store = bool(s["image"] and STORE_IMAGE.search(s["image"])) or bool(s["build"] and built_store(ctx, s["dockerfile"]))
+            store = bool(s["image"] and STORE_IMAGE.search(s["image"])) or bool(s["build"] and built_store(ctx, s["dockerfile"])) \
+                or bool(env and svc in base_stores)  # an override file keeps what the base file's service is
+            if not env and store:
+                base_stores.add(svc)
             add_node(name, "store" if store else "container", env or "", f, _cite(f, s["line"]))
             extra[name] = {"ports": s["ports"], "depends_on": [f"{env}/{d}" if env else d for d in s["depends_on"]],
                            "image": s["image"] or "", "env_vars": sorted(set(s["env"]))[:40]}

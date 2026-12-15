@@ -129,6 +129,25 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .vizwrap svg g.ntag.env rect { stroke-dasharray: 2 2; }
 .vizwrap svg g.ntag.sel rect { stroke: var(--accent); stroke-width: 2.2; }
 .envsel { font: inherit; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+/* the Deployment picture (ADR-0020 Stage C): frames are Nodes; the purple outline is only what you selected */
+.deploywrap svg g.cluster.dnode path, .deploywrap svg g.cluster.dnode polygon { fill: transparent; pointer-events: all; stroke: var(--muted); stroke-dasharray: none; stroke-width: 1.2; }
+.deploywrap svg g.cluster.is-environment path, .deploywrap svg g.cluster.is-environment polygon { stroke-dasharray: 6 3; stroke-width: 1.5; }
+.deploywrap svg g.cluster text { fill: var(--ink); font-size: 11px; }
+.deploywrap svg g.cluster text[font-size="9.00"], .deploywrap svg g.node text[font-size="9.00"] { font-size: 9px; fill: var(--muted); }
+.deploywrap svg g.svc text[font-size="9.00"] { fill: var(--ink); }
+.deploywrap svg g.cluster, .deploywrap svg g.node { cursor: pointer; transition: opacity .15s; }
+.deploywrap svg g.edge.dependson path { stroke-dasharray: 5 3; }
+.vizwrap svg g.lit path, .vizwrap svg g.lit polygon { stroke: var(--accent) !important; stroke-width: 3 !important; }
+.deploywrap svg g.node.dim, .deploywrap svg g.edge.dim, .split .vizwrap svg g.node.dim, .split .vizwrap svg g.edge.dim { opacity: .25; }
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; align-items: start; }
+@media (max-width: 900px) { .split { grid-template-columns: minmax(0, 1fr); } }
+.split .pane { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; min-width: 0; }
+.split .pane h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 6px; }
+.split .vizwrap { overflow: auto; max-height: 75vh; }
+.split .vizwrap svg { max-width: none; height: auto; }  /* drawn at Graphviz's own size: scroll rather than shrink to unreadable */
+.btn { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
+.btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.dtree ul { margin: 2px 0; padding-left: 18px; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 2px solid var(--c); vertical-align: -2px; margin-right: 4px; }
 </style>
 </head>
@@ -152,9 +171,10 @@ const PMARK = {planned: ['◇', 'muted', 'Proof planned, not run yet'], passed: 
 const pmark = t => { const m = PMARK[t.proof_mark]; return m ? `<span class="${m[1]}" title="${m[2]}">${m[0]}</span>` : ""; };
 const ago = ts => { if(!ts) return "never"; const s=(Date.now()-Date.parse(ts))/1000; return s<90?`${s|0}s ago`:s<5400?`${s/60|0}m ago`:s<172800?`${s/3600|0}h ago`:`${s/86400|0}d ago`; };
 
-let SEL = null, SELNODE = null, ENV = "";
+let SEL = null, SELNODE = null, SELSVC = null, ENV = "", ENVD = null, SPLIT = false;
 const TABS = {
   map() { return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : ""); },
+  deploy() { return deployView(); },
   flows() { return flowsView(); },
   roadmap() {
     const total = T.length, done = T.filter(t => t.state === "INTEGRATED").length;
@@ -313,11 +333,12 @@ function show() {
   document.getElementById('meta').textContent =
     `last updated ${new Date(S.generated).toLocaleTimeString()} from ${S.harness} · ${S.tier} dispatch · ${S.autonomy} · concurrency ${S.concurrency}`;
   document.getElementById('tabs').innerHTML = Object.keys(TABS).map(k =>
-    `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
+    `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k === "deploy" ? "Deployment" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
   const y = window.scrollY;
   document.getElementById('view').innerHTML = TABS[TAB]();
   if (TAB === "map") { if (S.map && S.lenses && VIZ_OK) drawLens(); else wireMap(); }
   if (TAB === "map" && SEL) drawInside();
+  if (TAB === "deploy") drawDeploy();
   window.scrollTo(0, y);
 }
 window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (h in TABS) { TAB = h; show(); } });
@@ -451,6 +472,139 @@ function nodePanel() {
     ${n.image ? `<p><b>Image</b> <code>${esc(n.image)}</code></p>` : ""}
     ${inner.length ? `<p><b>Inside it</b> ${inner.map(x => `${esc(x.name)} <span class="muted">(${esc(x.is)})</span>`).join(", ")}</p>` : ""}
     <h3>Runs on it</h3>${on.length ? `<ul>${on.map(r => `<li><b>${esc(r.component)}</b>${r.stale ? ' <span class="bad">stale</span>' : ""} <span class="muted">${cites((r.evidence || "your row").replace(/^(stale:\s*)?(read|cited):\s*/i, ""))}</span></li>`).join("")}</ul>` : `<p class="muted">No Component is recorded as running on it.</p>`}</div>`;
+}
+/* ---------- the Deployment picture (ADR-0020 Stage C): one environment at a time, beside the map if you like ---------- */
+const PIC = () => (DEP().picture || null);
+const envName = e => e || "no environment named";
+function deployKey() {
+  const st = 'fill="var(--panel)" stroke="var(--muted)" stroke-width="1.3"';
+  return `<div class="keyrow"><b>Frames</b>
+      <span>${shapeKey(`<rect x="1" y="1" width="24" height="14" rx="4" fill="none" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="4 2"/>`)} the environment</span>
+      <span>${shapeKey(`<rect x="1" y="1" width="24" height="14" rx="4" fill="none" stroke="var(--muted)" stroke-width="1.2"/>`)} a Node running inside the frame around it (its kind follows its name)</span>
+      <span>${shapeKey(`<path d="M3,4 a10,2.5 0 0 0 20,0 v8 a10,2.5 0 0 1 -20,0z M3,4 a10,2.5 0 0 1 20,0" ${st}/>`)} a store</span>
+      <span>${shapeKey(typeShape("infra", 1, 1, 24, 14, st))} a Node with nothing of ours on it</span></div>
+    <div class="keyrow"><b>Inside</b>${typeKey()} <span class="muted">· a Component, drawn by its Type, in each Node it runs on</span></div>
+    <div class="keyrow"><b>Outside</b><span>${shapeKey(`<rect x="1" y="1" width="24" height="14" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.2"/><rect x="3" y="3" width="20" height="10" fill="none" stroke="#2f8f9a" stroke-width="1"/>`)} an Outside service: a closed box, outside every environment, showing only what the repo cites (address or region, and the <i>name</i> of the key or the OAuth scope we sign in with, never a value)</span></div>
+    <div class="keyrow"><b>Lines</b><span>${shapeKey(`<line x1="1" y1="8" x2="19" y2="8" stroke="var(--muted)" stroke-width="1.5"/><polygon points="19,4 25,8 19,12" fill="var(--muted)"/>`)} from the caller; the label says what it does</span>
+      <span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="5 3"/>`)} waits for (compose <code>depends_on</code>)</span></div>
+    <div class="keyrow"><b>Colour</b> only for state: the purple outline is what you selected and what it is tied to.</div>`;
+}
+function deployView() {
+  if (!S.map) return mapView();
+  const D = (S.lenses || {}).deploy;
+  if (!D) return `<div class="card"><b>The Deployment picture is turned off.</b><p class="muted"><code>[lenses] deployment = "off"</code> in <code>.orchestrator/config.toml</code> switches off the Deployment and Runs on tables and this tab. Remove it to turn them on.</p></div>`;
+  const P = PIC(), F = D.fresh || {};
+  if (!P) {
+    const pass = F.pass && F.pass.files.length ? `<p>${F.pass.files.length} Terraform, Helm or Kubernetes files could add Nodes: <code>loom draft --nodes</code> is one model pass, about ${Math.round(F.pass.tokens / 1000)}k tokens (ask first).</p>` : `<p class="muted">For Terraform, Helm or Kubernetes, <code>loom draft --nodes</code> is the opt-in model pass (it costs tokens, so ask first).</p>`;
+    return `<div class="card"><b>No Deployment rows yet</b>, so there is no picture to draw.
+      <p>The Deployment table in <code>.orchestrator/weave-map.md</code> is empty. <code>loom draft</code> (or <code>loom mend</code>) reads Nodes for free from Dockerfiles, compose files, CI deploy jobs and the environment variable names a platform sets; you can also write rows in the Deployment and Runs on tables yourself.</p>${pass}</div>`;
+  }
+  if (ENVD === null || !(ENVD in P.pictures)) ENVD = P.default;
+  const e = P.envs.find(x => x.env === ENVD) || {nodes: 0, components: 0};
+  const sel = `<label class="muted">Environment <select id="envdsel" class="envsel">${P.envs.map(x => `<option value="${esc(x.env)}" ${x.env === ENVD ? "selected" : ""}>${esc(envName(x.env))}</option>`).join("")}</select></label>`;
+  const head = `<div class="card"><div class="mapctl">${sel} <button class="btn${SPLIT ? " on" : ""}" id="splitbtn">Beside the Weave map</button></div>
+    <p class="muted" style="margin:4px 0 8px">Where things run ${ENVD ? `in <b>${esc(ENVD)}</b>` : "outside any named environment"}: ${e.nodes} Nodes, ${e.components} Components. Frames nest from the environment down to each container or function; click a Component to light the Nodes it runs on, or a Node to light the Components on it.</p>
+    ${deployKey()}<p class="muted" style="font-size:12px">${freshLine("Deployment", F.nodes)}<br>${freshLine("Runs on", F.runs_on)}</p></div>`;
+  const pic = `<div class="mapwrap vizwrap deploywrap" id="deploywrap"><p class="muted">Drawing…</p></div>`;
+  const body = SPLIT ? `<div class="split"><div class="pane"><h3>Weave map</h3><div class="mapwrap vizwrap" id="mapwrap"><p class="muted">Drawing…</p></div></div>
+      <div class="pane"><h3>Deployment · ${esc(envName(ENVD))}</h3>${pic}</div></div>` : `<div class="card">${pic}</div>`;
+  return head + body + nodePanel() + svcPanel() + runsPanel();
+}
+function svcPanel() {
+  const P = PIC(); if (!SELSVC || !P) return "";
+  const f = P.facts[SELSVC] || {}, rows = [];
+  [["endpoints", "Address"], ["regions", "Region"], ["keys", "Signs in with (setting name)"], ["scopes", "OAuth scope"]].forEach(([k, l]) =>
+    (f[k] || []).forEach(x => rows.push([l, code(x.value), esc(x.component), code(x.cite)])));
+  return `<div class="card cpanel" id="svcpanel"><h2>${esc(SELSVC)} <span class="badge">Outside service</span></h2>
+    <p class="muted">Only what the repo cites; values are never read.</p>${tbl(["Fact", "What", "Cited by", "Where"], rows) || '<p class="muted">The repo cites no address, region or sign-in for it.</p>'}</div>`;
+}
+function runsPanel() {
+  if (!SEL || SELNODE || SELSVC) return "";
+  const P = PIC(); if (!P) return "";
+  const here = Object.values(P.pictures[ENVD].ids).filter(v => v.comp === SEL).map(v => v.node);
+  const all = liveRuns().filter(r => r.component === SEL);
+  return `<div class="card cpanel" id="runspanel"><h2>${esc(SEL)}</h2>
+    <p>${here.length ? `<b>Runs on, in ${esc(envName(ENVD))}</b> ${here.map(esc).join(", ")}` : `<span class="muted">Not recorded as running in ${esc(envName(ENVD))}.</span>`}</p>
+    ${all.length ? `<ul>${all.map(r => `<li>${esc(r.node)} <span class="muted">${cites((r.evidence || "your row").replace(/^(stale:\s*)?(read|cited):\s*/i, ""))}</span></li>`).join("")}</ul>` : ""}
+    <p class="muted"><a href="#map">Open it on the Weave map</a> for its guide and links.</p></div>`;
+}
+function under(name) {  // a Node and every Node inside it
+  const out = new Set([name]); let grew = true;
+  while (grew) { grew = false; DEP().nodes.forEach(n => { if (out.has(n.inside) && !out.has(n.name)) { out.add(n.name); grew = true; } }); }
+  return out;
+}
+function deployTree() {  // no Graphviz: the same nesting as a list
+  const P = PIC(), ids = Object.values(P.pictures[ENVD].ids), nodes = ids.filter(v => v.node && !v.comp).map(v => v.node);
+  const by = Object.fromEntries(DEP().nodes.map(n => [n.name, n]));
+  const li = n => `<li><b>${esc(n)}</b> <span class="muted">${esc(by[n].is)}</span>${ids.filter(v => v.comp && v.node === n).map(v => ` · ${esc(v.comp)}`).join("")}
+    ${nodes.some(x => by[x].inside === n) ? `<ul>${nodes.filter(x => by[x].inside === n).map(li).join("")}</ul>` : ""}</li>`;
+  return `<div class="dtree"><ul>${nodes.filter(n => !nodes.includes(by[n].inside)).map(li).join("")}</ul>
+    ${ids.filter(v => v.service).length ? `<p><b>Outside services</b> ${ids.filter(v => v.service).map(v => esc(v.service)).join(", ")}</p>` : ""}</div>`;
+}
+async function drawDeploy() {
+  const P = PIC(); if (!P) return;
+  const es = document.getElementById('envdsel'); if (es) es.onchange = () => { ENVD = es.value; SELNODE = null; SELSVC = null; show(); };
+  const sb = document.getElementById('splitbtn'); if (sb) sb.onclick = () => { SPLIT = !SPLIT; show(); };
+  const wrap = document.getElementById('deploywrap'); if (!wrap) return;
+  if (!VIZ_OK) { wrap.innerHTML = deployTree(); return; }
+  const pic = P.pictures[ENVD];
+  let svg; try { svg = await vizSVG(pic.dot); } catch (e) { wrap.innerHTML = deployTree(); return; }
+  if (!document.body.contains(wrap)) return;
+  svg.style.height = "auto";  // never larger than Graphviz laid it out
+  const lit = new Set(), litNodes = new Set();
+  if (SEL) Object.entries(pic.ids).forEach(([k, v]) => { if (v.comp === SEL) { lit.add(k); litNodes.add(v.node); } });
+  if (SELNODE) { const u = under(SELNODE); Object.entries(pic.ids).forEach(([k, v]) => { if (v.comp && u.has(v.node)) lit.add(k); }); litNodes.add(SELNODE); }
+  const any = SEL || SELNODE || SELSVC;
+  const idOf = x => (x || "").trim().replace(/^([pds])(\d+)$/, "$1-$2"), near = new Set();
+  const ends = g => ((g.querySelector('title') || {}).textContent || "").split("->").map(idOf);
+  svg.querySelectorAll('g.edge').forEach(g => { const [a, b] = ends(g);  // what a lit Component calls stays in view
+    if (lit.has(a) || lit.has(b) || (SELSVC && (pic.ids[b] || {}).service === SELSVC)) { near.add(a); near.add(b); } else if (any) g.classList.add('dim'); });
+  svg.querySelectorAll('g.node, g.cluster').forEach(g => {
+    const v = pic.ids[g.id]; if (!v) return;
+    const on = v.comp ? lit.has(g.id) : v.node ? litNodes.has(v.node) : v.service === SELSVC;
+    g.classList.toggle('lit', !!on);
+    if (any && g.classList.contains('node') && !on && !near.has(g.id) && !(v.node && SELNODE && under(SELNODE).has(v.node))) g.classList.add('dim');
+    g.addEventListener('click', ev => { ev.stopPropagation();
+      if (v.comp) { SEL = SEL === v.comp ? null : v.comp; SELNODE = null; SELSVC = null; }
+      else if (v.node) { SELNODE = SELNODE === v.node ? null : v.node; SEL = null; SELSVC = null; }
+      else if (v.service) { SELSVC = SELSVC === v.service ? null : v.service; SEL = null; SELNODE = null; }
+      show();
+      const pn = document.getElementById(SELNODE ? 'nodepanel' : SELSVC ? 'svcpanel' : 'runspanel'); if (pn && !SPLIT) pn.scrollIntoView({behavior: "smooth", block: "nearest"}); });
+  });
+  wrap.replaceChildren(svg);
+  reveal(wrap, svg);
+  if (SPLIT) drawSplitMap();
+}
+async function drawSplitMap() {  // the Weave map beside it, with the same selection
+  const wrap = document.getElementById('mapwrap'), Ls = S.lenses; if (!wrap || !Ls) return;
+  let svg; try { svg = await vizSVG(Ls.dot); } catch (e) { wrap.innerHTML = '<p class="muted">The map could not be drawn here.</p>'; return; }
+  if (!document.body.contains(wrap)) return;
+  svg.id = "mapsvg"; svg.style.height = "auto";
+  const names = {}; S.map.components.forEach((c, i) => names["n-c" + (i + 1)] = c.name);
+  const on = new Set();
+  if (SELNODE) { const u = under(SELNODE); liveRuns().forEach(r => { if (u.has(r.node)) on.add(r.component); }); }
+  const svc = SELSVC && Ls.services.find(s => s.name === SELSVC);
+  if (svc) svc.uses.forEach(u => on.add(u.component));
+  const sids = {}; Ls.services.forEach((s, i) => sids["n-s" + (i + 1)] = s.name);
+  const any = SEL || SELNODE || SELSVC;
+  svg.querySelectorAll('g.edge').forEach(g => { g.classList.toggle('hide', g.classList.contains('together')); if (any) g.classList.add('dim'); });
+  svg.querySelectorAll('g.node').forEach(g => { const n = names[g.id];
+    if (!n) { if (sids[g.id] && sids[g.id] === SELSVC) g.classList.add('lit'); else if (any) g.classList.add('dim'); return; }
+    g.dataset.n = n;
+    if (SEL === n) g.classList.add('sel', 'lit');
+    else if (on.has(n)) g.classList.add('lit');
+    else if (any) g.classList.add('dim'); });
+  svg.querySelectorAll('g.edge').forEach(g => { const m = g.id.match(/^e-(\w+)-(\w+)$/); if (!m) return;  // a link between two lit things stays
+    const lt = id => { const x = svg.getElementById ? svg.querySelector(`[id="n-${id}"]`) : null; return x && x.classList.contains('lit'); };
+    if (lt(m[1]) && lt(m[2])) g.classList.remove('dim'); });
+  wrap.replaceChildren(svg);
+  reveal(wrap, svg);
+  wireMap();
+}
+function reveal(wrap, svg) {  // scroll a pane, not the page, to the first lit thing
+  const g = svg.querySelector('g.lit'); if (!g || wrap.scrollHeight <= wrap.clientHeight && wrap.scrollWidth <= wrap.clientWidth) return;
+  const r = g.getBoundingClientRect(), w = wrap.getBoundingClientRect();
+  wrap.scrollLeft += r.left - w.left - w.width / 2 + r.width / 2; wrap.scrollTop += r.top - w.top - w.height / 2 + r.height / 2;
 }
 async function drawLens() {
   const M = S.map, Ls = S.lenses, wrap = document.getElementById('mapwrap');
@@ -607,7 +761,7 @@ function mapView() {
 function wireMap() {
   const svg = document.getElementById('mapsvg'), wrap = document.getElementById('mapwrap');
   if (svg) svg.querySelectorAll('g[data-n]').forEach(g => g.addEventListener('click', ev => {
-    if (wrap.dataset.dragged === "1") return; SEL = SEL === g.dataset.n ? null : g.dataset.n; show();
+    if (wrap.dataset.dragged === "1") return; SEL = SEL === g.dataset.n ? null : g.dataset.n; if (TAB === "deploy") { SELNODE = null; SELSVC = null; } show();
     const pn = document.getElementById(LENS === "impact" && document.getElementById('impanel') ? 'impanel' : 'cpanel'); if (pn && SEL) pn.scrollIntoView({behavior: "smooth", block: "nearest"}); }));
   if (!svg || !wrap.classList.contains('zoomable')) return;
   const base = svg.viewBox.baseVal, full = {x: base.x, y: base.y, w: base.width, h: base.height};

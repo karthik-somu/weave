@@ -37,7 +37,7 @@ weave plans infra, data and document work as well as code, but the Weave map dra
 - **A tab of its own** in the same dashboard, one environment at a time, chosen with a selector (prod by default when there is one). Nodes nest inside one another, from the environment down to each container or function.
 - **Split view.** The Deployment picture can sit beside the map, with one selection for both: clicking a Component lights the Nodes it runs on, and clicking a Node lights the Components that run on it.
 - **Outside services** sit at the edge, outside every environment, as closed boxes. They show only what our repo cites: the endpoint or region, and how we sign in (an API key's name or an OAuth scope, never a value). Arrows to them follow the Stage A rule.
-- **Renderer.** The stage starts with a spike that draws a sample Deployment picture with Graphviz clusters and with D2. Readability and nesting decide, helped by what the repo frame showed in Stage A. The result amends ADR-0012. Whichever wins must draw with the network off.
+- **Renderer.** The stage starts with a spike that draws a sample Deployment picture with Graphviz clusters and with D2. Readability and nesting decide, helped by what the repo frame showed in Stage A. The result amends ADR-0012. Whichever wins must draw with the network off. (Decided in v0.18: Graphviz clusters, the renderer the Lenses already use; see ADR-0012's amendment.)
 
 ## Not decided here
 

@@ -17,3 +17,14 @@ One visual language holds across every Lens: shape is what a thing is (Component
 ## Consequences
 
 The licence of the Graphviz build inside the WebAssembly bundle (EPL) is checked before the vendored file is committed. Agents are told never to open the vendored folder.
+
+## Amendment (v0.18, ADR-0020 Stage C): Graphviz clusters also draw the Deployment picture
+
+The Deployment picture nests Nodes inside one another and is not a Lens, so ADR-0020 left its renderer open until a spike. On 2026-12-15 a sample prod picture was drawn from the same scene two ways:
+
+- **Graphviz clusters**, with the vendored `@viz-js/viz` 3.32.0 already in the dashboard: one `subgraph cluster_…` per Node that holds something, a plain node per empty Node, Outside services at `rank=sink`.
+- **D2** 0.3.0 (`@terrastruct/d2` on npm, its WebAssembly build run under Node), with the ELK and dagre layouts.
+
+Both nest correctly, three levels deep, and both keep the Outside services outside the environment. D2 with ELK draws neater right-angled arrows; with dagre its nested container labels collide with their frames. Graphviz is more compact, and because it is the renderer the Lenses already use, the picture picks up the same CSS (dark mode, the Type shapes, the selection outline) and the same click wiring with no new code. D2 would add a second drawing path and a 5.4 MB browser bundle (about 4 MB gzipped, against 0.5 MB for Graphviz) that runs in a module Web Worker. It also brings MPL-2.0 plus a long third-party notice (Apache-2.0, EPL-2.0, BSD, OFL fonts embedded in every SVG). Its offline behaviour from a `file://` page was not checked.
+
+**So Graphviz draws the Deployment picture too.** The two are about equal on what decides it (readability and nesting), and ADR-0020 says to prefer the renderer we already ship in that case. loom stays stdlib-only: `picture.py` writes one DOT per environment into `state.js`, and the page draws it with the same vendored file, with the network off. Nothing new is vendored, so `THIRD_PARTY.md` is unchanged. D2 stays the option to revisit if nested pictures outgrow Graphviz's cluster layout.

@@ -38,6 +38,7 @@ import workspace  # noqa: E402  (sibling module: a hub over child repos, ADR-001
 import lenses  # noqa: E402  (sibling module: links found by code, ADRs 0012-0013)
 import cited  # noqa: E402  (sibling module: Cited links, ADR-0017)
 import nodes  # noqa: E402  (sibling module: Nodes and where Components run, ADR-0020 Stage B)
+import picture  # noqa: E402  (sibling module: the Deployment picture, ADR-0020 Stage C)
 import harness as H  # noqa: E402  (sibling module: Harness profiles, routing and Hosts, ADR-0018)
 import models as M  # noqa: E402  (sibling module: context windows from published data)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
@@ -68,7 +69,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.17.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.18.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json"]
@@ -713,6 +714,8 @@ class Loom:
                 data["deploy"] = nodes.lens(m["nodes"], m["runs_on"],
                                             nodes.scan(self.root, files, m["components"], owned, lenses.SOURCE_EXT),
                                             deploy_pending(self, m, files))
+                data["deploy"]["picture"] = picture.build(
+                    m, data["deploy"], data["services"], picture.service_facts(self.root, files, owned, data["services"]))
         with contextlib.suppress(OSError):
             self.ensure_gitignore()
             cache_p.write_text(json.dumps({"key": key, "data": data}))
