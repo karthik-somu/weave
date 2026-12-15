@@ -43,6 +43,8 @@ TICKET = """\
 
 **Status:** ready-for-agent
 
+**Type:** code
+
 **Owns:** {owns}
 
 **Size:** S

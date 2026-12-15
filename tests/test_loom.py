@@ -43,6 +43,8 @@ TICKET = """\
 
 **Status:** ready-for-agent
 
+**Type:** code
+
 **Owns:** {owns}
 
 **Size:** {size}
@@ -1006,7 +1008,7 @@ class MapTests(LoomTestCase):
         m = D.parse(map_md([("A \"x\"", "does A", ["a/**", "b.py"]), ("B", "", ["c/"])], [("A \"x\"", "B", "calls")]))
         self.assertEqual(m["components"][0]["paths"], ["a/**", "b.py"])
         mm = D.mermaid(m)
-        self.assertIn('c1["A #quot;x#quot;<br/><small>does A</small>"]', mm)
+        self.assertIn('c1["A #quot;x#quot;<br/><small><i>code</i></small><br/><small>does A</small>"]', mm)  # v0.16: Type word
         self.assertIn('c1 -->|"calls"| c2', mm)
         self.assertTrue(D.match("c/d/e.py", D.norm_glob("c/")))
 

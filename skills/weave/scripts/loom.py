@@ -67,7 +67,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.15.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.16.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json"]
@@ -219,12 +219,13 @@ def matches_any(path: str, globs: list[str]) -> bool:
 
 # ---------------------------------------------------------------- tickets
 
-FIELD_RE = re.compile(r"^\*\*(?P<k>[A-Za-z][A-Za-z ]*):\*\*[ \t]*(?P<v>.*)$")
+FIELD_RE = re.compile(r"^\*\*(?P<k>[A-Za-z][A-Za-z -]*):\*\*[ \t]*(?P<v>.*)$")
 TITLE_RE = re.compile(r"^#\s+(?P<num>\d+)\s*[:.-]\s*(?P<title>.+)$")
 BULLET_CMD_RE = re.compile(r"^\s*[-*]\s+`(?P<cmd>.+)`\s*(?P<existing>\(existing\))?\s*$")
 LIST_FIELDS = ("verify", "proof")  # bold-line fields followed by a list of `command` bullets
 CRITERION_RE = re.compile(r"^\s*[-*]\s+\[(?P<x>[ xX])\]\s+(?P<text>.+)$")
 FILE_RE = re.compile(r"^(?P<num>\d+)-.*\.md$")
+CHECK_TYPE_RE = re.compile(r"^(?P<type>code|infra|data|doc)\s*:\s*", re.I)  # a Test contract line's Type (ADR-0020)
 
 
 class Ticket:
@@ -256,6 +257,9 @@ class Ticket:
         sec = re.search(r"^##\s+Test contract\s*\n(?P<body>.*?)(?=^##\s|\Z)", self.text, re.M | re.S | re.I)
         self.contract = [{"text": l.strip()[1:].strip(), "existing": "(existing)" in l}
                          for l in (sec["body"] if sec else "").splitlines() if re.match(r"\s*[-*]\s+\S", l)]
+        for c in self.contract:  # `infra: ...`, `data: ...`, `doc: ...`; an untagged line is a code test, as before v0.16
+            m = CHECK_TYPE_RE.match(c["text"])
+            c["type"] = m["type"].lower() if m else "code"
 
     @property
     def proof(self) -> list[str]:
@@ -297,6 +301,11 @@ class Ticket:
     @property
     def tier(self) -> str:
         return self.get("tier", "standard").lower()
+
+    @property
+    def types(self) -> list[str]:
+        """`**Type:** code` or a list (`code, infra`), in the order written (ADR-0020). Empty when the line is missing."""
+        return list(dict.fromkeys(x.lower() for x in re.findall(r"[A-Za-z]+", self.get("type").strip("`* "))))
 
     @property
     def repo(self) -> str:
@@ -430,6 +439,8 @@ setup = true          # set up new worktrees from the repo's own .worktreeinclud
 suite = {suite}
 test_globs = ["**/*test*", "**/*spec*", "test/**", "tests/**", "__tests__/**"]
 can_fail = true   # new tests must fail on the Feature branch without the implementation (Tickets planned from v0.8)
+by_type = true    # each Ticket's **Type:** decides its checks: code a test, infra a check command, data a migration
+                  # up/down test, doc a Reviewer verdict (ADR-0020). false: a test for every criterion, as before v0.16
 
 [proof]
 enabled = true    # false: ignore **Proof:** fields; Tickets verify as in v0.7
@@ -1047,7 +1058,17 @@ class Loom:
         return bool(t.proof) and bool(self.c("proof", "enabled", True))
 
     def can_fail_applies(self, t: Ticket) -> bool:
+        if self.by_type(t) and t.types and set(t.types) <= {"doc"}:
+            return False  # a document has no test to fail; the Reviewer judges it
         return bool(self.c("verify", "can_fail", True)) and t.planned_with >= (0, 8)
+
+    def by_type(self, t: Ticket) -> bool:
+        """Checks follow the Ticket's Type (ADR-0020): on by default, for Tickets planned from v0.16."""
+        return bool(self.c("verify", "by_type", True)) and t.planned_with >= (0, 16)
+
+    def sign_off(self, t: Ticket) -> str:
+        """The person a doc Ticket waits for, even under autonomy = "autonomous"."""
+        return t.get("sign-off").strip("`* ") if self.by_type(t) and "doc" in t.types else ""
 
     def last_proof(self, t: Ticket) -> dict | None:
         """The newest Proof record from an earlier round: its files must stay as the Prover left them."""
@@ -1194,7 +1215,8 @@ class Loom:
             tix[t.id] = {
                 "id": t.id, "feature": t.feature, "num": t.num, "title": t.title,
                 "state": t.state, "deps": t.deps, "owns": t.owns, "size": t.size,
-                "risk": t.risk, "tier": t.tier, "attempts": t.attempts,
+                "risk": t.risk, "tier": t.tier, "attempts": t.attempts, "types": t.types,
+                "sign_off": self.sign_off(t),
                 "verify": t.verify, "criteria": t.criteria,
                 "test_contract": t.has_test_contract, "snag": t.get("snag"),
                 "tests_by": t.get("tests by"),
@@ -1723,7 +1745,9 @@ def cmd_thread(loom: Loom, a) -> None:
         if not tix:
             raise LoomError(f"no Tickets under .orchestrator/features/{feature}/issues/")
         everything = loom.tickets()
-        problems = []
+        problems, warnings = [], []
+        comps = draft.parse(loom.map_path.read_text())["components"] if loom.map_path.exists() else []
+        files = draft.repo_files(loom.root) if comps else []
         routes: dict[str, H.Choice] = {}
         for t in tix.values():
             if not t.get("state"):
@@ -1744,7 +1768,7 @@ def cmd_thread(loom: Loom, a) -> None:
                 p("Tier must be deep, standard or fast")
             if not t.owns:
                 p("Owns is empty (list the file globs this Ticket may change, tests included)")
-            if not t.verify:
+            if not t.verify and not (loom.by_type(t) and t.types and set(t.types) <= {"doc"}):
                 p("Verify has no commands")
             if not t.criteria:
                 p("no acceptance criteria (- [ ] lines)")
@@ -1761,6 +1785,10 @@ def cmd_thread(loom: Loom, a) -> None:
                     p(f"Blocked by {d}, which does not exist")
             for msg in repo_problems(loom, t):
                 p(msg)
+            if loom.by_type(t):
+                for msg in type_problems(t):
+                    p(msg)
+                warnings += [f"{t.id}: {w}" for w in type_warnings(loom, t, comps, files)]
             if t.size in {"XS", "S", "M"} and t.tier in H.TIERS and (loom.routable or t.get("harness")):
                 role = "test-author" if t.risk == "high" else "implementer"
                 ch = loom.choose(t, role)
@@ -1790,6 +1818,8 @@ def cmd_thread(loom: Loom, a) -> None:
             visit(n)
         # parallel conflicts are fine (scheduler serialises them) but worth showing
         overlaps = [(x, y) for x in tix for y in tix if x < y and owns_overlap(tix[x].owns, tix[y].owns)]
+        for w in warnings:
+            print(f"  warning: {w}")
         if problems:
             loom.rebuild(promote=False)
             print("\n".join(["thread: fix these before approval:"] + [f"  - {p}" for p in problems]))
@@ -1808,6 +1838,54 @@ def cmd_thread(loom: Loom, a) -> None:
             print("  routing (loom's choice; pin another with **Harness:**):")
             for tid, ch in routes.items():
                 print(f"    {tid}  {ch.profile.name} · {ch.model} · window {ch.profile.window()}")
+
+
+UPDOWN_RE = re.compile(r"\bup\b.*\bdown\b|\bdown\b.*\bup\b|up/down|rollback", re.I)
+
+
+def type_problems(t: Ticket) -> list[str]:
+    """A Ticket names its Type, and its Test contract has a check of each Type it lists (ADR-0020)."""
+    if not t.get("type"):
+        return [f"no **Type:** line (one of {', '.join(draft.TYPES)}, or a list such as `code, infra`)"]
+    out = [f"Type '{x}' is not one of {', '.join(draft.TYPES)}" for x in t.types if x not in draft.TYPES]
+    lines = {x: [c for c in t.contract if c["type"] == x] for x in draft.TYPES}
+    want = {"code": "a test line, as before (`file › case`: what it asserts)",
+            "infra": "an `infra:` line naming a check command in backticks (`terraform validate`, `docker compose config -q`, a smoke check)",
+            "data": "a `data:` line naming a migration test that runs up and down on a scratch database",
+            "doc": "a `doc:` line saying what the Reviewer checks the document against"}
+    for x in t.types:
+        if x not in draft.TYPES:
+            continue
+        have = lines[x]
+        if x == "infra":
+            have = [c for c in have if "`" in c["text"]]
+        if x == "data":
+            have = [c for c in have if UPDOWN_RE.search(c["text"])]
+        if not have:
+            out.append(f"Type {x} needs {want[x]} in the Test contract")
+    extra = sorted({c["type"] for c in t.contract} - set(t.types) - {"code"})
+    if extra:
+        out.append(f"the Test contract has {', '.join(extra)} lines, but **Type:** doesn't list {', '.join(extra)}")
+    return out
+
+
+def type_warnings(loom: Loom, t: Ticket, comps: list[dict], files: list[str]) -> list[str]:
+    """Owns covers a Component of a Type the Ticket's Type line leaves out. Each file goes to the Component the
+    Weave map gives it (first match in table order); a glob with no files yet is placed by its own path."""
+    if not comps or not t.types:
+        return []
+    by = {c["name"]: c for c in comps}
+    out, seen = [], set()
+    for g in t.owns:
+        hits = [f for f in files if matches_any(f, [g])] or [re.sub(r"[*?]+|\[[^]]*\]", "x", draft.strip_dot_slash(g))]
+        owned, _, _ = draft.assign(hits, comps, loom.root)
+        for name, fs in owned.items():
+            c = by[name]
+            if fs and c.get("type", "code") not in t.types and name not in seen:
+                seen.add(name)
+                out.append(f"Owns `{g}` is in {name} (Type {c['type']}), but **Type:** is {', '.join(t.types)}; "
+                           f"add {c['type']} if this Ticket changes it")
+    return out
 
 
 def repo_problems(loom: Loom, t: Ticket) -> list[str]:
@@ -2318,7 +2396,7 @@ def cmd_mend(loom: Loom, a) -> None:
                 text, ch, lf = mend.mend_map(loom.root, text, files, detail)
                 m = draft.parse(text)
                 text = draft.restamp(text, commit=head, drawn=iso(), detail=detail)
-                loom.map_path.write_text(draft.with_diagram(text, m))
+                loom.map_path.write_text(draft.with_diagram(text, m, root=loom.root))
                 out += [f"weave map: {c}" for c in ch] or ["weave map: nothing to change; restamped"]
                 left += [f"weave map: {x}" for x in lf]
         if loom.progress_path.exists():
@@ -2363,12 +2441,12 @@ def cmd_mend(loom: Loom, a) -> None:
             text0 = loom.map_path.read_text()
             text1, notes_c = refresh_cited(loom, text0)
             if text1 != text0:
-                loom.map_path.write_text(draft.with_diagram(text1, draft.parse(text1)))
+                loom.map_path.write_text(draft.with_diagram(text1, draft.parse(text1), root=loom.root))
             out += notes_c
             m = draft.parse(loom.map_path.read_text())
             out += write_context_files(loom, m, create_folders=loom.warped)
             text = loom.map_path.read_text()
-            new = draft.with_diagram(text, m, context_index(loom, m, text))
+            new = draft.with_diagram(text, m, context_index(loom, m, text), root=loom.root)
             if new != text:
                 loom.map_path.write_text(new)
                 out.append("weave map: Context index refreshed")
@@ -2605,10 +2683,18 @@ def cmd_draft(loom: Loom, a) -> None:
         return draft_progress(loom, a)
     if a.labels:
         words = unlabeled_links(loom)
-        print("\n".join(["Links found by code with no row in the Edges table. Add each as a row with a short verb label",
-                          "a non-programmer would understand (\"sends invoices to\", \"stores orders in\"); an Outside service",
-                          "needs no Component row, just the edge. Then run `loom draft`."] + [f"  {w}" for w in words])
+        print("\n".join(["Links found by code with no row in the Edges table. Add each as a row going from the caller to",
+                          "the callee, with a label saying what information moves (\"sends invoices to\", \"fetches orders from\");",
+                          "a two-way exchange is two rows. An Outside service needs no Component row, just the edge.",
+                          "Then run `loom draft`."] + [f"  {w}" for w in words])
               if words else "every link found by code already has a row in the Edges table")
+        vague = draft.generic_labels(draft.parse(path.read_text())) if path.exists() else []
+        if vague:
+            print("\n".join(["", "Edges whose label is one generic verb (or empty). Propose words saying what information moves,",
+                              "check the direction (caller → callee), and split a two-way exchange into two rows. Show the user",
+                              "the proposals; change the Edges table only after they approve."]
+                             + [f"  {e['from']} → {e['to']}: \"{e['label']}\"" if e["label"] else f"  {e['from']} → {e['to']}: (no label)"
+                                for e in vague]))
         return
     if a.routing:
         return print(write_routing(loom))
@@ -2682,9 +2768,9 @@ def cmd_draft(loom: Loom, a) -> None:
         cite_notes += notes_c
         m = draft.parse(text)
         text = draft.restamp(text, commit=head, drawn=iso(), detail=detail)
-        path.write_text(draft.with_diagram(text, m))
+        path.write_text(draft.with_diagram(text, m, root=loom.root))
         notes = write_context_files(loom, m, create_folders=loom.warped)
-        path.write_text(draft.with_diagram(path.read_text(), m, context_index(loom, m, text)))
+        path.write_text(draft.with_diagram(path.read_text(), m, context_index(loom, m, text), root=loom.root))
         if loom.warped:
             loom.event("draft", None, components=len(m["components"]), edges=len(m["edges"]), commit=head)
         loom.rebuild(promote=False)
@@ -2694,9 +2780,20 @@ def cmd_draft(loom: Loom, a) -> None:
         print(f"  {len(created)} Context files created, {len(notes) - len(created)} refreshed; the map's Context index lists them")
     for x in cite_notes:
         print(f"  {x}")
+    owned, _, _ = draft.assign(files, m["components"], loom.root)
+    typed = draft.has_type_column(path.read_text())
+    for c in m["components"]:
+        if not c["type_written"] and (fs := owned.get(c["name"])):
+            guess, n = draft.suggest_type(fs)
+            if guess == "code" and not typed:  # a map from before v0.16 already reads as code
+                continue
+            print(f"  Type: {c['name']} looks {guess} ({', '.join(f'{k} {n[k]}' for k in draft.TYPES if n[k])}); "
+                  f"confirm it in the Type column")
     words = unlabeled_links(loom)
-    if words:
-        print(f"  {len(words)} links found by code have no words yet (`loom draft --labels` lists them for one fast-tier pass)")
+    vague = draft.generic_labels(m)
+    if words or vague:
+        print(f"  {len(words)} links found by code have no words yet, {len(vague)} Edges have a generic label "
+              "(`loom draft --labels` lists them for one fast-tier pass)")
     with contextlib.suppress(LoomError, OSError, ValueError):
         todo = cited_pending(loom)
         if todo["components"]:
@@ -3484,8 +3581,9 @@ def cmd_inspect(loom: Loom, a) -> None:
             if prior:  # the Implementer may not change what the Prover wrote
                 since = git(wt, "diff", "--name-only", f"{prior['commit']}..HEAD", check=False).splitlines()
                 proof_touched = sorted(set(since) & set(prior["files"]))
-            ok = bool(checks) and all(c["rc"] == 0 for c in checks) and not out_of_scope and not deleted_tests \
-                and not proof_touched
+            nothing_to_run = not t.verify and loom.by_type(t) and set(t.types) <= {"doc"}  # the Reviewer judges a document
+            ok = (bool(checks) or nothing_to_run) and all(c["rc"] == 0 for c in checks) and not out_of_scope \
+                and not deleted_tests and not proof_touched
             can = None
             if ok and loom.can_fail_applies(t):
                 can = can_fail(loom, t, t.verify, set(t.verify) if t.only_existing else set(), tests_touched)
@@ -3518,6 +3616,10 @@ def reviewer_extras(loom: Loom, t: Ticket) -> list[str]:
         out.append(f"    - why (Risk: {t.risk}): prove the one fact the change is safe because of by running real code. "
                    "Any script goes in a scratch folder outside the worktree; change nothing inside it. Report the "
                    "fact as a finding if unproven.")
+    if loom.by_type(t) and "doc" in t.types:
+        docs = [c["text"] for c in t.contract if c["type"] == "doc"]
+        out.append("    - doc (Type): your verdict is this Ticket's check for its documents. Judge them against the acceptance "
+                   "criteria and these Test contract lines: " + "; ".join(docs))
     if any(PERF_RE.search(c["text"]) for c in t.criteria):
         out += skill_lines(loom, t, "reviewer", ["pstack:benchmark-checklist"])
         out.append("    - why: a criterion states a measured number; vet that number before you accept it.")
@@ -3552,6 +3654,12 @@ def decide(loom: Loom, t: Ticket, rnd: dict) -> str:
             return "needs human review (Risk: high) → loom inspect " + t.id + " --human pass|fail"
         if h["verdict"] != "pass":
             return "FAILED human review → loom darn " + t.id
+    if who := loom.sign_off(t):  # waits even under autonomy = "autonomous" (ADR-0020)
+        h = rnd.get("human")
+        if not h:
+            return f"needs sign-off from {who} → loom inspect {t.id} --human pass|fail"
+        if h["verdict"] != "pass":
+            return f"FAILED sign-off by {who} → loom darn " + t.id
     return "VERIFIED"
 
 

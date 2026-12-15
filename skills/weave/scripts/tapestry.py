@@ -94,8 +94,13 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .vizwrap svg { max-width: 100%; height: auto; }
 .vizwrap.zoomable svg { max-width: none; width: 100%; height: 100%; }
 .vizwrap svg text { fill: var(--ink); font-family: ui-sans-serif, system-ui, sans-serif; }
+.vizwrap svg g.node text[font-size="9.00"] { font-size: 9px; }  /* the sizes Graphviz laid the label out with */
+.vizwrap svg g.node text[font-size="8.00"] { font-size: 8px; fill: var(--muted); }  /* the Type word (ADR-0020) */
 .vizwrap svg g.node path, .vizwrap svg g.node polygon, .vizwrap svg g.node ellipse { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
+.vizwrap svg g.node polyline { fill: none; stroke: var(--muted); stroke-width: 1.2; }  /* box3d edges, a note's fold */
 .vizwrap svg g.svc path, .vizwrap svg g.svc polygon { fill: var(--bg); stroke: #2f8f9a; }
+.vizwrap svg g.cluster polygon, .vizwrap svg g.cluster path { fill: none; stroke: var(--muted); stroke-dasharray: 2 4; stroke-width: 1.2; }
+.vizwrap svg g.cluster text { fill: var(--muted); font-size: 11px; }
 .vizwrap svg g.edge path { stroke: var(--muted); }
 .vizwrap svg g.edge polygon { fill: var(--muted); stroke: var(--muted); }
 .vizwrap svg g.edge.cited:not(.code) polygon { fill: var(--panel); }  /* hollow: found by a model reading the code (ADR-0017) */
@@ -197,8 +202,8 @@ const TABS = {
   },
   graph() {
     let h = "";
-    if (T.length) h += `<div class="card"><b>weave Tickets</b><div class="legend">${ORDER.map(s => pill(s)).join("")}</div>` + depGraph(
-      T.map(t => ({id: t.id, label: `${t.id} · ${t.note && t.note.final ? "stopped, not yet checked" : t.state.replace(/_/g," ").toLowerCase()}${t.ready_now ? " · can start" : ""}`, sub: t.title, title: t.title, color: col(t.state), deps: t.deps, done: t.state === "INTEGRATED", critical: t.critical, ready: t.ready_now})),
+    if (T.length) h += `<div class="card"><b>weave Tickets</b><div class="legend">${ORDER.map(s => pill(s)).join("")}</div>${T.some(t => (t.types || []).length) ? `<div class="keyrow"><b>Type</b>${typeKey()} <span class="muted">· several Types: the code shape with "+infra"</span></div>` : ""}` + depGraph(
+      T.map(t => ({id: t.id, label: `${t.id} · ${t.note && t.note.final ? "stopped, not yet checked" : t.state.replace(/_/g," ").toLowerCase()}${t.ready_now ? " · can start" : ""}`, sub: t.title, title: t.title + ((t.types || []).length ? `\nType: ${t.types.join(", ")}` : ""), color: col(t.state), deps: t.deps, done: t.state === "INTEGRATED", critical: t.critical, ready: t.ready_now, types: t.types || []})),
       workNote()) + `</div>`;
     for (const x of EXT()) h += `<div class="card"><b>${esc(x.title)}</b> <span class="muted">· External plan</span><div class="legend">${Object.keys(BCOL).map(k => xpill(k, BCOL[k])).join("")}</div>` + depGraph(
       x.tickets.map(t => ({id: t.id, label: `${t.num} · ${t.bucket}`, sub: t.title, title: `${t.title}\n${t.status}`, color: BCOL[t.bucket], deps: t.deps, done: t.bucket === "done"})),
@@ -237,7 +242,7 @@ const TABS = {
           ${r.proof && r.proof.can_fail ? `<br>${r.proof.can_fail.pass ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>'} can fail without the implementation` : ""}
           ${r.proof && (r.proof.product_changed||[]).length ? `<br><span class="bad">Prover changed product code: ${r.proof.product_changed.map(esc).join(", ")}</span>` : ""}</td>` : ""}
         <td>${r.review ? `${r.review.verdict==="pass"?'<span class="ok">✓ pass</span>':'<span class="bad">✗ fail</span>'} ${esc(r.review.by)}${(t.ran_on||{}).reviewer?` (${esc(t.ran_on.reviewer)})`:""}` : '<span class="muted">pending</span>'}
-          ${r.human ? `<br>human: ${r.human.verdict==="pass"?'<span class="ok">✓</span>':'<span class="bad">✗</span>'}` : (t.risk==="high"?'<br><span class="muted">human review required</span>':"")}</td>
+          ${r.human ? `<br>human: ${r.human.verdict==="pass"?'<span class="ok">✓</span>':'<span class="bad">✗</span>'}` : (t.risk==="high"?'<br><span class="muted">human review required</span>':(t.sign_off?`<br><span class="muted">sign-off by ${esc(t.sign_off)} required</span>`:""))}</td>
         </tr></table>
         ${(t.skills||[]).length ? `<div class="muted">Skills given: ${t.skills.map(k => `<code>${esc(k.skill)}</code> ${
           k.source.startsWith("stand-in") ? `<span class="standin" title="${esc(k.source)}">stand-in</span>` : esc(k.source.split(" (")[0])}`).join(" · ")}</div>` : ""}</div>`; }).join("") || '<p class="muted">No Tickets yet.</p>';
@@ -268,8 +273,10 @@ function depGraph(items, note) {
     const open = !byId[d].done, crit = hasCrit ? !!(i.critical && byId[d].critical) : open;
     edges += `<path d="M${a.x+W},${a.y+H/2} C${a.x+W+GX/2},${a.y+H/2} ${b.x-GX/2},${b.y+H/2} ${b.x},${b.y+H/2}" fill="none"
       stroke="${crit ? "var(--s-rework)" : open ? "var(--muted)" : "var(--line)"}" stroke-width="${crit?3:1.5}" stroke-dasharray="${open ? "6 3" : "2 3"}"/>`; }));
-  items.forEach(i => { const p = pos[i.id];
-    nodes += `<g><rect x="${p.x}" y="${p.y}" width="${W}" height="${H}" rx="8" fill="var(--panel)" stroke="${i.critical ? "var(--s-rework)" : i.color}" stroke-width="${i.critical ? 3 : 2}" ${i.ready ? 'stroke-dasharray="1 0"' : ""}/>
+  items.forEach(i => { const p = pos[i.id], ty = i.types || [], one = ty.length === 1 ? ty[0] : "code";
+    const more = ty.length > 1 ? ty.filter(x => x !== "code").map(x => "+" + x).join(" ") : "";
+    nodes += `<g>${typeShape(one, p.x, p.y, W, H, `fill="var(--panel)" stroke="${i.critical ? "var(--s-rework)" : i.color}" stroke-width="${i.critical ? 3 : 2}"`)}
+      ${more ? `<text x="${p.x+W-6}" y="${p.y+H-6}" text-anchor="end" font-size="10" fill="var(--muted)">${esc(more)}</text>` : ""}
       <rect x="${p.x}" y="${p.y}" width="6" height="${H}" rx="3" fill="${i.color}"/>
       <text x="${p.x+14}" y="${p.y+18}" font-weight="600">${esc(i.label.length > 28 ? i.label.slice(0,27) + "…" : i.label)}</text>
       <text x="${p.x+14}" y="${p.y+34}">${esc(i.sub.length > 26 ? i.sub.slice(0,25) + "…" : i.sub)}</text><title>${esc(i.title)}</title></g>`; });
@@ -330,10 +337,22 @@ const LENSES = {deps: ["Dependencies", "What uses what: Components, the Outside 
   together: ["Changes together", "Files that usually change in the same commit, from git history. These links can exist even when no code imports the other."],
   impact: ["Impact", "Click a Component to see everything a change to it can reach, and why each one is listed."]};
 const shapeKey = (d, w = 26, h = 16) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${d}</svg>`;
+/* Shape shows Type (ADR-0020); colour still means state. Used by every legend and by the Graph's Tickets. */
+const TYPE_WORD = {code: "code", infra: "infra: deploys or runs things", data: "data: schema and migrations", doc: "doc: documents"};
+function typeShape(t, x, y, w, h, attrs) {
+  if (t === "infra") { const d = Math.min(5, h / 4);
+    return `<path d="M${x},${y+d} h${w-d} v${h-d} h${-(w-d)}z" ${attrs}/><path d="M${x},${y+d} l${d},${-d} h${w-d} v${h-d} l${-d},${d} M${x+w-d},${y+d} l${d},${-d}" fill="none" ${attrs.replace(/fill="[^"]*"/, "")}/>`; }
+  if (t === "data") { const r = Math.min(4, h / 5);
+    return `<path d="M${x},${y+r} a${w/2},${r} 0 0 0 ${w},0 v${h-2*r} a${w/2},${r} 0 0 1 ${-w},0z M${x},${y+r} a${w/2},${r} 0 0 1 ${w},0" ${attrs}/>`; }
+  if (t === "doc") { const f = Math.min(6, h / 3);
+    return `<path d="M${x},${y} h${w-f} l${f},${f} v${h-f} h${-w}z" ${attrs}/><path d="M${x+w-f},${y} v${f} h${f}" fill="none" ${attrs.replace(/fill="[^"]*"/, "")}/>`; }
+  return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.min(8, h / 4)}" ${attrs}/>`;
+}
+const typeKey = () => ["code", "infra", "data", "doc"].map(t => `<span>${shapeKey(typeShape(t, 1, 1, 24, 14, 'fill="var(--panel)" stroke="var(--muted)" stroke-width="1.3"'))} ${TYPE_WORD[t]}</span>`).join("");
 function lensKey() {
   const st = 'fill="var(--panel)" stroke="var(--muted)" stroke-width="1.5"';
-  const shapes = `<span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" ${st}/>`)} Component</span>
-    <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" ${st} stroke-dasharray="3 2"/>`)} planned Component</span>
+  const shapes = `<span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" ${st} stroke-dasharray="3 2"/>`)} planned Component</span>
+    <span>${shapeKey(`<rect x="1" y="1" width="24" height="14" rx="3" fill="none" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="2 3"/>`)} this repo (one frame per repo)</span>
     <span>${shapeKey(`<path d="M3,4 a10,2.5 0 0 0 20,0 v8 a10,2.5 0 0 1 -20,0z M3,4 a10,2.5 0 0 1 20,0" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5"/>`)} data store</span>
     <span>${shapeKey(`<polygon points="5,2 21,2 25,8 21,14 5,14 1,8" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5"/>`)} Outside service</span>
     <span>${shapeKey(`<polygon points="5,2 21,2 25,8 21,14 5,14 1,8" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5" stroke-dasharray="3 2"/>`)} possible (one weak clue)</span>`;
@@ -346,7 +365,7 @@ function lensKey() {
     <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--m-attention)" stroke-width="3"/>`)} should check</span>
     <span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" fill="var(--panel)" stroke="var(--muted)" stroke-width="2" stroke-dasharray="3 2"/>`)} for your information</span></div>`
     : `<div class="keyrow"><b>Colour</b> outlines show work in flight: blue in progress or queued, amber needs attention, red blocked, green done.</div>`;
-  return `<div class="keyrow"><b>Shapes</b>${shapes}</div><div class="keyrow"><b>Lines</b>${lines}</div>${imp}`;
+  return `<div class="keyrow"><b>Type</b>${typeKey()}</div><div class="keyrow"><b>Shapes</b>${shapes}</div><div class="keyrow"><b>Lines</b>${lines}</div>${imp}`;
 }
 function lensView() {
   const M = S.map, Ls = S.lenses, big = M.components.length + Ls.services.length > 12, d = M.drift || {};
@@ -481,10 +500,10 @@ function mapView() {
       ${e.label ? `<text class="elabel" x="${back ? (a.x+b.x+L.W)/2 : (x1+x2)/2}" y="${back ? Math.max(a.y,b.y)+L.H+36 : (y1+y2)/2 - 5}" text-anchor="middle">${esc(e.label)}</text>` : ""}</g>`; });
   M.components.forEach(c => { const p = L.pos[c.name], o = overlay(c);
     const tl = work(c).map(x => x.line).join("\n");
-    nodes += `<g data-n="${esc(c.name)}" class="${SEL === c.name ? "sel" : ""}"><rect class="${o.cls}" x="${p.x}" y="${p.y}" width="${L.W}" height="${L.H}" rx="9" fill="var(--panel)"
-        stroke="${o.c}" stroke-width="${o.c === "var(--m-idle)" ? 1.5 : 2.5}" ${o.dash ? 'stroke-dasharray="5 4"' : ""}/>
+    nodes += `<g data-n="${esc(c.name)}" class="${SEL === c.name ? "sel" : ""}">${typeShape(c.type || "code", p.x, p.y, L.W, L.H, `class="${o.cls}" fill="var(--panel)"
+        stroke="${o.c}" stroke-width="${o.c === "var(--m-idle)" ? 1.5 : 2.5}" ${o.dash ? 'stroke-dasharray="5 4"' : ""}`)}
       <text x="${p.x+12}" y="${p.y+22}" font-weight="600">${esc(c.name.length > 26 ? c.name.slice(0,25) + "…" : c.name)}${c.proved ? ' <tspan fill="var(--s-verified)">✓</tspan>' : ""}${active(c) ? ` · ${active(c)} in progress` : ""}</text>
-      <text class="sub" x="${p.x+12}" y="${p.y+40}">${c.status === "planned" ? "planned · " : ""}${esc(c.purpose.length > 32 ? c.purpose.slice(0,31) + "…" : c.purpose)}</text>
+      <text class="sub" x="${p.x+12}" y="${p.y+40}">${esc(c.type || "code")} · ${c.status === "planned" ? "planned · " : ""}${esc(c.purpose.length > 32 ? c.purpose.slice(0,31) + "…" : c.purpose)}</text>
       <title>${esc(c.name)}: ${esc(c.purpose)}\n${c.paths.map(esc).join(", ")} · ${c.files} files\n${o.label}${c.proved ? "\nevery Proof on it passed" : ""}${tl ? "\n" + esc(tl) : ""}</title></g>`; });
   const sw = (c, l, dash) => `<span><span class="swatch" style="--c:${c}${dash ? ";border-style:dashed" : ""}"></span>${l}</span>`;
   const KEYS = {active: ["var(--m-active)", "in progress (pulses while a weave agent works on it)"], queued: ["var(--m-active)", "queued: open, next or later", 1],
@@ -497,7 +516,7 @@ function mapView() {
   const loose = (M.unlinked || []).filter(i => i.kind !== "done");
   const d = M.drift || {};
   return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/unravel</code> to refresh it.</div>` : ""}
-    <div class="card"><div class="legend">${legend}</div>
+    <div class="card"><div class="legend">${legend}</div><div class="keyrow"><b>Type</b>${typeKey()}</div>
     ${quiet ? `<p class="muted">Outlines turn blue, amber, red or green as weave Tickets or the repo's plans touch a Component; nothing does yet.</p>` : ""}
     <p class="muted">${M.components.length} Components · ${M.edges.length} edges · drawn at <code>${esc(M.commit || "?")}</code> · detail ${esc(M.detail)}
       ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover a Component for its paths and work; click it to unravel it.</p>

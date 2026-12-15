@@ -3,6 +3,8 @@
 A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**Blocked by:**`, `**Status:**`, `- [ ]` criteria) plus these bold-line fields and one section. `loom thread` enforces all of them. `**State:**` and `**Attempts:**` belong to loom; leave them out.
 
 ```markdown
+**Type:** code
+
 **Owns:** src/auth/login.ts, src/auth/login.test.ts, src/auth/forms/**
 
 **Size:** S
@@ -23,6 +25,7 @@ A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**
 
 ## Fields
 
+- **Type**: what the work is made of: `code`, `infra`, `data` or `doc` (ADR-0020), or a list such as `code, infra`. Name every Type of the Components Owns covers (the Weave map's Type column); `loom thread` warns when Owns reaches a Component of a Type the line leaves out. The Type decides the Test contract lines the Ticket needs, below, and its shape on the Graph.
 - **Owns**: comma-separated paths or globs this Ticket may change, tests included. Anything else in the diff fails verification. Tickets whose Owns overlap run one after another, so draw Owns tight to keep parallel lanes open. Keep Owns inside one Component's paths in `.orchestrator/weave-map.md` where you can, so the Weave map shows the work in the right place.
 - **Size**: the free room a Session needs, in tokens of context after its Harness's own prompt and the brief's reading: **XS** about 12k, **S** about 40k, **M** about 100k (`[run] room` changes them). **L** is a signal to split. Judge by files read and touched, test scope, and how much is unknown. **XS** is for mechanical work only (Tier `fast`, at most two paths in Owns), so small-window Harnesses such as a local model can take it; draft XS splits only when such a Harness is set up. `loom thread` checks that some Harness fits every Ticket.
 - **Risk**: **high** for auth, payments, data migrations, security, or anything production-facing; it adds a separate test author and a human review. **medium** for shared or public interfaces. **low** otherwise.
@@ -33,6 +36,13 @@ A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**
 - **Repo** (workspace only, then required): the one repo this Ticket changes: a child's name from `[workspace] repos`, or `hub` for the hub's own files. Every Owns path then starts with that repo's folder (`northwind-infra/stacks/edge/**`), and Verify runs from that repo's worktree root, so Verify paths drop the folder (`docker compose -f stacks/edge/compose.yml config -q`). Work that touches two repos is two Tickets, the second `Blocked by` the first when it needs the first's result. A Feature may span repos.
 - **Harness** (optional): pin the Implementer to one Harness profile from `config.toml` (`codex`, `opencode`, …) instead of loom's choice. `loom thread` refuses a pin that doesn't fit, and shows where every other Ticket goes.
 - **Blocked by**: Ticket numbers in this Feature (`01, 03`) or `<feature>/<NN>` across Features.
+- **Checks by Type** (`[verify] by_type = true`, the default): the Test contract needs at least one line for each Type listed. Start a line with its Type; an untagged line is a code test.
+  - **code**: a test, as above, with the can-fail check.
+  - **infra**: `- infra: \`terraform validate\`: the new module is valid.` A check command in backticks (`terraform validate` or `plan`, `docker compose config -q`, a smoke check), listed in Verify too so loom runs it. Mark it `(existing)` when the command can't fail before the change; the can-fail check runs on the rest.
+  - **data**: `- data: \`pytest tests/test_migrations.py\`: 0042 runs up and down on a scratch database.` A migration test that runs up and down on a scratch database.
+  - **doc**: `- doc: the runbook covers restore from backup, step by step.` The Reviewer's verdict against this line and the acceptance criteria is the check. A doc-only Ticket may have no Verify commands. **Sign-off:** `<person>` (optional) makes the Ticket wait for that person's `loom inspect <ID> --human pass`, even under `autonomy = "autonomous"`.
+
+  With `by_type = false`, every Ticket is checked as before v0.16 (a test for every criterion); the Type line is still drawn.
 - **(existing)**: end a Test contract line with `(existing)` when its test covers behaviour that is already there. Every other line's test must fail on the Feature branch without this Ticket's work; loom checks this (the can-fail check).
 
 ## Proof (only when the user said yes)

@@ -41,8 +41,8 @@ TEMPLATE = """\
 
 ## Components
 
-| Component | Purpose | Paths | Status | Also called |
-|---|---|---|---|---|
+| Component | Type | Purpose | Paths | Status | Also called |
+|---|---|---|---|---|---|
 {components}
 
 ## Edges
@@ -87,34 +87,122 @@ def match(path: str, glob: str) -> bool:
 
 # ---------------------------------------------------------------- weave-map.md
 
-def table(text: str, heading: str) -> list[list[str]]:
+def table(text: str, heading: str, header: list[str] | None = None) -> list[list[str]]:
+    """The rows under a `## heading` table. Pass a list as `header` to get the header row's cells too."""
     m = re.search(rf"^##\s+{re.escape(heading)}\s*$", text, re.M | re.I)
     if not m:
         return []
-    rows, started = [], False
+    rows, started, last = [], False, None
     for line in text[m.end():].splitlines():
         if line.startswith("## "):
             break
         if SEP_RE.match(line):
+            if not started and last is not None and header is not None:
+                header[:] = last
             started = True
             continue
-        if (r := ROW_RE.match(line)) and started:
-            rows.append([c.strip() for c in r.group(1).split("|")])
+        if r := ROW_RE.match(line):
+            cells = [c.strip() for c in r.group(1).split("|")]
+            if started:
+                rows.append(cells)
+            else:
+                last = cells
     return rows
+
+
+# ---------------------------------------------------------------- Types (ADR-0020)
+
+TYPES = ("code", "infra", "data", "doc")
+COMP_COLUMNS = ("component", "type", "purpose", "paths", "status", "also called")
+OLD_COLUMNS = ("component", "purpose", "paths", "status", "also called")  # maps from before v0.16: no Type
+INFRA_RE = re.compile(
+    r"(^|/)(Dockerfile[^/]*|[^/]*\.dockerfile|(docker-)?compose[^/]*\.ya?ml|[^/]*\.tf|[^/]*\.tfvars|[^/]*\.hcl|"
+    r"\.terraform\.lock\.hcl|Chart\.ya?ml|values[^/]*\.ya?ml|kustomization\.ya?ml|Jenkinsfile|Procfile|"
+    r"\.gitlab-ci\.yml|azure-pipelines\.yml|bitbucket-pipelines\.yml|fly\.toml|render\.yaml|netlify\.toml|vercel\.json|"
+    r"app\.yaml|serverless\.ya?ml|template\.ya?ml|samconfig\.toml|cdk\.json|Pulumi[^/]*\.ya?ml|ansible\.cfg|"
+    r"playbook[^/]*\.ya?ml|nginx[^/]*\.conf)$"
+    r"|(^|/)(\.github/workflows|\.circleci|\.buildkite)/"
+    r"|(^|/)(k8s|kubernetes|helm|charts|manifests|deploy|deployment|infra|terraform|ansible)/.*\.(ya?ml|tpl|json|j2)$", re.I)
+DATA_RE = re.compile(
+    r"(^|/)(migrations?|migrate|alembic|flyway|liquibase|seeds?)/|\.sql$|\.prisma$|(^|/)schema\.(rb|graphql|gql)$"
+    r"|(^|/)(db|database)/schema[^/]*$|\.dbml$", re.I)
+DOC_RE = re.compile(r"\.(md|mdx|markdown|rst|adoc|txt|pdf|docx?|odt|pptx?|key)$|(^|/)(LICEN[CS]E|NOTICE|AUTHORS)[^/]*$", re.I)
+NEUTRAL_RE = re.compile(r"\.(png|jpe?g|gif|svg|ico|webp|lock|sum)$|(^|/)\.(gitignore|gitattributes|editorconfig)$"
+                        r"|(^|/)\.env(\.[^/]*)?$", re.I)
+
+
+def type_of_file(path: str) -> str | None:
+    """The Type one file points to, or None for files that say nothing (images, lockfiles, dotfiles)."""
+    if INFRA_RE.search(path):
+        return "infra"
+    if DATA_RE.search(path):
+        return "data"
+    if DOC_RE.search(path):
+        return "doc"
+    if NEUTRAL_RE.search(path):
+        return None
+    return "code"
+
+
+def suggest_type(files: list[str]) -> tuple[str, Counter]:
+    """The Type most of a Component's files belong to. Documents count only when there is nothing else,
+    and code wins a tie, so a code folder that also holds a Dockerfile stays `code`."""
+    n = Counter(t for f in files if (t := type_of_file(f)))
+    built = {k: n[k] for k in ("code", "infra", "data") if n[k]}
+    if not built:
+        return ("doc" if n["doc"] else "code"), n
+    return max(("code", "infra", "data"), key=lambda k: (built.get(k, 0), k == "code")), n
+
+
+def type_problems(c: dict, files: list[str]) -> str | None:
+    """A warning when a written Type clearly disagrees with the files: none of them is of that Type
+    (for doc: most of them are something else)."""
+    if not c.get("type_written") or not files:
+        return None
+    want = c["type"]
+    guess, n = suggest_type(files)
+    if guess == want or not sum(n.values()):
+        return None
+    if want == "doc" and n["code"] + n["infra"] + n["data"] <= n["doc"]:
+        return None  # mostly documents: a stray script or page doesn't make it code
+    if n[want] and want != "doc":
+        return None
+    kinds = ", ".join(f"{k} {n[k]}" for k in TYPES if n[k])
+    return f"Component '{c['name']}' is Type {want}, but its files look {guess} ({kinds})"
+
+
+def has_type_column(text: str) -> bool:
+    head: list[str] = []
+    table(text, "Components", head)
+    return "type" in [h.strip("`* ").lower() for h in head]
+
+
+def parse_type(cell: str) -> str:
+    return cell.strip("`* ").lower()
 
 
 def parse(text: str) -> dict:
     stamp = STAMP_RE.search(text)
     attrs = dict(ATTR_RE.findall(stamp.group("attrs"))) if stamp else {}
     comps = []
-    for row in table(text, "Components"):
-        row += [""] * (5 - len(row))
-        name, purpose, paths = row[0].strip("`* "), row[1], row[2]
-        status = "planned" if row[3].strip("`* ").lower().startswith("plan") else "built"
+    head: list[str] = []
+    rows = table(text, "Components", head)
+    names = [h.strip("`* ").lower() for h in head]
+    cols = names if "component" in names and "type" in names else OLD_COLUMNS  # old 5-column maps read as all code
+    at = {k: cols.index(k) for k in COMP_COLUMNS if k in cols}
+    for row in rows:
+        row += [""] * (len(cols) - len(row))
+        cell = lambda k: row[at[k]] if k in at and at[k] < len(row) else ""  # noqa: E731
+        name, purpose, paths = cell("component").strip("`* "), cell("purpose"), cell("paths")
+        status = "planned" if cell("status").strip("`* ").lower().startswith("plan") else "built"
         globs = re.findall(r"`([^`]+)`", paths) or paths.split(",")
         globs = [g.strip() for g in globs if g.strip()]
-        aliases = [x.strip(" `*") for x in row[4].split(",") if x.strip(" `*") and not x.strip().startswith("<")]
-        comps.append({"name": name, "purpose": purpose, "paths": globs, "status": status, "aliases": aliases})
+        aliases = [x.strip(" `*") for x in cell("also called").split(",") if x.strip(" `*") and not x.strip().startswith("<")]
+        typ = parse_type(cell("type"))
+        if typ.startswith("<"):
+            typ = ""
+        comps.append({"name": name, "type": typ or "code", "type_written": bool(typ), "purpose": purpose,
+                      "paths": globs, "status": status, "aliases": aliases})
     edges = []
     for row in table(text, "Edges"):
         row += [""] * (4 - len(row))
@@ -159,6 +247,8 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None) -
         if not c["name"]:
             errors.append("a Component row has no name")
         planned = c.get("status") == "planned"
+        if c.get("type", "code") not in TYPES:
+            errors.append(f"Component '{c['name']}': unknown Type '{c['type']}' (use one of: {', '.join(TYPES)})")
         if not c["paths"] and not planned:
             errors.append(f"Component '{c['name']}' has no Paths (mark it `planned` if it isn't built yet)")
         for g in c["paths"]:
@@ -176,6 +266,8 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None) -
         code = [f for f in owned.get(c["name"], []) if not f.lower().endswith(docs)]  # a spec alone isn't a build
         if c.get("status") == "planned" and code:
             warnings.append(f"Component '{c['name']}' is marked planned but already has {len(code)} code files; mark it built")
+        if c.get("type", "code") in TYPES and (w := type_problems(c, owned.get(c["name"], []))):
+            warnings.append(w)
     if unmapped:
         shown = ", ".join(unmapped[:8]) + (f" … (+{len(unmapped) - 8})" if len(unmapped) > 8 else "")
         warnings.append(f"{len(unmapped)} files belong to no Component: {shown}")
@@ -185,13 +277,41 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None) -
     return errors, warnings, unmapped
 
 
-def mermaid(m: dict) -> str:
+MERMAID_SHAPE = {"code": ('["', '"]'), "infra": ('[["', '"]]'), "data": ('[("', '")]'), "doc": ('[/"', '"/]')}
+
+
+def frames(m: dict, root: Path | None = None) -> list[dict]:
+    """One frame per repo, holding its Components (ADR-0020). A Component lives where its first path is;
+    in a hub each child repo gets its own frame, and the hub's frame holds the rest."""
+    comps = m["components"]
+    if root is None or not ws.is_workspace(root):
+        return [{"name": root.name if root is not None else "this repo", "components": [c["name"] for c in comps]}]
+    kids = ws.children(root)
+    by: dict[str, list[str]] = {}
+    for c in comps:
+        r = ws.repo_for(root, strip_dot_slash(c["paths"][0]), kids) if c["paths"] else ws.hub(root)
+        by.setdefault(r.name, []).append(c["name"])
+    order = [ws.hub(root).name] + [k.name for k in kids]
+    label = {ws.hub(root).name: f"{root.name} (hub)", **{k.name: k.name for k in kids}}
+    return [{"name": label[n], "components": by[n]} for n in order if by.get(n)]
+
+
+def mermaid(m: dict, framed: list[dict] | None = None) -> str:
     ids = {c["name"]: f"c{i + 1}" for i, c in enumerate(m["components"])}
     q = lambda s: s.replace('"', "#quot;")
     out = ["flowchart LR"]
-    for c in m["components"]:
-        label = q(c["name"]) + (f"<br/><small>{q(c['purpose'])}</small>" if c["purpose"] else "")
-        out.append(f'  {ids[c["name"]]}["{label}"]')
+    framed = framed if framed is not None else frames(m)
+    by = {c["name"]: c for c in m["components"]}
+    for i, fr in enumerate(framed):
+        out.append(f'  subgraph r{i + 1}["{q(fr["name"])}"]')
+        for n in fr["components"]:
+            c = by[n]
+            typ = c.get("type", "code") if c.get("type", "code") in TYPES else "code"
+            a, b = MERMAID_SHAPE[typ]
+            label = q(c["name"]) + f"<br/><small><i>{typ}</i></small>" + (f"<br/><small>{q(c['purpose'])}</small>" if c["purpose"] else "")
+            out.append(f'    {ids[c["name"]]}{a}{label}{b}')
+        out.append("  end")
+        out.append(f"  style r{i + 1} fill:none,stroke-dasharray:3 3")
     for e in m["edges"]:
         if e["from"] in ids and e["to"] in ids:
             lbl = f'|"{q(e["label"])}"|' if e["label"] else ""
@@ -201,6 +321,15 @@ def mermaid(m: dict) -> str:
         out.append("  classDef planned stroke-dasharray: 5 5")
         out.append(f"  class {','.join(planned)} planned")
     return "\n".join(out)
+
+
+GENERIC_LABELS = ("calls", "uses", "reports to", "runs on")
+
+
+def generic_labels(m: dict) -> list[dict]:
+    """Edges whose label is one generic verb (or empty): the mapper proposes words saying what information moves.
+    loom never rewrites a label itself; the Edges table doesn't say who wrote it (ADR-0020)."""
+    return [e for e in m["edges"] if e.get("label", "").strip("`* ").lower() in GENERIC_LABELS + ("",)]
 
 
 def restamp(text: str, **attrs: str) -> str:
@@ -237,10 +366,10 @@ def replace_edges(text: str, edges: list[dict]) -> str:
     return "\n".join(lines[:start] + rows + lines[end:])
 
 
-def with_diagram(text: str, m: dict, index: str | None = None) -> str:
+def with_diagram(text: str, m: dict, index: str | None = None, root: Path | None = None) -> str:
     """Redraw the diagram; replace the Context index when one is given, otherwise keep the one there."""
     block = (f"{DIAGRAM_HEAD}\n\n<!-- generated by `loom draft` from the tables above; edit the tables, not this -->\n\n"
-             f"```mermaid\n{mermaid(m)}\n```\n")
+             f"```mermaid\n{mermaid(m, frames(m, root) if root is not None else None)}\n```\n")
     i = text.find(f"\n{DIAGRAM_HEAD}")
     head = text if i < 0 else text[:i]
     j = text.find(f"\n{INDEX_HEAD}")
@@ -279,7 +408,7 @@ def index_md(rows: list[dict], old: list[dict]) -> str:
 def template(repo: str, detail: str) -> str:
     return TEMPLATE.format(repo=repo, detail=detail, diagram_head=DIAGRAM_HEAD,
                            overview="<One paragraph: what this repo is and how a request or command flows through it.>",
-                           components="| <Name> | <one-line purpose> | `<path/glob>`, `<path/glob>` | built | <2-5 other names the docs use, comma-separated> |",
+                           components="| <Name> | <code, infra, data or doc> | <one-line purpose> | `<path/glob>`, `<path/glob>` | built | <2-5 other names the docs use, comma-separated> |",
                            edges="| <From> | <To> | <optional short label, e.g. HTTP> | |")
 
 

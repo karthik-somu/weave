@@ -827,7 +827,8 @@ def build(root: Path, m: dict, files: list[str], owned: dict[str, list[str]], hi
     data["impact"] = {c["name"]: impact(data, m, owned, owned.get(c["name"], []), flows or [], start_comps=[c["name"]])
                       for c in m["components"]}
     data["inside"] = {c["name"]: inside(c["name"], owned.get(c["name"], []), pairs) for c in m["components"]}
-    data["dot"] = map_dot(m, data)
+    data["frames"] = draft.frames(m, root)
+    data["dot"] = map_dot(m, data, data["frames"])
     return data
 
 
@@ -1035,16 +1036,32 @@ HEAD = ('  graph [rankdir=LR, nodesep=0.45, ranksep=0.85, bgcolor="transparent",
         '  edge [fontname="Helvetica", fontsize=9, arrowsize=0.7];\n')
 
 
-def map_dot(m: dict, data: dict) -> str:
-    """One graph for every Lens, so Components never move: lenses only show or hide edges by class."""
+DOT_SHAPE = {"code": "box", "infra": "box3d", "data": "cylinder", "doc": "note"}  # ADR-0020: shape shows the Type
+
+
+def map_dot(m: dict, data: dict, framed: list[dict] | None = None) -> str:
+    """One graph for every Lens, so Components never move: lenses only show or hide edges by class.
+
+    Shape shows a Component's Type and colour stays for state (ADR-0020). Each repo's Components sit in one
+    dotted frame, and Outside services sit outside every frame."""
     ids = {c["name"]: f"c{i + 1}" for i, c in enumerate(m["components"])}
     out = ["digraph weave {", HEAD.rstrip("\n")]
-    for c in m["components"]:
-        planned = c.get("status") == "planned"
-        label = f'<<b>{_h(_cut(c["name"], 30))}</b><br/><font point-size="9">{_h(_cut(c.get("purpose", ""), 40))}</font>>'
-        out.append(f'  {ids[c["name"]]} [id={_q("n-" + ids[c["name"]])}, class={_q("comp" + (" planned" if planned else ""))}, '
-                   f'label={label}, tooltip={_q(c["name"] + ": " + c.get("purpose", ""))}'
-                   + (', style="rounded,dashed,filled"' if planned else "") + "];")
+    framed = framed if framed is not None else draft.frames(m)
+    by = {c["name"]: c for c in m["components"]}
+    for i, fr in enumerate(framed):
+        out.append(f'  subgraph cluster_r{i + 1} {{ id={_q("r-" + str(i + 1))}; class="repo"; label={_q(fr["name"])}; '
+                   'labeljust=l; style="dotted,rounded"; color="#8a8a8a"; fontsize=10; margin=14;')
+        for n in fr["components"]:
+            c = by[n]
+            planned = c.get("status") == "planned"
+            typ = c.get("type", "code") if c.get("type", "code") in DOT_SHAPE else "code"
+            style = ("rounded," if typ == "code" else "") + ("dashed," if planned else "") + "filled"
+            label = (f'<<b>{_h(_cut(c["name"], 30))}</b><br/><font point-size="8" color="#8a8a8a">{typ}</font>'
+                     f'<br/><font point-size="9">{_h(_cut(c.get("purpose", ""), 40))}</font>>')
+            out.append(f'    {ids[n]} [id={_q("n-" + ids[n])}, class={_q("comp type-" + typ + (" planned" if planned else ""))}, '
+                       f'shape={DOT_SHAPE[typ]}, style="{style}", label={label}, '
+                       f'tooltip={_q(c["name"] + " (" + typ + "): " + c.get("purpose", ""))}];')
+        out.append("  }")
     sids = {}
     for i, s in enumerate(data["services"]):
         sid = sids[s["name"]] = f"s{i + 1}"
@@ -1061,11 +1078,9 @@ def map_dot(m: dict, data: dict) -> str:
     for k in sorted(set(mapped) | set(code), key=lambda k: (order.index(k[0]), order.index(k[1]))):
         if k in done:
             continue
-        back = (k[1], k[0])
-        both = back in mapped or back in code
-        done |= {k, back}
-        es = [x for x in (mapped.get(k), mapped.get(back)) if x]
-        cs = [x for x in (code.get(k), code.get(back)) if x]
+        done.add(k)  # a two-way exchange is two Edges, never one double-headed arrow (ADR-0020)
+        es = [x for x in (mapped.get(k),) if x]
+        cs = [x for x in (code.get(k),) if x]
         cx = [cited[(x["from"], x["to"])] for x in es if (x["from"], x["to"]) in cited]
         cls = "uses" + (" map" if es else "") + (" code" if cs else "") + (" cited" if cx else "")
         words = [x["label"] for x in es if x.get("label")]
@@ -1081,8 +1096,8 @@ def map_dot(m: dict, data: dict) -> str:
         tip = "; ".join([said(x) for x in es]
                         + [f"{x['from']} imports {x['to']} {x['count']}×" for x in cs] + [ex for x in cs for ex in x.get("examples", [])[:2]])
         width = 1 + min(2.5, (n ** 0.5) / 4) if n else 1
-        out.append(f'  {ids[k[0]]} -> {ids[k[1]]} [id={_q("e-" + ids[k[0]] + "-" + ids[k[1]])}, class={_q(cls + (" both" if both else ""))}, '
-                   f'label={_q(_cut(label, 30))}, tooltip={_q(tip)}, penwidth={width:.2f}' + (", dir=both" if both else "")
+        out.append(f'  {ids[k[0]]} -> {ids[k[1]]} [id={_q("e-" + ids[k[0]] + "-" + ids[k[1]])}, class={_q(cls)}, '
+                   f'label={_q(_cut(label, 30))}, tooltip={_q(tip)}, penwidth={width:.2f}'
                    + (", arrowhead=onormal, arrowtail=onormal" if cx and not cs else "") + "];")
     for s in data["services"]:
         for u in s["uses"]:

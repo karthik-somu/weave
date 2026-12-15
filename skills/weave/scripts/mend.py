@@ -70,11 +70,16 @@ def readme_purpose(root: Path, folder: str) -> str:
     return "not described yet"
 
 
-def render_components(comps: list[dict]) -> str:
-    rows = ["| Component | Purpose | Paths | Status | Also called |", "|---|---|---|---|---|"]
+def render_components(comps: list[dict], typed: bool | None = None) -> str:
+    """The Components table. A map with a Type column keeps it, each Type exactly as written (a blank stays
+    blank: mend never picks one, ADR-0020); a map from before v0.16 keeps its five columns."""
+    typed = any(c.get("type_written") for c in comps) if typed is None else typed
+    rows = (["| Component | Type | Purpose | Paths | Status | Also called |", "|---|---|---|---|---|---|"] if typed else
+            ["| Component | Purpose | Paths | Status | Also called |", "|---|---|---|---|---|"])
     for c in comps:
         paths = ", ".join(f"`{p}`" for p in c["paths"])
-        rows.append(f"| {c['name']} | {c['purpose']} | {paths} | {c.get('status', 'built')} | {', '.join(c.get('aliases', []))} |")
+        typ = f" {c['type']} |" if typed and c.get("type_written") else (" |" if typed else "")
+        rows.append(f"| {c['name']} |{typ} {c['purpose']} | {paths} | {c.get('status', 'built')} | {', '.join(c.get('aliases', []))} |")
     return "\n".join(rows)
 
 
@@ -95,6 +100,7 @@ def mend_map(root: Path, text: str, files: list[str], detail: str) -> tuple[str,
     """Returns (new text, changes made, leftovers). The caller restamps and redraws the diagram."""
     m = draft.parse(text)
     comps, edges = m["components"], m["edges"]
+    typed = draft.has_type_column(text)
     d = draft.drift(root, m, files)
     changes, left = [], []
     limit = draft.DETAIL.get(detail, draft.DETAIL["standard"])["max_components"]
@@ -145,7 +151,8 @@ def mend_map(root: Path, text: str, files: list[str], detail: str) -> tuple[str,
         while any(c["name"].lower() == name.lower() for c in comps):
             name += " (new)"
         purpose = readme_purpose(root, top)
-        comps.append({"name": name, "purpose": purpose, "paths": [f"{top}/**"], "status": "built", "aliases": []})
+        comps.append({"name": name, "type": "code", "type_written": False, "purpose": purpose, "paths": [f"{top}/**"],
+                      "status": "built", "aliases": []})
         changes.append(f"added Component {name} for `{top}/**` ({purpose})")
         if purpose == "not described yet":
             left.append(f"Component {name}: not described yet")
@@ -193,7 +200,7 @@ def mend_map(root: Path, text: str, files: list[str], detail: str) -> tuple[str,
             edges.append({"from": a, "to": b, "label": "imports"})
             changes.append(f"added edge {a} → {b} ({n} imports)")
 
-    text = replace_table(text, "Components", render_components(comps))
+    text = replace_table(text, "Components", render_components(comps, typed))
     text = replace_table(text, "Edges", render_edges(edges))
     return text, changes, left
 
