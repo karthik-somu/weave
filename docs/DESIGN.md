@@ -1,6 +1,6 @@
 # weave — design
 
-v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map and live dashboard (v0.2) in a second one on 2026-11-27, and External plans and the progress digest (v0.3) in a third the same day, and many Harnesses from one repo (v0.13) and Hosts carrying Sessions (v0.15) in grilling sessions on 2026-12-13. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
+v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map and live dashboard (v0.2) in a second one on 2026-11-27, and External plans and the progress digest (v0.3) in a third the same day, and many Harnesses from one repo (v0.13) and Hosts carrying Sessions (v0.15) in grilling sessions on 2026-12-13, and Component Types and the Deployment picture (v0.16–v0.18) in one on 2026-12-15. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
 
 ## Shape
 
@@ -94,7 +94,7 @@ Tiers `deep` / `standard` / `fast`, mapped per Harness profile (`[harness.<name>
 
 ## Weave map
 
-`.orchestrator/weave-map.md` (named `MAP.md` in v0.2; loom renames it) is committed and canonical. It contains a Components table (name, purpose, path globs, `built` or `planned`) and an Edges table (from, to, label), which agents write and `loom draft` validates. `loom draft` regenerates the Mermaid diagram from those tables, so GitHub and IDE previews show the picture without the dashboard (ADR-0006).
+`.orchestrator/weave-map.md` (named `MAP.md` in v0.2; loom renames it) is committed and canonical. It contains a Components table (name, purpose, path globs, `built` or `planned`) and an Edges table (from, to, label), which agents write and `loom draft` validates. `loom draft` regenerates the Mermaid diagram from those tables, so GitHub and IDE previews show the picture without the dashboard (ADR-0006). Planned (ADR-0020): a Type column on Components (v0.16), and Deployment and Runs on tables for Nodes (v0.17).
 
 - **Planned Components.** Parts the design docs describe but no code implements yet. They may have no paths, are drawn dashed, and are exempt from the "matches no files" check.
 - **Drawing.** One sub-agent draws the Weave map, together with the progress digest: `standard` tier the first time, `fast` for refreshes. It reads `loom draft --outline`, a capped summary of folders, entry points and imports between folders, so it never needs the whole repo. Procedure: `skills/weave/reference/mapper.md`.
@@ -164,6 +164,9 @@ There is no server (ADR-0006).
 - **v0.13:** many Harnesses from one repo (ADR-0018): Harness profiles with context windows from published data, routing by a fit check with Size XS, Reviewer on another Harness, Hosts (T3 Code, Orca, herdr), the ACP client, VS Code hand-over, `loom wait`, `loom host`, `rethread` migration of `[models.*]`, install into every skills folder present.
 - **v0.14 (planned):** setup Ticket (`verify-<app>` skill + control CLI), feature-map links, verify-skill freshness.
 - **v0.15:** Hosts carry Sessions and loom keeps the record (ADR-0019): workers run no loom and write one Note file; loom claims at dispatch, resolves the brief's skills, and collects Notes into Handovers, Checkpoints, verdicts and Proofs (`loom collect`, `wait`, `rethread`); `loom wait` asks each Host read-only whether a Session is still going; Orca orchestration workers from inside Orca; Hermes's kanban board as a Host for the Hermes Harness; `loom bind` closes the Ticket's herdr terminals (`hc kill` then `hc rm`).
+- **v0.16 (planned, ADR-0020 stage A):** Component Types (`code`, `infra`, `data`, `doc`) drawn as shapes; Edges drawn from the caller with the information in the label, generic labels relabelled after approval; a dotted frame per repo with Outside services outside; `**Type:**` on every Ticket and checks by Type (`[verify] by_type`, on by default).
+- **v0.17 (planned, ADR-0020 stage B):** Nodes in a Deployment table and a Runs on table, environments from names the repo already uses, the Runs on Lens, Impact through Nodes; Terraform, Helm and Kubernetes through an opt-in cited model pass.
+- **v0.18 (planned, ADR-0020 stage C):** the Deployment picture: its own dashboard tab, one environment at a time, a split view with the Weave map sharing one selection; starts with a Graphviz-vs-D2 spike that amends ADR-0012.
 - **v2:** keeping formal models current (`maintain-formal-verification-skill`), `statechart`, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when

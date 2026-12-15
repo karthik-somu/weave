@@ -120,6 +120,10 @@ _Avoid_: map (on its own; a wayfinder map is a plan), diagram, architecture grap
 One named part of the codebase on the Weave map, with a one-line purpose and the paths it covers (none yet if it is only planned).
 _Avoid_: module, service, layer, box
 
+**Type**:
+What a Component, or the work in a Ticket, is made of: code, infra, data or doc. It decides the Component's shape on the Weave map and how a Ticket's work is checked.
+_Avoid_: kind, category, layer
+
 **Context file**:
 The one markdown file per Component (or per Feature) that an agent reads instead of the code around it: its links, written from code, and its prose, written once. It is the only file about that part an agent needs to open.
 _Avoid_: handoff file, notes, README, component doc
@@ -137,8 +141,20 @@ A link between two Components that a model found by reading the code, kept only 
 _Avoid_: inferred link, AI link, guessed link, read link
 
 **Lens**:
-One way of showing the Weave map that keeps every Component where it is and changes only which links and highlights are visible: Dependencies, Changes together or Impact.
+One way of showing the Weave map that keeps every Component where it is and changes only which links and highlights are visible: Dependencies, Changes together, Impact or Runs on.
 _Avoid_: view, diagram, tab, mode
+
+**Node**:
+Something that runs: an environment, cluster, host, container, function or data store, possibly inside another Node. Infra Components define Nodes, and Components run on them.
+_Avoid_: server, machine, resource, instance
+
+**Runs on**:
+The link from a Component to a Node it is deployed to. One Component may run on several Nodes, such as a cluster in prod and another in staging.
+_Avoid_: deployed to, hosted by, lives on
+
+**Deployment picture**:
+The picture of one environment's Nodes, nested inside one another, with the Components that run on each and the Outside services they reach. It sits beside the Weave map, not on it.
+_Avoid_: infra diagram, deployment view, infra map, topology
 
 **External plan**:
 A plan that lives outside weave and that weave only displays, such as a wayfinder effort in Matt Pocock's local tracker or a repo's own progress docs. Weave never edits it.

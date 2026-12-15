@@ -11,5 +11,6 @@ Facts about outside tools that weave (`loom`) depends on, with what the trial co
 | [acp.md](acp.md) | Agent Client Protocol client in `acp.py` | 2026-12-12, trial 2026-12-13 |
 | [codex.md](codex.md) | Codex's model catalog and how loom reaches Codex | trial 2026-12-13 |
 | [hermes-kanban.md](hermes-kanban.md) | Hermes Kanban board: not a Host for Codex/other CLIs; a Host for Hermes itself from v0.15 | 2026-12-13 |
+| [deployment-diagrams.md](deployment-diagrams.md) | How C4, arc42, 4+1, cloud vendors and diagram tools show deployment next to architecture; evidence for ADR-0020 | 2026-12-15 |
 
 Each note lists where the docs disagree with what loom's code calls.
