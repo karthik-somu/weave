@@ -233,8 +233,10 @@ def assign(files: list[str], comps: list[dict], root: Path | None = None) -> tup
     return owned, unmapped, overlapping
 
 
-def validate(m: dict, files: list[str], detail: str, root: Path | None = None) -> tuple[list[str], list[str], list[str]]:
-    """Return (errors, warnings, unmapped files)."""
+def validate(m: dict, files: list[str], detail: str, root: Path | None = None,
+             services: set[str] | frozenset[str] = frozenset()) -> tuple[list[str], list[str], list[str]]:
+    """Return (errors, warnings, unmapped files). `services` names the Outside services loom knows (services.json
+    plus the repo's own): an Edge may end at one with no Component row, as long as its other end is a Component."""
     errors, warnings = [], []
     comps = m["components"]
     if not comps:
@@ -259,10 +261,16 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None) -
             if not planned and not any(match(f, ng) for f in files):
                 errors.append(f"Component '{c['name']}': path `{g}` matches no files")
     known = set(names)
+    outside = set(services) - known  # a Component of the same name wins
     for e in m["edges"]:
-        for end in ("from", "to"):
-            if e[end] not in known:
-                errors.append(f"edge {e['from']} → {e['to']}: unknown Component '{e[end]}'")
+        bad = [e[end] for end in ("from", "to") if e[end] not in known and e[end] not in outside]
+        for n in bad:
+            near = next((x for x in sorted(known | outside) if x.lower() == n.lower()), None)
+            errors.append(f"edge {e['from']} → {e['to']}: unknown Component or Outside service '{n}'"
+                          + (f"; did you mean '{near}'?" if near else ""))
+        if not bad and e["from"] not in known and e["to"] not in known:
+            errors.append(f"edge {e['from']} → {e['to']}: neither end is a Component (an Edge to an Outside service "
+                          "starts or ends at one of this repo's Components)")
     e2, w2 = nd.validate(m.get("nodes", []), m.get("runs_on", []), known)
     errors += e2
     warnings += w2
@@ -318,10 +326,21 @@ def mermaid(m: dict, framed: list[dict] | None = None) -> str:
             out.append(f'    {ids[c["name"]]}{a}{label}{b}')
         out.append("  end")
         out.append(f"  style r{i + 1} fill:none,stroke-dasharray:3 3")
+    # an Edge to an Outside service (validated against services.json): a hexagon outside every repo frame
+    sids: dict[str, str] = {}
     for e in m["edges"]:
-        if e["from"] in ids and e["to"] in ids:
+        for end in ("from", "to"):
+            n = e[end]
+            if n and n not in ids and n not in sids and (e["from"] in ids or e["to"] in ids):
+                sids[n] = f"s{len(sids) + 1}"
+                out.append(f'  {sids[n]}{{{{"{q(n)}"}}}}')
+    if sids:
+        out += ["  classDef outside stroke:#2f8f9a", f"  class {','.join(sids.values())} outside"]
+    at = ids | sids
+    for e in m["edges"]:
+        if e["from"] in at and e["to"] in at:
             lbl = f'|"{q(e["label"])}"|' if e["label"] else ""
-            out.append(f"  {ids[e['from']]} -->{lbl} {ids[e['to']]}")
+            out.append(f"  {at[e['from']]} -->{lbl} {at[e['to']]}")
     planned = [ids[c["name"]] for c in m["components"] if c.get("status") == "planned"]
     if planned:
         out.append("  classDef planned stroke-dasharray: 5 5")

@@ -2010,6 +2010,12 @@ def lens_line(ls: dict, m: dict) -> str:
             + " · impact: loom unravel impact <Component|file>")
 
 
+def outside_names(loom: Loom) -> set[str]:
+    """Every Outside service loom knows by name: the ones `--labels` and the Lenses can find (services.json plus
+    the repo's own `.orchestrator/services.json`). An Edge may end at one with no Component row."""
+    return {s["name"] for s in lenses.load_services(loom.orch / "services.json")}
+
+
 def unlabeled_links(loom: Loom) -> list[str]:
     """Edges and Outside services found by code that have no row in the Edges table yet: words for a model (ADR-0012)."""
     data = loom.lens_data()
@@ -2929,7 +2935,7 @@ def cmd_draft(loom: Loom, a) -> None:
         m = draft.parse(text)
         detail = loom.detail(a.detail, m["detail"])
         files = draft.repo_files(loom.root)
-        errors, warnings, _ = draft.validate(m, files, detail, loom.root)
+        errors, warnings, _ = draft.validate(m, files, detail, loom.root, outside_names(loom))
         for w in warnings:
             print(f"  warning: {w}")
         if errors:

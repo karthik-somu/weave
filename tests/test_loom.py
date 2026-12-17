@@ -959,7 +959,7 @@ class MapTests(LoomTestCase):
         self.write_map(r, map_md([("API", "", ["src/api/**"]), ("Ghost", "", ["nope/**"])], [("API", "Nobody", "")]))
         out = self.loom("draft", cwd=r, ok=False)
         self.assertIn("`nope/**` matches no files", out)
-        self.assertIn("unknown Component 'Nobody'", out)
+        self.assertIn("unknown Component or Outside service 'Nobody'", out)
         self.assertIn("files belong to no Component", out)  # warning: web/, store, README
         thirteen = [(f"C{i}", "", ["src/**"]) for i in range(13)]
         self.write_map(r, map_md(thirteen))
@@ -968,6 +968,42 @@ class MapTests(LoomTestCase):
         self.assertIn("more than one Component", out)  # overlaps warn, first wins
         self.assertIn("detail=full", (r / ".orchestrator/weave-map.md").read_text())
         self.loom("draft", cwd=r)  # the stamped detail is remembered
+
+    def test_an_edge_may_end_at_an_outside_service(self):
+        # mapper.md step 6 and `draft --labels`: an Outside service needs no Component row, just the edge
+        r = self.fresh()
+        (r / "src/api/routes.py").write_text("from src.store import db\nimport anthropic\nimport sqlite3\n")
+        sh("git add -A && git commit -qm ai", r)
+        comps = [("API", "HTTP routes", ["src/api/**"]), ("Store", "persistence", ["src/store/"]),
+                 ("Web", "browser UI", ["web/**", "README.md"])]
+        self.write_map(r, map_md(comps, [("API", "Store", "reads rows from")]))
+        out = self.loom("draft", cwd=r)
+        self.assertIn("2 links found by code have no words yet", out)
+        labels = self.loom("draft", "--labels", cwd=r)
+        self.assertIn("API → Anthropic API (ai): src/api/routes.py imports anthropic", labels)
+        self.assertIn("API → SQLite (data)", labels)
+        self.write_map(r, map_md(comps, [("API", "Store", "reads rows from"), ("API", "Anthropic API", "sends prompts to"),
+                                         ("API", "SQLite", "stores sessions in")]))
+        out = self.loom("draft", cwd=r)
+        self.assertIn("3 Components, 3 edges", out)
+        self.assertNotIn("no words yet", out)  # the counter drops once the rows exist
+        self.assertIn("every link found by code already has a row", self.loom("draft", "--labels", cwd=r))
+        text = (r / ".orchestrator/weave-map.md").read_text()
+        self.assertIn('s1{{"Anthropic API"}}', text)  # drawn outside every repo frame
+        self.assertIn('c1 -->|"sends prompts to"| s1', text)
+        self.assertIn('c1 -->|"stores sessions in"| s2', text)
+        # a typo still fails, and so does a wrong case, with the name it means
+        self.write_map(r, map_md(comps, [("API", "Anthropic APl", "")]))
+        self.assertIn("unknown Component or Outside service 'Anthropic APl'", self.loom("draft", cwd=r, ok=False))
+        self.write_map(r, map_md(comps, [("API", "anthropic api", "")]))
+        self.assertIn("did you mean 'Anthropic API'", self.loom("draft", cwd=r, ok=False))
+        # one end must be a Component: the map says nothing about how two outside services talk
+        self.write_map(r, map_md(comps, [("Stripe", "SQLite", "")]))
+        self.assertIn("edge Stripe → SQLite: neither end is a Component", self.loom("draft", cwd=r, ok=False))
+        # a service named in the repo's own services.json counts too
+        (r / ".orchestrator/services.json").write_text('{"services": [{"name": "Ledger", "kind": "api"}]}')
+        self.write_map(r, map_md(comps, [("API", "Ledger", "posts journals to")]))
+        self.loom("draft", cwd=r)
 
     def test_drift_detects_new_unmapped_folders(self):
         r = self.fresh()
