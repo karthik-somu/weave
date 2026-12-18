@@ -43,3 +43,26 @@ The agent command comes from `agent_argv`: the Harness's CLI (`HOSTS["herdr"]["i
 
 - `hc --help`, `hc run --help`, `hc wait --help`, `hc --skill` (hc 0.1.23, read 2026-12-13).
 - herdr docs for the older `herdr` CLI: agent automation, agent skill file (read 2026-12-12), and https://github.com/herdrdev/herdr/blob/master/skills/herdr/SKILL.md (read 2026-12-13).
+
+## Machines (read 2026-12-18, for ADR-0023)
+
+Read from `hc machine --help`, `hc machine add --help`, `hc connect --help`, `hc run --help` and `hc --skill` (hc 0.1.23). Not yet tried against a real second computer; the v0.20 trial does that.
+
+- **Hub and spokes.** The computer that runs `hc machine add <target>` is the hub. `<target>` is anything `ssh` reaches: `vps`, `user@10.0.0.7:2222`, or a Host from `~/.ssh/config`. The hub runs `ssh <target> hc connect` and speaks hc's protocol over stdin/stdout. `--via '<command>'` replaces ssh with any command that passes bytes both ways and asks nothing, for example `fly ssh console -a app --pty=false -C`, or WSL. A `--via` Machine needs `--name`.
+- **Who connects.** Only the hub opens connections. Workers never talk to each other or to the hub. Each worker runs its own hc core, which owns its terminals; they keep running when the hub disconnects, or after `machine rm`.
+- **Addresses** look like `<machine>/t7`. They work with `hc wait`, `hc send`, `hc get` and `hc wait --children`.
+- **Remote commands:**
+  - `hc run --on <m> [--cwd <dir>] <argv>` starts a terminal there, and `--bg` starts it in the background. Remote paths start at that machine's home unless `--cwd` is set.
+  - `hc exec --on <m> --cwd <dir> <cmd>` runs a short command and returns its exact output, without a terminal.
+  - `hc file read|write|edit --on <m> <path>` reads and writes files there. `file edit` applies all its replacements or none.
+- **Upkeep:**
+  - `hc machine add --install` (or answering yes in a terminal) copies this hc there. `hc machine update` replaces it and restarts the core, and its terminals keep running.
+  - A failed SSH login shows `needs_login` and is retried slowly, up to every 10 minutes. `hc machine login <name>` reconnects now.
+  - `--temp` marks a short-lived sandbox Machine.
+- **Linux.** hc tries to enable systemd lingering so terminals outlive the login, and `machine add` warns if it can't.
+- **On the test Mac,** `hc machine ls --json` gave `{"machines":[]}` (2026-12-18).
+
+Unconfirmed until the trial:
+- whether `hc machine ls --json` gives each Machine's SSH target, which loom needs for `git push`
+- the exact JSON shape of a reachable Machine, a `needs_login` one and an offline one
+- how `hc get <machine>/tN --json` reports a worker the hub can't currently reach
