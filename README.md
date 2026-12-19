@@ -9,10 +9,17 @@ Weave is a persistent multi-agent development orchestrator, packaged as three ag
 | `/weave <objective>` | Reads the repo's Weave map and existing plans, shows the dashboard, grills you on the objective, then writes a spec, Tickets and Test contracts, and asks for your approval |
 | `/weave-run` | Recovers interrupted work, asks you to approve plans, dispatches ready Tickets, verifies the work, and integrates it |
 | `/unravel [<Component> \| flow "<journey>" \| all] [glance \| guide \| detail]` | Explains how the repo is built, read-only, at the depth you ask (see [Unravel](#unravel)). On a repo weave hasn't seen, it first offers one pass that maps the architecture and reads the existing plans |
+| `/weave-help [topic]` | Opens the **Start here** page in your browser, at your Harness's section or a topic's (a Harness name, `modes`, `machines`, `rules`, `loop`). The model never reads the page |
+
+How you type them depends on the Harness: `/weave` in Claude Code, Hermes and Antigravity; `$weave` in Codex (type `$` to mention a skill); in OpenCode, mention the skill (`@weave`) or ask for it by name, since OpenCode has no slash command for a skill. Checked against each Harness's docs on 2026-12-18.
+
+**First use (v0.19, ADR-0022).** The first `/weave` or `/unravel` on a computer opens the pre-written welcome page as the dashboard's Start here tab and prints three fixed lines. loom fills in what it detects (your Harnesses, Hosts, Machines, the token mode); no model writes or reads it. `~/.weave/welcomed` records that it was shown. Then a new repo gets one question, its token mode.
+
+**Token mode (v0.19, ADR-0021).** Each repo has a `token_mode`: `low` (the default, weave as before) or `high`, which spends more tokens for more detail. It is asked on the repo's first `loom warp`. High sets other defaults: the Weave map is drawn at `full` detail (2–3× the mapping tokens), `/unravel` with no level gives a `guide`, the Cited links and Nodes passes run (printing their estimate), Proofs are proposed on every Size M Ticket, and `unravel.confirm_above` is 5× higher. Gates never change. `loom warp --token-mode low|high` switches it; a hub's mode covers its child repos; every row has its own key, and a key you set wins (see [Configuration](#configuration)).
 
 `/weave-status` was retired in v0.5.0. Viewing moved to `/unravel` and acting to `/weave-run` (ADR-0008); `./install.sh` removes its old link.
 
-All three skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
+All four skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
 
 One folder over several git repos? Make it a **hub** with `loom warp --repo NAME=FOLDER` (once per child repo). Weave then plans, maps and runs work across every child while the children keep no weave files. See [Workspace mode](#workspace-mode).
 
@@ -157,6 +164,12 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | Key | Default | What it does |
 |---|---|---|
 | `autonomy` | `"supervised"` | `"autonomous"` skips the plan-approval and scope-change gates |
+| `token_mode` | `"low"` (asked on a repo's first `warp`) | `"high"` spends more tokens for more detail: it changes the defaults of the six keys marked *mode* below; gates are the same. Repos set up before v0.19 get `"low"` on their next `warp` or `rethread` |
+| `unravel.default_level` | *mode*: `"glance"` / `"guide"` | `/unravel` with no level |
+| `lenses.cited_links_pass` | *mode*: `"offer"` / `"run"` | `"run"` runs the Cited links pass without asking, printing its estimate first (under `confirm_above`) |
+| `lenses.nodes_pass` | *mode*: `"offer"` / `"run"` | The same for the Terraform/Helm/Kubernetes pass, when the objective is about where things run |
+| `proof.propose` | *mode*: `"offer"` / `"size-m"` | `"size-m"` proposes a Proof on every Size M Ticket while planning; you can drop any |
+| `machines.screenshots` | *mode*: `3` / `10` | v0.20 (ADR-0023); nothing reads it yet |
 | `gates.plan_approval` | `true` | You approve the Tickets before any work starts |
 | `gates.scope_change` | `true` | You approve changes to a Ticket's Owns or criteria mid-flight |
 | `gates.human_review_high_risk` | `true` | `Risk: high` Tickets need your review before they count as verified |
@@ -196,12 +209,13 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `verify.can_fail` | `true` | New tests must fail without the implementation (Tickets planned from v0.8) |
 | `proof.enabled` | `true` | `false` ignores every `**Proof:**` field; Tickets verify as before v0.8 |
 | `proof.formal` | `"off"` | `"ask"` offers formal verification for high-risk Tickets while planning |
-| `dashboard.open` | `true` | `/unravel` opens the dashboard; set `false` to only print the link |
+| `dashboard.open` | `true` | `/unravel` and the welcome open the dashboard; set `false` to only print the link or path |
 | `dashboard.check_seconds` | `30` | How often an open dashboard checks for updates |
 | `dashboard.reopen_hours` | `12` | Within this window `/unravel` prints the link instead of opening another tab |
-| `lenses.cited_links` | `"on"` | `"off"` stops weave offering, checking and drawing Cited links (links found by a model reading the code) |
-| `map.detail` | `"standard"` | `standard`: at most 12 Components and a light outline. `full`: no limit, deeper outline, 2–3× the mapping tokens, plus pan, zoom and search on the dashboard |
-| `unravel.confirm_above` | `150000` | A single guide or Flow estimated above this many tokens asks first (`all guide` and `all detail` always ask) |
+| `lenses.cited_links` | `"on"` | `"off"` stops weave offering, checking and drawing Cited links (links found by a model reading the code), in both token modes |
+| `lenses.deployment` | `"on"` | `"off"` turns off the Deployment and Runs on tables, the Deployment tab and the Nodes pass, in both token modes |
+| `map.detail` | *mode*: the map's own / `"full"` | `standard`: at most 12 Components and a light outline. `full`: no limit, deeper outline, 2–3× the mapping tokens, plus pan, zoom and search on the dashboard. Unset in low mode, a map keeps the detail it was drawn at (`standard` for a new one) |
+| `unravel.confirm_above` | `150000` | A single guide or Flow estimated above this many tokens asks first (`all guide` and `all detail` always ask). High token mode multiplies it by 5 |
 | `unravel.ai_patterns` | `[]` | Extra regexes that mark a commit as AI-assisted, on top of the built-in co-author trailers |
 
 On a repo that has a Weave map but no `config.toml` yet, you choose the detail when `/unravel` asks to map it. Say *full* for a large repo. Set `WEAVE_NO_BROWSER=1` to stop `loom` opening a browser on a given machine.

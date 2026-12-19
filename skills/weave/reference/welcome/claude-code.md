@@ -1,0 +1,5 @@
+- **Call the skills:** `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. Skills load from `~/.claude/skills` (where `install.sh` links them) or a repo's `.claude/skills`.
+- **Kept out of context:** each skill's `disable-model-invocation: true` is honoured, so it costs nothing until you type it.
+- **Dispatch from here:** native sub-agents (one background sub-agent per Ticket, on the model loom names); a running Host; ACP with `claude-agent-acp`; or a pasted brief.
+- **Best for in weave:** the Orchestrator. It runs Tickets in parallel with its own sub-agents and needs no Host.
+- **Secrets:** `loom selvage --write` writes Claude Code settings that stop agents reading `.env` files.

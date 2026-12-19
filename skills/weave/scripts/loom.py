@@ -39,6 +39,7 @@ import lenses  # noqa: E402  (sibling module: links found by code, ADRs 0012-001
 import cited  # noqa: E402  (sibling module: Cited links, ADR-0017)
 import nodes  # noqa: E402  (sibling module: Nodes and where Components run, ADR-0020 Stage B)
 import picture  # noqa: E402  (sibling module: the Deployment picture, ADR-0020 Stage C)
+import welcome  # noqa: E402  (sibling module: the pre-written Start here page, ADR-0022)
 import harness as H  # noqa: E402  (sibling module: Harness profiles, routing and Hosts, ADR-0018)
 import models as M  # noqa: E402  (sibling module: context windows from published data)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
@@ -69,8 +70,8 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.18.2"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
-DERIVED = ["STATE.json", "dashboard.html", "state.js", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
+LOOM_VERSION = "0.19.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+DERIVED = ["STATE.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json"]
 # keys whose values loom itself reads back or matches on (IDs, paths, states); redaction leaves them alone
@@ -84,6 +85,7 @@ HELP = """\
 loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
 
   warp [--repo NAME=FOLDER]    set up .orchestrator/ (--repo: a hub)    (init, workspace)
+  warp --token-mode low|high   low token use, or high for more detail (ADR-0021) (token mode)
   adopt <repo> [--clean]       move a child repo's weave state to the hub   (migrate)
   thread <feature> [--approve] validate a Feature's Tickets / approve plan  (lint, approve)
   pattern [--json | --component C]  status / one Component's work       (status)
@@ -108,6 +110,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   cut <ID> --reason R          cancel                                       (cancel)
   rethread                     recover stale Claims, rebuild indexes, refresh Harness profiles (recover)
   host [orca --allow]          Harness profiles and Hosts / set Orca up    (where work can run)
+  welcome [topic] [--first]    open the Start here page (--first: once per computer) (welcome, help)
   wait <ID>... [--timeout S]   block until a Session reports or stops, then collect (wait, no tokens)
   mend                         refresh the Weave map, progress, guides by code (refresh, free)
   selvage [--write]            Claude Code settings that stop agents reading .env files (block secrets)
@@ -411,6 +414,10 @@ def parse_lists(text: str) -> tuple[dict[str, list[str]], set[str]]:
 DEFAULT_CONFIG = """\
 # weave / loom configuration. Edit freely; loom re-reads it on every command.
 autonomy = "supervised"   # "supervised" | "autonomous" (autonomous skips plan + scope gates)
+# How many tokens weave spends for detail (ADR-0021). "low": each paid pass is offered with its estimate.
+# "high": more tokens for more detail: a full Weave map, /unravel guides, the cited-links and nodes passes,
+# Proofs on Size M Tickets (the commented keys below; each key you set wins). Gates are the same in both.
+token_mode = "{mode}"  # "low" | "high" (more detail); `loom warp --token-mode high` changes it
 
 [gates]
 plan_approval = true          # human approves Tickets before first dispatch
@@ -448,6 +455,7 @@ by_type = true    # each Ticket's **Type:** decides its checks: code a test, inf
 [proof]
 enabled = true    # false: ignore **Proof:** fields; Tickets verify as in v0.7
 formal = "off"    # "ask": offer formal verification for high-risk Tickets during planning (off costs no context)
+# propose = "offer" # "offer": list Proof offers with costs | "size-m": propose one on every Size M Ticket (high mode)
 
 [fibre]
 # pack = "~/weave-skill-pack"  # a Skill pack (`loom fibre --pack DIR`); when set it always wins
@@ -459,11 +467,22 @@ check_seconds = 30 # how often an open dashboard checks for updates
 reopen_hours = 12  # within this window /unravel prints the link instead of opening another tab
 
 [map]
-detail = "standard" # "standard": at most 12 Components, light outline · "full": no limit, 2-3x the mapping tokens
+# detail = "standard" # "standard": at most 12 Components, light outline · "full": no limit, 2-3x the mapping tokens (high mode)
 
 [unravel]
 confirm_above = 150000 # ask before a single guide or Flow estimated above this many tokens (all guide/detail always asks)
 ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top of the built-in co-author trailers
+# default_level = "glance" # /unravel with no level: "glance" (free) | "guide" (high mode) | "detail"
+                           # high mode also asks only above 5x confirm_above
+
+# [lenses]                   # uncomment the table with any key you set
+# cited_links = "off"        # switch the Cited links pass off, in both token modes
+# deployment = "off"         # switch the Deployment picture and the Nodes pass off, in both token modes
+# cited_links_pass = "offer" # "offer": ask with the estimate | "run": run it, printing the estimate (high mode)
+# nodes_pass = "offer"       # the same for the Terraform/Helm/Kubernetes pass, when the objective is about where things run
+
+# [machines]
+# screenshots = 3  # v0.20 (ADR-0023), unused until then: screenshots per computer-use Ticket (high mode: 10)
 
 [pipeline]
 decision = "ask"  # "ask": /weave proposes a final Pipeline Feature when the repo has no CI · "planned" · "later" · "declined"
@@ -471,6 +490,26 @@ decision = "ask"  # "ask": /weave proposes a final Pipeline Feature when the rep
 # Harness profiles (ADR-0018): one table per installed Harness. loom fills lines marked `# loom:` and keeps
 # them fresh on `warp` / `rethread`; a line you write yourself (without that mark) always wins.
 {harness}"""
+
+
+MODES = ("low", "high")
+# What each token mode sets (ADR-0021), as (low, high). Every row has its own key; a key the user writes wins.
+MODE_DEFAULTS = {
+    ("unravel", "default_level"): ("glance", "guide"),
+    ("map", "detail"): ("standard", "full"),          # low leaves it to the map's own stamp, as before
+    ("lenses", "cited_links_pass"): ("offer", "run"),
+    ("lenses", "nodes_pass"): ("offer", "run"),       # runs only when the objective is about where things run
+    ("proof", "propose"): ("offer", "size-m"),
+    ("machines", "screenshots"): (3, 10),             # v0.20 (ADR-0023): nothing reads it yet
+}
+MODE_QUESTION = """\
+Token mode for this repo: low (default), or high to spend more tokens for more detail?
+  low:  /unravel starts at glance (free); each paid pass is offered with its estimate. This is weave as before.
+  high: the map is drawn at full detail (2-3x the mapping tokens) and /unravel gives a guide; the cited-links
+        and nodes passes run and Proofs are proposed on Size M Tickets, each printing its estimate;
+        it asks only above 5x confirm_above. Gates are the same in both modes.
+Answer: `loom warp --token-mode high`, or nothing for low. More: the welcome's Token modes section (`loom welcome modes`)."""
+MODE_NOTE = "Token mode: low. `loom warp --token-mode high` spends more tokens for more detail."
 
 
 class Loom:
@@ -512,6 +551,50 @@ class Loom:
         if self.cfg.get("autonomy") == "autonomous" and name in {"plan_approval", "scope_change"}:
             return False
         return bool(self.c("gates", name, True))
+
+    @property
+    def token_mode(self) -> str:
+        """`token_mode` (ADR-0021): "low" when unset. A hub's mode covers its child repos (they share its config)."""
+        m = str(self.cfg.get("token_mode", "low")).strip().lower()
+        if m not in MODES:
+            raise LoomError(f"token_mode must be \"low\" or \"high\", not '{m}' (in .orchestrator/config.toml)")
+        return m
+
+    def effective(self, section: str, key: str):
+        """A key the token mode sets: the key if the user set it, else the mode's default (ADR-0021).
+
+        The existing switches win in both modes: a pass switched off is "off" whatever the mode says."""
+        if (section, key) == ("unravel", "confirm_above"):
+            base = int(self.c("unravel", "confirm_above", 150000)) if self.warped else 150000
+            return base * 5 if self.token_mode == "high" else base
+        if (section, key) not in MODE_DEFAULTS:
+            raise KeyError(f"{section}.{key} is not set by the token mode")
+        switch = {("lenses", "cited_links_pass"): cited_on, ("lenses", "nodes_pass"): deployment_on,
+                  ("proof", "propose"): lambda lm: bool(lm.c("proof", "enabled", True))}.get((section, key))
+        if switch and not switch(self):
+            return "off"
+        v = self.c(section, key, None)
+        return v if v is not None else MODE_DEFAULTS[(section, key)][MODES.index(self.token_mode)]
+
+    def pass_how(self, key: str, tokens: int) -> str:
+        """How the skill treats one optional pass: ask first, or (high mode) run it with the estimate printed."""
+        if self.effective("lenses", key) == "run" and tokens <= self.effective("unravel", "confirm_above"):
+            return "token mode runs it: print this estimate, then run" + (
+                " if the objective is about where things run, else skip it" if key == "nodes_pass" else "")
+        return "ask first"
+
+    def mode_line(self) -> str:
+        """One line for `pattern`, the planning summary and the dashboard header."""
+        if self.token_mode == "low" and all(self.c(s, k, None) is None for s, k in MODE_DEFAULTS):
+            unset = self.warped and "token_mode" not in self.cfg
+            return ("Token mode: low" + (" (not set yet)" if unset else "")
+                    + " · `loom warp --token-mode high` spends more tokens for more detail")
+        return (f"Token mode: {self.token_mode}{' (more detail)' if self.token_mode == 'high' else ''} · /unravel with no level: {self.effective('unravel', 'default_level')}"
+                f" · map detail: {self.detail()}"
+                f" · cited-links pass: {self.effective('lenses', 'cited_links_pass')}"
+                f" · nodes pass: {self.effective('lenses', 'nodes_pass')}"
+                f" · Proofs: {self.effective('proof', 'propose')}"
+                f" · asks above {self.effective('unravel', 'confirm_above'):,} tokens · gates unchanged")
 
     @property
     def harness(self) -> str:
@@ -599,7 +682,9 @@ class Loom:
             gi.write_text("\n".join(have + missing) + "\n")
 
     def detail(self, override: str | None = None, stamped: str | None = None) -> str:
-        d = override or (self.c("map", "detail", None) if self.warped else None) or stamped or "standard"
+        # your key, then high token mode's "full" (ADR-0021), then the detail the map was drawn at
+        mode = "full" if self.warped and self.token_mode == "high" else None
+        d = override or (self.c("map", "detail", None) if self.warped else None) or mode or stamped or "standard"
         if d not in draft.DETAIL:
             raise LoomError(f"map detail must be one of {sorted(draft.DETAIL)}, not '{d}'")
         return d
@@ -1287,6 +1372,8 @@ class Loom:
             "check_seconds": self.c("dashboard", "check_seconds", 30),
             "generated": iso(), "root": str(self.root), "project": self.root.name, "harness": self.harness, "tier": self.tier,
             "autonomy": self.cfg.get("autonomy", "supervised"),
+            "token_mode": self.token_mode, "token_mode_line": self.mode_line(),
+            "welcome": welcome_fragment(self),
             "concurrency": self.c("run", "concurrency", 3),
             "features": feats, "tickets": tix,
             "workspace": [{"name": r.name, "path": str(r.path), "prefix": r.prefix, "base": self.base_of(r)}
@@ -1374,12 +1461,12 @@ class Loom:
                 todo = cited_pending(self)
                 if todo["components"]:
                     nxt.append(f"cited links: {len(todo['components'])} Components could get links code can't see, "
-                               f"about {todo['tokens'] // 1000}k tokens → loom draft --cited (ask first)")
+                               f"about {todo['tokens'] // 1000}k tokens → loom draft --cited ({self.pass_how('cited_links_pass', todo['tokens'])})")
             with contextlib.suppress(LoomError, OSError, ValueError):
                 todo = deploy_pending(self, draft.parse(self.map_path.read_text()))
                 if todo["files"]:
                     nxt.append(f"nodes: {len(todo['files'])} Terraform, Helm or Kubernetes files could add Nodes, "
-                               f"about {todo['tokens'] // 1000}k tokens → loom draft --nodes (ask first)")
+                               f"about {todo['tokens'] // 1000}k tokens → loom draft --nodes ({self.pass_how('nodes_pass', todo['tokens'])})")
         return nxt
 
 
@@ -1692,11 +1779,51 @@ def warp_workspace(loom: Loom) -> list[str]:
     return notes
 
 
+MODE_LINE = 'token_mode = "{v}"  # "low" | "high" (more tokens for more detail; ADR-0021); gates are the same in both'
+
+
+def set_mode(loom: Loom, mode: str) -> str:
+    """Write the top-level `token_mode`, replacing the user's line too: `loom warp --token-mode` is the user asking."""
+    p = loom.orch / "config.toml"
+    lines = p.read_text().splitlines()
+    top = next((i for i, l in enumerate(lines) if SECTION_RE.match(l)), len(lines))  # top-level keys sit above every table
+    at = next((i for i in range(top) if re.match(r"^\s*token_mode\s*=", lines[i])), None)
+    if at is not None:
+        lines[at] = MODE_LINE.format(v=mode)
+    else:
+        after = next((i + 1 for i in range(top) if re.match(r"^\s*autonomy\s*=", lines[i])), None)
+        lines.insert(after if after is not None else top, MODE_LINE.format(v=mode))
+    p.write_text("\n".join(lines) + "\n")
+    loom._cfg = None
+    return mode
+
+
+OLD_MAP_DETAIL = 'detail = "standard" # "standard": at most 12 Components, light outline · "full": no limit, 2-3x the mapping tokens'
+
+
+def free_map_detail(loom: Loom) -> None:
+    """`[map] detail = "standard"` exactly as warp wrote it before v0.19 is a default, not a choice: comment it out."""
+    p = loom.orch / "config.toml"
+    text = p.read_text()
+    if re.search(rf"^{re.escape(OLD_MAP_DETAIL)}$", text, re.M):
+        p.write_text(re.sub(rf"^{re.escape(OLD_MAP_DETAIL)}$", "# " + OLD_MAP_DETAIL + " (high mode)", text, flags=re.M))
+        loom._cfg = None
+
+
+def ensure_mode(loom: Loom) -> list[str]:
+    """Repos set up before v0.19 get `token_mode = "low"` without a question, and one printed line (ADR-0021)."""
+    if not loom.warped or "token_mode" in loom.cfg:
+        return []
+    free_map_detail(loom)
+    set_mode(loom, "low")
+    return [MODE_NOTE]
+
+
 def cmd_warp(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     if run(["git", "rev-parse", "--verify", "HEAD"], loom.root, False).returncode != 0:
         raise LoomError("the repo has no commits yet; make an initial commit first")
-    created = []
+    created, mode_notes, ask = [], [], False
     with loom.lock():
         for d in ("features", "claims"):
             (loom.orch / d).mkdir(parents=True, exist_ok=True)
@@ -1705,9 +1832,20 @@ def cmd_warp(loom: Loom, a) -> None:
             base = git(loom.root, "rev-parse", "--abbrev-ref", "HEAD")
             suite = json.dumps(detect_suite(loom.root))
             names = [n for n in dict.fromkeys(H.installed({}) + [loom.harness]) if n in H.KNOWN]
-            cfg.write_text(DEFAULT_CONFIG.format(base=base, repo=loom.root.name, suite=suite,
+            cfg.write_text(DEFAULT_CONFIG.format(base=base, repo=loom.root.name, suite=suite, mode=a.token_mode or "low",
                                                  harness=harness_tables(names, {}, models_offline(loom))))
             created.append(".orchestrator/config.toml")
+            ask = not a.token_mode  # a repo's first run: the skill relays the question, loom words it
+        elif a.token_mode:
+            loom._cfg = None
+            before = loom.cfg.get("token_mode")
+            free_map_detail(loom)
+            set_mode(loom, a.token_mode)
+            mode_notes.append(f"Token mode: {a.token_mode}" + (" (more tokens for more detail)" if a.token_mode == "high" else "")
+                              + ("" if before == a.token_mode else f" (was {before or 'unset, so low'})"))
+        else:
+            loom._cfg = None
+            mode_notes += ensure_mode(loom)
         loom.ensure_gitignore()
         (loom.orch / "events.jsonl").touch()
         # agent instruction files: edit whichever exists; never create AGENTS.md beside an existing CLAUDE.md
@@ -1754,6 +1892,10 @@ def cmd_warp(loom: Loom, a) -> None:
     print(f"  agents  {target.name} (weave block)")
     for c in created:
         print(f"  created {c}")
+    for n in mode_notes:
+        print(n)
+    if ask:
+        print(MODE_QUESTION)
 
 
 def cmd_thread(loom: Loom, a) -> None:
@@ -1940,6 +2082,8 @@ def cmd_pattern(loom: Loom, a) -> None:
         print("workspace · hub + " + ", ".join(f"{r['name']} ({r['prefix']}, base {r['base']})" for r in s["workspace"][1:]))
     if not s["warped"]:
         print("not set up for planning yet: run `loom warp` before planning a Feature")
+    else:
+        print(s["token_mode_line"])
     if s["map"]:
         m = s["map"]
         n_items = m["linked"] + len(m["unlinked"])
@@ -2138,7 +2282,7 @@ def cmd_unravel(loom: Loom, a) -> None:
         return
     if act == "estimate":
         target = " ".join(args) or "all"
-        level = a.level or "guide"
+        level = a.level or (d if (d := loom.effective("unravel", "default_level")) != "glance" else "guide")
         if target.lower() == "flow":
             n = unravel.estimate("guide", [], flows=1)
             what = "one Flow"
@@ -2153,7 +2297,7 @@ def cmd_unravel(loom: Loom, a) -> None:
             c = loom.component(target)
             n = unravel.estimate(level, list(loom.unravel_facts([c["name"]]).values()))
             what = f"the {c['name']} guide at {level}"
-        limit = loom.c("unravel", "confirm_above", 150000) if loom.warped else 150000
+        limit = loom.effective("unravel", "confirm_above")
         ask = level != "glance" and (target.lower() == "all" or n > limit)
         print(f"estimate: about {n:,} tokens for {what} (arithmetic from line counts; actual use varies)"
               + ("\nask the user before starting" if ask else ""))
@@ -4081,7 +4225,7 @@ def cmd_rethread(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_orch()
     with loom.lock():
-        cfg_notes = migrate_config(loom) + refresh_profiles(loom)
+        cfg_notes = migrate_config(loom) + refresh_profiles(loom) + ensure_mode(loom)
     for n in cfg_notes:
         print(n)
     if not loom.warped:  # a Weave map but no Features yet: nothing to recover
@@ -4558,10 +4702,13 @@ def proof_offers(loom: Loom, feature: str) -> None:
         print("Proofs are off ([proof] enabled = false in .orchestrator/config.toml); nothing to offer.")
         return
     formal = loom.c("proof", "formal", "off") == "ask"
+    size_m = loom.effective("proof", "propose") == "size-m"
     print(f"Proof offers for '{feature}'. Each needs the user's yes; once written, re-running a Proof costs no tokens.")
+    if size_m:
+        print("Token mode high: propose a Proof on every Size M Ticket (marked `proposed`) with its cost; the user can drop any.")
     for t in tix.values():
         size = t.size if t.size in PROVER_TOKENS else "M"
-        have = " (has a Proof)" if t.proof else ""
+        have = " (has a Proof)" if t.proof else (" proposed" if size_m and t.size == "M" else "")
         print(f"  {t.id:<12} {t.title[:44]:<44} {t.size or '?'} {t.risk or '?':<6} Prover ≈ {PROVER_TOKENS[size] // 1000}k tokens{have}")
         if formal and t.risk == "high" and (m := FORMAL_RE.search(t.text)):
             tools = [x for x in FORMAL_TOOLS if shutil.which(x)]
@@ -5036,6 +5183,75 @@ def cmd_fibre(loom: Loom | None, a) -> None:
 
 # ---------------------------------------------------------------- dashboard
 
+# ---------------------------------------------------------------- the welcome (ADR-0022)
+
+def weave_home() -> Path:
+    return Path.home() / ".weave"
+
+
+def welcome_fragment(loom: Loom) -> str | None:
+    """The Start here tab's HTML, when `loom welcome` has built it into this repo's dashboard."""
+    with contextlib.suppress(OSError):
+        return (loom.orch / "welcome.html").read_text()
+    return None
+
+
+def welcome_html(loom: Loom | None, home: str) -> str:
+    cfg = loom.cfg if loom else {}
+    mode = loom.token_mode if loom and loom.warped else "low (not set: this folder has no `.orchestrator/config.toml` yet)"
+    hosts = []
+    for h in H.host_order(cfg):
+        exe = H.host_bin(h)
+        hosts.append((H.HOSTS[h]["title"], "not installed" if not exe else ("running" if H.host_running(h) else "not running")))
+    readme = SKILL_DIR.parent.parent / "README.md"
+    url = readme.resolve().as_uri() if readme.exists() else "https://github.com/karthik-somu/weave#readme"
+    return welcome.sections(home, welcome.facts(home, H.installed(cfg), hosts, mode, url))
+
+
+FIRST_LINES = """weave plans an objective into small Tickets kept in this repo, runs each in its own worker Session, and checks the work before it merges.
+Commands: {w} <objective> plans · {wr} runs the plan · {u} explains the repo · {wh} opens the guide again.
+The welcome page is {where}."""
+
+
+def cmd_welcome(loom: Loom | None, a) -> None:
+    """Build the Start here page and open it at a section; --first does it once per computer (ADR-0022)."""
+    marker = weave_home() / "welcomed"
+    if a.first and marker.exists():
+        return
+    cfg = loom.cfg if loom else {}
+    home = H.detect_home(cfg)
+    try:
+        at = welcome.anchor(a.topic, home)
+    except ValueError as exc:
+        raise LoomError(str(exc)) from exc
+    body = welcome_html(loom, home)
+    if loom and (loom.warped or loom.map_path.exists()):
+        loom.orch.mkdir(parents=True, exist_ok=True)
+        loom.ensure_gitignore()
+        (loom.orch / "welcome.html").write_text(body)
+        path = write_tapestry(loom, loom.snapshot())
+        url = f"{path.as_uri()}#start:{at}"
+    else:  # not a weave repo yet (or not a git repo): a page of its own beside the marker
+        weave_home().mkdir(parents=True, exist_ok=True)
+        path = weave_home() / "welcome.html"
+        path.write_text(welcome.standalone(body))
+        url = f"{path.as_uri()}#{at}"
+    if a.first:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(iso() + "\n")
+    if not (loom.c("dashboard", "open", True) if loom else True):
+        how = f"at {path}  (dashboard.open is off; section #{at})"
+    elif launch(url):
+        how = f"open in your browser: {url}"
+    else:
+        how = f"at {url}  (no browser reachable from this shell; open it on your machine)"
+    if a.first:
+        c = {k: welcome.call(home, s) for k, s in (("w", "weave"), ("wr", "weave-run"), ("u", "unravel"), ("wh", "weave-help"))}
+        print(FIRST_LINES.format(where=how, **c))
+    else:
+        print(f"Start here: {how}")
+
+
 def write_tapestry(loom: Loom, state: dict) -> Path:
     """Write state.js (data) then dashboard.html (a fixed shell that polls state.js)."""
     from tapestry import render_shell, render_state  # sibling module
@@ -5090,6 +5306,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = ap.add_subparsers(dest="cmd")
     sp.add_parser("help")
     p = sp.add_parser("warp"); p.add_argument("--repo", action="append", metavar="NAME=FOLDER")
+    p.add_argument("--token-mode", choices=list(MODES), help="low token use, or high for more detail (ADR-0021)")
     p = sp.add_parser("adopt"); p.add_argument("repo"); p.add_argument("--clean", action="store_true")
     p = sp.add_parser("thread"); p.add_argument("feature"); p.add_argument("--approve", action="store_true")
     p.add_argument("--proofs", action="store_true")
@@ -5130,6 +5347,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--component")
     p = sp.add_parser("compare"); p.add_argument("actual"); p.add_argument("expected")
     p.add_argument("--rtol", type=float); p.add_argument("--atol", type=float)
+    p = sp.add_parser("welcome"); p.add_argument("topic", nargs="?"); p.add_argument("--first", action="store_true")
     p = sp.add_parser("fibre"); p.add_argument("skill", nargs="?"); p.add_argument("--cat", action="store_true")
     p.add_argument("--pack", metavar="DIR")
     p.add_argument("--refresh", action="store_true")
@@ -5157,6 +5375,12 @@ def main(argv: list[str] | None = None) -> int:
             cmd_fibre(None, args)
         elif args.cmd == "compare":
             cmd_compare(args)
+        elif args.cmd == "welcome":  # works outside a git repo too: the page then stands on its own
+            try:
+                loom = Loom()
+            except LoomError:
+                loom = None
+            cmd_welcome(loom, args)
         else:
             loom = Loom()
             COMMANDS[args.cmd](loom, args)

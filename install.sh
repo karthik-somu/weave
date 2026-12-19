@@ -4,10 +4,11 @@
 #                                           ~/.gemini/config/skills when those exist
 #   ./install.sh DIR [DIR...]            -> only these folders
 #   ./install.sh --only unravel [DIR...] -> just /unravel, to understand a repo without running weave
+# It ends with a fixed message: where the skills went and the first command in each Harness (ADR-0022).
 # ~/.agents/skills is read by Codex, OpenCode, Gemini and (in a workspace) Antigravity.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-skills=(weave weave-run unravel)
+skills=(weave weave-run unravel weave-help)
 if [ "${1:-}" = "--only" ]; then
   [ -n "${2:-}" ] || { echo "usage: ./install.sh --only <skill> [dir...]"; exit 1; }
   skills=("$2"); shift 2
@@ -37,3 +38,15 @@ for dest in "${dests[@]}"; do
     rm "$old" && echo "removed $old (replaced by /unravel and /weave-run)"
   fi
 done
+# A fixed closing message (ADR-0022): where the skills went and the first command in each Harness
+cat <<EOF
+
+weave is installed in: ${dests[*]}
+First command, in the Harness you use (open a repo there first):
+  Claude Code    /weave <objective>     (reads ~/.claude/skills)
+  Codex          \$weave <objective>     (type \$ to mention a skill; reads ~/.agents/skills)
+  OpenCode       @weave <objective>     (mention the skill by name; reads ~/.agents/skills)
+  Hermes         /weave <objective>     (reads ~/.hermes/skills)
+  Antigravity    /weave <objective>     (reads ~/.gemini/config/skills and ~/.agents/skills)
+The first /weave or /unravel on this computer opens the welcome page in your browser; /weave-help opens it again.
+EOF

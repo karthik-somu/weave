@@ -164,6 +164,14 @@ _Avoid_: imported plan, legacy plan, Feature (a Feature is weave's own)
 One issue in an External plan. It keeps the status its source gives it; weave can take it over by creating a Ticket that links back to it.
 _Avoid_: imported ticket, issue (on its own)
 
+**Token mode**:
+A repo's choice (`token_mode`), `low` or `high`: whether weave spends more tokens for more detail by default. It sets the defaults of the optional passes (the `/unravel` level, the Cited links and Nodes passes, Proof proposals), never the gates. A key set by hand wins over it.
+_Avoid_: budget, effort level, quality mode
+
+**Welcome**:
+The pre-written Start here page that ships with weave. loom fills in only facts it detects and opens it in the browser, once per computer and again with `/weave-help`; no model reads or writes it.
+_Avoid_: onboarding, tutorial, intro message
+
 **Unravel**:
 The read-only way to understand how a repo is built, at the depth asked for: the Overview, one Component guide, one Flow, or all of them. It describes what is there; it never rates it.
 _Avoid_: audit, review, analysis, deep dive

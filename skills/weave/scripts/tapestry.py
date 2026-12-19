@@ -148,6 +148,8 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .btn { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
 .btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .dtree ul { margin: 2px 0; padding-left: 18px; }
+.welcome { max-width: 900px; font-size: 15px; line-height: 1.55; } .welcome h3 { border-top: 1px solid var(--line); padding-top: 12px; }
+.welcome a { color: var(--accent); } .welcome pre { overflow-x: auto; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 2px solid var(--c); vertical-align: -2px; margin-right: 4px; }
 </style>
 </head>
@@ -160,7 +162,7 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 <main id="view"></main>
 <div id="toast" role="status" aria-live="polite"></div>
 <script>
-let S = null, PENDING = null, TAB = null;
+let S = null, PENDING = null, TAB = null, SEC = "";
 const ORDER = ["PLANNED","READY","IN_PROGRESS","PAUSED","AWAITING_VERIFICATION","REWORK","VERIFIED","INTEGRATED","BLOCKED","CANCELLED"];
 const VAR = {PLANNED:"planned",READY:"ready",IN_PROGRESS:"progress",PAUSED:"paused",AWAITING_VERIFICATION:"await",REWORK:"rework",VERIFIED:"verified",INTEGRATED:"integrated",BLOCKED:"blocked",CANCELLED:"cancelled"};
 const col = s => `var(--s-${VAR[s]||'planned'})`;
@@ -173,6 +175,7 @@ const ago = ts => { if(!ts) return "never"; const s=(Date.now()-Date.parse(ts))/
 
 let SEL = null, SELNODE = null, SELSVC = null, ENV = "", ENVD = null, SPLIT = false;
 const TABS = {
+  start() { return S.welcome ? `<div class="card welcome">${S.welcome}</div>` : `<div class="card">Run <code>loom welcome</code> to build the Start here page.</div>`; },
   map() { return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : ""); },
   deploy() { return deployView(); },
   flows() { return flowsView(); },
@@ -325,23 +328,28 @@ function bar(ts) { const n = ts.length || 1;
     return k ? `<span title="${s}: ${k}" style="width:${100*k/n}%;background:${col(s)}"></span>` : ""; }).join("")}</div>`; }
 function show() {
   T = Object.values(S.tickets);
-  if (!TAB) { TAB = (location.hash.slice(1) in TABS) ? location.hash.slice(1) : (S.default_tab in TABS ? S.default_tab : "roadmap");
-    try { history.replaceState(null, "", "#" + TAB); } catch {} }
+  if (!TAB) { const [h, sec] = location.hash.slice(1).split(":");
+    TAB = (h in TABS && (h !== "start" || S.welcome)) ? h : (S.default_tab in TABS ? S.default_tab : "roadmap");
+    SEC = TAB === "start" ? (sec || "") : "";
+    try { history.replaceState(null, "", "#" + TAB + (SEC ? ":" + SEC : "")); } catch {} }
   document.getElementById('proj').textContent = S.project || "weave";
   document.getElementById('proj').title = S.root || "";
   if (!PENDING) document.title = baseTitle();
   document.getElementById('meta').textContent =
-    `last updated ${new Date(S.generated).toLocaleTimeString()} from ${S.harness} · ${S.tier} dispatch · ${S.autonomy} · concurrency ${S.concurrency}`;
-  document.getElementById('tabs').innerHTML = Object.keys(TABS).map(k =>
-    `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k === "deploy" ? "Deployment" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
+    `last updated ${new Date(S.generated).toLocaleTimeString()} from ${S.harness} · ${S.tier} dispatch · ${S.autonomy} · concurrency ${S.concurrency}`
+    + (S.warped ? ` · Token mode: ${S.token_mode || "low"}` : "");
+  document.getElementById('tabs').innerHTML = Object.keys(TABS).filter(k => k !== "start" || S.welcome).map(k =>
+    `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k === "deploy" ? "Deployment" : k === "start" ? "Start here" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
   const y = window.scrollY;
   document.getElementById('view').innerHTML = TABS[TAB]();
   if (TAB === "map") { if (S.map && S.lenses && VIZ_OK) drawLens(); else wireMap(); }
   if (TAB === "map" && SEL) drawInside();
   if (TAB === "deploy") drawDeploy();
-  window.scrollTo(0, y);
+  const el = TAB === "start" && SEC ? document.getElementById(SEC) : null;
+  if (el) { el.scrollIntoView(); SEC = ""; } else window.scrollTo(0, y);
 }
-window.addEventListener('hashchange', () => { const h = location.hash.slice(1); if (h in TABS) { TAB = h; show(); } });
+window.addEventListener('hashchange', () => { const [h, sec] = location.hash.slice(1).split(":");
+  if (h in TABS) { TAB = h; SEC = h === "start" ? (sec || "") : ""; show(); } });
 
 /* ---------- Lenses: one map, drawn by the vendored Graphviz (ADR-0012) ---------- */
 let VIZ = null, VIZ_OK = typeof Viz !== "undefined", LENS = "deps";

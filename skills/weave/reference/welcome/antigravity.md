@@ -1,0 +1,4 @@
+- **Call the skills:** type the skill as a slash command: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. Antigravity reads `~/.gemini/config/skills` and `~/.agents/skills`; `install.sh` links both when they exist. After a change, `/skills reload`.
+- **Kept out of context:** Antigravity has no switch like `disable-model-invocation`, so the skill descriptions may cost a little context.
+- **Dispatch from here:** native sub-agents; a running Host (T3 Code, Orca, herdr); ACP with `agy acp`; or a pasted brief.
+- **Best for in weave:** a worker or a Reviewer on another Harness.

@@ -6,14 +6,15 @@ weave keeps token use low by default. `/unravel` starts at `glance`, which is fr
 
 **So a repo has one token mode, `low` or `high`, chosen once on its first run. The mode sets the defaults of the optional passes. The gates are the same in both modes.**
 
-- **Asked once.** On a repo's first run, `loom warp` asks "Low token use (default) or high detail?" and writes `[weave] detail = "low"` or `"high"` to `config.toml`. `loom warp --detail high` (or editing the line) changes it later.
-- **Repos that already use weave** get `low` on their next `/weave` without being asked. loom prints one line: "Token mode: low. `loom warp --detail high` for more detail."
+- **Asked once.** On a repo's first run, `loom warp` asks "low (default), or high to spend more tokens for more detail?" and writes `token_mode = "low"` or `"high"` at the top of `config.toml`, beside `autonomy` (named on 2026-12-19: the name says what the choice costs, and the question and every line that shows the mode say what high buys). `loom warp --token-mode high` (or editing the line) changes it later.
+- **Repos that already use weave** get `low` on their next `/weave` without being asked. loom prints one line: "Token mode: low. `loom warp --token-mode high` spends more tokens for more detail."
 - **Workspace mode.** A hub's mode covers its child repos (ADR-0011). Child repos aren't asked.
 - **Low** is exactly today's behaviour.
 - **High** changes these defaults:
 
 | | Low (today) | High |
 |---|---|---|
+| Weave map detail (`[map] detail`, decided 2026-12-19) | `standard` | `full` (no limit, 2–3× the mapping tokens) |
 | `/unravel` with no level | `glance` (free) | `guide` |
 | Cited-links pass while mapping | offered with an estimate | runs, with the estimate shown |
 | Terraform/Helm/Kubernetes pass | offered | runs when the objective is about where things run |
