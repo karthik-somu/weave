@@ -46,7 +46,7 @@ The agent command comes from `agent_argv`: the Harness's CLI (`HOSTS["herdr"]["i
 
 ## Machines (read 2026-12-18, for ADR-0023)
 
-Read from `hc machine --help`, `hc machine add --help`, `hc connect --help`, `hc run --help` and `hc --skill` (hc 0.1.23). Not yet tried against a real second computer; the v0.20 trial does that.
+Read from `hc machine --help`, `hc machine add --help`, `hc connect --help`, `hc run --help` and `hc --skill` (hc 0.1.23). Not yet tried against a real second computer; the v0.21 trial does that.
 
 - **Hub and spokes.** The computer that runs `hc machine add <target>` is the hub. `<target>` is anything `ssh` reaches: `vps`, `user@10.0.0.7:2222`, or a Host from `~/.ssh/config`. The hub runs `ssh <target> hc connect` and speaks hc's protocol over stdin/stdout. `--via '<command>'` replaces ssh with any command that passes bytes both ways and asks nothing, for example `fly ssh console -a app --pty=false -C`, or WSL. A `--via` Machine needs `--name`.
 - **Who connects.** Only the hub opens connections. Workers never talk to each other or to the hub. Each worker runs its own hc core, which owns its terminals; they keep running when the hub disconnects, or after `machine rm`.

@@ -1,6 +1,6 @@
-# Proposal: Machines through herdr, computer use, and default placement (v0.20)
+# Proposal: Machines through herdr, computer use, and default placement (v0.21)
 
-Status: proposed, not built (ADR-0023). Every decision here was settled in a grilling session on 2026-12-18. Facts about outside tools were read from the installed CLIs (`hc` 0.1.23, Codex, OpenCode, T3, Claude Code) and vendor docs on 2026-12-18; see `docs/research/herdr.md` (Machines) and `docs/research/skydive.md`. Items marked *unconfirmed* are checked by the trial.
+Status: proposed, not built (ADR-0023). Moved from v0.20 to v0.21 on 2026-12-20; v0.20 is `docs/proposals/pause-status-runtime.md`. Every decision here was settled in a grilling session on 2026-12-18. Facts about outside tools were read from the installed CLIs (`hc` 0.1.23, Codex, OpenCode, T3, Claude Code) and vendor docs on 2026-12-18; see `docs/research/herdr.md` (Machines) and `docs/research/skydive.md`. Items marked *unconfirmed* are checked by the trial.
 
 ## The problem
 
@@ -122,7 +122,7 @@ A Machine's Harness profile inherits the main machine's `[harness.<name>]` profi
 - **`skills/weave-run/SKILL.md`:** report waits and approval prompts on Machines.
 - **Docs:**
   - README: Machines and placement
-  - DESIGN: v0.20 line
+  - DESIGN: v0.21 line
   - GLOSSARY: Machine, Needs, Placement, Computer-use lock
   - research notes
 
@@ -141,4 +141,4 @@ A Machine's Harness profile inherits the main machine's `[harness.<name>]` profi
   - a `you-look` Ticket on the main machine
   - a computer-use Ticket on the worker with Codex · gpt-6.3-astra, with the lock held and its evidence reviewed by another Harness
   - `bind` cleaning up the remote terminals and worktree
-- **Version:** `LOOM_VERSION = "0.20.0"`.
+- **Version:** `LOOM_VERSION = "0.21.0"`.

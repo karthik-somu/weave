@@ -482,7 +482,7 @@ ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top o
 # nodes_pass = "offer"       # the same for the Terraform/Helm/Kubernetes pass, when the objective is about where things run
 
 # [machines]
-# screenshots = 3  # v0.20 (ADR-0023), unused until then: screenshots per computer-use Ticket (high mode: 10)
+# screenshots = 3  # v0.21 (ADR-0023), unused until then: screenshots per computer-use Ticket (high mode: 10)
 
 [pipeline]
 decision = "ask"  # "ask": /weave proposes a final Pipeline Feature when the repo has no CI · "planned" · "later" · "declined"
@@ -500,7 +500,7 @@ MODE_DEFAULTS = {
     ("lenses", "cited_links_pass"): ("offer", "run"),
     ("lenses", "nodes_pass"): ("offer", "run"),       # runs only when the objective is about where things run
     ("proof", "propose"): ("offer", "size-m"),
-    ("machines", "screenshots"): (3, 10),             # v0.20 (ADR-0023): nothing reads it yet
+    ("machines", "screenshots"): (3, 10),             # v0.21 (ADR-0023): nothing reads it yet
 }
 MODE_QUESTION = """\
 Token mode for this repo: low (default), or high to spend more tokens for more detail?

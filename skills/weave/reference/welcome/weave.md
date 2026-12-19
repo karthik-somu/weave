@@ -48,7 +48,7 @@ This repo's token mode is **{{mode}}**. **Low** keeps token use down: each paid 
 
 - **Harnesses found on this computer:** {{harnesses}}. Each has a profile in `.orchestrator/config.toml`; loom routes each Ticket to one that fits its Size, and sends the Reviewer to a different one where it can. `loom host` lists them.
 - **Hosts:** {{hosts}}. A running Host (T3 Code, Orca, herdr, Hermes kanban) starts worker Sessions you can watch; loom never starts a Host itself. `[run] hosts` lists the ones weave may use.
-- **Machines:** {{machines}}. Other computers come through herdr in v0.20.
+- **Machines:** {{machines}}. Other computers come through herdr in v0.21.
 
 How to call weave in each Harness: <!-- harness:nav -->
 

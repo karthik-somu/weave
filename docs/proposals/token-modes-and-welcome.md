@@ -26,7 +26,7 @@ Each row has its own key. A key the user writes wins over the mode. loom works o
 | `lenses.cited_links_pass` | `"offer"` | `"run"` |
 | `lenses.nodes_pass` | `"offer"` | `"run"` (only when the objective is about where things run) |
 | `proof.propose` | `"offer"` | `"size-m"` (proposed on every Size M Ticket) |
-| `machines.screenshots` (v0.20) | `3` | `10` |
+| `machines.screenshots` (v0.21) | `3` | `10` |
 | `unravel.confirm_above` (exists) | as set | 5× as set |
 
 - **Existing switches still win.** `[lenses] cited_links = "off"`, `[lenses] deployment = "off"`, `[proof] enabled = false` and `[proof] formal` keep their meaning in both modes, so a pass that's switched off never runs.
@@ -130,7 +130,7 @@ What v0.19 does where this proposal left something unsaid or said it another way
   - Hermes: `/weave`, since every installed skill is a slash command. Its docs name no switch like `disable-model-invocation`.
   - Antigravity: `/weave`. It has no such switch either; its one related field, `disable-slash-command`, does the reverse.
 - **Machines in the page** come from `hc machine ls --json` with a 5-second limit. Without herdr the page says none.
-- **`machines.screenshots` is in `MODE_DEFAULTS`** (3 / 10) and commented in the config, marked v0.20. Nothing reads it yet.
+- **`machines.screenshots` is in `MODE_DEFAULTS`** (3 / 10) and commented in the config, marked v0.21. Nothing reads it yet.
 - **The raised limit also gates the passes.** In high mode, the Cited links and Nodes passes run without a yes only when their estimate is at most 5× `confirm_above`. Above that they still ask. `/unravel all guide|detail` asks in both modes, as before.
 - **`loom unravel estimate` with no `--level`** uses `unravel.default_level` when that isn't `glance`, so high mode estimates a guide.
 - **The mode line** is "Token mode: low · `loom warp --token-mode high` for more detail" while nothing differs from low, with `(not set yet)` on a repo set up before v0.19, and "Token mode: high (more detail) · …" in high mode. Otherwise it names each effective value and the raised limit. It shows in `pattern`, the planning table and the dashboard header.

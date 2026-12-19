@@ -169,7 +169,7 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `lenses.cited_links_pass` | *mode*: `"offer"` / `"run"` | `"run"` runs the Cited links pass without asking, printing its estimate first (under `confirm_above`) |
 | `lenses.nodes_pass` | *mode*: `"offer"` / `"run"` | The same for the Terraform/Helm/Kubernetes pass, when the objective is about where things run |
 | `proof.propose` | *mode*: `"offer"` / `"size-m"` | `"size-m"` proposes a Proof on every Size M Ticket while planning; you can drop any |
-| `machines.screenshots` | *mode*: `3` / `10` | v0.20 (ADR-0023); nothing reads it yet |
+| `machines.screenshots` | *mode*: `3` / `10` | v0.21 (ADR-0023); nothing reads it yet |
 | `gates.plan_approval` | `true` | You approve the Tickets before any work starts |
 | `gates.scope_change` | `true` | You approve changes to a Ticket's Owns or criteria mid-flight |
 | `gates.human_review_high_risk` | `true` | `Risk: high` Tickets need your review before they count as verified |
