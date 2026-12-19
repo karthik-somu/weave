@@ -38,14 +38,19 @@ On any signal it recommends the layout. It never refuses to work in the repo as 
 ## The recommendation
 
 The recommendation is a short printed plan:
-1. the `mv` commands that put the repos into one parent folder
-2. `git worktree repair` in each moved repo, because git records worktree paths as absolute paths and a move breaks them
+1. the `mv` commands that put the repos into one parent folder, each repo's `../<repo>.weave` worktree folder too, so it sits beside the repo again as `<hub>/<child>.weave`, the child's default worktree folder (ADR-0011)
+2. `git worktree repair <new worktree paths…>` in each moved repo, because git records worktree paths as absolute paths, and both ends moved
 3. `loom adopt <child>` for a child that already used weave on its own (ADR-0011)
-4. the `[workspace]` table to add to the hub's config
+4. the `[workspace]` table to add to the hub's config, with `worktree_dir` pinned under `[workspace.<child>]` only where the repo had set a custom one (if that folder would resolve outside the hub, the plan says so and doesn't move it)
+5. the `.gitignore` lines: each child folder, and each `<child>.weave/`
 
 - **Before offering to run it**, loom checks that no repo has uncommitted changes and no Session is running in any of them. If either is true, it prints the plan and says why it won't run it now.
 - **It warns** that Harness and IDE sessions tied to the old paths will need reopening.
 - **It runs the plan only after an explicit yes.** It never moves a folder without one.
+
+## Amendments
+
+- **2026-12-20: existing worktrees move with their repo.** The first draft left a repo's worktrees at `../<repo>.weave` while the child's default became `<hub>/<child>.weave`. The default is relative to the repo, so moving the `.weave` folder beside it keeps the layout with nothing pinned. `--apply` refuses while any Claim is live, so no Session is in a worktree while it moves.
 
 ## Considered options
 

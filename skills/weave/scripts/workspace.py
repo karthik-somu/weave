@@ -314,3 +314,183 @@ def enclosing_hub(repo_root: Path) -> Path | None:
             except WorkspaceError:
                 continue
     return None
+
+
+# ---------------------------------------------------------------- repos that belong together (v0.20, ADR-0026)
+
+SIBLING_FILES = {
+    "compose": re.compile(r"^(?:docker-)?compose(?:[.-][\w-]+)?\.ya?ml$", re.I),
+    "package.json": re.compile(r"^package\.json$"),
+    "pyproject.toml": re.compile(r"^pyproject\.toml$"),
+    "go.mod": re.compile(r"^go\.mod$"),
+    "Cargo.toml": re.compile(r"^Cargo\.toml$"),
+}
+SIBLING_RE = {
+    "compose": re.compile(r"^\s*(?:-\s*)?(?:build|context):\s*['\"]?(\.\.[^'\"\s#]*)"),
+    "package.json": re.compile(r"\"(?:file|link):(\.\.[^\"]*)\""),
+    "pyproject.toml": re.compile(r"\bpath\s*=\s*\"(\.\.[^\"]*)\"|@\s*file:(?://)?(\.\.[^\"\s;,]*)"),
+    "go.mod": re.compile(r"=>\s*(\.\.\S*)"),
+    "Cargo.toml": re.compile(r"\bpath\s*=\s*\"(\.\.[^\"]*)\""),
+}
+SKIP_DIRS = ("node_modules/", "vendor/", ".venv/", "venv/", "target/", "dist/", "build/")
+
+
+def _git_top(path: Path, stop: Path) -> Path | None:
+    """The git repo a path lies in, looking upward but not past `stop`."""
+    p = path
+    while True:
+        if (p / ".git").exists():
+            return p
+        if p == stop or p.parent == p:
+            return None
+        p = p.parent
+
+
+def siblings(root: Path) -> list[dict]:
+    """Repos outside this one that its files point at with `../` paths: compose build contexts, `file:` and path
+    dependencies in package.json, pyproject.toml, go.mod and Cargo.toml. Only targets that are git repos count.
+    [{name, path, via}], one per repo, `via` citing the first file:line that points there."""
+    root = Path(root).resolve()
+    res = _git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    found: dict[Path, dict] = {}
+    for f in res.stdout.split("\0"):
+        if not f or any(f.startswith(d) or f"/{d}" in f for d in SKIP_DIRS):
+            continue
+        name = PurePosixPath(f).name
+        kind = next((k for k, rx in SIBLING_FILES.items() if rx.match(name)), None)
+        if not kind:
+            continue
+        try:
+            lines = (root / f).read_text(errors="replace").splitlines()
+        except OSError:
+            continue
+        folder = (root / f).parent
+        for n, line in enumerate(lines, 1):
+            for m in SIBLING_RE[kind].finditer(line):
+                rel = next((g for g in m.groups() if g), "")
+                target = (folder / rel).resolve()
+                if target == root or root in target.parents:
+                    continue
+                top = _git_top(target, root.parent)
+                if top and top != root and top not in found:
+                    found[top] = {"name": top.name, "path": str(top), "via": f"{f}:{n}"}
+    return sorted(found.values(), key=lambda d: d["name"])
+
+
+def _wt_dir(repo: Path) -> tuple[str, bool]:
+    """A repo's worktree folder setting, relative to it, and whether the repo set it itself."""
+    default = f"../{repo.name}.weave"
+    p = repo / ".orchestrator" / "config.toml"
+    try:
+        raw = tomllib.loads(p.read_text()).get("git", {}).get("worktree_dir")
+    except (OSError, tomllib.TOMLDecodeError):
+        raw = None
+    raw = (raw or default).replace("{repo}", repo.name)
+    return raw, raw.rstrip("/") != default
+
+
+def worktrees(repo: Path) -> list[Path]:
+    """A repo's linked worktrees (not its main checkout)."""
+    res = _git(repo, "worktree", "list", "--porcelain")
+    paths = [Path(x[9:]) for x in res.stdout.splitlines() if x.startswith("worktree ")]
+    return [p for p in paths[1:]]
+
+
+def move_plan(repos: list[Path], parent: Path | None = None) -> dict:
+    """The one-folder layout for repos that belong together (ADR-0026): where the hub is, the moves, the worktree
+    repairs, the adopts, the .gitignore lines and the [workspace] table. Nothing is run here.
+
+    The hub is the repos' common parent when it holds only them (and their `<repo>.weave` folders); otherwise
+    `parent`, a folder the user names. Each repo's `../<repo>.weave` moves beside it, so it is the child's default
+    worktree folder again; a custom worktree_dir is pinned under [workspace.<child>]."""
+    repos = sorted({Path(r).resolve() for r in repos}, key=lambda p: p.name)
+    names = [r.name for r in repos]
+    common = repos[0].parent if repos and all(r.parent == repos[0].parent for r in repos) else None
+    own = set(names) | {f"{n}.weave" for n in names}
+    in_place = common is not None and parent is None and all(
+        p.name in own or p.name.startswith(".") for p in common.iterdir())
+    hub_dir = common if in_place else (Path(parent).expanduser().resolve() if parent else None)
+    out = {"hub": str(hub_dir) if hub_dir else "", "in_place": in_place, "repos": [], "moves": [], "repairs": [],
+           "adopts": [], "gitignore": [], "pins": {}, "notes": [], "hub_is_repo": bool(hub_dir and (hub_dir / ".git").exists())}
+    if len(set(names)) != len(names):
+        out["notes"].append("two repos share a folder name; rename one before moving them into one folder")
+    for r in repos:
+        dest = (hub_dir / r.name) if hub_dir else None
+        raw, custom = _wt_dir(r)
+        wt_old = (r / raw).resolve()
+        wt_new = (dest / raw).resolve() if dest and not Path(raw).is_absolute() else wt_old
+        moved_wts = []
+        if dest and dest != r:
+            out["moves"].append((str(r), str(dest)))
+            if not custom and wt_old.exists():
+                out["moves"].append((str(wt_old), str(wt_new)))
+        for w in worktrees(r):
+            new = w
+            if dest and not custom:
+                try:
+                    new = wt_new / w.relative_to(wt_old)
+                except ValueError:
+                    pass
+            moved_wts.append(str(new))
+        if dest and dest != r and moved_wts:
+            out["repairs"].append((str(dest), moved_wts))
+        if custom:
+            out["pins"][r.name] = raw
+            if hub_dir and hub_dir not in (wt_new.parents if not Path(raw).is_absolute() else ()):
+                out["notes"].append(f"{r.name}'s worktree_dir ({raw}) is outside the hub; it stays where it is")
+        if (r / ".orchestrator").is_dir():
+            out["adopts"].append(r.name)
+        out["gitignore"] += [f"/{r.name}/"] + ([] if custom else [f"/{r.name}.weave/"])
+        out["repos"].append({"name": r.name, "from": str(r), "to": str(dest) if dest else ""})
+    return out
+
+
+def plan_text(plan: dict, after_moves: bool = False) -> list[str]:
+    """The plan as numbered steps; `after_moves` leaves out the moves and repairs (for what is left after --apply)."""
+    hub = plan["hub"] or "<parent>"
+    steps: list[list[str]] = []
+    if not after_moves:
+        if not plan["hub"]:
+            steps.append(["Name a new parent folder for these repos (their common folder holds other things): "
+                          "`loom workspace plan --parent <folder> …`"])
+        elif plan["in_place"]:
+            steps.append([f"The hub is {hub}, the folder that already holds them: nothing moves."])
+        else:
+            steps.append([f"Move the repos, and each one's worktree folder, into {hub}:", f"     mkdir -p {_q(hub)}"]
+                         + [f"     mv {_q(a)} {_q(b)}" for a, b in plan["moves"]])
+        if plan["repairs"]:
+            steps.append(["git records worktree paths as absolute paths, and both ends moved, so repair them:"]
+                         + [f"     git -C {_q(r)} worktree repair {' '.join(_q(w) for w in ws)}" for r, ws in plan["repairs"]])
+    if not plan["hub_is_repo"]:
+        steps.append(["Make the hub a git repo, so weave's state has history (you run these; loom never does):",
+                      f"     cd {_q(hub)} && git init",
+                      "     add the .gitignore lines below, commit, and optionally create a remote for it "
+                      "(for example on GitHub) and push"])
+    steps.append(["The hub's .gitignore keeps the children (and their worktrees) out of its history: "
+                  + " ".join(plan["gitignore"])])
+    pairs = " ".join(f"--repo {x['name']}={x['name']}" for x in plan["repos"])
+    warp = [f"Set up workspace mode in the hub: cd {_q(hub)} && loom warp {pairs}"]
+    if plan["pins"]:
+        warp += ["   and keep each custom worktree folder under the child's table in .orchestrator/config.toml:"]
+        warp += [f"     [workspace.{n}] worktree_dir = {_json(v)}" for n, v in plan["pins"].items()]
+    steps.append(warp)
+    if plan["adopts"]:
+        steps.append(["Move each child's own weave state into the hub: "
+                      + "; ".join(f"loom adopt {n}" for n in plan["adopts"])])
+    out = []
+    for i, lines in enumerate(steps, 1):
+        out += [f"{i}. {lines[0]}", *lines[1:]]
+    out += [f"note: {n}" for n in plan["notes"]]
+    if plan["moves"]:
+        out.append("note: Harness and IDE sessions opened on the old paths need reopening after the move.")
+    return out
+
+
+def _q(s: str) -> str:
+    import shlex
+    return shlex.quote(str(s))
+
+
+def _json(s: str) -> str:
+    import json
+    return json.dumps(s)

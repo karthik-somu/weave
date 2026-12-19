@@ -396,13 +396,14 @@ def _run(cmd: list[str], cwd: Path | None = None, stdin: str | None = None) -> s
         raise HarnessError(f"`{shlex.join(cmd)}` failed: {exc}") from exc
 
 
-def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None) -> int:
-    """Start a process that outlives loom, output to `log`. Returns its pid."""
+def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None, env: dict | None = None) -> int:
+    """Start a process that outlives loom, output to `log`, with `env` added to loom's environment. Returns its pid."""
     log.parent.mkdir(parents=True, exist_ok=True)
     out = open(log, "ab")
     inp = open(stdin_file, "rb") if stdin_file else subprocess.DEVNULL
     try:
-        proc = subprocess.Popen(cmd, cwd=cwd, stdin=inp, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen(cmd, cwd=cwd, stdin=inp, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                env=dict(os.environ, **env) if env else None)
     finally:
         out.close()
         if stdin_file:
@@ -410,10 +411,11 @@ def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None)
     return proc.pid
 
 
-def launch_t3(p: Profile, model: str, wt: Path, brief: str) -> dict:
+def launch_t3(p: Profile, model: str, wt: Path, brief: str, title: str = "") -> dict:
     exe = host_bin("t3") or "t3"
     _run([exe, "project", "add", str(wt)])   # already known → harmless failure; thread start reports a real one
-    r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, "--model", model, "--json",
+    r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, "--model", model,
+              *(["--title", title] if title else []), "--json",
               str(wt), "-"], cwd=wt, stdin=brief)   # T3's CLI wants flags before its arguments
     if r.returncode != 0:   # exit 2 means "waiting" only with --wait, which loom never passes
         raise HarnessError(f"t3 thread start failed ({r.returncode}): {(r.stderr or r.stdout).strip()[-400:]}")
@@ -534,6 +536,20 @@ def agent_argv(p: Profile, command: str, model: str) -> list[str]:
     return argv
 
 
+def session_title(repo: str, tid: str, role: str) -> str:
+    """What a Host shows for a Session (v0.20): `<repo> — <ID> — <role>`, e.g. `acme-api — auth/03 — Reviewer`."""
+    return f"{repo} — {tid} — {role.replace('-', ' ').capitalize()}"
+
+
+ROLE_TAG = {"implementer": "imp", "test-author": "test", "reviewer": "rev", "prover": "prov"}
+
+
+def herdr_session(repo: str, tid: str, role: str, n: int = 1) -> str:
+    """herdr's terminal name for a Session: `acme-api-auth-03-rev`, `-d2` on a later dispatch, shortened with a
+    hash by herdr_name when it is over 32 characters."""
+    return herdr_name(f"{repo}-{tid.replace('/', '-')}-{ROLE_TAG.get(role, role)}" + (f"-d{n}" if n > 1 else ""))
+
+
 def herdr_name(agent: str) -> str:
     """herdr agent names match [a-z][a-z0-9_-]{0,31}: keep loom's name when it fits, else shorten it uniquely."""
     name = re.sub(r"[^a-z0-9_-]+", "-", agent.lower()).strip("-")
@@ -546,11 +562,15 @@ def herdr_name(agent: str) -> str:
     return f"{name[:25].rstrip('-_')}-{tag}"
 
 
-def launch_herdr(p: Profile, model: str, wt: Path, brief_file: Path, agent: str, log: Path) -> dict:
+def launch_herdr(p: Profile, model: str, wt: Path, brief_file: Path, agent: str, log: Path, env: dict | None = None) -> dict:
     """hc: start the agent in a terminal that stays alive, wait until it is ready, then send the Brief.
-    Waiting can take a minute, so the sequence runs in a detached helper."""
+    Waiting can take a minute, so the sequence runs in a detached helper. hc has no option for variables, so
+    `env` (the worktree's Compose project, v0.20) goes in front of the agent's command as `env K=V`."""
+    argv = agent_argv(p, host_id("herdr", p) or p.name, model)
+    if env:
+        argv = ["env", *(f"{k}={v}" for k, v in env.items()), *(argv[1:] if argv[0] == "env" else argv)]
     cmd = [sys.executable, str(Path(__file__).resolve()), "herdr-launch", "--wt", str(wt), "--agent", herdr_name(agent),
-           "--brief", str(brief_file), "--", *agent_argv(p, host_id("herdr", p) or p.name, model)]
+           "--brief", str(brief_file), "--", *argv]
     return {"ok": True, "pid": detach(cmd, wt, log), "ref": herdr_name(agent)}
 
 
@@ -684,22 +704,54 @@ def herdr_sequence(wt: str, agent: str, brief: str, argv: list[str]) -> int:
     return 0
 
 
-def launch_acp(p: Profile, model: str, wt: Path, brief_file: Path, log: Path) -> dict:
+def launch_acp(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None = None) -> dict:
     acp = Path(__file__).resolve().parent / "acp.py"
     log.with_suffix(".exit").unlink(missing_ok=True)   # a fresh Session: forget how the last one ended
     cmd = [sys.executable, str(acp), "--cwd", str(wt), "--command", p.acp_command(), "--model", model,
            "--brief", str(brief_file), "--exit-file", str(log.with_suffix(".exit"))]
     if p.acp_model_flag:
         cmd += ["--model-flag", p.acp_model_flag]
-    return {"ok": True, "pid": detach(cmd, wt, log), "ref": str(log.with_suffix(".exit"))}
+    return {"ok": True, "pid": detach(cmd, wt, log, env=env), "ref": str(log.with_suffix(".exit"))}
 
 
-def launch_vscode(wt: Path, brief_file: Path, log: Path) -> dict:
+def launch_vscode(wt: Path, brief_file: Path, log: Path, env: dict | None = None) -> dict:
     exe = shutil.which("code")
     if not exe:
         raise HarnessError("VS Code's `code` command is not on PATH (VS Code: Shell Command: Install 'code')")
     _run([exe, "-n", str(wt)])
-    return {"ok": True, "pid": detach([exe, "chat", "-r", "-m", "agent", "-"], wt, log, stdin_file=brief_file)}
+    return {"ok": True, "pid": detach([exe, "chat", "-r", "-m", "agent", "-"], wt, log, stdin_file=brief_file, env=env)}
+
+
+# ---------------------------------------------------------------- asking a running Session to checkpoint (v0.20)
+
+CHECKPOINT_LINE = ("Commit your work now and write a `NOT DONE` note with Done / Now / Next / Problems, then stop.")
+
+
+def can_send(route: str, ref: str, via: str = "") -> bool:
+    """Whether loom can deliver one message to a running Session: herdr (`hc send`), T3 (`t3 thread send`) and Orca
+    orchestration workers (`orca orchestration send --to dispatch:<id>`), with a handle (checked 2026-12-20).
+    Native sub-agents, ACP, VS Code, Hermes cards and Orca `agent launch` Sessions can only be listed."""
+    if not ref:
+        return False
+    return route in {"herdr", "t3"} or (route == "orca" and via == "worker")
+
+
+def send_checkpoint(route: str, ref: str, via: str = "", line: str = CHECKPOINT_LINE) -> str:
+    """Send the fixed checkpoint line to one Session. '' when the Host took it, else why not."""
+    if not can_send(route, ref, via):
+        return "its Host can't deliver a message"
+    exe = host_bin(route)
+    if not exe:
+        return f"{HOSTS[route]['bin']} is not installed"
+    cmd = {"herdr": [exe, "send", ref, line, "--json"],
+           "t3": [exe, "thread", "send", "--json", ref, line],
+           "orca": [exe, "orchestration", "send", "--to", f"dispatch:{ref}", "--subject", "weave: pause",
+                    "--body", line, "--type", "status", "--json"]}[route]
+    try:
+        r = _run(cmd)
+    except HarnessError as exc:
+        return str(exc)[-200:]
+    return "" if r.returncode == 0 else ((r.stderr or r.stdout).strip()[-200:] or f"exit {r.returncode}")
 
 
 def main(argv: list[str]) -> int:

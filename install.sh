@@ -8,7 +8,7 @@
 # ~/.agents/skills is read by Codex, OpenCode, Gemini and (in a workspace) Antigravity.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-skills=(weave weave-run unravel weave-help)
+skills=(weave weave-run weave-pause unravel weave-help)
 if [ "${1:-}" = "--only" ]; then
   [ -n "${2:-}" ] || { echo "usage: ./install.sh --only <skill> [dir...]"; exit 1; }
   skills=("$2"); shift 2

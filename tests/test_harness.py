@@ -591,7 +591,7 @@ class RoutingRepoTests(LoomTestCase):
         log = calls.read_text()
         wt = os.path.realpath(self.wt("auth/01"))
         self.assertIn(f"project add {wt}", log)
-        self.assertIn(f"thread start --provider codex --model sol --json {wt} -", log)
+        self.assertIn(f"thread start --provider codex --model sol --title proj — auth/01 — Implementer --json {wt} -", log)
         self.assertIn(".weave/handover.md", Path(f"{calls}.stdin").read_text())
         self.assertNotIn("WEAVE_", Path(f"{calls}.stdin").read_text())
         self.assertEqual(self.state("auth/01")["claim"]["harness"], "codex")
@@ -714,12 +714,12 @@ exit 0''')
         self.ticket("auth", 1, "Login form")
         self.loom("thread", "auth", "--approve")
         self.assertIn("in herdr · codex · sol", self.loom("shuttle", "auth/01"))
-        self.assertTrue(wait_for(lambda: calls.exists() and "send implementer-auth-01-d1" in calls.read_text()))
+        self.assertTrue(wait_for(lambda: calls.exists() and "send proj-auth-01-imp" in calls.read_text()))
         log = calls.read_text()
         wt = os.path.realpath(self.wt("auth/01"))
-        self.assertIn(f"run --bg --json --name implementer-auth-01-d1 --cwd {wt} --outlive-parent codex -m sol", log)
+        self.assertIn(f"run --bg --json --name proj-auth-01-imp --cwd {wt} --outlive-parent codex -m sol", log)
         self.assertEqual(log.count("\nwait "), 1)   # ready at the first wait: no more waiting
-        self.assertLess(log.index("wait implementer"), log.index("send implementer"))
+        self.assertLess(log.index("wait proj-auth-01-imp"), log.index("send proj-auth-01-imp"))
 
     def test_vscode_opens_the_worktree_and_hands_the_brief_to_chat(self):
         calls = self.base / "code-calls"

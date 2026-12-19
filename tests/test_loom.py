@@ -399,7 +399,7 @@ class FibreTests(unittest.TestCase):
 
     def test_skill_files_stay_small(self):
         """Every SKILL.md loads whenever it is typed; keep growth deliberate (cap = v0.7 size + 3)."""
-        caps = {"weave": 28 + 3, "weave-run": 38 + 3, "unravel": 41 + 3, "weave-help": 12}
+        caps = {"weave": 28 + 3, "weave-run": 38 + 3, "unravel": 41 + 3, "weave-help": 12, "weave-pause": 15}
         for name, cap in caps.items():
             n = len((REPO_ROOT / "skills" / name / "SKILL.md").read_text().splitlines())
             self.assertLessEqual(n, cap, name)

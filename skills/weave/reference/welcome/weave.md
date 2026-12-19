@@ -9,8 +9,9 @@ weave turns an objective into a plan of small, checkable Tickets kept in your re
 - **Plan:** `{{weave}} <objective or bug report>` grills you on the objective, writes a spec, and splits it into Tickets that each fit one Session. Bare `{{weave}}` shows the Overview.
 - **Act:** `{{weave_run}}` recovers interrupted work, dispatches ready Tickets, verifies them and merges them into the Feature branch.
 - **Understand:** `{{unravel}}` explains how the repo is built: the Overview, one Component, one Flow, or all, at the depth you ask for. It only describes.
+- **Pause:** `{{weave_pause}} ["reason"]` stops new work without stopping running work, so you can walk away for a day or a month.
 
-`{{weave_help}}` opens this page again; `{{weave_help}} <topic>` opens one section (a Harness name, `modes`, `machines`, `rules` or `loop`).
+`{{weave_help}}` opens this page again; `{{weave_help}} <topic>` opens one section (a Harness name, `modes`, `machines`, `rules`, `loop`, `pause`, `status`, `docker` or `repos`).
 
 ## 2. A typical loop {#loop}
 
@@ -19,6 +20,7 @@ weave turns an objective into a plan of small, checkable Tickets kept in your re
 3. `{{weave_run}}`: loom starts a worker Session per ready Ticket, each in its own worktree. Each worker commits and writes one note.
 4. loom runs the Ticket's checks and a Reviewer on another Harness reads the diff. Failing work goes back for rework, at most `[gates] max_rework` times.
 5. `loom bind` merges each verified Ticket into the Feature branch. When the Feature is done, you open the PR.
+6. Stepping away? `{{weave_pause}} "back on Monday"`. Running Sessions finish; nothing new starts. The next `{{weave_run}}` resumes, after free checks on what changed while you were gone.
 
 The dashboard shows it all as it happens: the Roadmap, the Board, the Weave map and this tab.
 
@@ -54,14 +56,40 @@ How to call weave in each Harness: <!-- harness:nav -->
 
 <!-- harness:others -->
 
-## 6. House rules {#rules}
+## 6. Pausing and resuming {#pause}
+
+- **`{{weave_pause}} ["reason"]`** runs `loom tie`. It records the pause in `events.jsonl`, which is committed, so another computer sees it too.
+- **Running Sessions are never stopped.** loom lists each one (Host, Harness, model, state). Where the Host can deliver a message (herdr, T3 Code, Orca workers) it offers to ask them to commit and write a `NOT DONE` note now: `loom tie --checkpoint`. Native sub-agents and ACP Sessions are only listed.
+- **Your own uncommitted changes** are listed by repo and never committed, stashed or reset.
+- **Resuming:** `{{weave_run}}` runs `loom rethread --resume`. It reports, in one line each and with no model: branches someone else moved, Sessions that are alive, stopped or gone, new uncommitted changes, stacks that aren't running, and sign-in setting names that aren't set (names only, never values).
+
+## 7. The status file {#status}
+
+`.orchestrator/STATUS.md` is a page loom rewrites, for free, whenever it changes its state: whether weave is paused, each Feature's progress, what's done, what's running and where, what's next, what waits for you, the worktrees, each worktree's Compose stack, and which gates are on. It is gitignored and rebuilt from the Ticket files, like the dashboard. A `project-status.md` that you or another tool wrote is left alone.
+
+## 8. Docker stacks {#docker}
+
+When a repo has a compose file, each worktree loom makes gets its own Compose project, so two Tickets' stacks never share containers, volumes or networks: `COMPOSE_PROJECT_NAME` is `<repo>-<feature>-<NN>` (`…-canfail` for the can-fail check, `<repo>-<feature>-integration` where `loom bind` runs the suite).
+
+- **Host ports:** Tickets whose stacks publish the same host port run one after the other. To run them together, write the port as `"${WEAVE_PORT_5432:-5432}:5432"`: loom sets `WEAVE_PORT_5432` to 5432 + 100 × each worktree's slot (the first keeps 5432), and outside weave the default applies.
+- **Warnings:** a fixed `container_name`, `external: true` volumes or networks, and bind mounts outside the repo can't be separated, so Tickets using them run one at a time.
+- **Data stays:** `loom bind` stops a stack with `docker compose down`, never `-v`. Left-over volumes are listed in `STATUS.md`; `loom bind --remove-volumes <project>` removes one project's volumes after you say yes.
+- **Off switch:** `[runtime] isolate` set to false keeps stacks as they were before v0.20. No `docker` command: all of this is skipped.
+
+## 9. Several repos {#repos}
+
+A project made of several repos lives in one parent folder, the hub: a git repo holding `.orchestrator/`, with each repo a gitignored folder inside it that keeps its own remote. When loom sees a repo pointing at a sibling (`../api` in a compose file, a `file:../shared` dependency), `loom pattern` names it and `loom workspace plan` prints the moves. The plan moves each repo's worktree folder with it and repairs its worktrees. `loom workspace plan --apply` runs it only after your yes, refuses while a repo has uncommitted changes or a running Session, and never runs `git init` or pushes.
+
+## 10. House rules {#rules}
 
 - **State changes only through `loom`.** Never edit files under `.orchestrator/` by hand; weave's skills and workers change state only with loom commands.
-- **Rebuilt files:** `STATE.json` and the dashboard are rebuilt by loom from the Ticket files and events, and are gitignored. Edits to them are lost.
+- **Pausing never stops a Session;** it only stops new ones starting.
+- **One folder per project:** a project with several repos keeps them in one hub folder (ADR-0026).
+- **Rebuilt files:** `STATE.json`, `STATUS.md` and the dashboard are rebuilt by loom from the Ticket files and events, and are gitignored. Edits to them are lost.
 - **Plans weave didn't write are read-only.** Issues from your own tracker show as External plans; a Ticket that takes one over points to it and leaves it untouched.
 - **Workers never run loom.** They commit and write one note file; loom collects it and checks the work itself.
 
-## 7. More {#more}
+## 11. More {#more}
 
 - [README]({{readme}}): install, commands, the full config reference, Harnesses and Hosts, secrets.
 - `loom help` lists every loom command. `loom pattern` shows where the repo stands.

@@ -84,6 +84,22 @@ _Avoid_: monorepo, umbrella repo, parent repo
 A separate git repo inside a Hub's folder, with its own `origin`, base branch and suite, and no weave files of its own. A Ticket's `**Repo:**` names the one repo it changes.
 _Avoid_: submodule, sub-repo, package
 
+**Pause**:
+A deliberate stopping point (`/weave-pause`, `loom tie`): a `pause` event after which no new Session starts until `/weave-run` resumes. Running Sessions are never stopped, and the user's own changes are never touched. Not a Ticket's `PAUSED` state, which means its Session ended without finishing.
+_Avoid_: stop, suspend, freeze
+
+**Status file**:
+`.orchestrator/STATUS.md`: a readable page loom writes from its state on every rebuild, with no model. Derived and gitignored, like the dashboard. A `project-status.md` someone else wrote is an External plan's file, never this.
+_Avoid_: progress doc, status report
+
+**Compose project**:
+The name Docker Compose prefixes a stack's containers, volumes and networks with. loom gives each worktree it makes its own (`<repo>-<feature>-<NN>`), so parallel Tickets' stacks don't share them.
+_Avoid_: stack name, environment
+
+**Sibling repo**:
+A git repo outside the current one that its files point at with `../` paths. A sign the two belong in one Hub folder.
+_Avoid_: neighbour repo, linked repo
+
 **Proof**:
 The second pass a Ticket can need before it counts as complete: its behaviour shown working from outside, through the app's real surface, by tests that can be re-run with no model. A Ticket has one only when the user chose it during planning, and only for behaviour a command can decide pass or fail.
 _Avoid_: e2e pass, QA, acceptance run, Pass 2 (outside this definition)

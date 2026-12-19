@@ -1,5 +1,7 @@
 # Workspace mode: one hub repo holds all weave state for its child repos
 
+**Amended by ADR-0026 (2026-12-20):** a project's repos live in one parent folder, the hub, and weave recommends that layout with a printed plan (`loom workspace plan`) that runs only on a yes.
+
 Until v0.9, weave was single-repo: `loom warp` put `.orchestrator/`, a weave block in `CLAUDE.md` or `AGENTS.md`, and `docs/agents/` files in the repo it ran in, and every git command ran at that repo's root. A business that runs as a hub folder over several separate GitHub repos (for example a plan repo and an infra repo) had to warp each child on its own. That spread weave files across every child, gave each child its own map and status, and couldn't show a Feature that touches two repos.
 
 In **workspace mode**, a **Hub** (a git repo) declares its **Child repos** in `.orchestrator/config.toml`:

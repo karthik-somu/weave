@@ -1,0 +1,121 @@
+"""status: `.orchestrator/STATUS.md`, a page that says what's done, what's running and what comes next (v0.20, ADR-0024).
+
+Standard library only. loom writes it from the same snapshot as STATE.json every time it rebuilds, with no model.
+It is gitignored and derived: the committed Ticket files stay the record, so a fresh clone rebuilds the same page.
+`build` is pure: loom gathers the few facts the snapshot lacks (the pause, worktrees, Compose stacks, gates) and
+passes the result through redact before writing. It never shows an environment variable's value.
+"""
+from __future__ import annotations
+
+SECTIONS = ("Paused", "Features", "Done", "Running", "Next", "Blockers and decisions", "Decisions",
+            "Git and worktrees", "Runtime", "Safety")
+
+
+def _cell(x) -> str:
+    return str(x if x not in (None, "") else "–").replace("|", "\\|").replace("\n", " ")
+
+
+def _table(head: list[str], rows: list[list]) -> list[str]:
+    return ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)] + \
+        ["| " + " | ".join(_cell(c) for c in r) + " |" for r in rows]
+
+
+def build(state: dict, facts: dict) -> str:
+    tix = state.get("tickets") or {}
+    feats = state.get("features") or []
+    out = [f"# Status: {state.get('project', '')}", "",
+           f"_Written by loom from its state at {state.get('generated', '')}; rewritten whenever loom changes its state (`loom tapestry` rewrites it now). "
+           "Don't edit it: the Ticket files are the record._", ""]
+
+    p = facts.get("paused")
+    if p:
+        out += ["## Paused", "", f"Paused since {p['since']}: {p['reason'] or 'no reason given'}. "
+                "Running Sessions keep going; no new ones start. `/weave-run` resumes.", ""]
+
+    out += ["## Features", ""]
+    if feats:
+        out += _table(["Feature", "What it's for", "Progress", "Branch"],
+                      [[f["slug"], f["title"], f"{f['counts'].get('INTEGRATED', 0)}/{len(f['tickets'])} integrated"
+                        + ("" if f["approved"] else " · plan not approved"), f["branch"]] for f in feats])
+    else:
+        out.append("No Features yet: plan one with `/weave <objective>`.")
+    out.append("")
+
+    done = [t for t in tix.values() if t["state"] == "INTEGRATED"]
+    out += ["## Done", ""]
+    out += _table(["Ticket", "Title", "Commit"], [[t["id"], t["title"], facts.get("commits", {}).get(t["id"], "")]
+                                                  for t in done]) if done else ["Nothing integrated yet."]
+    out.append("")
+
+    run = [t for t in tix.values() if t["state"] in ("IN_PROGRESS", "AWAITING_VERIFICATION")]
+    out += ["## Running", ""]
+    if run:
+        rows = []
+        for t in run:
+            c = t.get("claim") or {}
+            ran = (t.get("ran_on") or {})
+            role = (t.get("note") or {}).get("role") or c.get("role") or "implementer"
+            hm = c.get("harness") and f"{c.get('harness')} · {c.get('model', '')}" or ran.get(role, "")
+            rows.append([t["id"], t["state"].lower().replace("_", " "), facts.get("worktree_of", {}).get(t["id"], ""),
+                         t["branch"], " · ".join(x for x in [c.get("route", ""), hm] if x),
+                         ("live" if t.get("claim_live") else "no live Claim") if c else "–",
+                         (t.get("note") or {}).get("status", "")])
+        out += _table(["Ticket", "State", "Worktree", "Branch", "Host · Harness · model", "Session", "Note says"], rows)
+    else:
+        out.append("No Session is running.")
+    out.append("")
+
+    ready = [i for i in (state.get("work_order") or {}).get("ready", []) if i in tix] or \
+        [i for i, t in tix.items() if t["state"] in ("READY", "PAUSED", "REWORK")]
+    out += ["## Next", ""]
+    out += [f"- {i}: {tix[i]['title']} ({tix[i]['state'].lower()})" for i in ready] or ["Nothing is ready."]
+    nxt = state.get("next") or []
+    if nxt:
+        out += ["", "loom's next steps:"] + [f"- {n}" for n in nxt[:12]]
+    out.append("")
+
+    out += ["## Blockers and decisions", ""]
+    blk = [f"- {t['id']} {t['state'].lower()}: {t.get('snag') or 'see events'}" for t in tix.values()
+           if t["state"] in ("BLOCKED", "PAUSED")]
+    gates = [n for n in nxt if n.startswith("human:")]
+    out += blk + [f"- {g}" for g in gates] or ["Nothing is waiting for you."]
+    out.append("")
+
+    out += ["## Decisions", ""]
+    out += [f"- [{a}]({a})" for a in facts.get("adrs", [])] or ["No decision records (docs/adr/) yet."]
+    out.append("")
+
+    out += ["## Git and worktrees", ""]
+    wts = facts.get("worktrees", [])
+    out += _table(["Task", "Path", "Branch", "Uncommitted", "Session"],
+                  [[w["task"], w["path"], w["branch"], w["uncommitted"], w["session"]] for w in wts]) \
+        if wts else ["No worktrees besides the main checkout."]
+    out.append("")
+
+    rt = facts.get("runtime") or {}
+    out += ["## Runtime", ""]
+    if rt.get("no_docker"):
+        out.append("Docker not found: runtime checks skipped.")
+    else:
+        if not rt.get("isolate", True):
+            out.append("Isolation is off (`[runtime] isolate = false`): Compose stacks use their own project names, as before v0.20.")
+        stacks = rt.get("stacks", [])
+        out += _table(["Worktree", "Compose project", "Services", "Host ports", "Stack"],
+                      [[s["worktree"], s["project"], ", ".join(s["services"]), ", ".join(map(str, s["ports"])) or "none",
+                        s["status"]] for s in stacks]) if stacks else ["No worktree has a Compose stack."]
+        if rt.get("warnings"):
+            out += ["", "What one Compose project per worktree can't separate (Tickets using these run one at a time):"]
+            out += [f"- {w}" for w in rt["warnings"]]
+        if rt.get("volumes"):
+            out += ["", "Volumes left by bound Tickets (kept with their data; each is removed only when you say yes, "
+                    "with `loom bind --remove-volumes <project>`):"]
+            out += [f"- {v['project']}: {', '.join(v['volumes'])}" for v in rt["volumes"]]
+    out.append("")
+
+    sf = facts.get("safety") or {}
+    out += ["## Safety", ""]
+    out += [f"- autonomy: {sf.get('autonomy', 'supervised')}"]
+    out += [f"- {k.replace('_', ' ')}: {'on' if v is True else 'off' if v is False else v}" for k, v in (sf.get("gates") or {}).items()]
+    out += [f"- {line}" for line in sf.get("acp", [])]
+    out.append("")
+    return "\n".join(out)

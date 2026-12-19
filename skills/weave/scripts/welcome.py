@@ -20,7 +20,8 @@ TITLES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode"
 # How a user calls a skill named `s` in each Harness; checked against each Harness's docs on 2026-12-18
 CALL = {"claude-code": "/{s}", "codex": "${s}", "opencode": "@{s}", "hermes": "/{s}", "antigravity": "/{s}"}
 TOPICS = {"modes": "modes", "machines": "others", "hosts": "others", "rules": "rules", "loop": "loop",
-          "start": "what", "harness": "harness"}
+          "start": "what", "harness": "harness", "pause": "pause", "status": "status", "docker": "docker",
+          "repos": "repos"}
 ALIASES = {"claude": "claude-code", "claudecode": "claude-code", "agy": "antigravity", "gemini": "antigravity"}
 PLACEHOLDER = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 
@@ -160,7 +161,7 @@ def facts(home: str, installed: list[str], hosts: list[tuple[str, str]], mode: s
         "home": TITLES.get(home, home),
         "mode": mode,
         "weave": call(home, "weave"), "weave_run": call(home, "weave-run"), "unravel": call(home, "unravel"),
-        "weave_help": call(home, "weave-help"),
+        "weave_help": call(home, "weave-help"), "weave_pause": call(home, "weave-pause"),
         "harnesses": ", ".join(TITLES.get(h, h) for h in known + others) or "none found on PATH",
         "hosts": "; ".join(f"{t}: {s}" for t, s in hosts) or "none listed in `[run] hosts`",
         "machines": ", ".join(ms) if ms else "none (herdr's `hc machine ls` lists none, or herdr isn't installed)",

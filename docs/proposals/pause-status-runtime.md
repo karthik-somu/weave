@@ -1,6 +1,6 @@
 # Proposal: a safe pause, a status file, runtime isolation and the multi-repo layout (v0.20)
 
-Status: proposed, not built (ADR-0024, ADR-0025, ADR-0026). Every decision here was settled in a grilling session on 2026-12-20, after comparing weave with a multi-project session-manager skill. Switching between unrelated projects was left out on purpose: the Harness provides it. Items marked *unconfirmed* are checked before the code that depends on them is written. Machines (ADR-0023, `docs/proposals/machines.md`) moves to v0.21.
+Status: built in v0.20 (ADR-0024, ADR-0025, ADR-0026); see "Built differently" at the end. Amended 2026-12-20 after the PR #23 review: only `shuttle` refuses while paused, every worktree has its own Compose project, `[runtime] isolate` is the off switch, and existing worktrees move with their repo. Every decision here was settled in a grilling session on 2026-12-20, after comparing weave with a multi-project session-manager skill. Switching between unrelated projects was left out on purpose: the Harness provides it. Items marked *unconfirmed* are checked before the code that depends on them is written. Machines (ADR-0023, `docs/proposals/machines.md`) moves to v0.21.
 
 ## The problem
 
@@ -37,7 +37,7 @@ Two smaller ones:
   - herdr: `hc send <name> <line>`
   - T3 and Orca: *unconfirmed* whether their CLIs can send to a running thread or worker. If one can't, its Sessions are only listed.
   - Native sub-agents and ACP Sessions are only listed.
-- **While paused,** `shuttle`, `wait` and `/weave-run`'s dispatch step refuse with "Paused since <date>: <reason>. `/weave-run` resumes." `collect`, `inspect`, `bind`, `pattern`, `tapestry` and `/unravel` still work.
+- **While paused,** `shuttle` and `/weave-run`'s dispatch step (which runs `shuttle`) refuse with "Paused since <date>: <reason>. `/weave-run` resumes." `wait`, `collect`, `inspect`, `bind`, `pattern`, `tapestry` and `/unravel` still work. `wait` never starts a Session, and it collects the notes.
 - **Resume.** `/weave-run` runs `loom rethread --resume`, which appends a `resume` event, runs the checks below, then recovers as usual.
 
 ### Resume checks (free)
@@ -69,18 +69,20 @@ Two smaller ones:
   - fixed `container_name`s
   - `external: true` volumes and networks
   - bind mounts outside the repo
-  - whether host ports use `${WEAVE_PORT_OFFSET}`
+  - the host ports written as `${WEAVE_PORT_<P>:-<P>}` (opted in)
 - **Environment.** In the environment `Loom.sh` builds for every project command (`cmd_env`: Verify, the can-fail check and Proofs through `run_cmds`, worktree setup, and `bind`'s suite), and every launch in `harness.py` (native briefs excepted, since sub-agents inherit the Orchestrator's environment):
-  - `COMPOSE_PROJECT_NAME=<repo>-<feature>-<NN>`, lower-cased, with characters other than `a-z 0-9 _ -` replaced by `-`, as Compose requires
-  - `WEAVE_PORT_OFFSET=<100 × slot>` when the repo opts in
+  - `COMPOSE_PROJECT_NAME` from the worktree: `<repo>-<feature>-<NN>` for a Ticket, `<repo>-<feature>-<NN>-canfail` for its can-fail check, `<repo>-<feature>-integration` for `bind`'s suite; lower-cased, with characters other than `a-z 0-9 _ -` replaced by `-`, as Compose requires
+  - `WEAVE_PORT_<P>=<P + 100 × slot>` for each opted-in host port P (slot 0 for the first worktree); one that would pass 65535 isn't set
   
   *unconfirmed:* whether a native sub-agent's shell sees variables set by the Orchestrator. If not, the native brief carries one line, `export COMPOSE_PROJECT_NAME=…`, only when the repo has a compose file.
 - **Scheduling.** `shuttle` and `/weave-run`'s ready list treat these as conflicts, the same way as overlapping Owns:
-  - two Tickets in one repo whose stacks publish a common host port, unless the repo uses the offset
+  - two Tickets whose stacks publish a common fixed host port (opted-in ports move per worktree, so they don't count, unless one would pass 65535)
   - any Ticket whose stack has a warning
 
   `thread` prints the warnings at planning, one line each.
 - **Cleanup.** `bind` runs `docker compose -p <name> down` in the worktree before it removes the worktree, and never adds `-v`. (Today `bind` removes the worktree, without `--force`, and only then calls `bind_cleanup`.) It records the project's volumes (`docker volume ls --filter label=com.docker.compose.project=<name>`) in a `volumes-left` event. `loom tie` and `STATUS.md` list them. `loom bind --remove-volumes <name>` removes one project's volumes after the user says yes.
+  The can-fail check and `bind` also run `down` (no `-v`) on the can-fail and integration projects when their step ends, and record those volumes the same way.
+- **Off switch.** `[runtime] isolate = true` by default. `false` sets neither variable, adds no stack conflicts and runs no `down`. The warnings and the Runtime section stay.
 - **No Docker.** `shutil.which("docker")` is None, so all of this is skipped and `STATUS.md` says so.
 
 ## The multi-repo layout (ADR-0026)
@@ -96,11 +98,11 @@ Two smaller ones:
 - **When it runs.** `warp`, and `/weave`'s Ground step (through `pattern`, which prints `siblings: api, web` when any are found). An objective that names a sibling path makes the skill run `loom workspace plan <paths…>`.
 - **`loom workspace plan [<sibling>…]`** prints the plan:
   - the parent folder (the current repos' common parent when that holds only them, otherwise a new folder the user names)
-  - the `mv` commands
-  - `git -C <repo> worktree repair` for each repo
+  - the `mv` commands, each repo's `../<repo>.weave` folder included (it becomes `<hub>/<child>.weave`, the child's default)
+  - `git -C <repo> worktree repair <moved worktree paths…>` for each repo
   - `loom adopt <child>` for each child with its own `.orchestrator/`
-  - the `.gitignore` lines
-  - the `[workspace]` table
+  - the `.gitignore` lines: each child and each `<child>.weave/`
+  - the `[workspace]` table, pinning `worktree_dir` under `[workspace.<child>]` only for a repo that had a custom one
   - if the parent isn't a git repo: the steps to make the hub repo, which the user runs
 - **`loom workspace plan --apply`** runs the moves, `worktree repair` and `adopt` after the skill has the user's yes. It refuses, saying why, if any repo has uncommitted changes or a live Claim. It never runs `git init`, never creates a remote and never pushes. It prints a reminder that Harness and IDE sessions tied to the old paths need reopening.
 
@@ -122,9 +124,10 @@ Two smaller ones:
 - **`loom.py`:**
   - `tie`
   - `rethread --resume` and the resume checks
-  - the pause guard in `shuttle` and `wait`
+  - the pause guard in `shuttle`
+  - `[runtime] isolate`
   - `STATUS.md` in `rebuild` and `ensure_gitignore`
-  - `COMPOSE_PROJECT_NAME` and `WEAVE_PORT_OFFSET` in `cmd_env`
+  - `COMPOSE_PROJECT_NAME` and `WEAVE_PORT_<P>` in `cmd_env`
   - the stack conflicts in the ready list and `thread`
   - `compose down` in `bind` before the worktree is removed, and `bind --remove-volumes`
   - `workspace plan [--apply]`
@@ -155,25 +158,40 @@ Two smaller ones:
 
 - **Offline unit tests pass** (CI: Linux inside `unshare -rn`, with fake `docker` and `hc` CLIs).
   - **Pause and resume:**
-    - `tie` blocks `shuttle` and `wait`, and never touches uncommitted files
+    - `tie` blocks `shuttle` but not `wait`, and never touches uncommitted files
     - `--checkpoint` sends the fixed line only through Hosts that can send
     - resume clears the pause, and each check fires on its own fixture
   - **`STATUS.md`:**
     - rebuilt and gitignored, with every section present and fed through `redact`
     - no environment values
   - **Compose:**
-    - `COMPOSE_PROJECT_NAME` is set in commands and launches, and only with a compose file
-    - shared host ports make Tickets conflict, and the offset opt-in lifts that
+    - `COMPOSE_PROJECT_NAME` is set in commands and launches, and only with a compose file; the can-fail and integration worktrees get their own names; `isolate = false` turns it off
+    - shared host ports make Tickets conflict, and writing a port as `${WEAVE_PORT_<P>:-<P>}` lifts that
     - each warning makes its Ticket run alone
     - `bind` runs `down` without `-v` and records the volumes
     - no `docker` skips everything
   - **Workspace:**
     - `siblings` finds each manifest kind
     - `workspace plan` prints the steps
-    - `--apply` refuses with uncommitted changes or a live Claim, and never runs `git init` or pushes
+    - `--apply` refuses with uncommitted changes or a live Claim, moves `<repo>.weave` with its repo and repairs it, and never runs `git init` or pushes
   - **Session names:** fit herdr's limit.
 - **Trial** on scratchpad clones (never the user's real repos):
   - Pause a run with one herdr Session and one native Session, then resume. The Session keeps running and its note is collected.
   - Two Tickets on a repo with a small compose stack run with separate project names. A third one sharing a port waits.
   - Two sibling repos linked by `../` are found, the plan is printed, and `--apply` moves them and repairs their worktrees.
 - **Version:** `LOOM_VERSION = "0.20.0"`.
+
+## Built differently
+
+Checked on 2026-12-20 against the installed CLIs, not guessed:
+
+- **T3 Code** (`t3`): `thread start` takes `--title`, so T3 threads get the Session name. `thread send <thread> <message>` queues a message for a running thread without interrupting it, so T3 Sessions get the checkpoint line.
+- **Orca** (the CLI bundled in Orca.app; no `orca` on PATH here): orchestration workers can be messaged with `orca orchestration send --to dispatch:<id> --subject … --body …`, so they get the checkpoint line. Sessions started with `agent launch` leave loom no handle, so they are only listed. `worker-start --task-title` takes the Session name.
+- **herdr** (`hc`): `hc send <name> <text>` delivers the checkpoint line. `hc run` has no option for environment variables, so loom puts `env COMPOSE_PROJECT_NAME=…` in front of the agent's command. Terminal names are `<repo>-<feature>-<NN>-<role tag>`, with `-d<N>` on a later dispatch so two live terminals never share a name.
+- **Environment reaching Sessions.** T3, Orca and Hermes start agents from their own server process, so variables set when loom calls them never reach the agent. Native sub-agents inherit the Orchestrator's environment, not loom's. So whenever the worktree's repo has a compose file, every brief (Implementer, Test author) carries one line: `export COMPOSE_PROJECT_NAME=…`. ACP and VS Code launches also get the variables in their process environment.
+- **Reviewer and Prover briefs refuse while paused** (`inspect --brief`, `inspect --proof --brief`, `inspect --feature --brief`), as `shuttle` does: each starts a Session. `inspect` without `--brief` still runs the checks.
+- **A Ticket's stack** is the compose files whose folder holds one of its Owns (a compose file at the repo's top holds everything). Host ports clash across repos too, since they belong to the machine. Only the ports a repo writes as `${WEAVE_PORT_<P>:-<P>}` are exempt from the port rule. Each worktree's slot is kept in the gitignored `.orchestrator/runtime.json` until its stack is brought down.
+- **2026-12-20: `WEAVE_PORT_<P>` replaced `WEAVE_PORT_OFFSET`** after review. Compose can't add numbers, so `"${WEAVE_PORT_OFFSET:-0}5432"` with an offset of 100 gave `1005432`. loom now exports one finished value per opted-in port: P + 100 × slot.
+- **`STATUS.md`'s Session column** shows what loom last recorded (Claim live or ended, and the note's status line), not a fresh Host probe, because it is rewritten whenever loom changes its state. `loom tie` and the resume checks ask the Hosts.
+- **New module `runtime.py`** holds the Compose naming, stack, clash and docker helpers, so `loom.py` grows less. `compose_facts` lives in `nodes.py` as planned.
+- **Pause details.** Resume checks run in `unravel glance` only while weave is paused. `loom workspace plan --apply` writes the hub's `.gitignore` lines and runs `warp --repo` and `adopt` only when the hub is already a git repo. Otherwise it stops after the moves and repairs and prints the steps left for the user.

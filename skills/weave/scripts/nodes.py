@@ -247,6 +247,148 @@ def compose_services(lines: list[str]) -> dict[str, dict]:
     return out
 
 
+# ---------------------------------------------------------------- what Compose can't separate (v0.20, ADR-0025)
+
+PORT_VAR = re.compile(r"\$\{WEAVE_PORT_(\d+)(?::?-[^}]*)?\}")   # "${WEAVE_PORT_5432:-5432}:5432" opts a port in
+_INTERP = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?-([^}]*))?\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def _resolve(s: str) -> str | None:
+    """A compose value with ${VAR:-default} replaced by its default; None when a variable has no default."""
+    bad = False
+
+    def rep(m: re.Match) -> str:
+        nonlocal bad
+        if m.group(2) is not None:
+            return m.group(2)
+        bad = True
+        return ""
+    out = _INTERP.sub(rep, s)
+    return None if bad else out
+
+
+def host_ports(spec: str) -> list[int]:
+    """Host ports a short-form `ports` entry publishes: 8080:80 → [8080]; 127.0.0.1:8080-8081:80-81 → [8080, 8081];
+    a bare container port (80) publishes a random host port, so none. Unknown variables count as none."""
+    v = _resolve(_val(spec).split("/")[0])
+    if not v or ":" not in v:
+        return []
+    parts = v.rsplit(":", 2)
+    host = parts[-2]
+    m = re.fullmatch(r"(\d+)(?:-(\d+))?", host.strip("[]"))
+    if not m:
+        return []
+    lo, hi = int(m.group(1)), int(m.group(2) or m.group(1))
+    return list(range(lo, min(hi, lo + 200) + 1))
+
+
+def compose_facts(root: Path, files: list[str]) -> dict[str, dict]:
+    """Per compose file (repo-relative path): the fixed host ports it publishes, the ones it opts in by writing
+    them as ${WEAVE_PORT_<P>:-<P>} (`opted`),
+    and what one Compose project per worktree can't separate: a fixed container_name, external volumes or
+    networks, and bind mounts to paths outside the repo. Read line by line, like compose_services."""
+    out: dict[str, dict] = {}
+    for f in sorted(x for x in files if COMPOSE_RE.match(PurePosixPath(x).name)):
+        lines = _lines(root, f)
+        if lines is None:
+            continue
+        folder = PurePosixPath(f).parent
+        ports: set[int] = set()
+        opted: set[int] = set()
+
+        def publish(spec: str, short: bool) -> None:
+            host = spec.rsplit(":", 1)[0] if short and ":" in spec else spec
+            m = PORT_VAR.search(host)
+            if m:
+                opted.add(int(m.group(1)))
+            elif short:
+                ports.update(host_ports(spec))
+            elif (r := _resolve(_val(spec))) and r.isdigit():
+                ports.add(int(r))
+        warnings: list[str] = []
+        services: list[str] = []
+        section = None         # top-level key: services / volumes / networks
+        svc = key = None
+        svc_ind = key_ind = None
+        top_name = None        # a named volume or network under the top-level table
+        for n, raw0 in enumerate(lines, 1):
+            raw = _strip(raw0)
+            if not raw.strip():
+                continue
+            ind, s = _ind(raw), raw.strip()
+            if ind == 0:
+                m = re.match(r"^([\w.-]+):", s)
+                section, svc, key, svc_ind, key_ind, top_name = (m.group(1) if m else None), None, None, None, None, None
+                continue
+            if section == "services":
+                svc_ind = ind if svc_ind is None else svc_ind
+                if ind <= svc_ind:
+                    m = re.match(r"^([\w.-]+):", s)
+                    svc, key, key_ind = (m.group(1) if m else None), None, None
+                    if svc:
+                        services.append(svc)
+                    continue
+                key_ind = ind if key_ind is None else key_ind
+                if ind <= key_ind:
+                    m = re.match(r"^([\w.-]+):\s*(.*)$", s)
+                    key = m.group(1) if m else None
+                    rest = m.group(2).strip() if m else ""
+                    if key == "container_name" and rest:
+                        warnings.append(f"{f}:{n}: service {svc} has a fixed container_name ({_val(rest)})")
+                    elif key == "ports" and rest:
+                        for p in _flow(rest):
+                            publish(p, True)
+                    elif key == "volumes" and rest:
+                        for v in _flow(rest):
+                            if (w := _outside(v, folder)):
+                                warnings.append(f"{f}:{n}: service {svc} mounts {w}, outside the repo")
+                    continue
+                item = re.match(r"^-\s*(.*)$", s)
+                v = _val(item.group(1)) if item else s
+                if key == "ports":
+                    m = re.match(r"^published:\s*(\S+)", v)
+                    if m:
+                        publish(m.group(1), False)
+                    elif item and ":" in v and not re.match(r"^\w+:\s", v):
+                        publish(v, True)
+                elif key == "volumes":
+                    m = re.match(r"^source:\s*(\S+)", v)
+                    src = _val(m.group(1)) if m else (v if item and not re.match(r"^\w+:\s", v) else "")
+                    if src and (w := _outside(src if m else v, folder, long_form=bool(m))):
+                        warnings.append(f"{f}:{n}: service {svc} mounts {w}, outside the repo")
+            elif section in ("volumes", "networks"):
+                m = re.match(r"^([\w.-]+):\s*(.*)$", s)
+                if m and (top_name is None or ind <= top_name[1]):
+                    top_name = (m.group(1), ind)
+                    if m.group(2).strip().startswith("{") and re.search(r"external:\s*true", m.group(2)):
+                        warnings.append(f"{f}:{n}: {section[:-1]} {m.group(1)} is external: true")
+                    continue
+                if top_name and re.match(r"^external:\s*(true|yes)\b", s):
+                    warnings.append(f"{f}:{n}: {section[:-1]} {top_name[0]} is external: true")
+        out[f] = {"dir": "" if str(folder) == "." else str(folder), "ports": sorted(ports), "opted": sorted(opted),
+                  "warnings": warnings, "services": services}
+    return out
+
+
+def _outside(spec: str, folder: PurePosixPath, long_form: bool = False) -> str | None:
+    """The host path of a bind mount that leaves the repo, else None (named volumes and repo paths are fine)."""
+    src = _resolve(spec if long_form else spec.split(":")[0]) or ""
+    if not src or not (src.startswith(("/", "~", ".")) or "/" in src):
+        return None   # a named volume
+    if src.startswith(("/", "~")):
+        return src
+    depth = len([p for p in folder.parts if p != "."])
+    up = 0
+    for part in PurePosixPath(src).parts:
+        if part == "..":
+            up += 1
+            if up > depth:
+                return src
+        elif part != ".":
+            depth += 1
+    return None
+
+
 # ---------------------------------------------------------------- Dockerfiles
 
 DOCKERFILE_RE = re.compile(r"(^|/)(Dockerfile(\.[\w.-]+)?|[\w.-]+\.dockerfile)$", re.I)

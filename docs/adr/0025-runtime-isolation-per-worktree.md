@@ -6,8 +6,13 @@ Git worktrees separate files and branches, not running services. weave runs up t
 
 **So loom gives each worktree its own Compose project, keeps Tickets that would clash from running together, warns about what it can't separate, and never removes data on its own.**
 
-- **One Compose project per worktree.** loom sets `COMPOSE_PROJECT_NAME=<repo>-<feature>-<NN>` for every command it runs in a worktree (verify, the can-fail check, Proofs, setup) and in the environment of every Session it launches there. Compose prefixes named volumes and networks with the project name, so they are separate too. This applies only when the repo has a compose file. Briefs carry no extra line.
-- **Host ports.** loom reads the published host ports from the compose files for free (`nodes.py` already parses `ports`). Two Tickets whose stacks publish the same host port never run at the same time, the same rule as overlapping Owns. A repo that writes its host ports as `${WEAVE_PORT_OFFSET}`-based values opts in to running them together. loom then sets `WEAVE_PORT_OFFSET` to a different multiple of 100 per worktree, and the port rule no longer applies to that repo.
+- **One Compose project per worktree.** loom sets `COMPOSE_PROJECT_NAME` for every command it runs in a worktree (verify, the can-fail check, Proofs, setup, `bind`'s suite) and in the environment of every Session it launches there. The name comes from the worktree, so each worktree loom makes has its own project:
+  - a Ticket's worktree: `<repo>-<feature>-<NN>`
+  - its can-fail worktree: `<repo>-<feature>-<NN>-canfail`
+  - a Feature's integration worktree, where `bind`'s suite runs: `<repo>-<feature>-integration`
+
+  The can-fail and integration stacks are temporary, so loom brings them down (never with `-v`) when their step ends. Compose prefixes named volumes and networks with the project name, so they are separate too. This applies only when the repo has a compose file. Briefs carry no extra line.
+- **Host ports.** loom reads the published host ports from the compose files for free (`nodes.py` already parses `ports`). Two Tickets whose stacks publish the same host port never run at the same time, the same rule as overlapping Owns. A repo opts a port in by writing it as `"${WEAVE_PORT_5432:-5432}:5432"`, which falls back to the original port outside weave. For each such host port P, loom sets `WEAVE_PORT_<P>` to P + 100 × the worktree's slot (slot 0 for the first worktree, so P itself), and the port rule no longer applies to that port. A port that would pass 65535 isn't set: the compose file's own port applies, and that Ticket waits under the port rule (amended 2026-12-20).
 - **What can't be separated.** At planning, loom warns in one line each, read for free from the compose files, about:
   - a fixed `container_name`
   - `external: true` volumes or networks
@@ -19,7 +24,15 @@ Git worktrees separate files and branches, not running services. weave runs up t
 - **No Docker.** With no `docker` command, loom skips all of this and the resume check for stacks. `STATUS.md` says "Docker not found: runtime checks skipped".
 - **Shown.** `STATUS.md`'s Runtime section shows each worktree's project name, services, published ports and whether the stack is running, plus the warnings and left-over volumes. It never shows environment values.
 
-This adds no model cost, and a repo with no compose file behaves as before, so `DESIGN.md`'s rule needs no off switch.
+- **Off switch.** `[runtime] isolate = true` is the default. In a repo with a compose file, Verify runs with a different `COMPOSE_PROJECT_NAME`, so this can change what passes verification, and `DESIGN.md`'s rule asks for a switch. `isolate = false` sets no `COMPOSE_PROJECT_NAME` or `WEAVE_PORT_<P>`, adds no stack conflicts to scheduling and runs no `compose down`, which is v0.19's behaviour. The warnings and `STATUS.md`'s Runtime section stay, because they only read.
+
+This adds no model cost, and a repo with no compose file behaves as before.
+
+## Amendments
+
+- **2026-12-20: names for every worktree, and an off switch.** The first draft named only the Ticket's worktree. That left the can-fail worktree sharing the Ticket's project, and the integration worktree without a name. It also said no off switch was needed, but in a repo with a compose file, Verify now runs with a different environment, which is the case `DESIGN.md`'s switch rule covers.
+
+- **2026-12-20: one variable per port, not one offset.** The first design set a single `WEAVE_PORT_OFFSET` for the repo to add to its ports. Compose can't add numbers: `"${WEAVE_PORT_OFFSET:-0}5432"` with an offset of 100 becomes `1005432`, which isn't a port. So loom now does the arithmetic and exports one finished value per published port, `WEAVE_PORT_<P>`, and the repo's default keeps working outside weave.
 
 ## Considered options
 

@@ -270,9 +270,9 @@ class WaitTests(HostTestCase):
         self.loom("inspect", "auth/01", "--review", "pass")
         self.loom("bind", "auth/01")
         log = self.calls.read_text()
-        self.assertIn("kill implementer-auth-01-d1", log)
-        self.assertIn("rm implementer-auth-01-d1", log)
-        self.assertLess(log.index("kill implementer-auth-01-d1"), log.index("rm implementer-auth-01-d1"))
+        self.assertIn("kill proj-auth-01-imp", log)
+        self.assertIn("rm proj-auth-01-imp", log)
+        self.assertLess(log.index("kill proj-auth-01-imp"), log.index("rm proj-auth-01-imp"))
 
 
 class OrcaTests(HostTestCase):
@@ -349,7 +349,7 @@ exit 0""")
         self.assertIn("in Hermes kanban · hermes · hermes-4", out)
         log = self.calls.read_text()
         wt = os.path.realpath(self.wt("auth/01"))
-        self.assertIn("kanban create auth/01 implementer --body-file ", log)
+        self.assertIn("kanban create proj — auth/01 — Implementer --body-file ", log)
         self.assertIn(f"--assignee default --workspace dir:{wt} --model hermes-4 "
                       f"--idempotency-key weave-implementer-auth-01-d1 --json", log)
         self.assertEqual(self.session()["ref"], "t_9")

@@ -14,7 +14,7 @@ People work on one project for a few days, then another, and come back weeks lat
 
 - **The command.** `/weave-pause ["reason"]` is a user-typed skill (`disable-model-invocation: true`) that runs `loom tie`.
 - **What it records.** `loom tie` appends a `pause` event, with the reason, to `events.jsonl`. Events are committed, so another session or computer sees that the project is paused.
-- **What stops.** While paused, `/weave-run`, `loom shuttle` and `loom wait` start no new Sessions. `/weave-run` appends a `resume` event and clears the pause.
+- **What stops.** While paused, `loom shuttle` and `/weave-run`'s dispatch step, the only ways a Session starts, refuse. `loom wait` keeps watching and collecting notes, because it never starts a Session (amended 2026-12-20). `/weave-run` appends a `resume` event and clears the pause.
 - **Running Sessions are never stopped.** `loom tie` lists each one, with its Host, Harness, model and Session state, read from the Host as `loom wait` reads it. Where the Host can deliver a message (herdr `hc send`, and T3 or Orca where they can), it offers to ask each Session to commit and write a `NOT DONE` note now. Native sub-agents and ACP Sessions can't be messaged, so they are only listed. Notes are collected on resume, as always.
 - **The user's own changes.** Uncommitted changes in the main checkout, or in a hub's children, belong to the user, not to a Ticket. `loom tie` lists them by repo with a file count, and never commits, stashes, resets or cleans them.
 
@@ -44,6 +44,10 @@ People work on one project for a few days, then another, and come back weeks lat
 - environment variables that the Outside services' sign-in facts name (the setting names the Deployment picture cites) and that aren't set (names only, never values)
 
 Each finding gets one line. The user is asked only what loom can't decide.
+
+## Amendments
+
+- **2026-12-20: only what starts a Session refuses.** The first draft also blocked `loom wait`. But `wait` never starts a Session, so blocking it stopped no new work, and it stopped the notes being collected that this ADR says are still collected. The guard sits in `shuttle`, which every dispatch, rework included, goes through.
 
 ## Considered options
 

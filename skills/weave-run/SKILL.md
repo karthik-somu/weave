@@ -12,13 +12,13 @@ You are the **Orchestrator**. `loom` means `python3 <this skill's base directory
 
 Repeat until nothing is dispatchable, awaiting verification, or verified-but-unbound:
 
-1. **Rethread.** `loom rethread`. It pauses any Ticket whose Claim went stale (never fails it), and its `next` list says what is waiting:
+1. **Rethread.** The first time in a run, `loom rethread --resume`: if weave was paused (`/weave-pause`), it ends the pause and prints one line per thing that changed meanwhile. Pass those lines on, and ask the user only about what loom says it can't decide. After that, `loom rethread`. It pauses any Ticket whose Claim went stale (never fails it), and its `next` list says what is waiting:
    - `approve plan` → show the plan table from the Feature's Tickets (ID, title, Size, Risk, Blocked by, Owns); on yes, `loom thread <slug> --approve`.
    - `blocked` → show the snag reason and the latest rework notes; ask how to proceed.
    - nothing to dispatch, verify or integrate → say so and stop; `/unravel` shows the repo and its plans.
 2. **Verify** every `AWAITING_VERIFICATION` Ticket (below).
 3. **Bind** every `VERIFIED` Ticket: `loom bind <ID>`. A conflict or suite failure returns it to `REWORK` on its own.
-4. **Dispatch.** `loom shuttle --frontier` lists what may start now and the Harness loom chose for each. For each ID, `loom shuttle <ID>` claims the Ticket and either starts the Session itself (it prints `Launched …`: a running Host such as T3 Code, Orca, herdr or Hermes kanban, or ACP) or prints a brief to hand over. Workers run no loom: each commits and writes one note file that loom collects.
+4. **Dispatch.** If `shuttle` refuses with `Paused since …`, stop and tell the user so; `/weave-run` resumes. `loom shuttle --frontier` lists what may start now and the Harness loom chose for each. For each ID, `loom shuttle <ID>` claims the Ticket and either starts the Session itself (it prints `Launched …`: a running Host such as T3 Code, Orca, herdr or Hermes kanban, or ACP) or prints a brief to hand over. Workers run no loom: each commits and writes one note file that loom collects.
    - **a plain brief** (native): one background sub-agent per brief, all in one message, prompt = the brief verbatim, model = the one the brief names. Loom already made the worktree, so request no extra isolation. Under `tier = "sequential"`, become that agent yourself, then return to this loop.
    - **`Paste into:`** (manual): give the user each brief in its own code block, then stop until they say it is done. **`Call delegate_task`**: do as it says. A `note:` about Orca not being set up → ask the user; on yes, `loom host orca --allow`.
 5. **Wait, then collect.** After sub-agents return, or your Host wakes you (T3 `delegate_task`, Orca's coordinator, `hc wait --children any`), run `loom collect <IDs…>`. Otherwise run `loom wait <IDs…>` in the background if your Harness wakes you when it ends (it collects itself), else stop and let the next `/weave-run` collect. Pass on collect's sentences as written; a "stopped" Session may be asking something in its Host. Then loop.

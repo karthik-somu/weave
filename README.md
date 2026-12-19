@@ -9,7 +9,8 @@ Weave is a persistent multi-agent development orchestrator, packaged as three ag
 | `/weave <objective>` | Reads the repo's Weave map and existing plans, shows the dashboard, grills you on the objective, then writes a spec, Tickets and Test contracts, and asks for your approval |
 | `/weave-run` | Recovers interrupted work, asks you to approve plans, dispatches ready Tickets, verifies the work, and integrates it |
 | `/unravel [<Component> \| flow "<journey>" \| all] [glance \| guide \| detail]` | Explains how the repo is built, read-only, at the depth you ask (see [Unravel](#unravel)). On a repo weave hasn't seen, it first offers one pass that maps the architecture and reads the existing plans |
-| `/weave-help [topic]` | Opens the **Start here** page in your browser, at your Harness's section or a topic's (a Harness name, `modes`, `machines`, `rules`, `loop`). The model never reads the page |
+| `/weave-pause ["reason"]` | Pauses the project: no new Sessions start, running ones finish and are listed, and your own uncommitted changes are listed and left alone. Where the Host can deliver a message it offers to ask running Sessions to commit and note now. `/weave-run` resumes, after free checks on what changed |
+| `/weave-help [topic]` | Opens the **Start here** page in your browser, at your Harness's section or a topic's (a Harness name, `modes`, `machines`, `rules`, `loop`, `pause`, `status`, `docker`, `repos`). The model never reads the page |
 
 How you type them depends on the Harness: `/weave` in Claude Code, Hermes and Antigravity; `$weave` in Codex (type `$` to mention a skill); in OpenCode, mention the skill (`@weave`) or ask for it by name, since OpenCode has no slash command for a skill. Checked against each Harness's docs on 2026-12-18.
 
@@ -19,7 +20,13 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes and An
 
 `/weave-status` was retired in v0.5.0. Viewing moved to `/unravel` and acting to `/weave-run` (ADR-0008); `./install.sh` removes its old link.
 
-All four skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
+**Pause, status and resume (v0.20, ADR-0024).** `/weave-pause` runs `loom tie`, which records a `pause` event (committed, so other computers see it). While paused, `loom shuttle` and every brief that would start a Session refuse; `wait`, `collect`, `inspect`, `bind` and `/unravel` still work, and no Session is ever stopped. `/weave-run` starts with `loom rethread --resume`: it ends the pause and prints one line per finding, for free: branches moved by someone other than loom, Sessions alive, stopped or gone, new uncommitted changes, Compose stacks that aren't running, and sign-in setting names the Deployment picture cites that aren't set (names only). `.orchestrator/STATUS.md`, rewritten whenever loom changes its state and gitignored, says what's paused, done, running, next and waiting, with the worktrees, their stacks and the gates.
+
+**Docker stacks (v0.20, ADR-0025).** In a repo with a compose file, every worktree loom makes gets its own Compose project (`COMPOSE_PROJECT_NAME=<repo>-<feature>-<NN>`, `…-canfail` for the can-fail check, `<repo>-<feature>-integration` for `bind`'s suite), set for every command loom runs there and every Session it launches (briefs carry an `export` line, since some Hosts start agents from their own process). Tickets whose stacks publish the same host port run one after the other, unless the repo writes a port as `"${WEAVE_PORT_5432:-5432}:5432"`: loom then sets `WEAVE_PORT_<P>` to P + 100 × the worktree's slot (the first worktree keeps P), and outside weave the default applies. A port that would pass 65535 keeps its own number, and that Ticket waits. A fixed `container_name`, `external: true` volumes or networks and bind mounts outside the repo are warned about at planning, and Tickets using them run one at a time. `bind` runs `docker compose down` without `-v`, so volumes keep their data; `loom bind --remove-volumes <project>` removes one project's volumes after you say yes. `[runtime] isolate = false` switches it all off; with no `docker` command it is skipped.
+
+**Several repos (v0.20, ADR-0026).** A project made of several repos lives in one parent folder, the hub (see [Workspace mode](#workspace-mode)). When a repo points at a sibling with `../` (compose build paths, `file:` dependencies, path dependencies in `pyproject.toml`, `go.mod` or `Cargo.toml`), `loom pattern` prints `siblings:` and `loom workspace plan [<repo>…] [--parent DIR]` prints the moves: each repo and its `<repo>.weave` worktree folder, `git worktree repair`, `loom adopt`, the `.gitignore` lines and the `[workspace]` table. `--apply` runs it after your yes, refuses with uncommitted changes or a running Session, and never runs `git init`, creates a remote or pushes.
+
+All five skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
 
 One folder over several git repos? Make it a **hub** with `loom warp --repo NAME=FOLDER` (once per child repo). Weave then plans, maps and runs work across every child while the children keep no weave files. See [Workspace mode](#workspace-mode).
 
@@ -164,6 +171,7 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | Key | Default | What it does |
 |---|---|---|
 | `autonomy` | `"supervised"` | `"autonomous"` skips the plan-approval and scope-change gates |
+| `runtime.isolate` | `true` | One Compose project per worktree, the host-port and warning rules, and `compose down` at `bind` (v0.20). `false`: stacks as before v0.20 |
 | `token_mode` | `"low"` (asked on a repo's first `warp`) | `"high"` spends more tokens for more detail: it changes the defaults of the six keys marked *mode* below; gates are the same. Repos set up before v0.19 get `"low"` on their next `warp` or `rethread` |
 | `unravel.default_level` | *mode*: `"glance"` / `"guide"` | `/unravel` with no level |
 | `lenses.cited_links_pass` | *mode*: `"offer"` / `"run"` | `"run"` runs the Cited links pass without asking, printing its estimate first (under `confirm_above`) |

@@ -323,6 +323,22 @@ function externalBoard() {
         <div class="t">${esc(c.title)}</div><div class="muted">${esc(c.sub.length > 120 ? c.sub.slice(0, 119) + "…" : c.sub)}${c.extra ? `<br>${esc(c.extra)}` : ""}</div></div>`).join("")}
         ${b === "done" && cs.length > 12 ? `<p class="muted">…and ${cs.length - 12} more (see Roadmap)</p>` : ""}</div>`; }).join("")}</div>`;
 }
+/* v0.20 (ADR-0024, ADR-0025): the pause, and each worktree's Compose stack */
+function pausedBanner() {
+  const p = S.paused;
+  return p ? `<div class="card" style="border-left:4px solid var(--s-paused, #c90)"><b>Paused since ${esc(p.since)}</b>: ${esc(p.reason || "no reason given")}. Running Sessions keep going; no new ones start. <code>/weave-run</code> resumes.</div>` : "";
+}
+function runtimePanel() {
+  const R = S.runtime;
+  if (!R) return "";
+  if (R.no_docker) return `<div class="card muted">Runtime: Docker not found, so runtime checks are skipped.</div>`;
+  const st = R.stacks || [], w = R.warnings || [], v = R.volumes || [];
+  if (!st.length && !w.length && !v.length) return "";
+  return `<div class="card"><b>Runtime</b>${R.isolate ? "" : ' <span class="muted">(isolation off)</span>'}
+    ${st.length ? `<table><tr><th>Worktree</th><th>Compose project</th><th>Services</th><th>Host ports</th><th>Stack</th></tr>${st.map(s => `<tr><td>${esc(s.worktree)}</td><td><code>${esc(s.project)}</code></td><td>${s.services.map(esc).join(", ")}</td><td>${s.ports.join(", ") || "none"}</td><td>${esc(s.status)}</td></tr>`).join("")}</table>` : ""}
+    ${w.length ? `<p>Compose can't separate these, so Tickets using them run one at a time:</p><ul>${w.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    ${v.length ? `<p>Volumes kept by bound Tickets (removed only when you say yes):</p><ul>${v.map(x => `<li><code>${esc(x.project)}</code>: ${x.volumes.map(esc).join(", ")}</li>`).join("")}</ul>` : ""}</div>`;
+}
 function bar(ts) { const n = ts.length || 1;
   return `<div class="bar">${ORDER.map(s => { const k = ts.filter(t => t.state === s).length;
     return k ? `<span title="${s}: ${k}" style="width:${100*k/n}%;background:${col(s)}"></span>` : ""; }).join("")}</div>`; }
@@ -341,7 +357,7 @@ function show() {
   document.getElementById('tabs').innerHTML = Object.keys(TABS).filter(k => k !== "start" || S.welcome).map(k =>
     `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k === "deploy" ? "Deployment" : k === "start" ? "Start here" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
   const y = window.scrollY;
-  document.getElementById('view').innerHTML = TABS[TAB]();
+  document.getElementById('view').innerHTML = pausedBanner() + TABS[TAB]() + (TAB === "roadmap" ? runtimePanel() : "");
   if (TAB === "map") { if (S.map && S.lenses && VIZ_OK) drawLens(); else wireMap(); }
   if (TAB === "map" && SEL) drawInside();
   if (TAB === "deploy") drawDeploy();
