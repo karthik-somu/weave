@@ -24,14 +24,25 @@ def sh(cmd: str, cwd: Path) -> str:
     return subprocess.run(cmd, shell=True, cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
+SYSTEM_DIRS = ["/usr/bin", "/bin"]
+
+
 def isolated_path(base: Path) -> dict:
-    """PATH with only git, python3 and the system tools, so no installed Harness or Host leaks into a test."""
+    """PATH with only git, python3 and the system tools, so no installed Harness, Host or docker leaks into a test."""
     b = base / "bin"
     b.mkdir(exist_ok=True)
     for name, target in (("git", shutil.which("git")), ("python3", sys.executable)):
         if target and not (b / name).exists():
             (b / name).symlink_to(target)
-    return {"PATH": f"{b}:/usr/bin:/bin"}
+    if not any(Path(d, "docker").exists() for d in SYSTEM_DIRS):
+        return {"PATH": ":".join([str(b), *SYSTEM_DIRS])}
+    tools = base / "system-bin"   # CI runners have a real docker in /usr/bin: the same tools, without it
+    tools.mkdir(exist_ok=True)
+    for d in SYSTEM_DIRS:
+        for f in Path(d).iterdir():
+            if f.name != "docker" and not (tools / f.name).is_symlink():
+                (tools / f.name).symlink_to(f)
+    return {"PATH": f"{b}:{tools}"}
 
 
 TICKET = """\
