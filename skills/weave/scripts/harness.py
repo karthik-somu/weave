@@ -86,6 +86,7 @@ ORCA_MODEL_AGENTS = {"claude", "codex", "copilot", "cursor", "antigravity", "gro
 HERDR_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")   # hc: 1-32 of a-z 0-9 - _ (a letter first, to be safe)
 HC_READY_TRIES = 3     # each `hc wait` checks in after 45 s (under LAUNCH_TIMEOUT); this many tries to get ready
 PROBE_TIMEOUT = 5
+NO_SCREEN = "computer_use isn't set to true in its profile"
 LAUNCH_TIMEOUT = 60
 
 
@@ -115,6 +116,7 @@ class Profile:
     one_model: bool = False
     hosts: dict[str, str] = field(default_factory=dict)
     legacy: bool = False        # read from an old [models.<harness>] table
+    computer_use: bool = False  # only the user sets it: this Harness may control a screen (ADR-0023)
 
     def model(self, tier: str) -> str | None:
         if self.one_model and self.models:
@@ -162,7 +164,8 @@ def profiles(cfg: dict) -> dict[str, Profile]:
             acp_model_flag=str(t.get("acp_model_flag", "")),
             dispatch=str(t.get("dispatch", "")).lower(), bin=str(t.get("bin", k.get("bin", ""))),
             native=bool(t.get("native", k.get("native", False))), one_model=bool(t.get("one_model", k.get("one_model", False))),
-            hosts={h: str(v) for h, v in (t.get("hosts") or {}).items()}, legacy=legacy)
+            hosts={h: str(v) for h, v in (t.get("hosts") or {}).items()}, legacy=legacy,
+            computer_use=t.get("computer_use") is True)
     return out
 
 
@@ -219,8 +222,9 @@ class Choice:
 
 def choose(profs: dict[str, Profile], cfg: dict, home: str, *, tier: str, size: str, role: str, reading: int,
            pinned: str = "", busy: dict[str, int] | None = None, avoid_harness: str = "", avoid_model: str = "",
-           prefer: list[str] | None = None) -> Choice:
-    """Filter, then rank. Returns the Harness for one dispatch, or None with the reasons nothing fits."""
+           prefer: list[str] | None = None, have: set[str] | None = None, screen: bool = False) -> Choice:
+    """Filter, then rank. Returns the Harness for one dispatch, or None with the reasons nothing fits.
+    `have`: the Harnesses a worker has (else what is installed here). `screen`: computer use is needed."""
     busy = busy or {}
     why: list[str] = []
     names = [canon(pinned)] if pinned else list(profs)
@@ -230,8 +234,14 @@ def choose(profs: dict[str, Profile], cfg: dict, home: str, *, tier: str, size: 
         if not p:
             why.append(f"{n}: no such Harness profile in config.toml")
             continue
-        if n != home and not p.installed and not (p.dispatch == "manual"):
+        if have is not None and n not in have:
+            why.append(f"{n}: not installed there")
+            continue
+        if have is None and n != home and not p.installed and not (p.dispatch == "manual"):
             why.append(f"{n}: not installed ({p.bin or 'no CLI named'} not on PATH)")
+            continue
+        if screen and not p.computer_use:
+            why.append(f"{n}: {NO_SCREEN}")
             continue
         if not p.model(tier):
             why.append(f"{n}: no model for the {tier} tier")
@@ -525,10 +535,25 @@ def orca_allow(root: Path) -> list[str]:
     return done
 
 
-def agent_argv(p: Profile, command: str, model: str) -> list[str]:
+def computer_args(name: str, on: bool) -> list[str]:
+    """Flags that switch a Harness's computer-use tools on or off for one launch (ADR-0023). Codex has a feature
+    flag (`codex features list`: computer_use, on by default). Claude Code documents none: its `computer-use`
+    server is off until the user enables it in /mcp, and how to set that per launch is unconfirmed."""
+    if name == "codex":
+        return ["--enable" if on else "--disable", "computer_use"]
+    return []
+
+
+def remote_args(name: str) -> list[str]:
+    """Flags a Harness needs in a terminal on another Machine. hc's manual: Codex must run with --no-daemon, or its
+    commands run outside hc."""
+    return ["--no-daemon"] if name == "codex" else []
+
+
+def agent_argv(p: Profile, command: str, model: str, extra: list[str] | None = None) -> list[str]:
     """The command that starts this Harness's interactive CLI on `model` (in a Host terminal)."""
     k = KNOWN.get(p.name, {})
-    argv = [command, *k.get("tui_args", [])]
+    argv = [command, *k.get("tui_args", []), *(extra or [])]
     if model and p.model_flag:
         argv += [p.model_flag, model]
     elif model and k.get("model_env"):
@@ -562,13 +587,22 @@ def herdr_name(agent: str) -> str:
     return f"{name[:25].rstrip('-_')}-{tag}"
 
 
-def launch_herdr(p: Profile, model: str, wt: Path, brief_file: Path, agent: str, log: Path, env: dict | None = None) -> dict:
+def with_env(argv: list[str], env: dict | None) -> list[str]:
+    return ["env", *(f"{k}={v}" for k, v in env.items()), *(argv[1:] if argv[0] == "env" else argv)] if env else argv
+
+
+def send_when_ready(ref: str, brief_file: Path, log: Path) -> int:
+    """For a terminal already started on another Machine: wait until its agent is ready, then send the Brief."""
+    return detach([sys.executable, str(Path(__file__).resolve()), "herdr-launch", "--agent", ref, "--brief", str(brief_file)],
+                  brief_file.parent, log)
+
+
+def launch_herdr(p: Profile, model: str, wt: Path, brief_file: Path, agent: str, log: Path, env: dict | None = None,
+                 extra: list[str] | None = None) -> dict:
     """hc: start the agent in a terminal that stays alive, wait until it is ready, then send the Brief.
     Waiting can take a minute, so the sequence runs in a detached helper. hc has no option for variables, so
     `env` (the worktree's Compose project, v0.20) goes in front of the agent's command as `env K=V`."""
-    argv = agent_argv(p, host_id("herdr", p) or p.name, model)
-    if env:
-        argv = ["env", *(f"{k}={v}" for k, v in env.items()), *(argv[1:] if argv[0] == "env" else argv)]
+    argv = with_env(agent_argv(p, host_id("herdr", p) or p.name, model, extra), env)
     cmd = [sys.executable, str(Path(__file__).resolve()), "herdr-launch", "--wt", str(wt), "--agent", herdr_name(agent),
            "--brief", str(brief_file), "--", *argv]
     return {"ok": True, "pid": detach(cmd, wt, log), "ref": herdr_name(agent)}
@@ -611,6 +645,25 @@ KANBAN_WORKING = {"triage", "todo", "ready", "running", "scheduled"}
 KANBAN_ENDED_RUNS = {"crashed", "timed_out", "gave_up"}
 
 
+def herdr_word(d: dict) -> str | None:
+    raw = d.get("status")   # hc 0.1.23 gives {app, state, msg}; a plain program gives null (trial)
+    return raw.get("state") if isinstance(raw, dict) else raw
+
+
+def herdr_state(d: dict) -> tuple[str, str]:
+    """(state, detail) from one `hc get --json` document."""
+    if d.get("exit_code") is not None or d.get("state") not in (None, "live"):
+        return "ended", f"its program exited ({d.get('exit_code')})"
+    raw, st = d.get("status"), herdr_word(d)
+    if st == "blocked":
+        return "stopped", "it is waiting for a permission answer in herdr"
+    if st in {"done", "error"} or (st == "idle" and (d.get("turn") or 0) >= 1):
+        msg = raw.get("msg") if isinstance(raw, dict) else ""
+        what = {"error": "hit an error", "done": "finished its turn"}.get(st, "is idle")
+        return "stopped", f"it {what} at its prompt" + (f": {msg[:200]}" if msg else "")
+    return "working", st or ""
+
+
 def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
     """(state, detail) of one Session from its Host, read-only. state: working | stopped (its turn ended; it may
     be waiting for someone) | ended (gone) | unknown (no Host, no handle, or the Host didn't answer)."""
@@ -636,17 +689,7 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
         return ("ended", "the Host no longer has it") if gone else ("unknown", "")
     try:
         if route == "herdr":
-            if d.get("exit_code") is not None or d.get("state") not in (None, "live"):
-                return "ended", f"its program exited ({d.get('exit_code')})"
-            raw = d.get("status")   # hc 0.1.23 gives {app, state, msg}; a plain program gives null (trial)
-            st = raw.get("state") if isinstance(raw, dict) else raw
-            if st == "blocked":
-                return "stopped", "it is waiting for a permission answer in herdr"
-            if st in {"done", "error"} or (st == "idle" and (d.get("turn") or 0) >= 1):
-                msg = raw.get("msg") if isinstance(raw, dict) else ""
-                what = {"error": "hit an error", "done": "finished its turn"}.get(st, "is idle")
-                return "stopped", f"it {what} at its prompt" + (f": {msg[:200]}" if msg else "")
-            return "working", st or ""
+            return herdr_state(d)
         if route == "t3":
             th = d.get("thread") or {}
             st = str(th.get("status") or "").lower()
@@ -682,7 +725,7 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
 
 def herdr_sequence(wt: str, agent: str, brief: str, argv: list[str]) -> int:
     exe = host_bin("herdr") or "hc"
-    steps = [("run", [exe, "run", "--bg", "--json", "--name", agent, "--cwd", wt, "--outlive-parent", *argv])]
+    steps = [("run", [exe, "run", "--bg", "--json", "--name", agent, "--cwd", wt, "--outlive-parent", *argv])] if argv else []
     steps += [("wait", [exe, "wait", agent, "--timeout", "45", "--json"])] * HC_READY_TRIES
     steps += [("send", [exe, "send", agent, brief, "--json"])]
     reason = ""

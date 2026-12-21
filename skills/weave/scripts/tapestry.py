@@ -241,10 +241,19 @@ const TABS = {
   },
   agents() {
     const live = T.filter(t => t.claim || t.note);
-    return `<div class="card"><b>Sessions</b> <span class="muted">· who is working on what, and what its note says now (loom records it when the Session finishes)</span>
+    const M = S.machines || [], down = Object.fromEntries(M.filter(m => !m.ok).map(m => [m.name, m.line]));
+    const on = (t, c, n) => { const w = c.machine || (M.find(m => m.sessions.some(x => x.ticket === t.id)) || {}).name; if (!w) return "";
+      return esc(w) + (down[w] ? ` <span class="bad" title="${esc(down[w])}">unreachable</span>` : "") + " · "; };
+    const strip = !M.length ? "" : `<div class="card"><b>Machines</b> <span class="muted">· where Sessions run; each one's cap is how many at once</span>
+      <table><tr><th>Machine</th><th>Now</th><th>Sessions</th><th>Labels</th><th>Screen (computer use)</th></tr>
+      ${M.map(m => `<tr><td><b>${esc(m.name)}</b></td><td>${m.ok ? `<span class="ok">${esc(m.line)}</span>` : `<span class="bad">${esc(m.line)}</span>`}</td>
+        <td>${m.sessions.length}/${m.cap}${m.sessions.map(x => ` · <code>${esc(x.ticket)}</code> ${esc(x.role)}`).join("")}</td>
+        <td>${m.labels.map(esc).join(", ") || '<span class="muted">none</span>'}</td>
+        <td>${m.screen ? `held by <code>${esc(m.screen)}</code>` : '<span class="muted">free</span>'}</td></tr>`).join("")}</table></div>`;
+    return strip + `<div class="card"><b>Sessions</b> <span class="muted">· who is working on what, and what its note says now (loom records it when the Session finishes)</span>
       <table><tr><th>Agent</th><th>Ticket</th><th>Role</th><th>Where</th><th>Status (from its note)</th><th>Last change</th><th>Checkpoint</th></tr>
       ${live.map(t => { const c = t.claim || {}, n = t.note || {}; return `<tr><td>${t.claim ? (t.claim_live?"⟳":"✗ gone") : "·"} ${esc(c.agent || n.role || "")}</td><td><code>${t.id}</code> ${pill(t.state)}</td>
-        <td>${esc(c.role || n.role || "")}</td><td>${c.route ? esc(HOST[c.route] || c.route) + " · " : ""}${esc(c.harness || "")}${c.model?` · ${esc(c.model)}`:""}</td>
+        <td>${esc(c.role || n.role || "")}</td><td>${on(t, c, n)}${c.route ? esc(HOST[c.route] || c.route) + " · " : ""}${esc(c.harness || "")}${c.model?` · ${esc(c.model)}`:""}${!c.harness && M.length ? esc(((t.ran_on||{})[n.role]||"").split(" · ").slice(1).join(" · ")) : ""}</td>
         <td>${n.status ? esc(n.status) : '<span class="muted">no note yet</span>'}${n.final ? ' <span class="bad">stopped, not yet checked</span>' : ""}</td>
         <td>${ago(n.changed || c.beat)}</td><td>${t.last_checkpoint?`<code>${esc(t.last_checkpoint.split("/").pop())}</code>`:'<span class="muted">none</span>'}</td></tr>`; }).join("") || '<tr><td colspan="7" class="muted">No Sessions working.</td></tr>'}
       </table></div>

@@ -156,11 +156,16 @@ def clash(a: dict, b: dict) -> str:
 
 # ---------------------------------------------------------------- port slots (gitignored record)
 
-def slot(path: Path, name: str, keep: bool = True) -> int:
+def _slots(data: dict, machine: str) -> dict:
+    """Ports belong to one computer, so each Machine has its own slots (v0.21); "" is this one."""
+    return (data.setdefault("machines", {}).setdefault(machine, {}) if machine else data).setdefault("slots", {})
+
+
+def slot(path: Path, name: str, keep: bool = True, machine: str = "") -> int:
     """A stable slot per Compose project (0 for the first worktree, so its ports are the compose file's own; then
     1, 2, …), kept in runtime.json until freed. keep=False only says which slot it would get."""
     data = _load(path)
-    slots = data.setdefault("slots", {})
+    slots = _slots(data, machine)
     if name not in slots:
         used = set(slots.values())
         n = next(i for i in range(0, 10_000) if i not in used)
@@ -171,9 +176,9 @@ def slot(path: Path, name: str, keep: bool = True) -> int:
     return int(slots[name])
 
 
-def free_slot(path: Path, name: str) -> None:
+def free_slot(path: Path, name: str, machine: str = "") -> None:
     data = _load(path)
-    if data.get("slots", {}).pop(name, None) is not None:
+    if _slots(data, machine).pop(name, None) is not None:
         path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
 
 

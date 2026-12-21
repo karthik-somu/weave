@@ -23,6 +23,8 @@ Read 2026-12-18. Skydive launched on 2026-12-14, and most coverage is days old, 
 - weave's model snapshot already lists `gpt-6.3-astra` with a 272k window for Codex (`models.py`).
 - An earlier trial account listed only `gpt-6-luna` models (`docs/research/codex.md`), so Astra's availability depends on the account.
 
+- **Claude Code's lock** (docs, read 2026-12-20): a Session takes the screen at its first computer-use action and gives it up when the Session exits, not when the task finishes. The server is enabled in the `/mcp` menu; no flag, variable or setting for one launch is documented.
+
 ## Sources
 
 - https://www.macstories.net/stories/openais-skydive-redefines-computer-use-again/

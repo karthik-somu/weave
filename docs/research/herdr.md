@@ -62,7 +62,12 @@ Read from `hc machine --help`, `hc machine add --help`, `hc connect --help`, `hc
 - **Linux.** hc tries to enable systemd lingering so terminals outlive the login, and `machine add` warns if it can't.
 - **On the test Mac,** `hc machine ls --json` gave `{"machines":[]}` (2026-12-18).
 
-Unconfirmed until the trial:
-- whether `hc machine ls --json` gives each Machine's SSH target, which loom needs for `git push`
-- the exact JSON shape of a reachable Machine, a `needs_login` one and an offline one
-- how `hc get <machine>/tN --json` reports a worker the hub can't currently reach
+Settled from `hc schema --json` (every API method and result as JSON Schema; 0.1.23, read 2026-12-20):
+- `machine.list` → `{"machines": [MachineView]}`. Each has `name`, `target` (an SSH target, or a command when `via` is true), `state` (`connecting`, `connected`, `needs_login` or `unreachable`), `why`, `since_ms`, `host`, `version`.
+- `machine.exec` → `ExecResult`: `code` (null when a signal ended it), `stdout` and `stderr` in base64 (first 8 MB and 1 MB), `timed_out`, `truncated`. `hc exec --json` exits 0 even when the program failed (tried locally).
+- `file.read` gives text only; other files fail with `not_text` and the hint "for bytes: hc exec cat".
+- Errors are `{"error": {"kind", "message", "hint"}}`. An unknown Machine is `machine_unknown` (exit 4) and a missing terminal `not_found` (exit 3), both tried locally.
+
+Unconfirmed until the trial (`docs/proposals/machines-trial.md`):
+- what `hc get <machine>/tN --json` gives while the hub can't reach that worker; the schema lists only `not_found` and `machine_unknown` for it
+- that git over SSH works with every form of `target`

@@ -57,13 +57,21 @@ def build(state: dict, facts: dict) -> str:
             role = (t.get("note") or {}).get("role") or c.get("role") or "implementer"
             hm = c.get("harness") and f"{c.get('harness')} · {c.get('model', '')}" or ran.get(role, "")
             rows.append([t["id"], t["state"].lower().replace("_", " "), facts.get("worktree_of", {}).get(t["id"], ""),
-                         t["branch"], " · ".join(x for x in [c.get("route", ""), hm] if x),
+                         t["branch"], " · ".join(x for x in [c.get("machine", ""), c.get("route", ""), hm] if x),
                          ("live" if t.get("claim_live") else "no live Claim") if c else "–",
                          (t.get("note") or {}).get("status", "")])
         out += _table(["Ticket", "State", "Worktree", "Branch", "Host · Harness · model", "Session", "Note says"], rows)
     else:
         out.append("No Session is running.")
     out.append("")
+
+    if facts.get("machines"):
+        out += ["## Machines", ""]
+        out += _table(["Machine", "Now", "Sessions", "Labels", "Screen held by"],
+                      [[m["name"], m["line"], f"{len(m['sessions'])}/{m['cap']}"
+                        + "".join(f" · {x['ticket']} {x['role']}" for x in m["sessions"]), ", ".join(m["labels"]), m["screen"]]
+                       for m in facts["machines"]])
+        out.append("")
 
     ready = [i for i in (state.get("work_order") or {}).get("ready", []) if i in tix] or \
         [i for i, t in tix.items() if t["state"] in ("READY", "PAUSED", "REWORK")]

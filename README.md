@@ -26,6 +26,14 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes and An
 
 **Several repos (v0.20, ADR-0026).** A project made of several repos lives in one parent folder, the hub (see [Workspace mode](#workspace-mode)). When a repo points at a sibling with `../` (compose build paths, `file:` dependencies, path dependencies in `pyproject.toml`, `go.mod` or `Cargo.toml`), `loom pattern` prints `siblings:` and `loom workspace plan [<repo>…] [--parent DIR]` prints the moves: each repo and its `<repo>.weave` worktree folder, `git worktree repair`, `loom adopt`, the `.gitignore` lines and the `[workspace]` table. `--apply` runs it after your yes, refuses with uncommitted changes or a running Session, and never runs `git init`, creates a remote or pushes.
 
+**Other computers (v0.21, ADR-0023).** `/weave-run` can send Sessions to other computers on your network through herdr (`hc`, over SSH), while this one keeps every record and every gate. You add a computer (`hc machine add <ssh target>`), then `loom frame <name>` finds its Harnesses and writes `[machine.<name>]` in `config.toml`. loom pushes the Ticket's branch to a bare clone there (`~/.weave/clones/`), makes a worktree, starts the Harness in an `hc` terminal, and fetches the commits back for the usual checks here.
+- **Where a Ticket runs:** its `**Machine:**` pin, then your `[placement]` rules, then the defaults. Implementers, Test authors and Reviewers go to a free worker, else here at once. Provers and `**Needs:** you-look` Tickets stay here.
+- **Computer use:** a `**Needs:** computer-use` Ticket goes only to a Machine you labelled `computer-use`, with a Harness you gave `computer_use = true`, one Session per screen. Codex gets its computer-use tools only for such Tickets. Evidence is text first, with a few screenshots.
+- **What leaves this computer:** the Ticket's, Feature's and base branches, and redacted copies of the weave files its brief names (the Ticket, spec, guides, skills). No untracked project file goes unless you list it in that Machine's `copy`.
+- **A worker that drops off** shows as *unreachable*: its Session keeps running there, and only `run.session_timeout` pauses the Ticket.
+
+With no `[machine.*]` table, weave behaves as in v0.20.
+
 All five skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
 
 One folder over several git repos? Make it a **hub** with `loom warp --repo NAME=FOLDER` (once per child repo). Weave then plans, maps and runs work across every child while the children keep no weave files. See [Workspace mode](#workspace-mode).
@@ -177,7 +185,12 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `lenses.cited_links_pass` | *mode*: `"offer"` / `"run"` | `"run"` runs the Cited links pass without asking, printing its estimate first (under `confirm_above`) |
 | `lenses.nodes_pass` | *mode*: `"offer"` / `"run"` | The same for the Terraform/Helm/Kubernetes pass, when the objective is about where things run |
 | `proof.propose` | *mode*: `"offer"` / `"size-m"` | `"size-m"` proposes a Proof on every Size M Ticket while planning; you can drop any |
-| `machines.screenshots` | *mode*: `3` / `10` | v0.21 (ADR-0023); nothing reads it yet |
+| `machines.screenshots` | *mode*: `3` / `10` | The most evidence screenshots a computer-use Ticket brings back |
+| `machine.main.cap` · `labels` | `2` · `[]` | Sessions at once on this computer, once any `[machine.*]` table exists. Label it `computer-use` only if GUI work may take over this screen |
+| `machine.<name>.hc` · `cap` · `harnesses` | written by `loom frame` | Its name in `hc machine ls`, Sessions at once there, and the Harnesses found. A line you write yourself wins |
+| `machine.<name>.labels` · `harness.<h>.computer_use` | unset | Yours; loom never sets them. `["computer-use"]` and `true` let GUI work go there |
+| `machine.<name>.copy` · `ssh` | `[]` · from hc | Untracked, git-ignored files to send there, such as `[".env.test"]`; the SSH target, if hc doesn't give one |
+| `placement.<role>` · `placement.needs.<value>` | unset | Your rules: a Machine, `"main"` or `"workers"` (wait for a worker, never fall back here) |
 | `gates.plan_approval` | `true` | You approve the Tickets before any work starts |
 | `gates.scope_change` | `true` | You approve changes to a Ticket's Owns or criteria mid-flight |
 | `gates.human_review_high_risk` | `true` | `Risk: high` Tickets need your review before they count as verified |

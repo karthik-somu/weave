@@ -32,6 +32,22 @@ _Avoid_: main harness, primary provider
 An app the user has open that can run Sessions in many Harnesses and show them, such as T3 Code, Orca, herdr or Hermes's kanban board. A Host carries, shows and wakes Sessions; it never records whether work passed. weave uses one only while it is running, and always with weave's own worktree.
 _Avoid_: provider, multiplexer, IDE (on its own)
 
+**Machine**:
+A computer weave can run Sessions on: the main machine, where `/weave-run` runs and all state lives, or a worker that herdr reaches over SSH. The user adds workers; loom only uses them.
+_Avoid_: node (that is where the product runs), host, server, remote
+
+**Needs**:
+What a Ticket's work needs of the Machine it runs on: `computer-use` (a screen to control), `you-look` (the user's eyes), or another label.
+_Avoid_: requirements, capabilities
+
+**Placement**:
+Which Machine a Session runs on: the Ticket's pin, then the user's rules, then the defaults. It never changes which Ticket starts next.
+_Avoid_: scheduling, routing (that picks the Harness)
+
+**Computer-use lock**:
+The record that one Session controls a Machine's screen. It is released once that Session's terminal is closed.
+_Avoid_: mutex, screen claim
+
 **Feature**:
 A coherent objective that has been broken into Tickets, with its own spec and feature branch.
 _Avoid_: epic, milestone, project

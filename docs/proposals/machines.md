@@ -1,6 +1,6 @@
 # Proposal: Machines through herdr, computer use, and default placement (v0.21)
 
-Status: proposed, not built (ADR-0023). Moved from v0.20 to v0.21 on 2026-12-20; v0.20 is `docs/proposals/pause-status-runtime.md`. Every decision here was settled in a grilling session on 2026-12-18. Facts about outside tools were read from the installed CLIs (`hc` 0.1.23, Codex, OpenCode, T3, Claude Code) and vendor docs on 2026-12-18; see `docs/research/herdr.md` (Machines) and `docs/research/skydive.md`. Items marked *unconfirmed* are checked by the trial.
+Status: built in v0.21 (ADR-0023), not yet tried on a real second computer: `docs/proposals/machines-trial.md` is that trial. Where the code differs from the text below, "Built differently" at the end says so. Every decision here was settled in a grilling session on 2026-12-18. Items marked *unconfirmed* were checked against the installed CLIs on 2026-12-20 where that was possible.
 
 ## The problem
 
@@ -142,3 +142,38 @@ A Machine's Harness profile inherits the main machine's `[harness.<name>]` profi
   - a computer-use Ticket on the worker with Codex · gpt-6.3-astra, with the lock held and its evidence reviewed by another Harness
   - `bind` cleaning up the remote terminals and worktree
 - **Version:** `LOOM_VERSION = "0.21.0"`.
+
+## Built differently
+
+Checked on 2026-12-20 against the installed CLIs (`hc schema`, `hc --skill`, `codex --help`, `claude --help`) and v0.20's code. No real second computer was used.
+
+**Settled from documentation**
+- **`hc machine ls --json`** (`MachineView` in `hc schema`) gives `target`, the SSH target, or a command when `via` is true. `state` is `connecting`, `connected`, `needs_login` or `unreachable`, with `why`. A `[machine.<m>] ssh` key overrides the target.
+- **`hc file read` takes only text** (`not_text`), so screenshots come back through `hc exec … cat`, as hc's own hint says. `hc exec --json` keeps a program's exit code apart from hc's own errors.
+- **Codex gets `--no-daemon`** on a worker: hc's manual says its commands otherwise run outside hc.
+
+**Where the proposal would not have worked**
+- **A push to the Ticket branch is refused** once a worktree has it checked out, even in a bare repo. loom pushes to `refs/weave/in/<branch>` and fast-forwards the worktree there.
+- **Briefs name files on the main machine.** loom sends redacted copies of just those weave files to `.weave/brief/` in the worktree and rewrites the paths (the user's decision, 2026-12-20). When a Reviewer runs on another worker, the evidence screenshots go with it. The project's own untracked files still need `copy`, and loom refuses to send one that git doesn't ignore.
+- **Claude Code holds the screen until its Session exits**, not until its task ends (its computer-use docs). So loom closes a computer-use terminal before it releases the lock. It never closes one that is still working; that lock stays until `loom rethread` finds it idle.
+
+**Following v0.19 and v0.20**
+- **`loom wait` doesn't dispatch** when a screen frees. ADR-0024 made `shuttle` the only way Sessions start, so `/weave-run`'s loop dispatches it.
+- **Compose** names and `WEAVE_PORT_<P>` reach setup commands and launches on a worker. Port slots and stack clashes are kept per Machine. `bind` runs `compose down` there without `-v`, and names the volumes that stay.
+- **`STATUS.md`, `loom tie` and the resume checks** show the Machine. The checkpoint line goes to `mini/tN` through `hc send`.
+
+**Choices within the design**
+- **The worker's note is mirrored** into the Ticket's worktree on the main machine, so `session_timeout`, `pattern` and `collect` work unchanged, and `/unravel` never asks a worker anything.
+- **A Reviewer prefers a Machine with another Harness than the Implementer's**, main included, over a worker with only the same one. Otherwise placement would have weakened a check.
+- **Needs apply to the work, not its review:** a Reviewer ignores them. Computer use and `you-look` apply to the Implementer, while a `needs.*` rule and other labels also apply to the Test author and Prover. A `**Machine:**` pin applies to every role. Neither a pin nor a rule puts GUI work on a Machine that isn't labelled for it.
+- **A resumed Ticket goes back** to the Machine that holds its files, when that Machine is free.
+- **`**Verify:** evidence`** requires `**Needs:** computer-use` and no Owns, so any file change fails as outside Owns. A high-risk one skips the Test author and keeps the human review.
+- **The evidence rules are in the brief** of `computer-use` Tickets, not in `implementer.md` and `reviewer.md`, so other Sessions don't read them.
+- **The Machine code is in `machines.py`**, with `harness.py` holding only the launch flags.
+- **`run.concurrency` still limits Tickets in flight** over all Machines. Raise it to fill several.
+- **`bind` remembers a worker it couldn't clean up**, and `loom rethread` tries again.
+- **Pushes to a worker skip the repo's `pre-push` hooks**, since nothing is being published. A repo that relies on one, such as Git LFS, can't send those files this way yet.
+- **Setup commands on a worker stop after 600 seconds**, hc's limit, even when `command_timeout` is longer.
+- **The journey Prover** still prints a brief for this machine and isn't counted in its `cap`.
+
+**Still unconfirmed** (the trial settles each): how `hc get <machine>/tN` reports a worker that just dropped off, and how to switch on Claude Code's `computer-use` server for one launch. Its docs name only the `/mcp` menu, so loom prints a note, and can't switch the server off for coding Sessions where the user turned it on.
