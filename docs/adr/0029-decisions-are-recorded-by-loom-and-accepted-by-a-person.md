@@ -1,0 +1,39 @@
+# Decisions are recorded by loom from a block and accepted only by a person
+
+**Status:** accepted, to be built in v0.24 (decided in a grilling session on 2026-12-21). Details are in `docs/proposals/decisions-and-areas.md`. This builds on ADR-0028 and amends ADR-0004 (finished Tickets are filed into their Area).
+
+Before this, every decision round ended with an agent editing four files by hand: the ticket, the summary document, the changelog and the handoff. That manual step is where the copies drifted. Areas (ADR-0028) give each Decision one home. This ADR says how a Decision gets there, who accepts it, and how a repo that's already full of decisions moves over.
+
+**So a session ends with a small machine-readable block, loom writes the entries from it, and only a person moves a Decision to `accepted`.**
+
+## Decisions
+
+**1. How is a Decision recorded?** A grill round, a Wayfinder resolution or a weave Session ends with a fenced ` ```decisions ` block. It has one item per decision: action (`new | supersede | retire | open`), Area code, statement, `decided_in` and evidence. `loom weft` reads the block, issues ids, writes the entries, marks the replaced ones, and refreshes `INDEX.md` and `CHANGELOG.md`. Matt's skills are fetched fresh and never changed, so weave's briefs and the `/weave` skill ask for the block at the end of a session.
+
+**2. Can a person edit `DECISIONS.md` directly?** Yes. Direct edits are allowed and checked: a missing field, an unknown status, a `Supersedes` pointing at nothing, an id used twice. `loom weft` is the normal path, because it issues ids that can't clash.
+
+**3. Who accepts a Decision?** Only a person. `loom weft` writes new entries as `proposed`. A person accepts them with `loom weft --accept <id>…`, or by setting the status in `DECISIONS.md` by hand. The dashboard is static (ADR-0006), so its Decisions tab lists them and can't accept them. `STATUS.md` has one line counting proposed Decisions that are waiting for a person. This is the same rule as everywhere in weave: a model never accepts its own work.
+
+**4. What does "verified" mean for a ticket with no code?** For a ticket in a `product` or `study` Area, verification has two parts:
+- the free checks pass on its branch: no Tagged mention of a superseded Decision, no broken reference, `INDEX.md` current
+- every Decision the ticket moves from `proposed` to `accepted` was accepted by a person
+
+There's no new verification machinery. A code ticket is verified as before, plus the same free checks.
+
+**5. Where do finished Tickets go?** Live Tickets stay in the hub's `.orchestrator/` while work runs, so state still has one place (ADR-0004, ADR-0011). When a Feature closes, loom files its Tickets into the Area's `tickets/` folder, so the Area carries its own history and can move to another hub. `events.jsonl` stays in the hub. Wayfinder's tickets stay where Wayfinder put them, and entries cite them in `Decided in`.
+
+**6. How does a repo full of decisions move over?** As an ordinary weave Feature that a person asks for. loom makes the skeleton for free: Areas proposed from top-level folders and from the headings of a long summary document, empty `INDEX.md` and `DECISIONS.md` files, and proposed codes. A model extracts the decisions one Area at a time, with its cost shown up front. Every extracted Decision starts as `proposed`, so nothing a model wrote counts as decided until a person accepts it.
+
+## Amendments to earlier ADRs
+
+- **ADR-0004:** Ticket files and `events.jsonl` are still the only canonical state while work runs. A closed Feature's Ticket files move to their Area's `tickets/` folder and are read from there.
+
+## Considered options
+
+- **Agents edit the files by hand, and the checks catch mistakes.** That's today's drift with a smoke alarm. Recording is one step only if loom does it.
+- **Only `loom weft` may write entries.** A person couldn't fix a typo without a tool.
+- **An agent accepts Decisions.** The Decisions are the product in these repos, so accepting one is the user's call.
+- **All Tickets live in Area folders from the start.** Ticket state would change inside child repos, on feature branches, in several places at once, which ADR-0004 and ADR-0011 exist to prevent.
+- **Tickets never move, and `INDEX.md` links to them.** An Area moved to another hub would lose its history.
+- **A one-shot model pass over the whole repo.** One huge review, and a mistake in one Area holds up the rest.
+- **No migration support.** Old decisions would stay as prose that no check can see, which is where the drift is.

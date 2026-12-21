@@ -180,6 +180,30 @@ _Avoid_: imported plan, legacy plan, Feature (a Feature is weave's own)
 One issue in an External plan. It keeps the status its source gives it; weave can take it over by creating a Ticket that links back to it.
 _Avoid_: imported ticket, issue (on its own)
 
+**Decision**:
+One choice the project made, with one home: an entry in its Area's `DECISIONS.md` (or one file in an ADR folder), with an id, a status (`proposed`, `accepted`, `superseded`, `retired`), where it was decided, and its evidence. An ADR is a Decision about architecture. Only a person accepts one.
+_Avoid_: ruling, resolution, ADR (for a business Decision; it's the same thing, use Decision)
+
+**Area**:
+A folder that holds one feature, product or study topic, and is declared by an `INDEX.md` with a `code:`. It holds its own output, Decisions and finished Tickets, and can move to another hub. On the Weave map it is a Component of Type `area`.
+_Avoid_: unit, module, topic, folder (on its own)
+
+**Area code**:
+The short prefix an Area declares in its `INDEX.md` (`PRC`), which starts the id of each of its Decisions (`PRC-07`). It is stored in the folder, so a rename or move keeps every id.
+_Avoid_: prefix, namespace
+
+**Area index**:
+An Area's `INDEX.md`: loom writes it for free, with one line per file (summary, written by a person or by loom, status) and the Area's current Decisions, so a reader learns what the folder holds without opening it.
+_Avoid_: contents file, folder README, Context index (that one is weave's, in `weave-map.md`)
+
+**Tagged mention**:
+A Decision's id written beside a restated value, as in `US$5k (PRC-07)`. It is the only allowed copy of a Decision, and loom flags it when the Decision is superseded. Tagged mentions are also how code and other repos cite a Decision.
+_Avoid_: reference, citation (a Cited link is a different thing), footnote
+
+**Decisions block**:
+A fenced ` ```decisions ` block that ends a grill round, a ticket resolution or a Session, listing Decisions made, replaced, retired or left open. `loom weft` reads it and writes the entries.
+_Avoid_: decision log, summary, minutes
+
 **Token mode**:
 A repo's choice (`token_mode`), `low` or `high`: whether weave spends more tokens for more detail by default. It sets the defaults of the optional passes (the `/unravel` level, the Cited links and Nodes passes, Proof proposals), never the gates. A key set by hand wins over it.
 _Avoid_: budget, effort level, quality mode

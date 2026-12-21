@@ -9,3 +9,5 @@ Options considered:
 - **Two-way sync.** Weave would have to understand and write every format it reads, and a sync bug would damage someone else's records.
 
 Keeping plans read-only means a repo still works with Matt's skills alone after weave is removed. The cost is that the dashboard shows two kinds of Ticket: weave's own, with its 10 states, and External Tickets, with their source's status.
+
+_Extended by ADR-0027 and ADR-0028 (2026-12-21): `loom pattern` flags drift in External plans (ticket numbers used twice, map gaps, stale tags) and still never edits them._
