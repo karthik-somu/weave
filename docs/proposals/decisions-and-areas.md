@@ -1,6 +1,6 @@
 # Proposal: hygiene checks, Decisions in Areas, and recording decisions (v0.22–v0.24)
 
-Status: proposed, not built (ADR-0027, ADR-0028, ADR-0029). Every decision here was settled in a grilling session on 2026-12-21. Items marked *unconfirmed* are checked before the code that depends on them is written.
+Status: proposed, not built (ADR-0027, ADR-0028, ADR-0029, ADR-0030). Every decision here was settled in grilling sessions on 2026-12-21 and 2026-12-22 (moving existing files, Areas for new and growing projects). Items marked *unconfirmed* are checked before the code that depends on them is written.
 
 ## The problem
 
@@ -181,17 +181,72 @@ A repair is billed by size: US$60/h small, US$80/h medium, US$95/h large.
 
 ### Migration
 
-- `/weave migrate decisions` is an ordinary objective. `loom draft --areas` proposes Areas from:
-  - top-level folders with no code files
-  - `##` headings of the root summary document
-- It proposes codes, and prints a cost estimate per Area for extraction.
-- After approval, one Ticket per Area. Each Ticket's Session:
-  1. moves that section's body into the Area's `README.md`
-  2. extracts its decisions into a `decisions` block
-  3. tags the restated values
+`/weave migrate decisions` is an ordinary objective. Planning shows, before anything is approved:
 
-  `loom weft` records them as `proposed`. The person accepts them Area by Area.
+1. **Proposed Areas** from `loom draft --areas`: top-level folders with no code files, and the `##` headings of the root summary document. Each has a proposed code and kind.
+2. **The move list**, free: each file outside an Area, with the Area it would move to and why. The reason is what already cites it: a summary section that links it, tickets that name it, or Area tags inside it. A file cited by several Areas stays in the root Area. A model places only the files nothing cites, and those lines are marked `(model)`. The person can edit the list file by file.
+3. **The cost estimate** per Area for extraction.
+
+After approval the Feature has these Tickets, in this order:
+
+| Ticket | Repo | Does | Blocked by |
+|---|---|---|---|
+| Move | the decisions repo | `git mv` each file on the list; rewrite link targets in files weave may edit (never the prose); leave a stub at the old path of each file an External plan cites | none |
+| Link fix | each other child repo with links to moved paths | rewrite those links; a path used as a reference to a Decision becomes its tag | Move |
+| Extract `<CODE>` | the decisions repo, one per Area | move that section's body into the Area's `README.md`; extract its decisions into a ` ```decisions ` block; tag restated values | Move |
+
+- `loom weft` records extracted decisions as `proposed`. The person accepts them Area by Area.
 - The root summary keeps a short narrative and gets the `areas` markers.
+- loom finds the links to fix for free: `git diff --name-status -M` on the Move branch for old → new paths, then a search of every repo in the hub for the old paths.
+- A **Move stub** is one line, ``Moved to `<new path>`.``, and nothing else. The dead-path check (ADR-0027) follows it and counts the link as resolved. A stub nothing links to any more is listed by `pattern` as safe to delete.
+- An Area may link to files in the root Area. When an Area moves to another hub, `loom draft` lists those links as dependencies.
+
+## New and growing projects (ADR-0030)
+
+### A new project
+
+- `/weave` on a new project, or the first Feature in a repo with no code, proposes Areas (code, kind, one-line summary) in the plan.
+- On approval, loom creates for each Area:
+  - `INDEX.md` (generated)
+  - an empty `DECISIONS.md`
+  - a `README.md` with the kind's three headings: `product` What it is · Who it's for · Terms; `study` Question · Method · Findings; `feature` Purpose · Scope · Status
+- And at the root: `README.md` with the `areas` markers, `DECISIONS.md`, `CHANGELOG.md`, and this routing block in `AGENTS.md` (inside weave's existing `<!-- weave:start -->` block):
+
+  ```markdown
+  ### Areas
+  Read the root README's map of Areas first, then one Area's INDEX.md, then only the files your task names.
+  Cite a Decision by its id (PRC-07). Restate one only with its id beside it. Never copy one untagged.
+  ```
+
+- New code projects keep ADR-0015's Component folders and `AGENTS.md`. Their decisions go to a root ADR Area.
+- `loom warp --repo <name>=<folder>` on a child with no code proposes `kind = "decisions"` and creates the root layout above on a yes.
+
+### Offers as a project grows
+
+`/weave`'s grounding step counts, for free:
+
+| Signal | Default | Offer |
+|---|---|---|
+| no Areas, and the objective adds a product, study or feature with decisions | n/a | Area for this Feature |
+| summary doc lines or `##` sections | 300 lines, 8 sections | Area for this Feature; migrate the rest |
+| target folder files with no `INDEX.md` | 15 | Area for this Feature |
+| Area's accepted Decisions or README lines | 40, 400 | split into sub-Areas |
+
+```toml
+[areas]
+doc_lines = 300
+doc_sections = 8
+folder_files = 15
+area_decisions = 40
+area_lines = 400
+# declined = "2026-12-22"   # written by loom on a no, with the signal values then
+```
+
+- The free option (this Feature's folder becomes an Area) is always offered first. Migration or a split is offered second, as its own Feature, with its cost.
+- A no writes `declined`, with the signal values at the time, into `config.toml`. The offer comes back only when a signal has doubled.
+- In a code repo, an offer appears only when there are no decision records and the plan makes decisions (a root ADR Area), or when the objective isn't code.
+- A split gives each sub-Area a new code. Entries that move keep their original ids. `areas.py` resolves an id by searching every Area's entries, not by its code alone.
+- None of this blocks planning.
 
 ## Changes, by file
 
@@ -208,17 +263,19 @@ A repair is billed by size: US$60/h small, US$80/h medium, US$95/h large.
   - `[hygiene]` defaults
   - `LOOM_VERSION`
 - **`mend.py`:** regenerating Area files and named regions.
+- **`draft.py`:** the move list (`--areas`), Move stubs, the growth signals.
+- **`workspace.py`:** `kind = "decisions"` and the root layout in `warp --repo`.
 - **`lenses.py`, `draft.py`:** the `area` Type, edges from tags.
 - **`unravel.py`:** `impact <id>`.
 - **`tapestry.py`:** hygiene counts, the Decisions tab.
 - **`status.py`:** the waiting-decisions line.
 - **Skills:**
-  - `skills/weave/SKILL.md`: the decisions block in the grill step, and migration
+  - `skills/weave/SKILL.md`: the decisions block in the grill step, migration with its move list, Areas for new projects, and the growth offers in Ground
   - `skills/weave/reference/implementer.md`: the block in the Handover
 - **Docs:**
   - README: commands and config
   - DESIGN: the v0.22–v0.24 lines
-  - GLOSSARY: Area, Area code, Decision, Tagged mention, Decisions block, Area index
+  - GLOSSARY: Area, Area code, Decision, Tagged mention, Decisions block, Area index, Move stub
 
 ## Done when
 
@@ -235,7 +292,12 @@ A repair is billed by size: US$60/h small, US$80/h medium, US$95/h large.
     - `--accept` sets both entries
     - a non-code ticket isn't verified while a Decision it proposed is unaccepted
     - Tickets are filed on the last `bind`
-    - migration proposes Areas from headings
+    - migration proposes Areas from headings, and a move list placed from citations, with shared files left in the root Area
+    - the Move Ticket leaves stubs only for files an External plan cites, and the dead-path check follows them
+    - a link-fix Ticket is planned for each other child repo that links to a moved path
+    - a new project gets its Areas, root layout and routing block, and `warp --repo` proposes `kind = "decisions"` for a child with no code
+    - each growth signal makes its offer, a no is recorded, and the offer returns only after a signal doubles
+    - a split keeps every existing id resolvable
 - **weave's own `docs/adr/`** is an Area, and `loom pattern` on this repo prints no decisions findings.
 - **No switch needed for v0.22.** It only prints, and `[hygiene] off` silences any check.
 - **v0.23 and v0.24 do nothing in a repo with no `INDEX.md`,** so a repo that hasn't made an Area behaves as before.

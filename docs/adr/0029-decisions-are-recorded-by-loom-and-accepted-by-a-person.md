@@ -1,6 +1,6 @@
 # Decisions are recorded by loom from a block and accepted only by a person
 
-**Status:** accepted, to be built in v0.24 (decided in a grilling session on 2026-12-21). Details are in `docs/proposals/decisions-and-areas.md`. This builds on ADR-0028 and amends ADR-0004 (finished Tickets are filed into their Area).
+**Status:** accepted, to be built in v0.24 (decided in a grilling session on 2026-12-21). Amended 2026-12-22 (moving existing files). Details are in `docs/proposals/decisions-and-areas.md`. This builds on ADR-0028 and amends ADR-0004 (finished Tickets are filed into their Area).
 
 Before this, every decision round ended with an agent editing four files by hand: the ticket, the summary document, the changelog and the handoff. That manual step is where the copies drifted. Areas (ADR-0028) give each Decision one home. This ADR says how a Decision gets there, who accepts it, and how a repo that's already full of decisions moves over.
 
@@ -24,6 +24,13 @@ There's no new verification machinery. A code ticket is verified as before, plus
 
 **6. How does a repo full of decisions move over?** As an ordinary weave Feature that a person asks for. loom makes the skeleton for free: Areas proposed from top-level folders and from the headings of a long summary document, empty `INDEX.md` and `DECISIONS.md` files, and proposed codes. A model extracts the decisions one Area at a time, with its cost shown up front. Every extracted Decision starts as `proposed`, so nothing a model wrote counts as decided until a person accepts it.
 
+## Amendments
+
+- **2026-12-22: migration moves existing files, in its own Ticket.** The first version said where decisions go, but not what happens to files that belong in an Area and sit elsewhere (decided in a grilling session on 2026-12-22):
+  - **What moves.** A file cited by one Area only moves into it. A file cited by several stays in the root Area. An Area may link to root-Area files, the one exception to "outside only by id" (ADR-0028). When an Area moves to another hub, `loom draft` lists those links as dependencies to copy or replace.
+  - **Who decides.** loom proposes the move list for free, from what already cites each file: summary-doc sections that link it, tickets that name it, and Area tags inside it. A model places only files that nothing cites. The person approves the list before anything moves.
+  - **Order.** One move Ticket per repo comes first: `git mv` (history kept), link targets rewritten in files weave may edit (never the prose around them), and a one-line stub, "Moved to `<new path>`", left at the old path of each file an External plan cites, since those links can't be fixed (ADR-0007). The dead-path check (ADR-0027) treats a stub as resolved. A Ticket changes one repo (ADR-0011), so each other child repo that links to a moved path gets its own link-fix Ticket, blocked by the move Ticket, which turns path references to Decisions into tags. Extraction Tickets, one per Area, come last and work from the final paths.
+
 ## Amendments to earlier ADRs
 
 - **ADR-0004:** Ticket files and `events.jsonl` are still the only canonical state while work runs. A closed Feature's Ticket files move to their Area's `tickets/` folder and are read from there.
@@ -36,4 +43,6 @@ There's no new verification machinery. A code ticket is verified as before, plus
 - **All Tickets live in Area folders from the start.** Ticket state would change inside child repos, on feature branches, in several places at once, which ADR-0004 and ADR-0011 exist to prevent.
 - **Tickets never move, and `INDEX.md` links to them.** An Area moved to another hub would lose its history.
 - **A one-shot model pass over the whole repo.** One huge review, and a mistake in one Area holds up the rest.
+- **Each extraction Ticket moves its own files.** Moves and extraction would be reviewed together, and Tickets would rewrite overlapping links.
+- **Copy shared files into each Area.** That brings back the copies this design removes.
 - **No migration support.** Old decisions would stay as prose that no check can see, which is where the drift is.
