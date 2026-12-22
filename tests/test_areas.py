@@ -318,6 +318,7 @@ class BindTests(AreaCase):
         self.implement("auth/01", {"src/login_form.py": "x = 1\n", "pricing/DECISIONS.md": PRC + entry("PRC-08", "Ours")})
         self.loom("inspect", "auth/01")
         self.loom("inspect", "auth/01", "--review", "pass")
+        self.loom("weft", "--accept", "PRC-08")   # only a person accepts (v0.24)
         self.put("pricing/DECISIONS.md", PRC + entry("PRC-08", "Theirs"))
         self.commit()
         self.assertEqual(self.state("auth/01")["state"], "VERIFIED")

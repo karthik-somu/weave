@@ -86,6 +86,10 @@ def build(state: dict, facts: dict) -> str:
     blk = [f"- {t['id']} {t['state'].lower()}: {t.get('snag') or 'see events'}" for t in tix.values()
            if t["state"] in ("BLOCKED", "PAUSED")]
     gates = [n for n in nxt if n.startswith("human:")]
+    dec = state.get("waiting_decisions") or []
+    if dec:
+        blk.append(f"- Decisions waiting for you: {len(dec)} (`loom weft --accept <id>…`): "
+                   + "; ".join(f"{d['id']} {d['title']}" for d in dec[:8]) + (f"; {len(dec) - 8} more" if len(dec) > 8 else ""))
     out += blk + [f"- {g}" for g in gates] or ["Nothing is waiting for you."]
     out.append("")
 

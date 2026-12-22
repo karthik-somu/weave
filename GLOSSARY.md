@@ -228,6 +228,10 @@ _Avoid_: decision log, summary, minutes
 A one-line file, "Moved to `<new path>`", left at a file's old path when migration moves it into an Area and an External plan still links to it, since weave can't fix that link. The dead-path check follows it.
 _Avoid_: redirect, tombstone, placeholder
 
+**Move list**:
+The file `loom migrate` writes before anything moves: the Areas proposed, and for each document outside one, where it would go and why. A person edits and approves it.
+_Avoid_: mapping, manifest, migration script
+
 **Token mode**:
 A repo's choice (`token_mode`), `low` or `high`: whether weave spends more tokens for more detail by default. It sets the defaults of the optional passes (the `/unravel` level, the Cited links and Nodes passes, Proof proposals), never the gates. A key set by hand wins over it.
 _Avoid_: budget, effort level, quality mode

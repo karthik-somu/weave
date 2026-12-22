@@ -1,6 +1,6 @@
 # Decisions are recorded by loom from a block and accepted only by a person
 
-**Status:** accepted, to be built in v0.24 (decided in a grilling session on 2026-12-21). Amended 2026-12-22 (moving existing files). Details are in `docs/proposals/decisions-and-areas.md`. This builds on ADR-0028 and amends ADR-0004 (finished Tickets are filed into their Area).
+**Status:** accepted, built in v0.24 (decided in a grilling session on 2026-12-21). Amended 2026-12-22 (moving existing files). Details are in `docs/proposals/decisions-and-areas.md`. This builds on ADR-0028 and amends ADR-0004 (finished Tickets are filed into their Area).
 
 Before this, every decision round ended with an agent editing four files by hand: the ticket, the summary document, the changelog and the handoff. That manual step is where the copies drifted. Areas (ADR-0028) give each Decision one home. This ADR says how a Decision gets there, who accepts it, and how a repo that's already full of decisions moves over.
 
@@ -46,3 +46,15 @@ There's no new verification machinery. A code ticket is verified as before, plus
 - **Each extraction Ticket moves its own files.** Moves and extraction would be reviewed together, and Tickets would rewrite overlapping links.
 - **Copy shared files into each Area.** That brings back the copies this design removes.
 - **No migration support.** Old decisions would stay as prose that no check can see, which is where the drift is.
+
+## Built differently (2026-12-22)
+
+- **The same Decision is recognised by its Area and title**, not its statement, so correcting a statement and reading the block again doesn't make a second entry.
+- **A Session can write a mark (`PRC-NEW1`) in its prose**, and loom puts the id there. Workers run no loom, so they can't learn the id before they finish.
+- **A Ticket's block is recorded on its own branch when loom collects the note**, in a commit by loom. loom's commits don't count as out of scope. Ids on every `weave/` branch count as taken, so parallel Tickets don't clash.
+- **Retiring an accepted Decision waits for a yes**: the entry gets a `Retire:` line and stays accepted until `--accept`.
+- **`loom weft --leave <id>`** is the person saying a Decision may stay proposed. A worker can say it too, with `left_proposed:` in the block.
+- **An entry marked `accepted` by hand on a Ticket's branch still needs `--accept`**, since loom can't tell who wrote it. In the main checkout a hand edit is taken as the person's.
+- **Tickets are copied into their Area on the Feature branch**, and the originals in `.orchestrator/` go once that branch has reached the checkout (`loom rethread`). A Feature that is never merged loses nothing. A Ticket with no Area to go to stays where it is.
+- **Migration is `loom migrate`**, not part of `loom draft`. loom does the moving itself, in the Move Ticket's worktree, so it costs almost no tokens. A root Area is proposed too, for shared files and Decisions that cross Areas, with an Extract Ticket of its own.
+- **Extract Tickets run one after another**, because each edits the root README.

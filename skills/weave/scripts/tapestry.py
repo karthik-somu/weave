@@ -288,6 +288,23 @@ const TABS = {
           k.source.startsWith("stand-in") ? `<span class="standin" title="${esc(k.source)}">stand-in</span>` : esc(k.source.split(" (")[0])}`).join(" · ")}</div>` : ""}</div>`; }).join("") || '<p class="muted">No Tickets yet.</p>';
   },
 };
+/* v0.24 (ADR-0029): Areas and their Decisions, read-only: the page is static, so a yes goes through loom */
+const DCOL = {accepted: "var(--s-integrated)", proposed: "var(--s-ready)", superseded: "var(--s-planned)", retired: "var(--s-planned)"};
+TABS.decisions = () => {
+  const A = S.areas || [], F = S.decisions || [], W = S.waiting_decisions || [];
+  const under = a => { const p = a.path ? a.path + "/" : ""; return F.filter(f => f.file.startsWith(p) && !A.some(b => b !== a && b.path.length > a.path.length && f.file.startsWith(b.path + "/"))); };
+  const n = (fs, ...cs) => { const k = fs.filter(f => cs.includes(f.check)).length; return k ? `<span class="bad">${k}</span>` : "0"; };
+  const row = e => `<tr><td><code>${esc(e.id)}</code></td><td>${esc(e.title)}</td><td>${xpill(e.open ? "open" : e.status || "no status", DCOL[e.status] || "var(--s-blocked)")}${e.retire ? ` <span class="muted">to be retired: ${esc(e.retire)}</span>` : ""}</td>
+    <td>${esc(e.date)}</td><td>${[e.replaces.length ? "replaces " + e.replaces.join(", ") : "", e.by.length ? "replaced by " + e.by.join(", ") : ""].filter(Boolean).map(esc).join("; ")}</td><td><code>${esc(e.at)}</code></td></tr>`;
+  return (W.length ? `<div class="card" style="border-left:4px solid var(--s-ready)"><b>${W.length} Decision${W.length > 1 ? "s" : ""} waiting for you.</b> Tell the agent which to accept (it runs <code>loom weft --accept &lt;id&gt;…</code>), or set the status in the file yourself.
+      <ul>${W.map(d => `<li><code>${esc(d.id)}</code> ${esc(d.title)} <span class="muted">· ${d.retire ? "to be retired: " + esc(d.retire) + " · " : ""}${esc(d.where)}</span></li>`).join("")}</ul></div>` : "")
+    + A.map(a => { const fs = under(a), d = a.decisions; return `<div class="card"><h3 style="margin:0">${esc(a.name)} <code>${esc(a.code)}</code> <span class="muted" style="font-weight:400">${esc(a.kind)} · ${esc(a.path ? a.path + "/" : "./")}</span></h3>
+      ${a.summary ? `<p class="muted">${esc(a.summary)}</p>` : ""}
+      <table><tr><th>Accepted</th><th>Proposed</th><th>Superseded or retired</th><th>Stale tags</th><th>Broken references</th></tr>
+      <tr><td>${d.accepted}</td><td>${d.proposed}</td><td>${d.superseded + d.retired}</td><td>${n(fs, "stale tag")}</td><td>${n(fs, "unknown id", "broken link", "not self-contained")}</td></tr></table>
+      ${a.entries.length ? `<details data-k="area-${esc(a.path)}"><summary>${a.entries.length} Decision${a.entries.length > 1 ? "s" : ""}</summary><table><tr><th>Id</th><th>Decision</th><th>Status</th><th>Date</th><th></th><th>Where</th></tr>${a.entries.map(row).join("")}</table></details>` : '<p class="muted">No Decisions yet.</p>'}</div>`; }).join("");
+};
+const TAB_ON = k => (k !== "start" || S.welcome) && (k !== "decisions" || (S.areas || []).length);
 const HOST = {native: "sub-agent", sequential: "this Session", manual: "pasted", t3: "T3 Code", orca: "Orca", herdr: "herdr", hermes: "Hermes kanban", acp: "ACP", vscode: "VS Code"};
 function noteLine(t) { const n = t.note; return n ? `<br>${n.final ? '<span class="bad">stopped, not yet checked</span>' : esc(n.status || "no note yet")} · ${ago(n.changed)}` : ""; }
 const BCOL = {"open": "var(--s-ready)", "in progress": "var(--s-progress)", "done": "var(--s-integrated)", "other": "var(--s-planned)"};
@@ -360,7 +377,7 @@ function bar(ts) { const n = ts.length || 1;
 function show() {
   T = Object.values(S.tickets);
   if (!TAB) { const [h, sec] = location.hash.slice(1).split(":");
-    TAB = (h in TABS && (h !== "start" || S.welcome)) ? h : (S.default_tab in TABS ? S.default_tab : "roadmap");
+    TAB = (h in TABS && TAB_ON(h)) ? h : (S.default_tab in TABS ? S.default_tab : "roadmap");
     SEC = TAB === "start" ? (sec || "") : "";
     try { history.replaceState(null, "", "#" + TAB + (SEC ? ":" + SEC : "")); } catch {} }
   document.getElementById('proj').textContent = S.project || "weave";
@@ -369,7 +386,7 @@ function show() {
   document.getElementById('meta').textContent =
     `last updated ${new Date(S.generated).toLocaleTimeString()} from ${S.harness} · ${S.tier} dispatch · ${S.autonomy} · concurrency ${S.concurrency}`
     + (S.warped ? ` · Token mode: ${S.token_mode || "low"}` : "");
-  document.getElementById('tabs').innerHTML = Object.keys(TABS).filter(k => k !== "start" || S.welcome).map(k =>
+  document.getElementById('tabs').innerHTML = Object.keys(TABS).filter(TAB_ON).map(k =>
     `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k === "deploy" ? "Deployment" : k === "start" ? "Start here" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
   const y = window.scrollY;
   document.getElementById('view').innerHTML = pausedBanner() + TABS[TAB]() + (TAB === "roadmap" ? runtimePanel() : "");

@@ -1,6 +1,6 @@
 # Areas from day one, and offered as a project grows
 
-**Status:** accepted, to be built in v0.24 (decided in a grilling session on 2026-12-22). Details are in `docs/proposals/decisions-and-areas.md`. This builds on ADR-0028 and extends ADR-0015 (projects weave builds from scratch).
+**Status:** accepted, built in v0.24 (decided in a grilling session on 2026-12-22). Details are in `docs/proposals/decisions-and-areas.md`. This builds on ADR-0028 and extends ADR-0015 (projects weave builds from scratch).
 
 ADR-0029 moves a repo that's already full of decisions into Areas. That migration costs tokens, and it costs more the longer it's put off. A new project can start with Areas for free, and a small project can take them one Feature at a time, before it needs a migration.
 
@@ -54,3 +54,11 @@ Otherwise it says nothing.
 - **A model judges whether a repo needs Areas.** Every signal is a free count.
 - **Renumber ids when an Area splits.** Every tag in every repo would break.
 - **No routing block.** Agents would read everything, and the layers would save nothing.
+
+## Built differently (2026-12-22)
+
+- **The offers are `loom draft --offers`.** loom counts the sizes; the skill says whether the plan makes decisions (`--objective decisions`), since loom can't tell.
+- **A no also records the sizes at that moment** (`declined_at`), which is what "doubled" is measured against.
+- **A new Area's files are made by `loom draft --areas <folder>=<CODE>:<kind> --approve`** on a folder that doesn't exist yet, and the root's by `.=<CODE>`. The root files are an Area too, so they have an `INDEX.md`.
+- **A child repo with no code is marked with `loom warp --decisions <name>`**, after the user agrees. loom writes its root files and leaves committing them to the user.
+- **A split has no command of its own.** It is an ordinary Feature: new sub-Areas, and entries moved with their ids. loom finds an id wherever its entry is.

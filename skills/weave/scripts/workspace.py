@@ -48,6 +48,9 @@ _CFG: dict[tuple, dict | None] = {}
 
 def config(root: Path) -> dict | None:
     """The [workspace] table, or None in single-repo mode. Re-read whenever config.toml changes."""
+    dot = Path(root) / ".git"
+    if dot.is_file() and "/worktrees/" in dot.read_text(errors="ignore").replace("\\", "/"):
+        return None   # a worktree of the hub holds the committed config, but none of the child repos (a submodule may)
     p = Path(root) / ".orchestrator" / "config.toml"
     try:
         st = p.stat()

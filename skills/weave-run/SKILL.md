@@ -29,7 +29,8 @@ Repeat until nothing is dispatchable, awaiting verification, or verified-but-unb
 2. When `inspect` says a Prover is needed, dispatch one with the brief `loom inspect <ID> --proof --brief` prints (never the Implementer's model if another is available); `loom collect <ID>` runs its Proof once its note is written.
 3. Machine checks (and any Proof) pass → `loom inspect <ID> --brief` (loom picks another Harness than the Implementer's where it can) and hand over the Reviewer the same way as in Dispatch. Every Reviewer writes its verdict in its note; `loom collect <ID>` records it.
 4. `Risk: high` → show the user the diff summary and the review; record their answer with `--human pass|fail`.
-5. Any failure → `loom darn <ID> --note -` with **actionable** rework notes: each defect, where (file:line), expected vs actual, and what to change. When darn reports an escalation, stop and bring the snag to the user.
+5. `needs the user's answer on N Decisions` → show each one's title, statement and evidence. Run `loom weft --accept <ID>…` for those they accept, `loom weft --leave <ID>… --note "<why>"` for those they want left proposed, and darn the Ticket for one they reject. Only the user accepts a Decision, also under `autonomy = "autonomous"`; with no answer, go on with other Tickets, and stop when only these are left.
+6. Any failure → `loom darn <ID> --note -` with **actionable** rework notes: each defect, where (file:line), expected vs actual, and what to change. When darn reports an escalation, stop and bring the snag to the user.
 
 ## Guardrails
 

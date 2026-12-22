@@ -335,6 +335,14 @@ def _path_of(tok: str) -> str:
     return tok
 
 
+def _lost_stub(p: Path, homes: list) -> str:
+    """Where a Move stub points, when nothing is there. '' for any other file."""
+    if p.suffix != ".md" or not p.is_file() or p.stat().st_size > 500:
+        return ""
+    m = re.fullmatch(r"Moved to `([^`\n]+)`\.\s*", p.read_text(errors="ignore"))
+    return m[1] if m and not any((r.path / m[1]).exists() for r in homes) else ""
+
+
 def _dead_paths(root: Path, plans: list[dict]) -> list[dict]:
     """Backticked paths that aren't there. In a ticket, only a path git once had: a ticket may name files its work
     will add. Paths git ignores (build output, local files) are passed over."""
@@ -348,6 +356,7 @@ def _dead_paths(root: Path, plans: list[dict]) -> list[dict]:
     for r in rs:
         docs += [(p, None, False) for p in sorted((r.path / "docs" / "agents").glob("*.md"))]
     missing: list[tuple[str, int, str, str | None, bool, list]] = []
+    stubs: list[dict] = []
     for doc, plan, ticket in docs:
         rel = str(doc.relative_to(root))
         own = workspace.repo_for(root, rel)
@@ -374,11 +383,15 @@ def _dead_paths(root: Path, plans: list[dict]) -> list[dict]:
                     continue   # `owner/repo`, `feature/x`, `and/or`
                 if "." in top.strip(".") and not top.startswith(".") and not any((r.path / top).exists() for r in homes):
                     continue   # `example.com/page.html`
-                if any((base / clean).exists() for base in [r.path for r in homes] + [doc.parent, doc.parent.parent]):
+                at = next((base / clean for base in [r.path for r in homes] + [doc.parent, doc.parent.parent] if (base / clean).exists()), None)
+                if at:
+                    lost = _lost_stub(at, homes)
+                    if lost:   # a Move stub is followed (ADR-0029)
+                        stubs.append(dict(_finding("dead-path", rel, i, f"`{path}` moved to `{lost}`, which doesn't exist"), plan=plan))
                     continue
                 missing.append((rel, i, clean, plan, ticket, homes))
     if not missing:
-        return []
+        return stubs
     ignored: set[tuple[Path, str]] = set()
     known: dict[Path, set[str]] = {}
     for r in rs:
@@ -389,7 +402,7 @@ def _dead_paths(root: Path, plans: list[dict]) -> list[dict]:
         if olds:
             log = _git(r.path, "--literal-pathspecs", "log", "--all", "--no-renames", "--format=", "--name-only", "--", *olds)
             known[r.path] = {o for o in olds for f in set(log.splitlines()) if f == o or f.startswith(o + "/")}
-    out = []
+    out = stubs
     for rel, line, path, plan, ticket, homes in missing:
         if any((r.path, path) in ignored for r in homes):
             continue

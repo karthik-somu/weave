@@ -1,6 +1,6 @@
 # Proposal: hygiene checks, Decisions in Areas, and recording decisions (v0.22–v0.24)
 
-Status: v0.22 (ADR-0027) and v0.23 (ADR-0028) are built, each with a "Built differently" section in its ADR; v0.24 is proposed, not built (ADR-0029, ADR-0030). Every decision here was settled in grilling sessions on 2026-12-21 and 2026-12-22 (moving existing files, Areas for new and growing projects). Items marked *unconfirmed* are checked before the code that depends on them is written.
+Status: v0.22 (ADR-0027), v0.23 (ADR-0028) and v0.24 (ADR-0029, ADR-0030) are built, each with a "Built differently" section in its ADR. Every decision here was settled in grilling sessions on 2026-12-21 and 2026-12-22 (moving existing files, Areas for new and growing projects). Items marked *unconfirmed* are checked before the code that depends on them is written.
 
 ## The problem
 

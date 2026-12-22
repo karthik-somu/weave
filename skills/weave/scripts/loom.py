@@ -31,6 +31,8 @@ sys.path.insert(0, str(LOOM_PATH.parent))
 import draft  # noqa: E402  (sibling module: the Weave map)
 import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
 import areas  # noqa: E402  (sibling module: Areas and their Decisions, ADR-0028)
+import migrate  # noqa: E402  (sibling module: moving a repo into Areas, and growth offers, ADRs 0029-0030)
+import weft  # noqa: E402  (sibling module: recording and accepting Decisions, ADR-0029)
 import unravel  # noqa: E402  (sibling module: Component guides and Flows)
 import mend  # noqa: E402  (sibling module: code-only refreshes)
 import redact  # noqa: E402  (sibling module: secrets stay out of records, ADR-0016)
@@ -74,7 +76,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.23.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.24.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json"]
@@ -108,6 +110,10 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   inspect --feature F [--brief]   re-run every Proof on weave/F / journey   (prove the Feature)
   thread <feature> --proofs    list Tickets that could get a Proof, with costs (offer Proofs)
   compare ACTUAL EXPECTED [--rtol R --atol A]  numbers within tolerance   (numeric Proof)
+  weft [FILE|-]                record a ```decisions block as proposed / list what waits for you (record Decisions)
+  weft --accept ID... | --leave ID...  the user's answer: only a person accepts a Decision (accept)
+  draft --offers [FOLDER]      has this project outgrown one document? (--objective decisions, --declined)
+  migrate [SLUG] [--repo NAME] propose Areas, a move list and its cost for a decisions repo; --tickets writes the Feature
   darn <ID> --note F           send back for rework                         (rework)
   bind <ID>                    merge into the feature branch                (integrate)
   snag <ID> --reason R | --clear  block / unblock                           (block)
@@ -244,10 +250,10 @@ CHECK_TYPE_RE = re.compile(r"^(?P<type>code|infra|data|doc)\s*:\s*", re.I)  # a 
 
 
 class Ticket:
-    def __init__(self, path: Path, feature: str):
+    def __init__(self, path: Path, feature: str, num: str = ""):
         self.path = path
         self.feature = feature
-        self.num = f"{int(FILE_RE.match(path.name)['num']):02d}"
+        self.num = num or f"{int(FILE_RE.match(path.name)['num']):02d}"
         self.id = f"{feature}/{self.num}"
         self.reload()
 
@@ -520,6 +526,13 @@ isolate = true    # each worktree gets its own Compose project (ADR-0025); false
 claim_days = 7        # a claimed ticket with no commit for this many days is stale
 statuses = []         # extra Status words that are fine in this repo
 off = []              # checks to skip: "duplicate-number", "map-gap", "unknown-status", "stale-claim", "dead-path"
+
+[areas]               # when /weave offers an Area or a split as a project grows (ADR-0030); a no is recorded here
+doc_lines = 300       # the root README's lines
+doc_sections = 8      # its `##` sections
+folder_files = 15     # files in the folder the work touches, when it has no INDEX.md
+area_decisions = 40   # one Area's accepted Decisions
+area_lines = 400      # one Area's README lines
 
 [pipeline]
 decision = "ask"  # "ask": /weave proposes a final Pipeline Feature when the repo has no CI · "planned" · "later" · "declined"
@@ -1082,6 +1095,30 @@ class Loom:
                 if FILE_RE.match(p.name):
                     t = Ticket(p, f)
                     out[t.id] = t
+        for tid, p in self.filed(feature).items():
+            if tid not in out:   # the original stays until its Area has the filed copy here
+                out[tid] = Ticket(p, *tid.split("/"))
+        return out
+
+    def filed(self, feature: str | None = None) -> dict[str, Path]:
+        """Finished Tickets in their Area's `tickets/` folder (ADR-0029), where this checkout has them."""
+        p, at = self.orch / "events.jsonl", {}
+        for line in p.read_text().splitlines() if p.exists() else []:
+            if '"ev": "filed"' in line:
+                with contextlib.suppress(json.JSONDecodeError):
+                    at.update(json.loads(line)["data"]["tickets"])
+        out = {}
+        for tid, rel in at.items():
+            f, n = tid.split("/")
+            if feature and f != feature:
+                continue
+            if (self.root / rel).exists():
+                out[tid] = self.root / rel
+            elif not any((self.orch / "features" / f / "issues").glob(f"{n}-*.md")):   # its Area was renamed
+                r = workspace.repo_for(self.root, rel)
+                got = git(r.path, "ls-files", "--", f":(glob)**/tickets/{f}-{n}-*.md", check=False).splitlines()
+                if got and (r.path / got[0]).exists():
+                    out[tid] = r.path / got[0]
         return out
 
     def ticket(self, tid: str) -> Ticket:
@@ -1658,6 +1695,7 @@ class Loom:
         return self.clean_obj({
             "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
             "hygiene": self.hygiene(ext), "areas": ars, "decisions": decided,
+            "waiting_decisions": waiting(self) if ars else [],
             "unravel": un, "lenses": self.lens_state(self.lens_data((un or {}).get("flows"))) if mp else None,
             "work_order": wo,
             "check_seconds": self.c("dashboard", "check_seconds", 30),
@@ -2011,8 +2049,24 @@ State lives in `.orchestrator/` and changes only through `loom` (`python3 {shlex
 Working a Ticket you were handed: follow `{REFERENCE / 'implementer.md'}`.
 Leave `.orchestrator/` files alone except through `loom`.{workspace_note(loom)}
 
-{ROUTING}
+{ROUTING}{AREAS_BLOCK if areas.has_any(loom.root) else ""}
 <!-- weave:end -->"""
+
+
+AREAS_BLOCK = """
+
+### Areas
+
+Read the root README's map of Areas first, then one Area's INDEX.md, then only the files your task names.
+Cite a Decision by its id (PRC-07). Restate one only with its id beside it. Never copy one untagged."""
+
+
+def refresh_agents(loom: Loom) -> None:
+    """Bring weave's block up to date in the instructions file `warp` wrote it to."""
+    for name in ("AGENTS.md", "CLAUDE.md"):
+        p = loom.root / name
+        if loom.warped and p.exists() and "<!-- weave:start -->" in p.read_text():
+            return upsert_block(p, agents_block(loom))
 
 
 ROUTING = """### Reading only what a task needs
@@ -2215,6 +2269,9 @@ def cmd_warp(loom: Loom, a) -> None:
                                 "the user runs or approves:\n" + "\n".join(workspace.plan_text(plan)))
             set_workspace_repos(loom, a.repo)
         ws_notes = warp_workspace(loom) if loom.ws else []
+        for name in a.decisions or []:
+            ws_notes += decisions_repo(loom, name)
+        ws_notes += looks_like_decisions(loom) if a.repo else []
         upsert_block(target, agents_block(loom))
         loom.event("warp", None, harness=loom.harness, **({"repos": [r.name for r in loom.repos()[1:]]} if loom.ws else {}))
         loom.rebuild()
@@ -2549,6 +2606,11 @@ def cmd_pattern(loom: Loom, a) -> None:
             print("\n".join(x["text"] for x in fs[:10]))
             if len(fs) > 10:
                 print(f"decisions: {c} · {len(fs) - 10} more (all in `loom pattern --json`)")
+        if s["waiting_decisions"]:
+            print("waiting for you (`loom weft --accept <id>…`):")
+            print("\n".join(f"  {x}" for x in waiting_lines(s["waiting_decisions"])))
+        for x in migrate.idle_stubs(loom.root):
+            print(f"move stub: nothing names {x} any more, so it is safe to delete")
     if s["corrupt_events"]:
         print(f"\nwarning: {s['corrupt_events']} unreadable lines in events.jsonl")
     print("\nnext:")
@@ -2996,6 +3058,197 @@ def refresh_areas(loom: Loom) -> list[str]:
     return out
 
 
+def cmd_migrate(loom: Loom, a) -> None:
+    """Move a decisions repo into Areas (ADR-0029). Bare: Areas, move list and cost. `--tickets`: the Feature's Tickets.
+    `--move`, `--links`, `--check` run in a Ticket's worktree."""
+    loom.require_orch()
+    slug = a.feature
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
+        raise LoomError(f"'{slug}' isn't a Feature slug (lower case, digits and '-')")
+    path = loom.orch / "features" / slug / "moves.md"
+    try:
+        if a.move or a.links or a.check:
+            return migrate_here(loom, a, path)
+        loom.require_role("orchestrator")
+        repo = workspace.named(loom.root, a.repo) if a.repo else workspace.hub(loom.root)
+        if not repo:
+            raise LoomError(f"no repo named '{a.repo}' in this workspace")
+        if a.tickets:
+            if not path.exists():
+                raise LoomError(f"no move list yet: run `loom migrate {slug}` first")
+            plan = migrate.parse_list(path.read_text(), loom.root)
+            issues = path.parent / "issues"
+            if issues.exists() and any(issues.glob("*.md")):
+                raise LoomError(f"{slug} already has Tickets")
+            if not plan.areas and not plan.to:
+                raise LoomError("the move list has no Area and no move")
+            with loom.lock():
+                made = migrate.plan_tickets(loom.root, plan, slug)
+                issues.mkdir(parents=True, exist_ok=True)
+                for name, text in made.items():
+                    (issues / name).write_text(text)
+                if not (path.parent / "spec.md").exists():
+                    (path.parent / "spec.md").write_text(migrate.spec_text(plan))
+                loom.event("migrate", None, feature=slug, tickets=len(made))
+            print("\n".join(f"wrote {slug}/{n}" for n in made) + f"\nnext: loom thread {slug}")
+            return
+        if path.exists() and not a.areas:
+            plan = migrate.parse_list(path.read_text(), loom.root)
+        else:
+            found, notes = areas.propose(loom.root, a.areas or None)
+            for n in notes:
+                print(n)
+            found = [p for p in found if workspace.repo_for(loom.root, p["path"]).prefix == repo.prefix or p.get("root")]
+            st = areas.load(loom.root)
+            if found and not any(p.get("root") for p in found) and not any(x.is_root and x.repo == repo.prefix for x in (st.areas if st else [])):
+                code = areas.propose_code(repo.path.name, {p["code"] for p in found} | {x.code for x in (st.areas if st else [])})
+                found += areas.propose(loom.root, [f"{repo.prefix.rstrip('/') or '.'}={code}:product"])[0]   # what the Areas share
+            plan = migrate.Plan(repo.prefix, found, migrate.moves(loom.root, repo.prefix, found))
+            if not plan.areas and not plan.to:
+                return print("nothing to migrate: no Area to propose, and nothing says a file belongs in another folder")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(migrate.list_text(plan))
+    except (migrate.MigrateError, ValueError) as exc:
+        raise LoomError(str(exc)) from exc
+    stay = [m for m in plan.moves if not m.new]
+    print("proposed Areas (nothing moved yet), with what extracting each one's Decisions would cost:")
+    readme = plan.prefix + "README.md"
+    for p in plan.areas:
+        inside = ([m.old for m in plan.moves if not m.new or m.new == m.old] if p.get("root") else
+                  [f for f in workspace.ls_files(loom.root) if f.startswith(p["path"] + "/")]
+                  + [o for o, n in plan.to.items() if n.startswith(p["path"] + "/")]) + [readme]
+        print(f"  {p['path'] or '.'}/  code {p['code']} · {p['kind']} · {p['name']} · about "
+              f"{round(nodes.estimate(loom.root, inside, unravel.AGENT_OVERHEAD), -3) // 1000}k tokens")
+    print(f"moves: {len(plan.to)} files · {sum(m.stub for m in plan.moves if m.new and m.new != m.old)} leave a Move stub")
+    for m in plan.moves:
+        print(f"  {m.old} → {m.new or '?'} · {m.why}" + (" · stub" if m.stub and m.new else ""))
+    if stay:
+        print(f"{len(stay)} marked `?`: read those, propose an Area for each, and end its reason with `(model)`; one left as `?` stays")
+    print(f"The list is {path.relative_to(loom.root)}. Show it to the user, who may change any line. On a yes: loom migrate {slug} --tickets")
+
+
+def migrate_here(loom: Loom, a, path: Path) -> None:
+    """The mechanical half of a migration Ticket, run in its worktree."""
+    if not path.exists():
+        raise LoomError(f"no move list at {path}")
+    plan = migrate.parse_list(path.read_text(), loom.root)
+    top = Path(git(loom.cwd, "rev-parse", "--show-toplevel")).resolve()
+    common = (top / git(top, "rev-parse", "--git-common-dir")).resolve()
+    repo = next((r for r in loom.repos() if (r.path / ".git").resolve() == common), None)
+    if not repo:
+        raise LoomError(f"{top} is not a worktree of a repo weave manages here")
+    urls = migrate.web(next(r for r in loom.repos() if r.prefix == plan.prefix).path)
+    if a.check:
+        left = migrate.check(top, repo, plan, urls)
+        print("\n".join(left) if left else "the move list is done here, and no link names an old path")
+        if left:
+            sys.exit(1)
+        return
+    if not (top / ".git").is_file():
+        raise LoomError("run this in the Ticket's worktree, not in the main checkout")
+    if a.move:
+        if repo.prefix != plan.prefix:
+            raise LoomError(f"the move list is for {plan.prefix or 'the hub'}, not {repo.name}")
+        print("\n".join(migrate.move(top, plan)))
+    else:
+        files = migrate.fix_links(top, repo, plan, urls)
+        print(f"links rewritten in {len(files)} files")
+        for x in migrate.mentions(top, plan):
+            print(f"  {x} names an old path outside a link")
+
+
+def migrate_lines(t: Ticket, role: str) -> list[str]:
+    kind = t.get("migrates").strip("`* ").lower()
+    if role != "implementer" or kind not in ("move", "links"):
+        return []
+    return [f"- First, in the worktree, run `python3 {shlex.quote(str(LOOM_PATH))} migrate {t.feature} --{kind}` "
+            "(the one loom command this Ticket needs), then read the diff and commit it."]
+
+
+def draft_offers(loom: Loom, a) -> None:
+    """`loom draft --offers [<folder>]`: whether this project has grown enough to offer an Area or a split (ADR-0030)."""
+    loom.require_warped()
+    cfg = loom.cfg.get("areas") or {}
+    repo = loom.repo_for_path(a.offers) if a.offers else workspace.hub(loom.root)
+    found = migrate.signals(loom.root, a.offers or "", repo.prefix)
+    if a.declined:
+        with loom.lock():
+            p = loom.orch / "config.toml"
+            at = ", ".join(f"{k} = {v}" for k, (v, _) in found.items())
+            text = p.read_text()
+            for key, val in (("declined", json.dumps(dt.date.today().isoformat())), ("declined_at", "{ " + at + " }")):
+                if key in cfg:
+                    text = re.sub(rf"^{key}\s*=.*$", lambda _: f"{key} = {val}  {LOOM_MARK} the answer to an Areas offer", text, count=1, flags=re.M)
+                else:
+                    text = toml_set(text, "areas", key, f"{key} = {val}  {LOOM_MARK} the answer to an Areas offer")
+            tomllib.loads(text)
+            p.write_text(text)
+            loom._cfg = None
+            loom.event("areas-offer", None, answer="declined")
+        return print("recorded; the offer comes back only when a signal has doubled")
+    files = [f for f in workspace.ls_files(loom.root) if workspace.repo_for(loom.root, f).prefix == repo.prefix]
+    coded = any(draft.type_of_file(f) in ("code", "infra", "data") for f in files)
+    decides = a.objective == "decisions"
+    st = areas.load(loom.root)
+    mine = [x for x in st.areas if x.repo == repo.prefix] if st else []
+    if coded and not decides:
+        return print("areas · nothing to offer: this repo is code, and the objective makes no product decisions")
+    if coded and not mine and not any(re.search(r"(^|/)(adr|adrs|decisions)/", f) for f in files):
+        return print("areas · offer: this plan makes decisions, and the repo has nowhere to keep them. Offer a root ADR Area (free):\n"
+                     f"  loom draft --areas {repo.prefix}docs/adr=ADR:feature --approve")
+    hot = migrate.over(found, cfg)
+    if not mine and decides and not cfg.get("declined"):
+        hot.setdefault("no Areas yet", (0, repo.prefix or "./"))
+    if not hot:
+        return print("areas · nothing to offer" + (f" (declined {cfg['declined']})" if cfg.get("declined") else ""))
+    print("areas · offer, because " + "; ".join(f"{k.replace('_', ' ')}" + (f" is {v} in {w}" if v else "") for k, (v, w) in hot.items()))
+    print("  1. free: this Feature's folder becomes an Area (loom draft --areas <folder>=<CODE>:<kind> --approve)")
+    if hot.keys() & {"doc_lines", "doc_sections"}:
+        size = nodes.estimate(loom.root, [f for f in files if f.endswith(".md")], unravel.AGENT_OVERHEAD)
+        print(f"  2. as its own Feature, about {round(size, -3) // 1000}k tokens or more: migrate the rest (loom migrate"
+              + (f" --repo {repo.name}" if not repo.is_hub else "") + ")")
+    if (big := [hot[k][1] for k in ("area_decisions", "area_lines") if k in hot]):
+        size = nodes.estimate(loom.root, [f for f in files if f.startswith(big[0])], unravel.AGENT_OVERHEAD)
+        print(f"  2. as its own Feature, about {round(size, -3) // 1000}k tokens: split {big[0]} into sub-Areas, each with a new code; "
+              "moved Decisions keep their ids")
+    print("On a no: loom draft --offers" + (f" {shlex.quote(a.offers)}" if a.offers else "") + " --declined")
+
+
+def decisions_repo(loom: Loom, name: str) -> list[str]:
+    """`loom warp --decisions <name>`: the user agreed a child repo holds decisions, not code (ADR-0030)."""
+    repo = workspace.named(loom.root, name)
+    if not repo or repo.is_hub:
+        raise LoomError(f"no child repo named '{name}' ([workspace] repos lists them)")
+    cfg = loom.orch / "config.toml"
+    cfg.write_text(toml_set(cfg.read_text(), f"workspace.{repo.name}", "kind", 'kind = "decisions"   # holds decisions, not code (ADR-0030)'))
+    loom._cfg = None
+    st = areas.load(loom.root)
+    if not any(x.is_root and x.repo == repo.prefix for x in st.areas) if st else True:
+        code = areas.propose_code(repo.path.name, {x.code for x in st.areas} if st else set())
+        try:
+            found, notes = areas.propose(loom.root, [f"{repo.prefix.rstrip('/')}={code}:product"])
+        except ValueError as exc:
+            raise LoomError(str(exc)) from exc
+        if not found:
+            return notes
+        areas.create(loom.root, found)
+        areas.write(loom.root)
+        return [f"{repo.name}: root Area {code}, with README.md, DECISIONS.md, CHANGELOG.md and INDEX.md in {repo.prefix} (not committed: review them there)"]
+    return [f"{repo.name} is marked as a decisions repo"]
+
+
+def looks_like_decisions(loom: Loom) -> list[str]:
+    """Child repos with documents and no code, not marked yet: `warp --repo` proposes the layout, and writes it on a yes."""
+    out = []
+    for r in loom.repos()[1:]:
+        files = [f for f in workspace.ls_files(loom.root) if f.startswith(r.prefix)]
+        kinds = {draft.type_of_file(f) for f in files}
+        if "kind" not in r.settings and "doc" in kinds and not kinds & {"code", "infra", "data"}:
+            out.append(f"{r.name} has no code. If it holds decisions, ask the user, then: loom warp --decisions {r.name} "
+                       "(adds a map of Areas to its README, DECISIONS.md, CHANGELOG.md and INDEX.md)")
+    return out
+
+
 def draft_areas(loom: Loom, a) -> None:
     """`loom draft --areas [<folder>[=CODE[:kind]] ...]`: propose Areas; `--approve` writes them (ADR-0028)."""
     try:
@@ -3010,17 +3263,19 @@ def draft_areas(loom: Loom, a) -> None:
     if not a.approve:
         print("proposed Areas (nothing written yet):")
         for p in found:
-            print(f"  {p['path']}/  code {p['code']} · {p['kind']} · {p['files']} files · {p['summary'] or 'no summary'}")
+            print(f"  {p['path']}/  code {p['code']} · {p['kind']} · {'new folder' if p.get('new') else str(p['files']) + ' files'} · "
+                  + (p["summary"] or (f"from the README's section “{p['heading']}”" if p.get("heading") else "no summary")))
         return print("Show these to the user. On a yes: loom draft --areas "
                      + " ".join(shlex.quote(f"{p['path']}={p['code']}:{p['kind']}") for p in found)
                      + " --approve\nLeave out a folder, or change its code or kind (feature, product, study), in that command.")
     with loom.lock():
         areas.create(loom.root, found)
         out = refresh_areas(loom)
+        refresh_agents(loom)
         if loom.warped:
             loom.event("areas", None, added=[f"{p['path']}={p['code']}" for p in found])
         s = loom.rebuild(promote=False)
-    print("\n".join(f"Area {p['code']} · {p['path']}/INDEX.md" for p in found))
+    print("\n".join(f"Area {p['code']} · {areas._join(p['path'], 'INDEX.md')}" for p in found))
     for x in out:
         print(f"  {x}")
     if s["decisions"]:
@@ -3483,6 +3738,8 @@ def cmd_draft(loom: Loom, a) -> None:
         return draft_progress(loom, a)
     if a.areas is not None:
         return draft_areas(loom, a)
+    if a.offers is not None:
+        return draft_offers(loom, a)
     if a.approve:
         raise LoomError("--approve goes with --areas")
     if a.labels:
@@ -4102,12 +4359,22 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path, d: Dispatch | 
         *skill_lines(loom, t, role, ROLE_SKILLS[role]),
         *stack_line(loom, wt, loom.repo_of(t), d.machine if d else None),
         *(evidence_lines(loom, t) if role == "implementer" else []),
+        *(area_lines(loom, t) if role == "implementer" else []), *migrate_lines(t, role),
         report_line(wt, role),
         "",
         f"Begin: cd {shlex.quote(str(wt))}",
         "Then read your Instructions.",
     ]
     return "\n".join(lines)
+
+
+def area_lines(loom: Loom, t: Ticket) -> list[str]:
+    """Only where the Ticket's repo has Areas: which codes a decisions block may use (ADR-0029)."""
+    repo = loom.repo_of(t)
+    st = areas.load(loom.root)
+    mine = [a for a in st.areas if a.repo == repo.prefix] if st else []
+    names = ", ".join(f"{a.code} ({a.shown[len(repo.prefix):] or './'})" for a in mine)
+    return [f"- Areas: {names}. End your note with a ```decisions block, as your Instructions say."] if mine else []
 
 
 def evidence_lines(loom: Loom, t: Ticket) -> list[str]:
@@ -4356,6 +4623,11 @@ def collect_work(loom: Loom, t: Ticket, ended: bool = False) -> str:
     dirty = unsaved(loom, t)
     commits = int(git(wt, "rev-list", "--count", f"{loom.feature_branch(t.feature)}..HEAD", check=False) or 0) \
         if wt.exists() else 0
+    said, wrong = [], ""
+    if kind == "done" and role == "implementer" and not dirty and wt.exists():
+        text, said, wrong = record_block(loom, t, text)
+        if said:
+            commits = int(git(wt, "rev-list", "--count", f"{loom.feature_branch(t.feature)}..HEAD", check=False) or 0)
     if kind == "working":
         body = (f"## Summary\nThe Session ended without a final note. Last status: {first or 'none'}.\n\n" + text)
         say = (f"{t.id} stopped without finishing: its Session ended without a final note"
@@ -4371,6 +4643,11 @@ def collect_work(loom: Loom, t: Ticket, ended: bool = False) -> str:
                f"so it can't be checked. `loom shuttle {t.id}` resumes it from its note.")
         write_record(loom, "checkpoints", t, "Checkpoint", f"## Problems\nSaid DONE with uncommitted work: "
                      f"{', '.join(dirty)}. Commit it (or remove it), then finish.\n\n{text}", by)
+    elif wrong:
+        body, to, why = text, "PAUSED", "its decisions block can't be recorded"
+        say = f"{t.id} said it was done, but its decisions block can't be recorded: {wrong}. `loom shuttle {t.id}` resumes it."
+        write_record(loom, "checkpoints", t, "Checkpoint", f"## Problems\nThe ```decisions block can't be recorded: {wrong}. "
+                     f"Correct it in the note, then finish.\n\n{text}", by)
     elif not commits and not (t.evidence and role == "implementer"):
         body, to, why = text, "PAUSED", "done but no commits"
         say = f"{t.id} said it was done but made no commits, so there is nothing to check. `loom shuttle {t.id}` resumes it."
@@ -4383,6 +4660,7 @@ def collect_work(loom: Loom, t: Ticket, ended: bool = False) -> str:
         else:
             to, why = "AWAITING_VERIFICATION", "worker reports done"
             say = f"{t.id} is done ({commits} commit(s){', evidence only' if t.evidence else ''}) and ready to be checked: loom inspect {t.id}"
+            say += "".join(f"\n  {x}" for x in said)
     p = write_record(loom, "handovers", t, "Handover", body, by)
     if to == "READY":
         t.set_field("Tests by", by[1])
@@ -4394,6 +4672,291 @@ def collect_work(loom: Loom, t: Ticket, ended: bool = False) -> str:
     np.unlink(missing_ok=True)
     loom.event("collect", t.id, role=role, agent_id=by[1], done=to != "PAUSED", path=str(p.relative_to(loom.root)))
     return say
+
+
+# ---------------------------------------------------------------- Decisions on a Ticket's branch (v0.24, ADR-0029)
+
+def commit_in(wt: Path, files: list[str], msg: str) -> str:
+    """Commit loom's own change to these files in a worktree. '' when there was nothing to commit."""
+    git(wt, "add", "-A", "--", *files)
+    r = run(["git", "commit", "--no-verify", "-m", msg, "--", *files], wt, check=False)
+    if r.returncode != 0 and "nothing" not in r.stdout + r.stderr and "no changes" not in r.stdout + r.stderr:
+        raise LoomError(r.stderr or r.stdout)
+    return git(wt, "rev-parse", "HEAD") if r.returncode == 0 else ""
+
+
+def taken_refs(loom: Loom, repo: Repo) -> list[tuple[Path, str]]:
+    """Branches whose Decision ids are spoken for: the base, and every Feature and Ticket branch weave made."""
+    got = git(repo.path, "for-each-ref", "--format=%(refname:short)", "refs/heads/weave/", check=False).splitlines()
+    return [(repo.path, x) for x in [loom.base_of(repo), *got]]
+
+
+def record_block(loom: Loom, t: Ticket, text: str) -> tuple[str, list[str], str]:
+    """Record a finished note's Decisions on the Ticket's branch. Returns (the note with its ids, lines to say, problem)."""
+    try:
+        items = weft.parse(text)
+        if not items:
+            return text, [], ""
+        repo, wt = loom.repo_of(t), loom.ticket_worktree(t)
+        got = weft.record(wt, items, f"Ticket {t.id}", taken_refs(loom, repo), areas.load(loom.root))
+    except (weft.WeftError, WorkspaceError) as exc:
+        return text, [], str(exc)
+    fresh = [r["id"] for r in got.rows if not r["was"]]
+    sha = commit_in(wt, got.files, f"weave: record {', '.join(fresh) or 'Decision ids'} ({t.id})") if got.files else ""
+    loom.event("weft", t.id, ids=[r["id"] for r in got.rows], commit=sha)
+    titles = {r["id"]: r["title"] for r in got.rows}
+    if got.left:
+        loom.event("decision-left", t.id, decisions={i: titles[i] for i in got.left}, why=got.left)
+    return weft.fill(text, got.marks), [weft_line(r) for r in got.rows], ""
+
+
+def weft_line(r: dict) -> str:
+    what = {"open": "left open", "retire": "to be retired"}.get(r["do"], "proposed")
+    return f"{r['id']} {r['title']} · " + ("already recorded" if r["was"] else what)
+
+
+def loom_wrote(loom: Loom, t: Ticket, path: str) -> bool:
+    """Every commit on the Ticket's branch that touches this file is one loom made, so it isn't out of scope."""
+    shas = {(e.get("data") or {}).get("commit") for e in loom.events()[0]
+            if e.get("ticket") == t.id and e.get("ev") in {"weft", "accept"}} - {None, ""}
+    touched = git(loom.ticket_worktree(t), "log", "--format=%H", f"{loom.feature_branch(t.feature)}..HEAD", "--", path,
+                  check=False).split() if shas else []
+    return bool(touched) and set(touched) <= shas
+
+
+def ticket_state(loom: Loom, t: Ticket) -> "areas.State | None":
+    wt = loom.ticket_worktree(t)
+    return areas.load(wt, areas.load(loom.root)) if wt.exists() and areas.has_any(wt) else None
+
+
+def ticket_decisions(loom: Loom, t: Ticket, st: "areas.State") -> list[tuple["areas.Entry", "areas.Entry | None"]]:
+    """(entry, how the Feature branch has it) for each Decision this Ticket adds or whose status it changes."""
+    was = {(e.key, e.ident): e for e in areas.entries_at(loom.repo_of(t).path, loom.feature_branch(t.feature), bodies=True)}
+    out = []
+    for a in st.areas:
+        for e in a.entries:
+            old = was.get((e.key, e.ident))
+            if not old or (old.status, old.retire) != (e.status, e.retire):
+                out.append((e, old))
+    return out
+
+
+def answered(loom: Loom, ev: str, tid: str | None = None) -> set[tuple[str, str]]:
+    """(id, title) of the Decisions a person has accepted (`accept`) or said may stay proposed (`decision-left`)."""
+    return {(i, title) for e in loom.events()[0] if e.get("ev") == ev and tid in (None, e.get("ticket"))
+            for i, title in ((e.get("data") or {}).get("decisions") or {}).items()}
+
+
+def undecided(loom: Loom, t: Ticket, st: "areas.State | None" = None) -> list[tuple["areas.Entry", str]]:
+    """Decisions of a product or study Area on this Ticket's branch that still need a person: (entry, why)."""
+    st = st or ticket_state(loom, t)
+    if not st:
+        return []
+    yes, left = answered(loom, "accept"), answered(loom, "decision-left", t.id)
+    out = []
+    for e, old in ticket_decisions(loom, t, st):
+        if e.area.kind not in ("product", "study") or (e.id, e.title) in left:
+            continue
+        if weft.waits(e):
+            out.append((e, "proposed" if e.status == "proposed" else "to be retired"))
+        elif (e.id, e.title) not in yes and (e.status == "accepted" or (old and old.status == "accepted")):
+            out.append((e, f"marked {e.status or 'without a status'} on the branch, but no person said so to loom"))
+    return out
+
+
+def decision_findings(loom: Loom, t: Ticket, st: "areas.State | None" = None) -> tuple[list[str], list[str]]:
+    """(findings in files this Ticket changed, stale tags its Decisions leave elsewhere). An index is loom's to refresh."""
+    st = st or ticket_state(loom, t)
+    if not st:
+        return [], []
+    changed = set(changed_files(loom, t)[0])
+    found = [f for f in areas.check(st) if f["check"] != "stale index"]
+    mine = {e.id for e, _ in ticket_decisions(loom, t, st)}
+    return ([f["text"] for f in found if f["file"] in changed],
+            [f["text"] for f in found if f["file"] not in changed and f["check"] == "stale tag" and f["what"].split(" ")[0] in mine])
+
+
+def places(loom: Loom) -> list[tuple[str, Ticket | None, Path]]:
+    """Where a proposal can wait: this checkout, then each Feature branch's worktree, then each open Ticket's."""
+    out: list[tuple[str, Ticket | None, Path]] = [("this checkout", None, loom.root)]
+    tix = loom.tickets()
+    for f in loom.features():
+        for r in loom.feature_repos([t for t in tix.values() if t.feature == f]):
+            iw = loom.integration_worktree(f, r)
+            if iw.exists():
+                out.append((loom.feature_branch(f), None, iw))
+    out += [(t.id, t, loom.ticket_worktree(t)) for t in tix.values()
+            if t.state in {"AWAITING_VERIFICATION", "VERIFIED"} and loom.ticket_worktree(t).exists()]
+    return out
+
+
+def waiting(loom: Loom) -> list[dict]:
+    """Every Decision that needs a person's answer, once, with where it waits."""
+    out: dict[tuple[str, str], dict] = {}
+    settled = answered(loom, "accept")
+    hub = areas.load(loom.root)
+    for where, t, path in places(loom):
+        st = hub if path == loom.root else areas.load(path, hub)
+        for a in st.areas if st else []:
+            for e in a.entries:
+                if weft.waits(e) and ((e.id, e.title) not in settled or e.retire):
+                    out.setdefault((e.id, e.title), {"id": e.id, "title": e.title, "where": where, "retire": e.retire})
+    return list(out.values())
+
+
+def cmd_weft(loom: Loom, a) -> None:
+    """`weft <file|->`: record a ```decisions block as proposed. `weft --accept <id>…`: the person said yes (ADR-0029)."""
+    loom.require_role("orchestrator")
+    loom.require_orch()
+    if a.accept is not None or a.leave is not None:
+        if (a.accept is not None and a.leave is not None) or a.file:
+            raise LoomError("one at a time: weft <file|->, weft --accept <id>…, or weft --leave <id>…")
+        return weft_answer(loom, a.accept if a.accept is not None else a.leave, a.accept is not None, a.note or "")
+    if not a.file:
+        rows = waiting(loom)
+        print("\n".join(waiting_lines(rows)) if rows else "no Decision is waiting for you")
+        return
+    try:
+        text = sys.stdin.read() if a.file == "-" else Path(a.file).read_text()
+    except OSError as exc:
+        raise LoomError(f"can't read {a.file}: {exc.strerror}") from exc
+    src = ""
+    if a.file != "-":
+        with contextlib.suppress(ValueError):
+            src = Path(a.file).resolve().relative_to(loom.root).as_posix()
+    with loom.lock():
+        try:
+            items = weft.parse(text)
+            if not items:
+                raise LoomError(f"no ```decisions block in {a.file}")
+            got = weft.record(loom.root, items, src, [x for r in loom.repos() for x in taken_refs(loom, r)])
+        except weft.WeftError as exc:
+            raise LoomError(f"nothing recorded: {exc}") from exc
+        out = refresh_areas(loom)
+        loom.event("weft", None, ids=[r["id"] for r in got.rows], source=src or a.file)
+        loom.rebuild(promote=False)
+    for r in got.rows:
+        print(weft_line(r))
+    for m, i in got.marks.items():
+        print(f"  {m} is {i}")
+    for x in out:
+        print(f"  {x}")
+    if any(not r["was"] and r["do"] != "open" for r in got.rows):
+        print("Show these to the user: only their yes accepts one (`loom weft --accept <id>…`).")
+
+
+def waiting_lines(rows: list[dict]) -> list[str]:
+    return [f"{r['id']} {r['title']} · {'to be retired: ' + r['retire'] if r['retire'] else 'proposed'} · {r['where']}" for r in rows]
+
+
+def weft_answer(loom: Loom, wanted: list[str], yes: bool, note: str) -> None:
+    """Accept entries, or let them stay proposed, wherever they wait. On a branch, loom commits the change."""
+    keys = []
+    for x in wanted:
+        m = areas.ID_RE.fullmatch(x.strip().rstrip(","))
+        if not m:
+            raise LoomError(f"'{x}' isn't a Decision id such as PRC-07")
+        keys.append((m[1], int(m[2])))
+    if not keys:
+        raise LoomError("name the Decisions, such as PRC-07 (`loom weft` lists the ones waiting)")
+    said, touched = [], []
+    with loom.lock():
+        spots = places(loom)
+        left = answered(loom, "accept")
+        jobs = []
+        for k in keys:   # find them all before changing any
+            found, ready = [], None
+            for where, t, path in spots:
+                st = areas.load(path, None if path == loom.root else areas.load(loom.root))
+                for e in [e for e in (st.by_id.get(k, []) if st else []) if e.area in st.areas]:
+                    found.append(e)
+                    if weft.waits(e) or (t and yes and e.status == "accepted" and (e.id, e.title) not in left
+                                         and any(x is e for x, _ in undecided(loom, t, st))):
+                        if ready and ready[3].ident != e.ident:
+                            raise LoomError(f"{e.id} names two proposals (“{ready[3].title}” on {ready[0]}, “{e.title}” on {where}); "
+                                            "`loom bind` sends one back to be renumbered first")
+                        ready = ready or (where, t, path, e)
+            if not ready:
+                e = found[0] if found else None
+                raise LoomError(f"{areas.shown(k)} " + ("doesn't exist here" if not e else "is still open: it has no statement to accept"
+                                if e.status == "proposed" else f"is {e.status or 'without a status'} already"))
+            jobs.append((k, *ready))
+        for k, where, t, path, _ in jobs:
+            st = areas.load(path, None if path == loom.root else areas.load(loom.root))
+            e = next(e for e in st.by_id[k] if e.area in st.areas)
+            if not yes:
+                loom.event("decision-left", t.id if t else None, decisions={e.id: e.title}, why=note)
+                said.append(f"{e.id} {e.title} · stays proposed")
+            else:
+                sha, done = "", {e.id: e.title}
+                if weft.waits(e):
+                    try:
+                        done, files = weft.accept(path, st, e)
+                    except weft.WeftError as exc:
+                        raise LoomError(str(exc)) from exc
+                    if path != loom.root:
+                        if not t:   # a Feature branch keeps its indexes current; a Ticket's are refreshed when it is bound
+                            files += areas.write(path, areas.load(loom.root))
+                        sha = commit_in(path, files, f"weave: accept {e.id}")
+                    e = next((x for x in areas.load(path).by_id[k]), e)
+                loom.event("accept", t.id if t else None, decisions=done, where=where, commit=sha)
+                said.append(f"{e.id} {e.title} · {e.status} · {where}")
+                said += [f"  {i} {x} is superseded" for i, x in done.items() if i != e.id]
+            touched += [t] if t else []
+        out = refresh_areas(loom) if yes and any(path == loom.root for _, _, _, path, _ in jobs) else []
+        for t in {x.id: x for x in touched}.values():
+            if t.state == "AWAITING_VERIFICATION" and decide(loom, t, loom.round(t)) == "VERIFIED":
+                loom.move(t, "VERIFIED", "a person answered its Decisions")
+                said.append(f"{t.id} is VERIFIED: loom bind {t.id}")
+        loom.rebuild(promote=False)
+    print("\n".join(said + [f"  {x}" for x in out]))
+
+
+def file_tickets(loom: Loom, feature: str) -> list[str]:
+    """When a Feature's last Ticket is integrated or cancelled, copy each Ticket into its Area on the Feature branch
+    (ADR-0029). The originals go once that branch reaches the checkout (`settle_filed`)."""
+    tix = loom.tickets(feature)
+    if not tix or any(t.state not in {"INTEGRATED", "CANCELLED"} for t in tix.values()):
+        return []
+    have, out = loom.filed(feature), []
+    by_repo: dict[str, list[Ticket]] = {}
+    for t in tix.values():
+        if t.id not in have:
+            by_repo.setdefault(loom.repo_of(t).name, []).append(t)
+    for ts in by_repo.values():
+        repo = loom.repo_of(ts[0])
+        iw = loom.integration_worktree(feature, repo)
+        if not iw.exists() or not areas.has_any(iw):
+            continue
+        hub = areas.load(loom.root)
+        st = areas.load(iw, hub)
+        root_area = next((a for a in st.areas if a.is_root), None)
+        put = {}
+        for t in ts:
+            homes = [areas.area_of(literal_prefix(g[len(repo.prefix):]) + "x", st.areas) for g in t.owns]
+            home = homes[0] if homes and all(h is homes[0] for h in homes) else root_area
+            if home:
+                put[t.id] = areas._join(areas._join(home.path, "tickets"), f"{t.feature}-{t.num}-{t.path.stem.split('-', 1)[-1]}.md")
+                (iw / put[t.id]).parent.mkdir(parents=True, exist_ok=True)
+                (iw / put[t.id]).write_text(t.text)
+        if put:
+            files = list(put.values()) + areas.write(iw, hub)
+            sha = commit_in(iw, files, f"weave: file {feature}'s Tickets in their Areas")
+            loom.event("filed", None, feature=feature, tickets={i: repo.prefix + p for i, p in put.items()}, commit=sha)
+            out.append(f"filed {len(put)} Ticket(s) in their Areas on {loom.feature_branch(feature)}")
+    return out
+
+
+def settle_filed(loom: Loom) -> list[str]:
+    """Remove a finished Ticket from .orchestrator/ once this checkout has the same text in its Area."""
+    out = []
+    for tid, p in loom.filed().items():
+        f, n = tid.split("/")
+        for old in (loom.orch / "features" / f / "issues").glob(f"{n}-*.md"):
+            if old.read_text() == p.read_text():
+                old.unlink()
+                out.append(f"{tid}: its Ticket file now lives in {p.relative_to(loom.root)}")
+    return out
 
 
 def collect_review(loom: Loom, t: Ticket, ended: bool = False) -> str:
@@ -4551,8 +5114,10 @@ def cmd_inspect(loom: Loom, a) -> None:
                 proof_touched = sorted(set(since) & set(prior["files"]))
             # the Reviewer judges a document, and the evidence of a Ticket that changes no files
             nothing_to_run = not t.verify and (t.evidence or (loom.by_type(t) and set(t.types) <= {"doc"}))
+            out_of_scope = [f for f in out_of_scope if f.startswith(".orchestrator/") or not loom_wrote(loom, t, f[len(r.prefix):])]
+            drifted, elsewhere = decision_findings(loom, t)
             ok = (bool(checks) or nothing_to_run) and all(c["rc"] == 0 for c in checks) and not out_of_scope \
-                and not deleted_tests and not proof_touched
+                and not deleted_tests and not proof_touched and not drifted
             can = None
             if ok and loom.can_fail_applies(t):
                 can = can_fail(loom, t, t.verify, set(t.verify) if t.only_existing else set(), tests_touched)
@@ -4563,6 +5128,7 @@ def cmd_inspect(loom: Loom, a) -> None:
                    "machine": {"pass": ok, "checks": checks, "changed": changed,
                                "out_of_scope": out_of_scope, "tests_touched": tests_touched,
                                "deleted_tests": deleted_tests, "proof_touched": proof_touched,
+                               "decisions": drifted, "stale_elsewhere": elsewhere,
                                "can_fail": can}}
             loom.save_round(t, rnd)
             loom.event("inspect", t.id, machine=ok)
@@ -4634,6 +5200,13 @@ def decide(loom: Loom, t: Ticket, rnd: dict) -> str:
             return f"needs sign-off from {who} → loom inspect {t.id} --human pass|fail"
         if h["verdict"] != "pass":
             return f"FAILED sign-off by {who} → loom darn " + t.id
+    if t.state == "AWAITING_VERIFICATION" and (st := ticket_state(loom, t)):   # only a person accepts, even under "autonomous" (ADR-0029)
+        if (left := undecided(loom, t, st)):
+            return (f"needs the user's answer on {len(left)} Decision{'s' if len(left) > 1 else ''} ("
+                    + "; ".join(f"{e.id} {e.title}: {why}" for e, why in left)
+                    + f") → loom weft --accept {' '.join(e.id for e, _ in left)} (or --leave)")
+        if (found := decision_findings(loom, t, st)[0]):   # an accepted Decision can make a tag stale after the machine checks
+            return f"FAILED Decision checks ({'; '.join(found[:3])}) → loom darn {t.id}"
     return "VERIFIED"
 
 
@@ -4656,6 +5229,8 @@ def summarise_round(loom: Loom, t: Ticket, rnd: dict, verdict: str) -> str:
             out.append(f"  ✗ Proof files changed after the Prover wrote them: {', '.join(m['proof_touched'])}")
         if m.get("can_fail"):
             out += can_fail_lines(m["can_fail"], "Verify")
+        out += [f"  ✗ {x}" for x in m.get("decisions") or []]
+        out += [f"  · outside this Ticket: {x}" for x in (m.get("stale_elsewhere") or [])[:5]]
         if m["tests_touched"]:
             out.append(f"  · tests touched (Reviewer checks these): {', '.join(m['tests_touched'])}")
     if pr := rnd.get("proof"):
@@ -4734,6 +5309,9 @@ def cmd_bind(loom: Loom, a) -> None:
             loom.rebuild()
             print(f"{t.id}: merge conflict → REWORK (rebase needed)")
             return
+        if areas.has_any(iw):   # Ticket branches leave indexes alone, so parallel ones never conflict there
+            if (wrote := areas.write(iw, areas.load(loom.root))):
+                git(iw, "add", "--", *wrote)
         suite = loom.suite_of(repo) or t.verify
         for cmd in suite:
             rc, out, _ = loom.sh(cmd, iw, repo)
@@ -4760,6 +5338,7 @@ def cmd_bind(loom: Loom, a) -> None:
         if loom.machines:
             after += leave_machines(loom, t)
         after += bind_cleanup(loom, t)
+        after += file_tickets(loom, t.feature)
         loom.rebuild()
     print(f"{t.id} INTEGRATED into {loom.feature_branch(t.feature)}{where} @ {sha}")
     for n in after:
@@ -4855,7 +5434,10 @@ def cmd_cut(loom: Loom, a) -> None:
         loom.move(t, "CANCELLED", a.reason)
         with contextlib.suppress(FileNotFoundError):
             loom.claim_path(t.id).unlink()
+        filed = file_tickets(loom, t.feature)
         loom.rebuild()
+    for x in filed:
+        print(x)
     print(f"{t.id} CANCELLED (branch {loom.ticket_branch(t)} kept)")
 
 
@@ -4906,6 +5488,7 @@ def cmd_rethread(loom: Loom, a) -> None:
         report += [f"  {x}" for x in retry_left(loom)]
     with loom.lock():
         report += move_records(loom)
+        report += [f"  {x}" for x in settle_filed(loom)]
         for t in loom.tickets().values():  # verdicts recorded by Reviewers and Provers in other Harnesses
             if t.state == "AWAITING_VERIFICATION" and decide(loom, t, loom.round(t)) == "VERIFIED":
                 loom.move(t, "VERIFIED", "machine checks and recorded verdicts passed")
@@ -6770,6 +7353,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = ap.add_subparsers(dest="cmd")
     sp.add_parser("help")
     p = sp.add_parser("warp"); p.add_argument("--repo", action="append", metavar="NAME=FOLDER")
+    p.add_argument("--decisions", action="append", metavar="NAME", help="the user agreed this child repo holds decisions, not code")
     p.add_argument("--token-mode", choices=list(MODES), help="low token use, or high for more detail (ADR-0021)")
     p = sp.add_parser("adopt"); p.add_argument("repo"); p.add_argument("--clean", action="store_true")
     p = sp.add_parser("thread"); p.add_argument("feature"); p.add_argument("--approve", action="store_true")
@@ -6784,6 +7368,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cite", metavar="FILE", help="proposals, one per line: From | To | label | evidence ('-' for stdin)")
     p.add_argument("--areas", nargs="*", metavar="FOLDER[=CODE[:KIND]]", help="propose Areas (ADR-0028); with --approve, write them")
     p.add_argument("--approve", action="store_true", help="with --areas: the user said yes")
+    p.add_argument("--offers", nargs="?", const="", metavar="FOLDER", help="is this project big enough for Areas or a split? (ADR-0030)")
+    p.add_argument("--objective", choices=["code", "decisions"], default="code", help="with --offers: what the plan makes")
+    p.add_argument("--declined", action="store_true", help="with --offers: the user said no")
     p.add_argument("--nodes", action="store_true", help="the brief for the opt-in Terraform, Helm and Kubernetes pass")
     p.add_argument("--node", metavar="FILE", help="its proposals: Deployment | … or Runs on | … lines ('-' for stdin)")
     p = sp.add_parser("shuttle"); p.add_argument("id", nargs="?"); p.add_argument("--frontier", action="store_true")
@@ -6800,6 +7387,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("bind"); p.add_argument("id", nargs="?"); p.add_argument("--remove-volumes", metavar="PROJECT")
     p = sp.add_parser("snag"); p.add_argument("id"); p.add_argument("--reason"); p.add_argument("--clear", action="store_true")
     p = sp.add_parser("cut"); p.add_argument("id"); p.add_argument("--reason", required=True)
+    p = sp.add_parser("migrate"); p.add_argument("feature", nargs="?", default="decisions"); p.add_argument("--repo")
+    p.add_argument("--areas", nargs="+", metavar="FOLDER=CODE:KIND")
+    for flag in ("--tickets", "--move", "--links", "--check"):
+        p.add_argument(flag, action="store_true")
+    p = sp.add_parser("weft"); p.add_argument("file", nargs="?"); p.add_argument("--note")
+    p.add_argument("--accept", nargs="*", metavar="ID", help="only on the user's yes (ADR-0029)")
+    p.add_argument("--leave", nargs="*", metavar="ID", help="the user says these may stay proposed")
     p = sp.add_parser("rethread"); p.add_argument("--resume", action="store_true")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan"]); p.add_argument("repos", nargs="*")
@@ -6831,7 +7425,7 @@ COMMANDS = {
     "cut": cmd_cut, "rethread": cmd_rethread, "adopt": cmd_adopt, "draft": cmd_draft, "unravel": cmd_unravel, "mend": cmd_mend,
     "checklist": cmd_checklist, "pipeline": cmd_pipeline, "selvage": cmd_selvage,
     "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect, "tie": cmd_tie, "workspace": cmd_workspace,
-    "frame": cmd_frame,
+    "frame": cmd_frame, "weft": cmd_weft, "migrate": cmd_migrate,
 }
 
 
