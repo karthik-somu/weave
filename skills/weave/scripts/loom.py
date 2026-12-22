@@ -30,6 +30,7 @@ LOOM_PATH = Path(__file__).resolve()
 sys.path.insert(0, str(LOOM_PATH.parent))
 import draft  # noqa: E402  (sibling module: the Weave map)
 import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
+import areas  # noqa: E402  (sibling module: Areas and their Decisions, ADR-0028)
 import unravel  # noqa: E402  (sibling module: Component guides and Flows)
 import mend  # noqa: E402  (sibling module: code-only refreshes)
 import redact  # noqa: E402  (sibling module: secrets stay out of records, ADR-0016)
@@ -73,7 +74,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.22.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.23.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json"]
@@ -918,7 +919,11 @@ class Loom:
         cfg = {"coupling": self.c("lenses", "coupling", {})} if self.warped else {}
         extra = self.orch / "services.json"
         dstore = self.orch / "deploy.json"
-        key = hashlib.sha1(json.dumps([head, text, dstore.read_text() if dstore.exists() else "", deployment_on(self), [[s["component"] for s in f.get("steps", [])] + [f["title"]] for f in flows],
+        files, tags = None, []
+        if any(c["type"] == "area" for c in m["components"]):   # tags count before they are committed
+            files = draft.repo_files(self.root)
+            tags = areas.edges(areas.load(self.root), draft.owners(m, files, self.root))
+        key = hashlib.sha1(json.dumps([head, text, tags, dstore.read_text() if dstore.exists() else "", deployment_on(self), [[s["component"] for s in f.get("steps", [])] + [f["title"]] for f in flows],
                                        cfg, lenses.code_stamp(), extra.read_text() if extra.exists() else ""],
                                       sort_keys=True).encode()).hexdigest()[:16]
         cache_p = self.orch / "lenses.json"
@@ -926,9 +931,9 @@ class Loom:
             cached = json.loads(cache_p.read_text())
             if cached.get("key") == key:
                 return cached["data"]
-        files = draft.repo_files(self.root)
+        files = files or draft.repo_files(self.root)
         owned, _, _ = draft.assign(files, m["components"], self.root)
-        data = lenses.build(self.root, m, files, owned, unravel.git_history(self.root), flows, cfg)
+        data = lenses.build(self.root, m, files, owned, unravel.git_history(self.root), flows, cfg, tags)
         if deployment_on(self):
             with contextlib.suppress(OSError, ValueError):
                 data["deploy"] = nodes.lens(m["nodes"], m["runs_on"],
@@ -970,6 +975,20 @@ class Loom:
         except Exception as exc:
             print(f"warning: hygiene checks didn't run: {exc}", file=sys.stderr)
             return []
+
+    def area_state(self) -> tuple[list[dict], list[dict]]:
+        """(Areas, findings) for ADR-0028: both empty in a repo with no Area. It describes, so it never blocks a command."""
+        try:
+            st = areas.load(self.root)
+            return areas.facts(st), areas.check(st, {r.name: self.base_of(r) for r in workspace.repos(self.root)})
+        except Exception as exc:
+            print(f"warning: decision checks didn't run: {exc}", file=sys.stderr)
+            return [], []
+
+    def area_index(self, c: dict) -> Path | None:
+        """An Area's INDEX.md is its Context file: loom writes no second one for it (ADR-0014, ADR-0028)."""
+        p = self.root / mend.base_dir(c["paths"][0]) / "INDEX.md" if c.get("type") == "area" and c["paths"] else None
+        return p if p and p.exists() else None
 
     def map_state(self, tix: dict, ext: list[dict] | None = None, prog: dict | None = None) -> dict | None:
         if not self.map_path.exists():
@@ -1632,12 +1651,13 @@ class Loom:
         else:
             tab = "map" if mp or not tix else "roadmap"
         un = self.unravel_state(mp)
+        ars, decided = self.area_state()
         wo = lenses.work_order(tix)
         for i, t in tix.items():
             t["critical"], t["ready_now"] = i in wo["critical"], i in wo["ready"]
         return self.clean_obj({
             "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
-            "hygiene": self.hygiene(ext),
+            "hygiene": self.hygiene(ext), "areas": ars, "decisions": decided,
             "unravel": un, "lenses": self.lens_state(self.lens_data((un or {}).get("flows"))) if mp else None,
             "work_order": wo,
             "check_seconds": self.c("dashboard", "check_seconds", 30),
@@ -1897,6 +1917,8 @@ def write_context_files(loom: Loom, m: dict, create_folders: bool) -> list[str]:
     owned, _, _ = draft.assign(files, m["components"], loom.root)
     notes = []
     for c in m["components"]:
+        if loom.area_index(c):
+            continue
         links = links_md(c, data, m, owned.get(c["name"], []))
         p = loom.guide_path(c["name"])
         d = component_dir(c)
@@ -1943,6 +1965,9 @@ def context_index(loom: Loom, m: dict, old_text: str) -> str:
     rows = []
     for c in m["components"]:
         p = loom.guide_path(c["name"])
+        if not p.exists() and (ix := loom.area_index(c)):
+            rows.append({"file": str(ix.relative_to(loom.root)), "for": f"Area {c['name']}: {c.get('purpose', '')}",
+                         "load_when": "", "state": "Area index"})
         if not p.exists():
             continue
         g = u["guides"].get(c["name"]) or {}
@@ -2514,6 +2539,16 @@ def cmd_pattern(loom: Loom, a) -> None:
         print(f"\nhygiene · {len(s['hygiene'])} findings (weave only describes them: it never edits these files)")
         for line in external.hygiene_lines(s["hygiene"], each=10):
             print(line)
+    if s["areas"]:
+        n = {k: sum(x["decisions"][k] for x in s["areas"]) for k in areas.STATUSES}
+        print(f"\nareas · {len(s['areas'])} ({', '.join(x['code'] for x in s['areas'])}) · {n['accepted']} accepted, "
+              f"{n['proposed']} proposed, {n['superseded'] + n['retired']} superseded or retired"
+              + (f" · {len(s['decisions'])} findings:" if s["decisions"] else ""))
+        for c in dict.fromkeys(x["check"] for x in s["decisions"]):
+            fs = [x for x in s["decisions"] if x["check"] == c]
+            print("\n".join(x["text"] for x in fs[:10]))
+            if len(fs) > 10:
+                print(f"decisions: {c} · {len(fs) - 10} more (all in `loom pattern --json`)")
     if s["corrupt_events"]:
         print(f"\nwarning: {s['corrupt_events']} unreadable lines in events.jsonl")
     print("\nnext:")
@@ -2766,7 +2801,15 @@ def cmd_unravel(loom: Loom, a) -> None:
         return
     if act == "impact":
         if not args:
-            raise LoomError("usage: loom unravel impact <Component> | <file> [<file> ...]")
+            raise LoomError("usage: loom unravel impact <Component> | <Decision id> | <file> [<file> ...]")
+        if len(args) == 1 and areas.ID_RE.fullmatch(args[0]):
+            st = areas.load(loom.root)
+            if (e := areas.find_id(st, args[0])):
+                m = draft.parse(loom.map_path.read_text()) if loom.map_path.exists() else {"components": []}
+                return print(areas.impact(st, e, draft.owners(m, st.files, loom.root)))
+            if not loom.map_path.exists() or not (loom.root / args[0]).exists():
+                raise LoomError(f"no Decision {args[0]}" + (f"; Area codes here: {', '.join(sorted({a.code for a in st.areas}))}"
+                                                           if st else ": this repo has no Area yet (`loom draft --areas`)"))
         print(impact_text(loom, *impact_of(loom, args)))
         return
     if act == "stale":
@@ -2939,6 +2982,51 @@ def cmd_pipeline(loom: Loom, a) -> None:
         print("  offer: propose a final Pipeline Feature that depends on every other Feature (see the weave skill)")
 
 
+def refresh_areas(loom: Loom) -> list[str]:
+    """Free, on `draft` and `mend`: Area indexes, changelogs and named regions, and a map row per Area (ADR-0028)."""
+    out = [f"decisions: rewrote {p}" for p in areas.write(loom.root)]
+    st = areas.load(loom.root)
+    if st:
+        out += [f"decisions: {a.index} has no `generated: weave`, so it is yours and loom left it alone" for a in st.areas if not a.ours]
+        if loom.map_path.exists():
+            text, notes = mend.mend_areas(loom.root, loom.map_path.read_text(), st)
+            if notes:
+                loom.map_path.write_text(draft.with_diagram(text, draft.parse(text), root=loom.root))
+                out += [f"weave map: {n}" for n in notes]
+    return out
+
+
+def draft_areas(loom: Loom, a) -> None:
+    """`loom draft --areas [<folder>[=CODE[:kind]] ...]`: propose Areas; `--approve` writes them (ADR-0028)."""
+    try:
+        found, notes = areas.propose(loom.root, a.areas)
+    except ValueError as exc:
+        raise LoomError(str(exc)) from exc
+    for n in notes:
+        print(n)
+    if not found:
+        return print("no new Area to propose" + ("" if a.areas else
+                     ": no top-level folder holds only documents, and no ADR folder is without one (name a folder to make it one)"))
+    if not a.approve:
+        print("proposed Areas (nothing written yet):")
+        for p in found:
+            print(f"  {p['path']}/  code {p['code']} · {p['kind']} · {p['files']} files · {p['summary'] or 'no summary'}")
+        return print("Show these to the user. On a yes: loom draft --areas "
+                     + " ".join(shlex.quote(f"{p['path']}={p['code']}:{p['kind']}") for p in found)
+                     + " --approve\nLeave out a folder, or change its code or kind (feature, product, study), in that command.")
+    with loom.lock():
+        areas.create(loom.root, found)
+        out = refresh_areas(loom)
+        if loom.warped:
+            loom.event("areas", None, added=[f"{p['path']}={p['code']}" for p in found])
+        s = loom.rebuild(promote=False)
+    print("\n".join(f"Area {p['code']} · {p['path']}/INDEX.md" for p in found))
+    for x in out:
+        print(f"  {x}")
+    if s["decisions"]:
+        print(f"  {len(s['decisions'])} findings (`loom pattern` lists them)")
+
+
 def cmd_mend(loom: Loom, a) -> None:
     """Code-only refresh: no model. Prints what changed and what is left for a model."""
     loom.require_orch()
@@ -2946,6 +3034,7 @@ def cmd_mend(loom: Loom, a) -> None:
     files = draft.repo_files(loom.root)
     out, left, offer = [], [], ""
     with loom.lock():
+        out += refresh_areas(loom)
         if loom.map_path.exists():
             text = loom.map_path.read_text()
             m = draft.parse(text)
@@ -3392,6 +3481,10 @@ def cmd_draft(loom: Loom, a) -> None:
     path = loom.map_path
     if a.progress:
         return draft_progress(loom, a)
+    if a.areas is not None:
+        return draft_areas(loom, a)
+    if a.approve:
+        raise LoomError("--approve goes with --areas")
     if a.labels:
         words = unlabeled_links(loom)
         print("\n".join(["Links found by code with no row in the Edges table. Add each as a row going from the caller to",
@@ -3459,6 +3552,7 @@ def cmd_draft(loom: Loom, a) -> None:
             return
         if not path.exists():
             raise LoomError(f"no Weave map yet; `loom draft --new` writes a template at {path}")
+        area_notes = refresh_areas(loom)
         text = path.read_text()
         m = draft.parse(text)
         detail = loom.detail(a.detail, m["detail"])
@@ -3470,7 +3564,7 @@ def cmd_draft(loom: Loom, a) -> None:
             print("\n".join(["draft: fix these in " + str(path) + ":"] + [f"  - {e}" for e in errors]))
             sys.exit(1)
         head = workspace.head(loom.root) or "none"
-        cite_notes = []
+        cite_notes = area_notes
         if a.cite:
             if not cited_on(loom):
                 raise LoomError("cited links are off (`[lenses] cited_links` in config.toml)")
@@ -4079,6 +4173,7 @@ def guide_paths(loom: Loom, t: Ticket) -> str:
     out = []
     for c in draft.parse(loom.map_path.read_text())["components"]:
         p = loom.guide_path(c["name"])
+        p = p if p.exists() else loom.area_index(c) or p
         if p.exists() and owns_overlap(t.owns, [draft.norm_glob(g, loom.root) for g in c["paths"]]):
             out.append(str(p))
     return ", ".join(out)
@@ -4621,6 +4716,14 @@ def cmd_bind(loom: Loom, a) -> None:
         iw = loom.integration_worktree(t.feature, repo)
         loom.ensure_worktree(iw, loom.feature_branch(t.feature), repo=repo)
         branch = loom.ticket_branch(t)
+        if (taken := areas.merge_clashes(repo.path, branch, loom.feature_branch(t.feature), [loom.base_of(repo)])):
+            rows = [f"{x['id']} {x['title']} (`{x['file']}`) is taken by {x['taken']} → use {x['free']}" for x in taken]
+            rework_without_penalty(loom, t, f"Merging `{branch}` would give one Decision id to two Decisions (ADR-0028). "
+                                   "On this branch, renumber each one and every mention of it, then re-run Verify:\n\n"
+                                   + "\n".join(f"- {x}" for x in rows))
+            loom.rebuild()
+            print(loom.clean(f"{t.id}: Decision ids already taken → REWORK (renumber on the branch)\n" + "\n".join(f"  {x}" for x in rows)))
+            return
         r = run(["git", "merge", "--no-ff", "--no-commit", branch], iw, check=False)
         if r.returncode != 0:
             run(["git", "merge", "--abort"], iw, check=False)
@@ -6679,6 +6782,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--progress", action="store_true"); p.add_argument("--labels", action="store_true")
     p.add_argument("--routing", action="store_true"); p.add_argument("--cited", action="store_true")
     p.add_argument("--cite", metavar="FILE", help="proposals, one per line: From | To | label | evidence ('-' for stdin)")
+    p.add_argument("--areas", nargs="*", metavar="FOLDER[=CODE[:KIND]]", help="propose Areas (ADR-0028); with --approve, write them")
+    p.add_argument("--approve", action="store_true", help="with --areas: the user said yes")
     p.add_argument("--nodes", action="store_true", help="the brief for the opt-in Terraform, Helm and Kubernetes pass")
     p.add_argument("--node", metavar="FILE", help="its proposals: Deployment | … or Runs on | … lines ('-' for stdin)")
     p = sp.add_parser("shuttle"); p.add_argument("id", nargs="?"); p.add_argument("--frontier", action="store_true")

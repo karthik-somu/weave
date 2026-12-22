@@ -744,11 +744,12 @@ def scan(root: Path, files: list[str], comps: list[dict], owned: dict[str, list[
                     for c in code_under(_join(ci_base(f), folder)):
                         add_run(c, name, _cite(f, n))
 
-    # 5. environment variable names a platform sets, read by code
+    # 5. environment variable names a platform sets, read by code (a test only pretends to run there)
+    import unravel  # here, not at the top: unravel imports draft, which imports this module
     scanned = 0
     for f in files:
         c = comp_of.get(f)
-        if not c or PurePosixPath(f).suffix not in source_ext or scanned >= SCAN_FILES:
+        if not c or PurePosixPath(f).suffix not in source_ext or unravel.is_test(f) or scanned >= SCAN_FILES:
             continue
         scanned += 1
         lines = _lines(root, f)

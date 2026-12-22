@@ -820,7 +820,7 @@ def coupling(history: list[dict], files: set[str], cfg: dict | None = None) -> l
 # ---------------------------------------------------------------- putting it together
 
 def build(root: Path, m: dict, files: list[str], owned: dict[str, list[str]], history: list[dict],
-          flows: list[dict] | None = None, cfg: dict | None = None) -> dict:
+          flows: list[dict] | None = None, cfg: dict | None = None, tags: list[dict] | None = None) -> dict:
     """Every link the Lenses need, from code. Cached by loom per commit."""
     comp_of = {f: c for c, fs in owned.items() for f in fs}
     pairs, methods = import_graph(root, files)
@@ -862,6 +862,7 @@ def build(root: Path, m: dict, files: list[str], owned: dict[str, list[str]], hi
         "comp_coupling": sorted(comp_couple.values(), key=lambda x: (-x["degree"], x["a"], x["b"])),
         "tests": tests,
         "cited": cited_links,
+        "tags": tags or [],   # Component → an Area whose Decisions it cites (ADR-0028)
     }
     data["impact"] = {c["name"]: impact(data, m, owned, owned.get(c["name"], []), flows or [], start_comps=[c["name"]])
                       for c in m["components"]}
@@ -949,6 +950,9 @@ def impact(data: dict, m: dict, owned: dict[str, list[str]], changed: list[str],
                 why = (f"{e['from']} → {e['to']}, found by a model reading the code: {cx['evidence']}" if cx else
                        f"the Weave map says {e['from']} uses {e['to']}" + (f" ({e['label']})" if e.get("label") else ""))
                 add("c:" + there, "must", "component", there, why)
+    for x in data.get("tags", []):
+        if x["to"] in starts and x["from"] not in starts:
+            add("c:" + x["from"], "should", "component", x["from"], f"{x['label']} at {', '.join(x['evidence'][:3])}")
     deployed(m, starts, add)
     cset = set(changed)
     for x in data["coupling"]:
@@ -1126,7 +1130,7 @@ HEAD = ('  graph [rankdir=LR, nodesep=0.45, ranksep=0.85, bgcolor="transparent",
         '  edge [fontname="Helvetica", fontsize=9, arrowsize=0.7];\n')
 
 
-DOT_SHAPE = {"code": "box", "infra": "box3d", "data": "cylinder", "doc": "note"}  # ADR-0020: shape shows the Type
+DOT_SHAPE = {"code": "box", "infra": "box3d", "data": "cylinder", "doc": "note", "area": "folder"}  # ADR-0020: shape shows the Type
 SVC_VERB = {"data": "stores data in", "payments": "takes payments via", "ai": "asks", "email": "sends email via",
             "messaging": "sends messages via", "auth": "signs users in via", "monitoring": "reports to",
             "analytics": "reports to", "cloud": "calls", "api": "calls"}  # the map and the Deployment picture share them;
@@ -1178,17 +1182,20 @@ def map_dot(m: dict, data: dict, framed: list[dict] | None = None) -> str:
     mapped = {(e["from"], e["to"]): e for e in m["edges"] if e["from"] in ids and e["to"] in ids
               and cited.get((e["from"], e["to"]), {}).get("status") != "stale"}
     code = {(e["from"], e["to"]): e for e in data["code_edges"] if e["from"] in ids and e["to"] in ids}
+    tags = {(e["from"], e["to"]): e for e in data.get("tags", []) if e["from"] in ids and e["to"] in ids}
     order = list(ids)
     done: set = set()
-    for k in sorted(set(mapped) | set(code), key=lambda k: (order.index(k[0]), order.index(k[1]))):
+    for k in sorted(set(mapped) | set(code) | set(tags), key=lambda k: (order.index(k[0]), order.index(k[1]))):
         if k in done:
             continue
         done.add(k)  # a two-way exchange is two Edges, never one double-headed arrow (ADR-0020)
         es = [x for x in (mapped.get(k),) if x]
         cs = [x for x in (code.get(k),) if x]
         cx = [cited[(x["from"], x["to"])] for x in es if (x["from"], x["to"]) in cited]
-        cls = "uses" + (" map" if es else "") + (" code" if cs else "") + (" cited" if cx else "")
+        cls = "uses" + (" map" if es else "") + (" code" if cs else "") + (" cited" if cx else "") + (" tag" if k in tags else "")
         words = [x["label"] for x in es if x.get("label")]
+        if k in tags and not words:
+            words = [tags[k]["label"]]
         label = " / ".join(dict.fromkeys(words))  # stored words only; counts go in the hover text
         n = sum(x["count"] for x in cs)
         def said(x: dict) -> str:
@@ -1199,7 +1206,8 @@ def map_dot(m: dict, data: dict, framed: list[dict] | None = None) -> str:
                 return f"the Weave map: {x['from']} → {x['to']}"
             return f"the Weave map says {x['from']} → {x['to']}, with no evidence in the code"
         tip = "; ".join([said(x) for x in es]
-                        + [f"{x['from']} imports {x['to']} {x['count']}×" for x in cs] + [ex for x in cs for ex in x.get("examples", [])[:2]])
+                        + [f"{x['from']} imports {x['to']} {x['count']}×" for x in cs] + [ex for x in cs for ex in x.get("examples", [])[:2]]
+                        + ([f"{k[0]} {tags[k]['label']}: {', '.join(tags[k]['evidence'])}"] if k in tags else []))
         width = 1 + min(2.5, (n ** 0.5) / 4) if n else 1
         out.append(f'  {ids[k[0]]} -> {ids[k[1]]} [id={_q("e-" + ids[k[0]] + "-" + ids[k[1]])}, class={_q(cls)}, '
                    f'label={_q(_cut(label, 30))}, tooltip={_q(tip)}, penwidth={width:.2f}'

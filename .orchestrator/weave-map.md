@@ -7,14 +7,16 @@ Weave is a multi-agent development orchestrator packaged as three user-invoked a
 ## Components
 
 
-| Component | Purpose | Paths | Status | Also called |
-|---|---|---|---|---|
-| Loom | Python state engine: the only code that changes repo state, and the home of its tests | `skills/weave/scripts/**`, `tests/**` | built |  |
-| Weave skill | Planning entry point: objective to spec, Tickets and Test contracts | `skills/weave/SKILL.md` | built |  |
-| Run and unravel skills | Act on weave's state (/weave-run) and explain a repo read-only (/unravel) | `skills/weave-run/**`, `skills/unravel/**` | built |  |
-| Role references | Briefs and the ticket format for the Test author, Implementer and Reviewer | `skills/weave/reference/**` | built |  |
-| Design docs | Design, vocabulary and decision records | `docs/**`, `GLOSSARY.md` | built |  |
-| Packaging | Install script, README and license | `install.sh`, `README.md`, `LICENSE`, `.gitignore` | built |  |
+
+| Component | Type | Purpose | Paths | Status | Also called |
+|---|---|---|---|---|---|
+| Architecture decisions | area | One file per architecture decision (ADR). | `docs/adr/**` | built |  |
+| Loom | | Python state engine: the only code that changes repo state, and the home of its tests | `skills/weave/scripts/**`, `tests/**` | built |  |
+| Weave skill | | Planning entry point: objective to spec, Tickets and Test contracts | `skills/weave/SKILL.md` | built |  |
+| Run and unravel skills | | Act on weave's state (/weave-run) and explain a repo read-only (/unravel) | `skills/weave-run/**`, `skills/unravel/**` | built |  |
+| Role references | | Briefs and the ticket format for the Test author, Implementer and Reviewer | `skills/weave/reference/**` | built |  |
+| Design docs | | Design, vocabulary and decision records | `docs/**`, `GLOSSARY.md` | built |  |
+| Packaging | | Install script, README and license | `install.sh`, `README.md`, `LICENSE`, `.gitignore` | built |  |
 
 ## Edges
 
@@ -34,16 +36,25 @@ Weave is a multi-agent development orchestrator packaged as three user-invoked a
 
 ```mermaid
 flowchart LR
-  c1["Loom<br/><small>Python state engine: the only code that changes repo state, and the home of its tests</small>"]
-  c2["Weave skill<br/><small>Planning entry point: objective to spec, Tickets and Test contracts</small>"]
-  c3["Run and unravel skills<br/><small>Act on weave's state (/weave-run) and explain a repo read-only (/unravel)</small>"]
-  c4["Role references<br/><small>Briefs and the ticket format for the Test author, Implementer and Reviewer</small>"]
-  c5["Design docs<br/><small>Design, vocabulary and decision records</small>"]
-  c6["Packaging<br/><small>Install script, README and license</small>"]
-  c2 -->|"CLI"| c1
-  c3 -->|"CLI"| c1
-  c2 --> c4
-  c3 --> c4
-  c6 -->|"symlink"| c2
-  c6 -->|"symlink"| c3
+  subgraph r1["weave"]
+    c1[/"Architecture decisions<br/><small><i>area</i></small><br/><small>One file per architecture decision (ADR).</small>"\]
+    c2["Loom<br/><small><i>code</i></small><br/><small>Python state engine: the only code that changes repo state, and the home of its tests</small>"]
+    c3["Weave skill<br/><small><i>code</i></small><br/><small>Planning entry point: objective to spec, Tickets and Test contracts</small>"]
+    c4["Run and unravel skills<br/><small><i>code</i></small><br/><small>Act on weave's state (/weave-run) and explain a repo read-only (/unravel)</small>"]
+    c5["Role references<br/><small><i>code</i></small><br/><small>Briefs and the ticket format for the Test author, Implementer and Reviewer</small>"]
+    c6["Design docs<br/><small><i>code</i></small><br/><small>Design, vocabulary and decision records</small>"]
+    c7["Packaging<br/><small><i>code</i></small><br/><small>Install script, README and license</small>"]
+  end
+  style r1 fill:none,stroke-dasharray:3 3
+  c3 -->|"CLI"| c2
+  c4 -->|"CLI"| c2
+  c3 --> c5
+  c4 --> c5
+  c7 -->|"symlink"| c3
+  c7 -->|"symlink"| c4
+  c6 -.->|"cites ADR-0001, ADR-0002, ADR-0003 +25"| c1
+  c2 -.->|"cites ADR-0001, ADR-0002, ADR-0003 +19"| c1
+  c7 -.->|"cites ADR-0002, ADR-0007, ADR-0008 +18"| c1
+  c5 -.->|"cites ADR-0020, ADR-0026"| c1
+  c3 -.->|"cites ADR-0007, ADR-0015, ADR-0026"| c1
 ```

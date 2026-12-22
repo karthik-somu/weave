@@ -1,5 +1,7 @@
 # Worktree setup reuses harness files, and loom runs them itself
 
+**Status:** accepted (2026-12-12)
+
 loom makes its worktrees with plain `git worktree add`, so they start without dependencies or a `.env`. Tests then fail for reasons that have nothing to do with the work. Worse, the can-fail check reads that failure as proof that the tests test something. Harnesses already solve this with a file in the repo, but a harness only acts on worktrees it made itself. So weave reads the same files and does the steps itself, in every worktree it makes: Ticket, integration and can-fail.
 
 - **`.worktreeinclude`** (Claude Code, Codex): copy the ignored files it matches from the repo's main checkout.

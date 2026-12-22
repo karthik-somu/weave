@@ -153,7 +153,7 @@ One named part of the codebase on the Weave map, with a one-line purpose and the
 _Avoid_: module, service, layer, box
 
 **Type**:
-What a Component, or the work in a Ticket, is made of: code, infra, data or doc. It decides the Component's shape on the Weave map and how a Ticket's work is checked.
+What a Component, or the work in a Ticket, is made of: code, infra, data or doc. A Component can also be an Area. It decides the Component's shape on the Weave map and how a Ticket's work is checked.
 _Avoid_: kind, category, layer
 
 **Context file**:

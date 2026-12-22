@@ -104,6 +104,7 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .vizwrap svg g.edge path { stroke: var(--muted); }
 .vizwrap svg g.edge polygon { fill: var(--muted); stroke: var(--muted); }
 .vizwrap svg g.edge.cited:not(.code) polygon { fill: var(--panel); }  /* hollow: found by a model reading the code (ADR-0017) */
+.vizwrap svg g.edge.tag:not(.map):not(.code) path { stroke-dasharray: 4 3; }  /* cites a Decision by id (ADR-0028) */
 .vizwrap svg g.edge text { fill: var(--muted); font-size: 9px; }
 .vizwrap svg g.together path { stroke: #9b6fe0; stroke-width: 1.6; }
 .vizwrap svg g.together text { fill: #9b6fe0; }
@@ -404,7 +405,7 @@ const LENSES = {deps: ["Dependencies", "What uses what: Components, the Outside 
   runs: ["Runs on", "Where each Component runs: the tags under it name its Nodes, from the Deployment and Runs on tables. Pick an environment to dim the Components not deployed there; click a tag to select its Node."]};
 const shapeKey = (d, w = 26, h = 16) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${d}</svg>`;
 /* Shape shows Type (ADR-0020); colour still means state. Used by every legend and by the Graph's Tickets. */
-const TYPE_WORD = {code: "code", infra: "infra: deploys or runs things", data: "data: schema and migrations", doc: "doc: documents"};
+const TYPE_WORD = {code: "code", infra: "infra: deploys or runs things", data: "data: schema and migrations", doc: "doc: documents", area: "area: Decisions and their output"};
 function typeShape(t, x, y, w, h, attrs) {
   if (t === "infra") { const d = Math.min(5, h / 4);
     return `<path d="M${x},${y+d} h${w-d} v${h-d} h${-(w-d)}z" ${attrs}/><path d="M${x},${y+d} l${d},${-d} h${w-d} v${h-d} l${-d},${d} M${x+w-d},${y+d} l${d},${-d}" fill="none" ${attrs.replace(/fill="[^"]*"/, "")}/>`; }
@@ -412,9 +413,11 @@ function typeShape(t, x, y, w, h, attrs) {
     return `<path d="M${x},${y+r} a${w/2},${r} 0 0 0 ${w},0 v${h-2*r} a${w/2},${r} 0 0 1 ${-w},0z M${x},${y+r} a${w/2},${r} 0 0 1 ${w},0" ${attrs}/>`; }
   if (t === "doc") { const f = Math.min(6, h / 3);
     return `<path d="M${x},${y} h${w-f} l${f},${f} v${h-f} h${-w}z" ${attrs}/><path d="M${x+w-f},${y} v${f} h${f}" fill="none" ${attrs.replace(/fill="[^"]*"/, "")}/>`; }
+  if (t === "area") { const f = Math.min(5, h / 4);
+    return `<path d="M${x},${y+f} v${-f} h${w*.4} l${f},${f} h${w*.6-f} v${h-f} h${-w}z" ${attrs}/>`; }
   return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.min(8, h / 4)}" ${attrs}/>`;
 }
-const typeKey = () => ["code", "infra", "data", "doc"].map(t => `<span>${shapeKey(typeShape(t, 1, 1, 24, 14, 'fill="var(--panel)" stroke="var(--muted)" stroke-width="1.3"'))} ${TYPE_WORD[t]}</span>`).join("");
+const typeKey = () => ["code", "infra", "data", "doc"].concat((S.areas || []).length ? ["area"] : []).map(t => `<span>${shapeKey(typeShape(t, 1, 1, 24, 14, 'fill="var(--panel)" stroke="var(--muted)" stroke-width="1.3"'))} ${TYPE_WORD[t]}</span>`).join("");
 function lensKey() {
   const st = 'fill="var(--panel)" stroke="var(--muted)" stroke-width="1.5"';
   const shapes = `<span>${shapeKey(`<rect x="1" y="2" width="24" height="12" rx="4" ${st} stroke-dasharray="3 2"/>`)} planned Component</span>
@@ -422,7 +425,7 @@ function lensKey() {
     <span>${shapeKey(`<path d="M3,4 a10,2.5 0 0 0 20,0 v8 a10,2.5 0 0 1 -20,0z M3,4 a10,2.5 0 0 1 20,0" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5"/>`)} data store</span>
     <span>${shapeKey(`<polygon points="5,2 21,2 25,8 21,14 5,14 1,8" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5"/>`)} Outside service</span>
     <span>${shapeKey(`<polygon points="5,2 21,2 25,8 21,14 5,14 1,8" fill="var(--bg)" stroke="#2f8f9a" stroke-width="1.5" stroke-dasharray="3 2"/>`)} possible (one weak clue)</span>`;
-  const lines = `<span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="var(--muted)" stroke-width="1.5"/>`)} uses / calls</span>
+  const lines = `<span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="var(--muted)" stroke-width="1.5"/>`)} uses / calls</span>${(S.areas || []).length ? `<span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="var(--muted)" stroke-width="1.5" stroke-dasharray="4 3"/>`)} cites a Decision</span>` : ""}
     ${(S.lenses.cited || []).some(x => x.status !== "stale") ? `<span>${shapeKey(`<line x1="1" y1="8" x2="19" y2="8" stroke="var(--muted)" stroke-width="1.5"/><polygon points="19,4 25,8 19,12" fill="var(--panel)" stroke="var(--muted)" stroke-width="1.2"/>`)} uses, found by a model reading the code</span>` : ""}
     <span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="#9b6fe0" stroke-width="1.6" stroke-dasharray="1 3"/>`)} usually changes together</span>`;
   const runs = LENS === "runs" ? `<div class="keyrow"><b>Runs on</b>

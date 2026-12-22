@@ -1,0 +1,67 @@
+<!-- weave:generated -->
+# Decision changelog
+
+Every Decision in this repo by date, newest first. `loom mend` writes this file.
+
+## 2026-12-22
+
+- ADR-0030 Areas from day one, and offered as a project grows · accepted
+
+## 2026-12-21
+
+- ADR-0027 Free hygiene checks on trackers and hub docs · accepted
+- ADR-0028 Decisions live in Areas, one home each, cited by id everywhere else · accepted
+- ADR-0029 Decisions are recorded by loom from a block and accepted only by a person · accepted
+
+## 2026-12-20
+
+- ADR-0024 A safe pause, a derived status file, and free checks on resume · accepted
+- ADR-0025 Runtime isolation per worktree: Compose project names, a port rule, warnings, and cleanup that keeps data · accepted
+- ADR-0026 A project with several repos lives in one parent folder, which is the hub; weave recommends the move and makes it only on a yes · accepted
+
+## 2026-12-18
+
+- ADR-0021 A token mode sets defaults for the optional passes, never the gates · accepted
+- ADR-0022 The welcome is pre-written, filled in by loom and opened in the browser, never generated · accepted
+- ADR-0023 Machines are reached through herdr; loom keeps the record and places work by default · accepted
+
+## 2026-12-15
+
+- ADR-0020 Components have a Type; where they run is a Deployment picture of its own · accepted
+
+## 2026-12-13
+
+- ADR-0018 One repo dispatches to many Harnesses, through Hosts and ACP, chosen by loom · accepted
+- ADR-0019 Hosts carry Sessions; workers write one note; loom keeps the record and the gates · accepted
+
+## 2026-12-12
+
+- ADR-0012 Lenses are drawn by a vendored renderer in the browser, never by a model or a public service · accepted
+- ADR-0013 Impact is described by unravel and turned into a Release checklist by weave-run · accepted
+- ADR-0014 One Context file per Component, routed by a Context index, so agents load only what a task needs · accepted
+- ADR-0015 Projects weave builds from scratch get a folder and an in-place Context file per Component · accepted
+- ADR-0016 Worktree setup reuses harness files, and loom runs them itself · accepted
+- ADR-0017 Links code can't find are proposed by a model and kept only with checked citations · accepted
+
+## 2026-12-10
+
+- ADR-0010 Proofs are opt-in per Ticket, chosen during planning with a cost shown up front · accepted
+- ADR-0011 Workspace mode: one hub repo holds all weave state for its child repos · accepted
+
+## 2026-11-30
+
+- ADR-0008 Unravel only describes, and understanding is separate from acting · accepted
+- ADR-0009 High-risk Tickets have their tests written up front by a separate author · accepted
+
+## 2026-11-27
+
+- ADR-0006 Map and dashboard are rendered from static files, with no local server · accepted
+- ADR-0007 Weave only displays plans it didn't create · accepted
+
+## 2026-11-25
+
+- ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process · accepted
+- ADR-0002 Outside skills are fetched on use and followed inline, not invoked or bundled · accepted
+- ADR-0003 All state changes go through the `loom` script · accepted
+- ADR-0004 Ticket files and the event log are canonical; STATE.json is a derived index · accepted
+- ADR-0005 Dispatch adapts to Harness capability in three tiers · accepted

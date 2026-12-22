@@ -1,5 +1,7 @@
 # Unravel only describes, and understanding is separate from acting
 
+**Status:** accepted (2026-11-30)
+
 `/unravel` explains how a repo is built: its Overview, Component guides and Flows. It describes what is there, in the code's own terms. It never rates quality, flags problems or suggests changes. It writes only inside `.orchestrator/`, never edits code and never commits. When a guide falls out of date, it names the files that changed and nothing more. AI-assisted code is reported only where a commit says so explicitly, as a statement of where the code came from.
 
 `/weave-status` did two jobs: showing the repo and its progress, and acting on them (recovering Claims, approving plans, offering a PR). It is removed. Viewing moved to `/unravel`, and acting moved to `/weave-run`, which already starts by recovering.

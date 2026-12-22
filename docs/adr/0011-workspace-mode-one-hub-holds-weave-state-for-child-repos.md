@@ -1,5 +1,7 @@
 # Workspace mode: one hub repo holds all weave state for its child repos
 
+**Status:** accepted (2026-12-10)
+
 **Amended by ADR-0026 (2026-12-20):** a project's repos live in one parent folder, the hub, and weave recommends that layout with a printed plan (`loom workspace plan`) that runs only on a yes.
 
 **Amended by ADR-0028 (2026-12-21):** child repos still never hold `.orchestrator/`, but Area files (`INDEX.md`, `DECISIONS.md`) are project content, and loom writes them in child repos.

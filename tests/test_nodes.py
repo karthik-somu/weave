@@ -188,6 +188,16 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(runs[("Web", "Cloud Run")], "read: `web/src/app.ts:1`")
         self.assertEqual({n["name"]: n["is"] for n in got["nodes"]}["Cloud Run"], "container")
 
+    def test_a_platform_variable_named_only_in_a_test_file_makes_no_node(self):
+        write(self.root, {
+            ".github/workflows/deploy.yml": WORKFLOW.replace("gcloud run deploy web-svc --source .", "echo hi"),
+            "web/src/app.ts": "export default 1;\n",
+            "web/tests/app.ts": "process.env.K_SERVICE = 'x';\n",
+            "web/src/app.test.ts": "process.env.VERCEL_ENV = 'preview';\n",
+        })
+        got, _ = scan_repo(self.root)
+        self.assertFalse({"Cloud Run", "Vercel"} & {n["name"] for n in got["nodes"]}, got["nodes"])
+
     def test_a_built_database_is_a_store_and_a_copied_build_output_means_the_context_code(self):
         write(self.root, {
             "compose.yml": "services:\n  pg:\n    build:\n      context: ./api\n      dockerfile: db/Dockerfile\n"

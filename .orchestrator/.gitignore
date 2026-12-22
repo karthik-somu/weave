@@ -6,3 +6,12 @@ claims/
 .opened
 *.tmp
 unravel/facts.json
+STATUS.md
+runtime.json
+welcome.html
+lenses.json
+cited.json
+deploy.json
+features/*/release-checklist.md
+features/*/sessions/
+claude-settings.json

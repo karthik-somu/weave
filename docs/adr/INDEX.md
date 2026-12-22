@@ -1,0 +1,73 @@
+---
+code: ADR
+kind: feature
+summary: One file per architecture decision (ADR).
+generated: weave
+---
+# Architecture decisions
+
+## Contents
+| File | Summary | By | Status |
+|---|---|---|---|
+| 0001-resumable-sessions-not-a-daemon.md | The Orchestrator is a chain of resumable Sessions, not a background process | human | accepted |
+| 0002-matt-pocock-skills-fetched-and-followed-inline.md | Outside skills are fetched on use and followed inline, not invoked or bundled | human | accepted |
+| 0003-state-changes-only-through-the-loom-script.md | All state changes go through the `loom` script | human | accepted |
+| 0004-ticket-files-are-canonical-state-is-derived.md | Ticket files and the event log are canonical; STATE.json is a derived index | human | accepted |
+| 0005-dispatch-tiers-by-harness-capability.md | Dispatch adapts to Harness capability in three tiers | human | accepted |
+| 0006-map-and-dashboard-from-static-files.md | Map and dashboard are rendered from static files, with no local server | human | accepted |
+| 0007-external-plans-are-read-only.md | Weave only displays plans it didn't create | human | accepted |
+| 0008-unravel-describes-and-is-separate-from-acting.md | Unravel only describes, and understanding is separate from acting | human | accepted |
+| 0009-high-risk-tests-written-up-front-by-a-separate-author.md | High-risk Tickets have their tests written up front by a separate author | human | accepted |
+| 0010-proofs-are-opt-in-per-ticket-with-a-cost-shown-up-front.md | Proofs are opt-in per Ticket, chosen during planning with a cost shown up front | human | accepted |
+| 0011-workspace-mode-one-hub-holds-weave-state-for-child-repos.md | Workspace mode: one hub repo holds all weave state for its child repos | human | accepted |
+| 0012-lenses-drawn-by-a-vendored-renderer-in-the-browser.md | Lenses are drawn by a vendored renderer in the browser, never by a model or a public service | human | accepted |
+| 0013-impact-is-described-by-unravel-and-checked-by-weave-run.md | Impact is described by unravel and turned into a Release checklist by weave-run | human | accepted |
+| 0014-one-context-file-per-component-routed-by-a-context-index.md | One Context file per Component, routed by a Context index, so agents load only what a task needs | human | accepted |
+| 0015-greenfield-projects-get-a-folder-and-context-file-per-component.md | Projects weave builds from scratch get a folder and an in-place Context file per Component | human | accepted |
+| 0016-worktree-setup-reuses-harness-files.md | Worktree setup reuses harness files, and loom runs them itself | human | accepted |
+| 0017-links-code-cant-find-are-proposed-by-a-model-and-kept-only-with-checked-citations.md | Links code can't find are proposed by a model and kept only with checked citations | human | accepted |
+| 0018-one-repo-dispatches-to-many-harnesses.md | One repo dispatches to many Harnesses, through Hosts and ACP, chosen by loom | human | accepted |
+| 0019-hosts-carry-sessions-loom-keeps-the-record.md | Hosts carry Sessions; workers write one note; loom keeps the record and the gates | human | accepted |
+| 0020-component-types-and-a-deployment-picture.md | Components have a Type; where they run is a Deployment picture of its own | human | accepted |
+| 0021-token-modes-set-defaults-never-gates.md | A token mode sets defaults for the optional passes, never the gates | human | accepted |
+| 0022-the-welcome-is-pre-written-and-opens-in-the-browser.md | The welcome is pre-written, filled in by loom and opened in the browser, never generated | human | accepted |
+| 0023-machines-through-herdr-and-default-placement.md | Machines are reached through herdr; loom keeps the record and places work by default | human | accepted |
+| 0024-a-safe-pause-a-derived-status-file-and-checks-on-resume.md | A safe pause, a derived status file, and free checks on resume | human | accepted |
+| 0025-runtime-isolation-per-worktree.md | Runtime isolation per worktree: Compose project names, a port rule, warnings, and cleanup that keeps data | human | accepted |
+| 0026-a-multi-repo-project-lives-in-one-parent-folder.md | A project with several repos lives in one parent folder, which is the hub; weave recommends the move and makes it only on a yes | human | accepted |
+| 0027-free-hygiene-checks-on-trackers-and-hub-docs.md | Free hygiene checks on trackers and hub docs | human | accepted |
+| 0028-decisions-live-in-areas.md | Decisions live in Areas, one home each, cited by id everywhere else | human | accepted |
+| 0029-decisions-are-recorded-by-loom-and-accepted-by-a-person.md | Decisions are recorded by loom from a block and accepted only by a person | human | accepted |
+| 0030-areas-from-day-one-and-offered-as-a-project-grows.md | Areas from day one, and offered as a project grows | human | accepted |
+
+## Current decisions
+- ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
+- ADR-0002 Outside skills are fetched on use and followed inline, not invoked or bundled
+- ADR-0003 All state changes go through the `loom` script
+- ADR-0004 Ticket files and the event log are canonical; STATE.json is a derived index
+- ADR-0005 Dispatch adapts to Harness capability in three tiers
+- ADR-0006 Map and dashboard are rendered from static files, with no local server
+- ADR-0007 Weave only displays plans it didn't create
+- ADR-0008 Unravel only describes, and understanding is separate from acting
+- ADR-0009 High-risk Tickets have their tests written up front by a separate author
+- ADR-0010 Proofs are opt-in per Ticket, chosen during planning with a cost shown up front
+- ADR-0011 Workspace mode: one hub repo holds all weave state for its child repos
+- ADR-0012 Lenses are drawn by a vendored renderer in the browser, never by a model or a public service
+- ADR-0013 Impact is described by unravel and turned into a Release checklist by weave-run
+- ADR-0014 One Context file per Component, routed by a Context index, so agents load only what a task needs
+- ADR-0015 Projects weave builds from scratch get a folder and an in-place Context file per Component
+- ADR-0016 Worktree setup reuses harness files, and loom runs them itself
+- ADR-0017 Links code can't find are proposed by a model and kept only with checked citations
+- ADR-0018 One repo dispatches to many Harnesses, through Hosts and ACP, chosen by loom
+- ADR-0019 Hosts carry Sessions; workers write one note; loom keeps the record and the gates
+- ADR-0020 Components have a Type; where they run is a Deployment picture of its own
+- ADR-0021 A token mode sets defaults for the optional passes, never the gates
+- ADR-0022 The welcome is pre-written, filled in by loom and opened in the browser, never generated
+- ADR-0023 Machines are reached through herdr; loom keeps the record and places work by default
+- ADR-0024 A safe pause, a derived status file, and free checks on resume
+- ADR-0025 Runtime isolation per worktree: Compose project names, a port rule, warnings, and cleanup that keeps data
+- ADR-0026 A project with several repos lives in one parent folder, which is the hub; weave recommends the move and makes it only on a yes
+- ADR-0027 Free hygiene checks on trackers and hub docs
+- ADR-0028 Decisions live in Areas, one home each, cited by id everywhere else
+- ADR-0029 Decisions are recorded by loom from a block and accepted only by a person
+- ADR-0030 Areas from day one, and offered as a project grows

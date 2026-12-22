@@ -1,5 +1,7 @@
 # Map and dashboard are rendered from static files, with no local server
 
+**Status:** accepted (2026-11-27)
+
 The Map is canonical in a committed `.orchestrator/MAP.md`. It holds a Component table that agents read and loom parses, plus a Mermaid diagram that loom generates from the table. The generated diagram is what you see on GitHub and in IDE previews. The live view is the gitignored `dashboard.html` shell. Loom rewrites a sibling `state.js` on every change. The page re-loads that script every 30 seconds and shows a banner instead of reloading. A `<script>` tag is used because browsers block `fetch()` on `file://` pages but allow scripts from the same folder.
 
 Options considered:

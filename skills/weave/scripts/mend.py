@@ -143,7 +143,7 @@ def mend_map(root: Path, text: str, files: list[str], detail: str) -> tuple[str,
         else:
             new_comps.setdefault(top, []).append(f)
     for top, fs in sorted(new_comps.items()):
-        if limit and len(comps) >= limit:
+        if limit and sum(c["type"] != "area" for c in comps) >= limit:
             left.append(f"`{top}/` ({len(fs)} files): new folder, but the map is at its {limit}-Component limit; needs grouping")
             continue
         leaf = top.split("/")[-1]
@@ -203,6 +203,14 @@ def mend_map(root: Path, text: str, files: list[str], detail: str) -> tuple[str,
     text = replace_table(text, "Components", render_components(comps, typed))
     text = replace_table(text, "Edges", render_edges(edges))
     return text, changes, left
+
+
+def mend_areas(root: Path, text: str, st) -> tuple[str, list[str]]:
+    """A row of Type `area` for each Area the map lacks (ADR-0028). The caller redraws the diagram."""
+    import areas  # sibling module
+    comps = draft.parse(text)["components"]
+    notes = areas.map_rows(st, comps)
+    return (replace_table(text, "Components", render_components(comps, True)) if notes else text), notes
 
 
 # ---------------------------------------------------------------- progress digest

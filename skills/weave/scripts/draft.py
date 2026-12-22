@@ -114,7 +114,8 @@ def table(text: str, heading: str, header: list[str] | None = None) -> list[list
 
 # ---------------------------------------------------------------- Types (ADR-0020)
 
-TYPES = ("code", "infra", "data", "doc")
+TYPES = ("code", "infra", "data", "doc")   # what a Ticket's work can be
+COMP_TYPES = TYPES + ("area",)             # a Component can also be an Area (ADR-0028)
 COMP_COLUMNS = ("component", "type", "purpose", "paths", "status", "also called")
 OLD_COLUMNS = ("component", "purpose", "paths", "status", "also called")  # maps from before v0.16: no Type
 INFRA_RE = re.compile(
@@ -161,6 +162,9 @@ def type_problems(c: dict, files: list[str]) -> str | None:
     (for doc: most of them are something else)."""
     if not c.get("type_written") or not files:
         return None
+    if c["type"] == "area":
+        return None if any(f.endswith("/INDEX.md") for f in files) else \
+            f"Component '{c['name']}' is Type area, but its folder has no INDEX.md (`loom draft --areas <folder>` proposes one)"
     want = c["type"]
     guess, n = suggest_type(files)
     if guess == want or not sum(n.values()):
@@ -233,6 +237,11 @@ def assign(files: list[str], comps: list[dict], root: Path | None = None) -> tup
     return owned, unmapped, overlapping
 
 
+def owners(m: dict, files: list[str], root: Path | None = None) -> dict[str, str]:
+    """file → the Component that owns it."""
+    return {f: c for c, fs in assign(files, m["components"], root)[0].items() for f in fs}
+
+
 def validate(m: dict, files: list[str], detail: str, root: Path | None = None,
              services: set[str] | frozenset[str] = frozenset()) -> tuple[list[str], list[str], list[str]]:
     """Return (errors, warnings, unmapped files). `services` names the Outside services loom knows (services.json
@@ -242,8 +251,8 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None,
     if not comps:
         errors.append("no Components (fill the '## Components' table: Component | Purpose | Paths)")
     limit = DETAIL.get(detail, DETAIL["standard"])["max_components"]
-    if limit and len(comps) > limit:
-        errors.append(f"{len(comps)} Components; detail '{detail}' allows {limit}. Merge some, or use detail 'full'")
+    if limit and (n := sum(c.get("type") != "area" for c in comps)) > limit:   # Areas are declared, not chosen here
+        errors.append(f"{n} Components; detail '{detail}' allows {limit}. Merge some, or use detail 'full'")
     names = [c["name"] for c in comps]
     for n, k in Counter(names).items():
         if k > 1:
@@ -252,8 +261,8 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None,
         if not c["name"]:
             errors.append("a Component row has no name")
         planned = c.get("status") == "planned"
-        if c.get("type", "code") not in TYPES:
-            errors.append(f"Component '{c['name']}': unknown Type '{c['type']}' (use one of: {', '.join(TYPES)})")
+        if c.get("type", "code") not in COMP_TYPES:
+            errors.append(f"Component '{c['name']}': unknown Type '{c['type']}' (use one of: {', '.join(COMP_TYPES)})")
         if not c["paths"] and not planned:
             errors.append(f"Component '{c['name']}' has no Paths (mark it `planned` if it isn't built yet)")
         for g in c["paths"]:
@@ -280,7 +289,7 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None,
         code = [f for f in owned.get(c["name"], []) if not f.lower().endswith(docs)]  # a spec alone isn't a build
         if c.get("status") == "planned" and code:
             warnings.append(f"Component '{c['name']}' is marked planned but already has {len(code)} code files; mark it built")
-        if c.get("type", "code") in TYPES and (w := type_problems(c, owned.get(c["name"], []))):
+        if c.get("type", "code") in COMP_TYPES and (w := type_problems(c, owned.get(c["name"], []))):
             warnings.append(w)
     if unmapped:
         shown = ", ".join(unmapped[:8]) + (f" … (+{len(unmapped) - 8})" if len(unmapped) > 8 else "")
@@ -291,7 +300,8 @@ def validate(m: dict, files: list[str], detail: str, root: Path | None = None,
     return errors, warnings, unmapped
 
 
-MERMAID_SHAPE = {"code": ('["', '"]'), "infra": ('[["', '"]]'), "data": ('[("', '")]'), "doc": ('[/"', '"/]')}
+MERMAID_SHAPE = {"code": ('["', '"]'), "infra": ('[["', '"]]'), "data": ('[("', '")]'), "doc": ('[/"', '"/]'),
+                 "area": ('[/"', '"\\]')}
 
 
 def frames(m: dict, root: Path | None = None) -> list[dict]:
@@ -320,7 +330,7 @@ def mermaid(m: dict, framed: list[dict] | None = None) -> str:
         out.append(f'  subgraph r{i + 1}["{q(fr["name"])}"]')
         for n in fr["components"]:
             c = by[n]
-            typ = c.get("type", "code") if c.get("type", "code") in TYPES else "code"
+            typ = c.get("type", "code") if c.get("type", "code") in COMP_TYPES else "code"
             a, b = MERMAID_SHAPE[typ]
             label = q(c["name"]) + f"<br/><small><i>{typ}</i></small>" + (f"<br/><small>{q(c['purpose'])}</small>" if c["purpose"] else "")
             out.append(f'    {ids[c["name"]]}{a}{label}{b}')
@@ -341,6 +351,10 @@ def mermaid(m: dict, framed: list[dict] | None = None) -> str:
         if e["from"] in at and e["to"] in at:
             lbl = f'|"{q(e["label"])}"|' if e["label"] else ""
             out.append(f"  {at[e['from']]} -->{lbl} {at[e['to']]}")
+    drawn = {(e["from"], e["to"]) for e in m["edges"]}
+    for e in m.get("tag_edges", []):   # an Edge row for the same pair already has words
+        if e["from"] in ids and e["to"] in ids and (e["from"], e["to"]) not in drawn:
+            out.append(f'  {ids[e["from"]]} -.->|"{q(e["label"])}"| {ids[e["to"]]}')
     planned = [ids[c["name"]] for c in m["components"] if c.get("status") == "planned"]
     if planned:
         out.append("  classDef planned stroke-dasharray: 5 5")
@@ -393,6 +407,9 @@ def replace_edges(text: str, edges: list[dict]) -> str:
 
 def with_diagram(text: str, m: dict, index: str | None = None, root: Path | None = None) -> str:
     """Redraw the diagram; replace the Context index when one is given, otherwise keep the one there."""
+    if root is not None and any(c.get("type") == "area" for c in m["components"]):
+        import areas  # sibling module
+        m = dict(m, tag_edges=areas.edges(areas.load(root), owners(m, repo_files(root), root)))
     block = (f"{DIAGRAM_HEAD}\n\n<!-- generated by `loom draft` from the tables above; edit the tables, not this -->\n\n"
              f"```mermaid\n{mermaid(m, frames(m, root) if root is not None else None)}\n```\n")
     i = text.find(f"\n{DIAGRAM_HEAD}")
@@ -405,7 +422,7 @@ def with_diagram(text: str, m: dict, index: str | None = None, root: Path | None
     return head.rstrip() + "\n\n" + block + ("\n" + idx if idx else "")
 
 
-LOOM_STATES = ("links only", "guide", "Feature")
+LOOM_STATES = ("links only", "guide", "Feature", "Area index")
 
 
 def index_rows(text: str) -> list[dict]:
@@ -591,7 +608,9 @@ def drift(root: Path, m: dict, files: list[str]) -> dict:
             return drawn is None or (root / f).stat().st_mtime > drawn + 1  # stamp has 1s resolution
         return False
 
-    fresh = {f for f in added + [u for u in untracked if appeared_later(u)] if not f.startswith(".orchestrator/")}
+    import areas  # sibling module
+    fresh = {f for f in added + [u for u in untracked if appeared_later(u)]
+             if not f.startswith(".orchestrator/") and not areas.wrote(root, f)}
     _, unmapped, _ = assign(sorted(fresh & set(files)), m["components"], root)
     top = lambda f: ws.top_dir(root, f)  # a repo's top-level folder (hub-relative in a workspace)
     then = set(ws.tree(root, commit, dirs_only=True))

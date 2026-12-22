@@ -1,5 +1,7 @@
 # Weave only displays plans it didn't create
 
+**Status:** accepted (2026-11-27)
+
 Many repos are already planned before weave arrives. Some use Matt Pocock's local tracker (`.scratch/<effort>/map.md` and `issues/`); others keep their own progress docs, such as handovers, session tables and roadmaps. Weave reads these as External plans and shows them on the dashboard. It never edits them, and `loom warp` leaves an existing tracker where it is.
 
 Taking over is a one-way link. When `/weave` takes over External Tickets, it creates weave Tickets that carry a `**Source:**` line pointing at the original. The original file is left untouched, and the human closes it with the tool that owns it.

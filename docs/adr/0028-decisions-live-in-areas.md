@@ -1,6 +1,6 @@
 # Decisions live in Areas, one home each, cited by id everywhere else
 
-**Status:** accepted, to be built in v0.23 (decided in a grilling session on 2026-12-21). Details are in `docs/proposals/decisions-and-areas.md`. This amends ADR-0011 (Area files are project content in child repos) and ADR-0014 (per-folder files for Areas only).
+**Status:** accepted, built in v0.23 (decided in a grilling session on 2026-12-21). Details are in `docs/proposals/decisions-and-areas.md`. This amends ADR-0011 (Area files are project content in child repos) and ADR-0014 (per-folder files for Areas only).
 
 Weave models code: Components are folders, links come from imports, and Context files explain code. In a repo whose product is decisions (a business plan, a policy set, a study), weave saw only plan items and one large "Planning and decisions" Component. Nothing kept a decision consistent across the ticket that made it, the summary document, the changelog and the handoffs. Copies of one fact drifted apart, and replaced decisions still looked current.
 
@@ -47,6 +47,18 @@ A file's summary comes from its `summary:` frontmatter, or else its title and fi
 **11. Can an Area move to another hub?** Yes. An Area is self-contained: its own links are relative, it refers outside only by id, and it never holds a hub path. Moving it is `git mv` (or a copy) followed by `loom draft`, which re-indexes, checks codes for clashes and lists ids that no longer resolve. There is no move verb.
 
 **12. Does an Area declare its kind?** Yes: `kind: feature | product | study` in `INDEX.md`. `loom draft` proposes it, and a person confirms it. Like a token mode (ADR-0021), it sets defaults and never blocks: a study gets no code-link checks, and a non-code ticket is verified as ADR-0029 says.
+
+## Built differently (2026-12-22)
+
+- **The root is an Area only when it has an `INDEX.md` with a code**, like any other folder. Its index lists the top level only.
+- **History isn't flagged.** A replaced id is right in a Decision entry, a changelog, or a tracker ticket that is done, and in a line that also names what replaced it. An id nobody defined is flagged everywhere.
+- **An index has a `Cites` list** of the outside Decisions its Area mentions. It is how an Area moved to another hub still knows which of its ids no longer resolve: without it, `OPS-02` can't be told from `ISO-9001`.
+- **"Self-contained" covers links and `Evidence:`**, not every path in backticks. An Area whose folder is itself `adr/` is left out, since its files are about the repo around them.
+- **An entry with no Status, Date or statement is flagged as incomplete.** An ADR file needs only its Status, and its date is read from that line.
+- **A clashing id sends the Ticket to `REWORK`**, like a merge conflict: no attempt is counted, and the note says which free number to use.
+- **Edges from tags are drawn, not stored.** They are read from the files each time, so they never go stale in the Edges table.
+- **An `INDEX.md` without `generated: weave` is a person's.** It still declares an Area, but loom doesn't write in it.
+- **`area` is a Type for Components only**, never for a Ticket. Areas don't count towards the map's Component limit.
 
 ## Amendments to earlier ADRs
 
