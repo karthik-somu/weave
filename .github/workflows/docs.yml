@@ -1,0 +1,30 @@
+name: Docs
+
+# The one test that reads weave's own docs: ADR ids are unique and no mention of one is stale.
+# Keep this list the same as the one in tests.yml.
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", "README.md", "GLOSSARY.md", "CHANGELOG.md"]
+  pull_request:
+    paths: ["docs/**", "README.md", "GLOSSARY.md", "CHANGELOG.md"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Docs check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+      - name: Check ADR ids and mentions
+        run: python3 -m unittest discover -s tests -p test_areas.py -k OwnRepoTests -v

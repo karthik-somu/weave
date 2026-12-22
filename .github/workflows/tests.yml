@@ -1,9 +1,13 @@
 name: Tests
 
 on:
+  # Changes to docs alone run docs.yml instead. Markdown under skills/ is what weave runs on, so it stays here.
+  # Keep this list the same as the one in docs.yml.
   push:
     branches: [main]
+    paths-ignore: ["docs/**", "README.md", "GLOSSARY.md", "CHANGELOG.md"]
   pull_request:
+    paths-ignore: ["docs/**", "README.md", "GLOSSARY.md", "CHANGELOG.md"]
 
 permissions:
   contents: read
