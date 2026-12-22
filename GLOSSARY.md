@@ -6,7 +6,23 @@ A harness-agnostic skill that turns high-level objectives into verified code thr
 
 **Orchestrator**:
 The role that plans, dispatches, verifies and integrates Tickets. It is the only role that may mark a Ticket verified or integrated.
-_Avoid_: coordinator, manager, lead agent
+_Avoid_: manager, main agent
+
+**Coordinator**:
+The Orchestrator of a Hub. It keeps the Hub's own tasks, knows where each Child repo's are, starts Leads, and is who the user normally talks to.
+_Avoid_: chief of staff, manager, lead agent
+
+**Lead**:
+The Orchestrator of one repo or Area under a Hub, started when a piece of work needs several Tickets and is likely to outlast one Session. It runs only the Tickets there. It can stop and be resumed.
+_Avoid_: team lead, sub-orchestrator, department agent
+
+**Specialty**:
+A folder's short instructions for its field of work (how it works, skills, preferred Tier, what a reviewer checks), given to every Ticket there whether or not a Lead is running.
+_Avoid_: persona, role, profile (that is a Harness's)
+
+**Shared context**:
+What every worker under a Hub should know: a few common facts, and where the Hub keeps material such as branding, research and figures.
+_Avoid_: global context, memory, wiki
 
 **Ticket**:
 One independently executable and verifiable unit of work, sized to fit one Session.

@@ -6,6 +6,8 @@
 
 **Amended by ADR-0028 (2026-12-21):** child repos still never hold `.orchestrator/`, but Area files (`INDEX.md`, `DECISIONS.md`) are project content, and loom writes them in child repos.
 
+**Amended by ADR-0035 (2026-12-23), from v0.27:** each Child repo keeps its own record, and the Hub points to it. This replaces decision 5 and the rule that children hold no weave files.
+
 Until v0.9, weave was single-repo: `loom warp` put `.orchestrator/`, a weave block in `CLAUDE.md` or `AGENTS.md`, and `docs/agents/` files in the repo it ran in, and every git command ran at that repo's root. A business that runs as a hub folder over several separate GitHub repos (for example a plan repo and an infra repo) had to warp each child on its own. That spread weave files across every child, gave each child its own map and status, and couldn't show a Feature that touches two repos.
 
 In **workspace mode**, a **Hub** (a git repo) declares its **Child repos** in `.orchestrator/config.toml`:

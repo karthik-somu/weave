@@ -41,6 +41,10 @@ generated: weave
 | 0030-areas-from-day-one-and-offered-as-a-project-grows.md | Areas from day one, and offered as a project grows | human | accepted |
 | 0031-work-in-progress-moves-by-a-command-the-user-runs.md | Work in progress moves to another app or computer by one command the user runs | human | accepted |
 | 0032-two-changed-copies-rejoin-ticket-by-ticket.md | Two copies that both changed rejoin one way, Ticket by Ticket | human | accepted |
+| 0033-windows-workers-through-herdrs-connection.md | Windows workers get their commits through herdr's connection, and Windows Tickets are checked there | human | accepted |
+| 0034-shared-context-reaches-workers-through-briefs.md | Shared context and Specialties reach workers through loom's briefs, not through a Harness's own files | human | accepted |
+| 0035-each-repo-keeps-its-own-record-and-the-hub-points-to-it.md | Each repo keeps its own record, and the Hub points to it | human | accepted |
+| 0036-a-coordinator-runs-the-hub-and-leads-run-larger-work.md | A Coordinator runs the Hub, and Leads run larger work in one repo or Area | human | accepted |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -75,3 +79,7 @@ generated: weave
 - ADR-0030 Areas from day one, and offered as a project grows
 - ADR-0031 Work in progress moves to another app or computer by one command the user runs
 - ADR-0032 Two copies that both changed rejoin one way, Ticket by Ticket
+- ADR-0033 Windows workers get their commits through herdr's connection, and Windows Tickets are checked there
+- ADR-0034 Shared context and Specialties reach workers through loom's briefs, not through a Harness's own files
+- ADR-0035 Each repo keeps its own record, and the Hub points to it
+- ADR-0036 A Coordinator runs the Hub, and Leads run larger work in one repo or Area

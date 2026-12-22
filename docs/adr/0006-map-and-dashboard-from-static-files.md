@@ -12,3 +12,5 @@ Options considered:
 _Update (v0.3): the file is now `.orchestrator/weave-map.md`, so a wayfinder `map.md` keeps its own meaning._
 
 _Update (v0.9, ADR-0011): in workspace mode a single Weave map and dashboard cover the hub and every child repo. Component paths are hub-relative (`<child folder>/<path>`), and the map's stamp names one commit per repo (`commit=hub@…+<name>@…`)._
+
+_Update (v0.27, ADR-0035): in a Hub, each repo has its own Weave map, and the Hub's is an overview of the repos and Areas._

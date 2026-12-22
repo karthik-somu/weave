@@ -1,6 +1,6 @@
 # Two copies that both changed rejoin one way, Ticket by Ticket
 
-**Status:** accepted, to be built in the release after move (v0.25) (decided in a grilling session on 2026-12-22). Details are in `docs/proposals/rejoin.md`. This extends ADR-0031 (moving work in progress), which leaves this case out.
+**Status:** accepted, to be built in v0.28, after each repo has its own record (ADR-0035) (decided in a grilling session on 2026-12-22). Details are in `docs/proposals/rejoin.md`. This extends ADR-0031 (moving work in progress), which leaves this case out.
 
 A Move locks the old copy so that only one accepts work. The user can unlock it, and then both copies may change: different Tickets finished, the same Ticket finished twice, two Ticket 07s, two versions of a plan. ADR-0031 can only set one copy aside.
 

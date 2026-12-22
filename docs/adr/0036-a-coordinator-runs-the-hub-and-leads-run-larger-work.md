@@ -1,0 +1,36 @@
+# A Coordinator runs the Hub, and Leads run larger work in one repo or Area
+
+**Status:** accepted, to be built in v0.27 (decided in a grilling session on 2026-12-23). Details are in `docs/proposals/hubs-and-leads.md`. It needs ADR-0035 first, and builds on ADR-0001 and ADR-0034.
+
+One Orchestrator plans, dispatches and checks everything under a Hub. A large piece of work in one department fills its context, and the user can't talk to anyone closer to that work.
+
+**So the Hub's Orchestrator is the Coordinator, and it can start a Lead: an Orchestrator for one repo or Area. The user mainly talks to the Coordinator.**
+
+## Decisions
+
+**1. When is a Lead started?** When a task needs several Tickets and is likely to outlast one Session. The plan shows the choice and its estimated cost. Smaller work goes straight to a worker, and a program repo has no Lead by default.
+
+**2. What does a Lead do?** It splits the work into Tickets, dispatches and checks them, and keeps track in that repo's record. It runs only Tickets under its own repo or Area.
+
+**3. Is it always running?** No. Like every Orchestrator it is a chain of resumable Sessions (ADR-0001).
+
+**4. How does it start?** As its own visible Session in a running Host, so the user can open it and talk to it. With no Host running, the Coordinator gives the user the command.
+
+**5. Who approves its plan?** The user, once per Feature, from the Coordinator or from the Lead. A Lead never approves its own plan.
+
+**6. What if the user changes the work with a Lead?** The Lead records the change in its repo's record, where the Coordinator reads it.
+
+**7. How many run at once?** At most 2 Leads and 3 worker Tickets across the whole Hub. Both can be changed, in the Hub only.
+
+**8. What does the user see?** The dashboard shows the Coordinator, its Leads and their workers as a tree.
+
+## Off switch
+
+One Hub setting turns Leads off, and the Coordinator then runs all the work itself. Leads are on by default, because the user approves each one with its cost.
+
+## Considered options
+
+- **A standing agent per department.** It pays for an extra Session on every handoff, even for small work.
+- **A Lead as a hidden sub-agent.** The user couldn't easily talk to it, and it depends on each Harness allowing sub-agents inside sub-agents.
+- **Specialties only, with no Leads.** It covers how a field works, but not work too large for one Orchestrator's context.
+- **"Orchestrator" for all three.** The user talks to two kinds and needs to tell them apart.

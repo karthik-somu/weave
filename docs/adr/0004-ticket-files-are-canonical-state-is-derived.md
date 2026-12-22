@@ -7,3 +7,5 @@ The draft spec made `STATE.json` the canonical machine state. We instead treat e
 _Update (v0.9, ADR-0011): in workspace mode the Ticket files and `events.jsonl` live only in the hub's `.orchestrator/`, never in the child repos whose code they describe. They remain the only canonical state._
 
 _Update (v0.24, ADR-0029): when a Feature closes, its Ticket files are filed into their Area's `tickets/` folder and read from there. While work runs they stay where this ADR puts them._
+
+_Update (v0.27, ADR-0035): each repo's Ticket files and `events.jsonl` live in that repo, also under a Hub. The Hub holds its own and the paths to the others._

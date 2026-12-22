@@ -1,6 +1,6 @@
-# Proposal: rejoin two copies that both changed (the release after move)
+# Proposal: rejoin two copies that both changed (v0.28)
 
-Status: agreed, not built (ADR-0032). It needs the move feature first (ADR-0031, `docs/proposals/move.md`). Command and file names here are suggestions until it's built.
+Status: agreed, not built (ADR-0032). It needs the move feature first (ADR-0031, `docs/proposals/move.md`), and is built after v0.27 gives each repo its own record (ADR-0035). The Hub steps below assume one record in the Hub, and need adapting to that before the build. Command and file names here are suggestions until it's built.
 
 ## The problem
 

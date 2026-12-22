@@ -13,5 +13,6 @@ Facts about outside tools that weave (`loom`) depends on, with what the trial co
 | [hermes-kanban.md](hermes-kanban.md) | Hermes Kanban board: not a Host for Codex/other CLIs; a Host for Hermes itself from v0.15 | 2026-12-13 |
 | [skydive.md](skydive.md) | Skydive (ChatGPT macOS app, no CLI or API) and the computer-use Harnesses weave can drive; evidence for ADR-0023 | 2026-12-18 |
 | [deployment-diagrams.md](deployment-diagrams.md) | How C4, arc42, 4+1, cloud vendors and diagram tools show deployment next to architecture; evidence for ADR-0020 | 2026-12-15 |
+| [home-repo.md](home-repo.md) | Matt Pocock's Home Repo, department folders with leads, and how Harnesses load context from parent folders | 2026-12-23 |
 
 Each note lists where the docs disagree with what loom's code calls.

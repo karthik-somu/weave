@@ -3,6 +3,13 @@
 
 Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
+## 2026-12-23
+
+- ADR-0033 Windows workers get their commits through herdr's connection, and Windows Tickets are checked there · accepted
+- ADR-0034 Shared context and Specialties reach workers through loom's briefs, not through a Harness's own files · accepted
+- ADR-0035 Each repo keeps its own record, and the Hub points to it · accepted
+- ADR-0036 A Coordinator runs the Hub, and Leads run larger work in one repo or Area · accepted
+
 ## 2026-12-22
 
 - ADR-0030 Areas from day one, and offered as a project grows · accepted
