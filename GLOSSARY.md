@@ -104,6 +104,42 @@ _Avoid_: submodule, sub-repo, package
 A deliberate stopping point (`/weave-pause`, `loom tie`): a `pause` event after which no new Session starts until `/weave-run` resumes. Running Sessions are never stopped, and the user's own changes are never touched. Not a Ticket's `PAUSED` state, which means its Session ended without finishing.
 _Avoid_: stop, suspend, freeze
 
+**Move**:
+Taking a project's work in progress to another Harness on the same computer, or to a second computer (`/weave-move`, `loom spool`). To a second computer it copies the whole project and locks the old copy. Moving an Area to another hub is a different thing, and so are a decisions migration's Move Ticket and Move stub.
+_Avoid_: migrate, transfer, sync, handoff
+
+**Move note**:
+A short, gitignored file of what only the chat holds when a project Moves: open questions, choices not recorded yet, the next step. The user approves it, and the next `/weave-run` reads it once.
+_Avoid_: Note (that is a worker's), Handover, summary
+
+**Locked copy**:
+The project folder left on the old computer after a Move. loom refuses to change anything there and says where the project went, until the user unlocks it. Only the user can.
+_Avoid_: backup, archive, paused project
+
+**Split record**:
+What a project looked like when a Move made two copies of it: branch tips, plan files, the event count and a fingerprint of every file. Both copies keep the same one, owner-only and never printed. Nothing to do with splitting an Area.
+_Avoid_: Checkpoint, manifest, backup
+
+**Split snapshot**:
+The private git ref a Move leaves in both copies beside its Split record. It holds uncommitted edits as they were and keeps git from deleting the commits both copies started from. Never a branch, and never `.env` or other ignored files.
+_Avoid_: backup, saved branch (that is a Rejoin's), stash
+
+**Carried secrets**:
+Files from outside the project folder, such as `~/.aws`, that the user chose to take along in a Move. They wait in `.orchestrator/carried/` until the user puts each one back or declines it.
+_Avoid_: credentials bundle, vault, `.env` (that is inside the project)
+
+**Rejoin**:
+Bringing the work of one copy of a project into another, after a Move left two copies that both changed. It goes one way, Ticket by Ticket, and never keeps two copies in step.
+_Avoid_: merge (that is git's), sync, bind (that adds a Ticket to its Feature)
+
+**Kept copy**:
+In a Rejoin, the copy the user continues with. Its numbers and settings win.
+_Avoid_: main copy, master, local
+
+**Incoming copy**:
+In a Rejoin, the copy whose work is brought into the Kept copy. It is only read, then becomes a Locked copy.
+_Avoid_: other copy, theirs, remote
+
 **Status file**:
 `.orchestrator/STATUS.md`: a readable page loom writes from its state on every rebuild, with no model. Derived and gitignored, like the dashboard. A `project-status.md` someone else wrote is an External plan's file, never this.
 _Avoid_: progress doc, status report

@@ -6,6 +6,8 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 ## 2026-12-22
 
 - ADR-0030 Areas from day one, and offered as a project grows · accepted
+- ADR-0031 Work in progress moves to another app or computer by one command the user runs · accepted
+- ADR-0032 Two copies that both changed rejoin one way, Ticket by Ticket · accepted
 
 ## 2026-12-21
 

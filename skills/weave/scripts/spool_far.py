@@ -1,0 +1,897 @@
+"""spool_far: what a Move does on the other computer (v0.25, ADR-0031). Standard library only, one file.
+
+spool.py sends this file over SSH and runs it there, one operation per connection: nothing is installed. spool.py
+also imports it, so both ends list files, read git and decide what is rebuildable with the same code.
+
+Everything it answers is a file name, a count, a size, a hash or a fixed word. Text from git or docker, which can
+quote a remote's address or a file's content, never leaves this file.
+"""
+import contextlib
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+import uuid
+from pathlib import Path
+
+MARK = "WEAVE-SPOOL "          # starts the one line of output spool.py reads
+CHUNK = 1 << 20
+SPLIT_REFS = "refs/weave/split/"
+BY_NAME = {"node_modules", "__pycache__"}
+TAG = b"Signature: 8a477f597d28d172789f06886806bc55"      # https://bford.info/cachedir/
+TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", "/bin", "/usr/sbin")
+SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.hermes/skills", "~/.gemini/config/skills")
+# weave's own files that belong to one copy only, relative to the project folder
+OWN = {".orchestrator/claude-settings.json", ".orchestrator/move.json", ".orchestrator/.lock", ".orchestrator/claims",
+       ".orchestrator/carried", ".orchestrator/carried.json", ".orchestrator/moves/pending.json", ".orchestrator/moves/log.txt"}
+JOURNALS = {"journal.json", "volumes.json"}      # in the staging folder: what a swap did, so it can be put back
+SETUP_MARKER = "weave-setup.json"
+
+
+class Far(Exception):
+    """A problem described in fixed words and file names only."""
+
+
+# ---------------------------------------------------------------- git, quietly
+
+def git_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in ("GIT_SSH_COMMAND", "GIT_SSH")}
+    env.update(GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0", LC_ALL="C")   # `git status` must not rewrite the index
+    return env
+
+
+def git(cwd, *args, stdin=None, env=None, check=True):
+    """git's stdout as text. A failure names the command's first word and exit code, never git's own message."""
+    r = subprocess.run(["git", *args], cwd=str(cwd), input=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                       env=dict(git_env(), **(env or {})))
+    if r.returncode != 0:
+        if check:
+            word = next((a for a in args if not a.startswith("-") and "=" not in a), "git")
+            raise Far(f"git {word} failed (exit {r.returncode})")
+        return None
+    return os.fsdecode(r.stdout)
+
+
+def refs_of(repo):
+    out = git(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+    return dict(x.split(" ", 1) for x in out.splitlines() if " " in x)
+
+
+def checkout_facts(path):
+    """HEAD and what `git status` says, without this account's global ignore file (it differs between computers)."""
+    head = (git(path, "rev-parse", "--verify", "-q", "HEAD", check=False) or "").strip()
+    ref = (git(path, "symbolic-ref", "-q", "HEAD", check=False) or "").strip()
+    st = git(path, "-c", f"core.excludesFile={os.devnull}", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z",
+             "--untracked-files=all")
+    rows = sorted(x for x in st.split("\0") if x)
+    return {"head": head, "ref": ref, "status": hashlib.sha256(os.fsencode("\0".join(rows))).hexdigest(), "dirty": len(rows)}
+
+
+def stashes(repo):
+    return (git(repo, "stash", "list", "--format=%H", check=False) or "").split()
+
+
+# ---------------------------------------------------------------- listing files
+
+def is_cache(d):
+    """Why a folder can be made again ('' when loom can't tell): its name, a virtualenv's file, or the cache marker."""
+    if os.path.basename(d) in BY_NAME:
+        return "name"
+    with contextlib.suppress(OSError):
+        if os.path.isfile(os.path.join(d, "pyvenv.cfg")):
+            return "virtualenv"
+        tag = os.path.join(d, "CACHEDIR.TAG")
+        if os.path.isfile(tag):
+            with open(tag, "rb") as fh:
+                if fh.read(len(TAG)) == TAG:
+                    return "cache"
+    return ""
+
+
+def rebuildable(d, checkout):
+    """A cache git ignores, with no tracked file in it."""
+    if not checkout or not is_cache(d):
+        return False
+    rel = os.path.relpath(d, checkout)
+    if git(checkout, "check-ignore", "-q", "--", rel + "/", check=False) is None:
+        return False
+    return not (git(checkout, "ls-files", "-z", "--", rel, check=False) or "")
+
+
+def tree_size(d):
+    n = 0
+    for base, _, files in os.walk(d):
+        for f in files:
+            with contextlib.suppress(OSError):
+                n += os.lstat(os.path.join(base, f)).st_size
+    return n
+
+
+def walk(top, project=True):
+    """Everything under `top` that travels. `project`: it is the project folder (weave's own files are known there).
+
+    {"files": {rel: [kind, mode, size, mtime_ns, link]}, "skipped": [rel], "special": [rel], "unreadable": [rel],
+     "repos": [rel], "linked": [rel of worktree or submodule checkouts]}. rel uses `/`; the top itself is "."."""
+    out = {"files": {}, "skipped": [], "special": [], "unreadable": [], "repos": [], "linked": []}
+    top = str(top)
+
+    def visit(d, rel, checkout, in_git):
+        try:
+            entries = sorted(os.scandir(d), key=lambda e: e.name)
+        except FileNotFoundError:
+            return
+        except OSError:
+            out["unreadable"].append(rel or ".")
+            return
+        if not in_git:
+            dot = next((e for e in entries if e.name == ".git"), None)
+            if dot is not None:
+                checkout = d
+                out["repos" if dot.is_dir(follow_symlinks=False) else "linked"].append(rel or ".")
+        for e in entries:
+            r = f"{rel}/{e.name}" if rel else e.name
+            if project and r in OWN:
+                continue
+            if in_git and e.name.startswith("fsmonitor--daemon"):
+                continue
+            try:
+                st = e.stat(follow_symlinks=False)
+                m, mode = st.st_mode, stat.S_IMODE(st.st_mode)
+                if stat.S_ISLNK(m):
+                    out["files"][r] = ["l", mode, 0, st.st_mtime_ns, os.readlink(e.path)]
+                elif stat.S_ISDIR(m):
+                    if not in_git and e.name != ".git" and rebuildable(e.path, checkout):
+                        out["skipped"].append(r)
+                        continue
+                    out["files"][r] = ["d", mode, 0, st.st_mtime_ns, ""]
+                    visit(e.path, r, checkout, in_git or e.name == ".git")
+                elif stat.S_ISREG(m):
+                    if not os.access(e.path, os.R_OK) and os.path.lexists(e.path):
+                        out["unreadable"].append(r)
+                        continue
+                    out["files"][r] = ["f", mode, st.st_size, st.st_mtime_ns, ""]
+                else:
+                    out["special"].append(r)
+            except FileNotFoundError:
+                continue              # gone since the folder was read, as when git packs its objects in the background
+            except OSError:
+                out["unreadable"].append(r)
+
+    visit(top, "", None, False)
+    return out
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while b := fh.read(CHUNK):
+            h.update(b)
+    return h.hexdigest()
+
+
+def event_count(folder):
+    try:
+        with open(os.path.join(folder, ".orchestrator", "events.jsonl"), "rb") as fh:
+            return sum(1 for _ in fh)
+    except OSError:
+        return 0
+
+
+def in_git(rel):
+    return ".git" in rel.split("/")
+
+
+def weaves(rel):
+    return rel == ".orchestrator" or rel.startswith(".orchestrator/")
+
+
+def changed_since(rec, tops):
+    """What differs from a Split record, in words: [] when this copy is as it was when the two parted."""
+    out = []
+    for key, r in rec["repos"].items():
+        path = at(tops, key)
+        now = {k: v for k, v in (refs_of(path) if os.path.isdir(path) else {}).items() if k.startswith("refs/heads/")}
+        if now != {k: v for k, v in r["refs"].items() if k.startswith("refs/heads/")}:
+            out.append(f"branches{'' if key == '0/.' else ' in ' + key.split('/', 1)[1]}")
+    if event_count(tops[0]) != rec["events"]:
+        out.append("weave's history")
+    left, n = dict(rec["files"]), 0
+    for i, top in enumerate(tops):
+        for rel, v in (walk(top, i == 0)["files"] if os.path.isdir(top) else {}).items():
+            if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel)):
+                continue
+            was = left.pop(f"{i}/{rel}", None)
+            if was is None or was[0] != v[2] or was[1] != (digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]):
+                n += 1
+    n += sum(1 for k in left if not weaves(k.split("/", 1)[1]) or not k.startswith("0/"))
+    if n:
+        out.append(f"{n} file{'s' if n != 1 else ''}")
+    return out
+
+
+def at(tops, key):
+    """The path of `<number of the folder>/<path in it>`."""
+    i, _, rel = key.partition("/")
+    return os.path.normpath(os.path.join(tops[int(i)], rel))
+
+
+# ---------------------------------------------------------------- this computer
+
+def computer_id():
+    """A random name for this computer, so a Move back is known to join the same two folders. Kept in ~/.weave."""
+    p = Path.home() / ".weave" / "computer-id"
+    with contextlib.suppress(OSError):
+        if t := p.read_text().strip():
+            return t
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(uuid.uuid4().hex + "\n")
+    return p.read_text().strip()
+
+
+def find_tools():
+    path = os.environ.get("PATH", "").split(os.pathsep)
+    path += [d for d in map(os.path.expanduser, TOOL_DIRS) if d not in path]
+    os.environ["PATH"] = os.pathsep.join(path)
+
+
+def have_git():
+    exe = shutil.which("git")
+    if exe == "/usr/bin/git" and sys.platform == "darwin":   # Apple's stub opens an installer window when git isn't there
+        r = subprocess.run(["xcode-select", "-p"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return r.returncode == 0
+    return exe is not None
+
+
+def weave_versions():
+    """{version: path to loom.py} for each weave installed for this account."""
+    out = {}
+    for d in SKILL_DIRS:
+        p = Path(os.path.expanduser(d)) / "weave" / "scripts" / "loom.py"
+        with contextlib.suppress(OSError):
+            if m := re.search(r'^LOOM_VERSION = "([^"]+)"', p.read_text(errors="replace"), re.M):
+                out.setdefault(m[1], str(p))
+    return out
+
+
+def the_folder(name):
+    p = os.path.expanduser(name)
+    if not os.path.isabs(p):
+        p = os.path.join(os.path.expanduser("~"), p)
+    return os.path.realpath(p)
+
+
+def the_tops(folder, wts):
+    """The project folder and its worktree folders, as this computer names them."""
+    name = os.path.basename(folder)
+    return [folder] + [os.path.normpath(os.path.join(folder, w.replace("{name}", name))) for w in wts]
+
+
+def staging_of(folder, mid):
+    return f"{folder}.incoming-{mid}"
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save(path, data, mode=0o600):
+    """Owner-only from the first byte, and whole or not at all."""
+    tmp = f"{path}.tmp"
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(tmp)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+def record_of(folder, mid):
+    return load(os.path.join(folder, ".orchestrator", "moves", f"{mid}.json"))
+
+
+# ---------------------------------------------------------------- operations
+
+def op_probe(q, _):
+    """Facts about this computer and the destination. Changes nothing."""
+    folder = the_folder(q["folder"])
+    tops = the_tops(folder, q["wts"])
+    up = os.path.dirname(folder)
+    while not os.path.isdir(up):
+        up = os.path.dirname(up)
+    leftovers = sorted(n for n in (os.listdir(up) if os.access(up, os.R_OK) else [])
+                       if n.startswith((os.path.basename(folder) + ".incoming-", os.path.basename(folder) + ".before-"))
+                       and up == os.path.dirname(folder))
+    d = {"home": os.path.expanduser("~"), "folder": folder, "tops": tops, "arch": platform.machine(), "system": platform.system(),
+         "git": have_git(), "weave": weave_versions(), "free": shutil.disk_usage(up).free, "writable": os.access(up, os.W_OK | os.X_OK),
+         "leftovers": leftovers, "docker": docker_ok() if q.get("docker") else None, "computer": f"{sys.platform}"}
+    if d["git"]:
+        d["identity"] = bool((git("/", "config", "--global", "user.email", check=False) or "").strip())
+        d["lfs"] = git("/", "lfs", "version", check=False) is not None
+        d["there"] = existing(tops)
+    return d
+
+
+def existing(tops):
+    """What is already at the destination, or None: names, sizes and commit ids, so the sender can say what it lacks."""
+    if not any(os.path.lexists(t) for t in tops):
+        return None
+    if os.path.isdir(tops[0]) and not os.listdir(tops[0]) and not any(os.path.lexists(t) for t in tops[1:]):
+        return None
+    out = {"repo": False, "roots": [], "refs": {}, "dirty": {}, "files": {}, "move": {}, "unchanged": False}
+    for i, top in enumerate(tops):
+        if not os.path.isdir(top):
+            continue
+        w = walk(top, i == 0)
+        for rel in w["repos"]:
+            with contextlib.suppress(Far):
+                out["refs"][f"{i}/{rel}"] = {k: v for k, v in refs_of(at(tops, f"{i}/{rel}")).items() if not k.startswith(SPLIT_REFS)}
+        for rel in w["repos"] + w["linked"]:
+            with contextlib.suppress(Far):
+                if n := checkout_facts(at(tops, f"{i}/{rel}"))["dirty"]:
+                    out["dirty"][f"{i}/{rel}"] = n
+        for rel, v in w["files"].items():
+            if v[0] != "d" and not in_git(rel):
+                out["files"][f"{i}/{rel}"] = v[2]
+    if os.path.isdir(os.path.join(tops[0], ".git")):
+        out["repo"] = True
+        out["roots"] = (git(tops[0], "rev-list", "--max-parents=0", "--all", check=False) or "").split()
+    out["move"] = {k: v for k, v in load(os.path.join(tops[0], ".orchestrator", "move.json")).items() if k in ("id", "role", "locked", "checked")}
+    if out["move"].get("role") == "old" and (rec := record_of(tops[0], out["move"]["id"])):
+        with contextlib.suppress(Far, KeyError):
+            out["unchanged"] = not changed_since(rec, tops)
+    return out
+
+
+def op_have(q, _):
+    """What an earlier, interrupted run already brought, by hash."""
+    st = q["staging"]
+    if not os.path.isdir(st):
+        return {"files": {}, "dirs": []}
+    if load(os.path.join(st, "journal.json")):
+        put_back(q)      # it broke off while folders were being swapped: undo that first
+    out, folders = {}, []
+    for base, dirs, files in os.walk(st):
+        for n in dirs:                    # an earlier run may have set a folder read-only already
+            if not os.path.islink(p := os.path.join(base, n)):
+                os.chmod(p, 0o700)
+            folders.append(os.path.relpath(p, st))
+        for n in files:
+            p = os.path.join(base, n)
+            rel = os.path.relpath(p, st)
+            if rel not in JOURNALS and not os.path.islink(p):
+                out[rel] = [os.path.getsize(p), digest(p)]
+    return {"files": out, "dirs": folders}
+
+
+def inside(staging, rel):
+    """The staged path of `rel`, refusing anything that would land outside the staging folder."""
+    parts = rel.split("/")
+    if os.path.isabs(rel) or ".." in parts or "" in parts or not parts[0].isdigit():
+        raise Far("a file name that leaves the folder was refused")
+    p = os.path.join(staging, *parts)
+    parent = os.path.dirname(p)
+    if os.path.realpath(parent) != parent:
+        raise Far("a file behind a link was refused")
+    return p
+
+
+def op_recv(q, src):
+    """Files into the staging folder: one JSON line per entry, then its bytes."""
+    st = q["staging"]
+    os.makedirs(os.path.dirname(st), exist_ok=True)
+    if not os.path.isdir(st):
+        os.mkdir(st, 0o700)
+    st = os.path.realpath(st)
+    n = 0
+    while line := src.readline():
+        e = json.loads(line)
+        if e.get("end"):
+            return {"got": n}
+        p = inside(st, e["p"])
+        kind = e["k"]
+        if kind == "d":
+            if os.path.islink(p) or (os.path.lexists(p) and not os.path.isdir(p)):
+                os.unlink(p)
+            os.makedirs(p, mode=0o700, exist_ok=True)
+            continue
+        if os.path.isdir(p) and not os.path.islink(p):
+            shutil.rmtree(p)
+        elif os.path.lexists(p):
+            os.unlink(p)
+        if kind == "l":
+            os.symlink(e["l"], p)
+        elif kind == "f":
+            fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as fh:
+                left = e["s"]
+                while left:
+                    b = src.read(min(CHUNK, left))
+                    if not b:
+                        raise Far("the connection ended early")
+                    fh.write(b)
+                    left -= len(b)
+            os.chmod(p, e["m"])
+            os.utime(p, ns=(e["t"], e["t"]))
+        elif kind != "x":      # x: gone from the old copy, so gone here
+            raise Far("an unknown entry was refused")
+        n += 1
+    raise Far("the connection ended early")
+
+
+def op_check(q, src):
+    """Compare every staged file with the list, reading it back from the disk. `bad` names what differs."""
+    st = os.path.realpath(q["staging"])
+    want, bad = {}, []
+    while line := src.readline():
+        e = json.loads(line)
+        if e.get("end"):
+            break
+        want[e["p"]] = e
+    else:
+        raise Far("the connection ended early")
+    have = set()
+    for base, dirs, files in os.walk(st):
+        for n in dirs + files:
+            have.add(os.path.relpath(os.path.join(base, n), st))
+    have -= JOURNALS
+    bad += sorted(have - set(want))
+    for rel, e in want.items():
+        p = os.path.join(st, rel)
+        try:
+            if e["k"] == "l":
+                ok = os.path.islink(p) and os.readlink(p) == e["l"]
+            elif e["k"] == "d":
+                ok = os.path.isdir(p) and not os.path.islink(p)
+            else:
+                ok = not os.path.islink(p) and os.path.getsize(p) == e["s"] and digest(p) == e["h"]
+        except OSError:
+            ok = False
+        if not ok:
+            bad.append(rel)
+    if q.get("seal") and not bad:
+        for rel in sorted((r for r, e in want.items() if e["k"] == "d"), key=lambda r: -r.count("/")):
+            p = os.path.join(st, rel)
+            os.utime(p, ns=(want[rel]["t"], want[rel]["t"]))
+            os.chmod(p, want[rel]["m"])
+    return {"bad": bad, "n": len(want)}
+
+
+def free_name(path):
+    """`<path>.before-<date>`, with a number when that is taken."""
+    base = f"{path}.before-{time.strftime('%Y-%m-%d')}"
+    name, n = base, 2
+    while os.path.lexists(name):
+        name, n = f"{base}-{n}", n + 1
+    return name
+
+
+def op_place(q, _):
+    """Put the incoming folders into position. A journal lets `undo` put everything back, also after a break."""
+    st, tops, mode = q["staging"], q["tops"], q["mode"]
+    j = {"tops": tops, "moved": [], "placed": [], "kept": []}
+    journal = os.path.join(st, "journal.json")
+    keep = []
+    if mode == "in-place":
+        for i, top in enumerate(tops):
+            if os.path.isdir(top) and not os.path.islink(top):
+                keep += [f"{i}/{r}" for r in walk(top, i == 0)["skipped"]]
+    if os.path.isdir(tops[0]) and not os.listdir(tops[0]):
+        os.rmdir(tops[0])
+    for top in tops:
+        if os.path.lexists(top):
+            if not mode:
+                raise Far("the project folder appeared there meanwhile")
+            j["moved"].append([top, free_name(top)])
+    save(journal, j)
+    for a, b in j["moved"]:
+        os.rename(a, b)
+    for i, top in enumerate(tops):
+        if os.path.isdir(os.path.join(st, str(i))):
+            os.makedirs(os.path.dirname(top), exist_ok=True)
+            j["placed"].append([i, top])
+            save(journal, j)
+            os.rename(os.path.join(st, str(i)), top)
+    before = dict(map(tuple, j["moved"]))
+    for key in keep:                      # installed dependencies stay with the folder they were in
+        i, _, rel = key.partition("/")
+        old, new = os.path.join(before.get(tops[int(i)], ""), rel), os.path.join(tops[int(i)], rel)
+        if os.path.isdir(old) and not os.path.lexists(new) and os.path.isdir(os.path.dirname(new)):
+            j["kept"].append([old, new])
+            save(journal, j)
+            os.rename(old, new)
+    return {"before": [b for _, b in j["moved"]], "kept": len(j["kept"])}
+
+
+def put_back(q):
+    """Undo `place`: every rename that happened, backwards."""
+    st = q["staging"]
+    journal = os.path.join(st, "journal.json")
+    j = load(journal)
+    for old, new in reversed(j.get("kept", [])):
+        if os.path.isdir(new) and not os.path.lexists(old):
+            os.rename(new, old)
+    for i, top in reversed(j.get("placed", [])):
+        back = os.path.join(st, str(i))
+        if os.path.isdir(top) and not os.path.lexists(back):
+            os.rename(top, back)
+    for a, b in reversed(j.get("moved", [])):
+        if os.path.lexists(b) and not os.path.lexists(a):
+            os.rename(b, a)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(journal)
+
+
+def op_undo(q, _):
+    put_back(q)
+    return {}
+
+
+def join(repo, wt, name):
+    """Point a copied worktree and its repo at each other. `git worktree repair` before git 2.48 leaves a copy joined
+    to the original while that still exists. Relative links (git 2.48's option) are right already."""
+    admin = os.path.join(repo, ".git", "worktrees", name)
+    for path, text in ((os.path.join(wt, ".git"), f"gitdir: {admin}\n"), (os.path.join(admin, "gitdir"), os.path.join(wt, ".git") + "\n")):
+        with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+            old = fh.read().removeprefix("gitdir:").strip()
+        if os.path.isabs(old):
+            with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+                fh.write(text)
+
+
+def op_gitcheck(q, _):
+    """Repair every worktree's paths first, since a copied one still points at the old repo. Then compare each repo
+    and checkout with what the old copy said."""
+    tops, bad = q["tops"], []
+    for r in q["repos"]:
+        path = at(tops, r["at"])
+        for w in r["worktrees"]:
+            join(path, at(tops, w["at"]), w["name"])
+        if r["worktrees"]:
+            git(path, "worktree", "repair", *[at(tops, w["at"]) for w in r["worktrees"]], check=False)
+    for r in q["repos"]:
+        path, name = at(tops, r["at"]), r["at"].split("/", 1)[1]
+        name = "the project" if name == "." else name
+        try:
+            if refs_of(path) != r["refs"]:
+                bad.append(f"{name}: its branches differ")
+            if stashes(path) != r["stashes"]:
+                bad.append(f"{name}: its stashes differ")
+            if git(path, "fsck", "--connectivity-only", "--no-dangling", check=False) is None:
+                bad.append(f"{name}: git fsck found missing objects")
+            for c in [{"at": r["at"], **r["main"]}] + r["worktrees"]:
+                p = at(tops, c["at"])
+                common = git(p, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
+                if common is None or os.path.realpath(common.strip()) != os.path.realpath(os.path.join(path, ".git")):
+                    bad.append(f"{c['at'].split('/', 1)[1]}: it isn't joined to the new repo")
+                    continue
+                now = checkout_facts(p)
+                if any(now[k] != c[k] for k in ("head", "ref", "status")):
+                    bad.append(f"{c['at'].split('/', 1)[1] if c['at'] != '0/.' else 'the project'}: git status differs "
+                               f"({c['dirty']} changes there, {now['dirty']} here)")
+        except Far as exc:
+            bad.append(f"{name}: {exc}")
+    return {"bad": bad}
+
+
+def same_file(a, b):
+    if os.path.islink(a) or os.path.islink(b):
+        return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
+    return os.path.isfile(b) and os.path.getsize(a) == os.path.getsize(b) and digest(a) == digest(b)
+
+
+def thin(old, new):
+    """In-place: a dated folder keeps only what the new copy replaced or lacks, and each repo's old .git whole."""
+    for base, dirs, files in os.walk(old, topdown=False):
+        rel = os.path.relpath(base, old)
+        if in_git(rel):
+            continue
+        for n in files + [d for d in dirs if os.path.islink(os.path.join(base, d))]:
+            p, q = os.path.join(base, n), os.path.normpath(os.path.join(new, rel, n))
+            with contextlib.suppress(OSError):
+                if os.path.lexists(q) and not in_git(n) and same_file(p, q):
+                    os.unlink(p)
+        with contextlib.suppress(OSError):
+            os.rmdir(base)
+
+
+def drop_records(folder, tops, repos, mid, ends):
+    """A finished Move replaces the Split records of earlier ones between the same two folders."""
+    d = os.path.join(folder, ".orchestrator", "moves")
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        old = n[:-5]
+        if n.endswith(".json") and n != "pending.json" and old != mid and sorted(load(os.path.join(d, n)).get("ends", [])) == sorted(ends):
+            drop_snapshots([at(tops, r) for r in repos], old)
+            os.unlink(os.path.join(d, n))
+
+
+def drop_snapshots(paths, mid):
+    for p in paths:
+        with contextlib.suppress(Far):
+            for ref in refs_of(p):
+                if ref.startswith(f"{SPLIT_REFS}{mid}/"):
+                    git(p, "update-ref", "-d", ref, check=False)
+
+
+def op_finish(q, _):
+    """The new copy is right: say so in it, tidy up. Safe to run twice."""
+    tops, st = q["tops"], q["staging"]
+    orch = os.path.join(tops[0], ".orchestrator")
+    j = load(os.path.join(st, "journal.json"))
+    save(os.path.join(orch, "move.json"), {"id": q["id"], "role": "new", "at": q["date"], "checked": True, "from": q["from"]})
+    if q["mode"] == "in-place":
+        for new, old in j.get("moved", []):
+            if os.path.isdir(old) and os.path.isdir(new):
+                thin(old, new)
+    drop_records(tops[0], tops, q["repos"], q["id"], q["ends"])
+    if os.path.isdir(st):
+        shutil.rmtree(st)
+    return {"before": [b for _, b in j.get("moved", []) if os.path.lexists(b)]}
+
+
+def op_state(q, _):
+    """For a second run, and for unlocking: which Move this copy came from, and what has changed since."""
+    folder = the_folder(q["folder"])
+    m = load(os.path.join(folder, ".orchestrator", "move.json"))
+    out = {"id": m.get("id"), "role": m.get("role"), "checked": bool(m.get("checked")), "locked": bool(m.get("locked")), "changed": None,
+           "swapped": bool(load(os.path.join(staging_of(folder, q["id"]), "journal.json")).get("placed"))}
+    if m.get("id") == q["id"] and (rec := record_of(folder, q["id"])):
+        with contextlib.suppress(Far, KeyError):
+            out["changed"] = changed_since(rec, the_tops(folder, q["wts"]))
+    return out
+
+
+def op_id(q, _):
+    """This computer's random name; made on the first Move, so only `--go` asks."""
+    return {"id": computer_id()}
+
+
+# ---------------------------------------------------------------- Docker volumes
+
+def docker(*args, **kw):
+    exe = shutil.which("docker")
+    if not exe:
+        raise Far("docker isn't installed")
+    return subprocess.run([exe, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **kw)
+
+
+def docker_ok():
+    try:
+        r = docker("info", "--format", "{{.Architecture}}", timeout=20)
+    except (Far, OSError, subprocess.TimeoutExpired):
+        return ""
+    return os.fsdecode(r.stdout).strip() if r.returncode == 0 else ""
+
+
+def must(*args, **kw):
+    r = docker(*args, **kw)
+    if r.returncode != 0:
+        raise Far(f"docker {args[0]} {args[1] if args[0] == 'volume' else ''}".strip() + f" failed (exit {r.returncode})")
+    return os.fsdecode(r.stdout).strip()
+
+
+def volume(name):
+    """Labels, driver and options of a volume, or None."""
+    r = docker("volume", "inspect", name)
+    if r.returncode != 0:
+        return None
+    d = json.loads(r.stdout)[0]
+    return {"labels": d.get("Labels") or {}, "driver": d.get("Driver", ""), "options": d.get("Options") or {}}
+
+
+def users(name, every=False):
+    """Containers that use a volume: running ones, or every one."""
+    return must("ps", *(["-a"] if every else []), "--filter", f"volume={name}", "--format", "{{.Names}}").split()
+
+
+@contextlib.contextmanager
+def holder(name):
+    """A container that holds the volume at /v and is never started, from an empty image made here."""
+    image = f"weave-spool:{uuid.uuid4().hex[:12]}"
+    must("import", "-", image, input=b"\0" * 10240)
+    cid = ""
+    try:
+        cid = must("create", "--network", "none", "-v", f"{name}:/v", image, "x")
+        yield cid
+    finally:
+        if cid:
+            docker("rm", cid)
+        docker("rmi", image)
+
+
+class Tee:
+    """Reads a tar stream while passing its bytes on."""
+    def __init__(self, src, out=None):
+        self.src, self.out, self.n = src, out, 0
+
+    def read(self, n=-1):
+        b = self.src.read(n)
+        self.n += len(b)
+        if self.out and b:
+            self.out.write(b)
+        return b
+
+
+def tar_list(stream):
+    """A fingerprint of every entry in a tar stream, for comparing two volumes. The top folder's time is left out."""
+    h, n, size = [], 0, 0
+    with tarfile.open(fileobj=stream, mode="r|") as t:
+        for m in t:
+            d = hashlib.sha256()
+            if m.isreg():
+                f = t.extractfile(m)
+                while b := f.read(CHUNK):
+                    d.update(b)
+                size += m.size
+            name = m.name.strip("/").removeprefix("./")
+            h.append(json.dumps([name, m.type.decode("latin1"), m.mode, m.uid, m.gid, m.size, m.linkname, d.hexdigest()]))
+            n += 1
+    while stream.read(CHUNK):
+        pass
+    return {"n": n, "size": size, "sum": hashlib.sha256("\n".join(sorted(h)).encode("utf-8", "surrogateescape")).hexdigest()}
+
+
+def volume_out(name, out=None):
+    """Stream a volume as tar into `out`; returns its fingerprint."""
+    with holder(name) as cid:
+        p = subprocess.Popen([shutil.which("docker"), "cp", f"{cid}:/v", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            got = tar_list(Tee(p.stdout, out))
+        except tarfile.TarError:
+            p.kill()
+            raise Far("docker's copy of a volume broke off") from None
+        finally:
+            p.stdout.close()
+            rc = p.wait()
+        if rc != 0:
+            raise Far(f"docker cp failed (exit {rc})")
+        return got
+
+
+def volume_in(name, src):
+    with holder(name) as cid:
+        r = subprocess.run([shutil.which("docker"), "cp", "-a", "-", f"{cid}:/"], stdin=src, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode != 0:
+            raise Far(f"docker cp failed (exit {r.returncode})")
+
+
+def copy_volume(a, b, labels):
+    must("volume", "create", *[x for k, v in labels.items() for x in ("--label", f"{k}={v}")], b)
+    with holder(a) as ca:
+        p = subprocess.Popen([shutil.which("docker"), "cp", f"{ca}:/v", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        volume_in(b, p.stdout)
+        p.stdout.close()
+        if p.wait() != 0:
+            raise Far("docker cp failed")
+    if volume_out(a) != volume_out(b):
+        raise Far("a copied volume differs from its original")
+
+
+def spare(name, mid):
+    return f"{name}-incoming-{mid}"
+
+
+def op_volinfo(q, _):
+    """Before anything is sent: which of these names exist here, and which containers hold them."""
+    return {"arch": docker_ok(), "there": {n: users(n, every=True) for n in q["names"] if volume(n) is not None}}
+
+
+def op_volrecv(q, src):
+    """One volume, into a spare name, checked against the sender's fingerprint later (`volcheck`)."""
+    name = spare(q["name"], q["id"])
+    if volume(name) is not None:
+        must("volume", "rm", name)
+    must("volume", "create", name)
+
+    class Framed:              # the stream carries lengths, so its end is known without closing the connection
+        def __init__(self):
+            self.left, self.end = 0, False
+
+        def read(self, n):
+            while not self.left and not self.end:
+                line = src.readline()
+                if not line:
+                    raise Far("the connection ended early")
+                self.left = int(line)
+                self.end = self.left == 0
+            b = src.read(min(n, self.left)) if self.left else b""
+            self.left -= len(b)
+            return b
+
+    f = Framed()
+    with holder(name) as cid:
+        p = subprocess.Popen([shutil.which("docker"), "cp", "-a", "-", f"{cid}:/"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            while b := f.read(CHUNK):
+                p.stdin.write(b)
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
+        if (rc := p.wait()) != 0:
+            raise Far(f"docker cp failed (exit {rc})")
+    return volume_out(name)
+
+
+def op_volplace(q, _):
+    """Give each checked volume its real name. One that is in the way is copied to a dated name first."""
+    journal = os.path.join(q["staging"], "volumes.json")
+    j = {"before": {}, "placed": []}
+    for v in q["volumes"]:
+        name = v["name"]
+        if (old := volume(name)) is not None:
+            keep, n = f"{name}-before-{time.strftime('%Y-%m-%d')}", 2
+            base = keep
+            while volume(keep) is not None:
+                keep, n = f"{base}-{n}", n + 1
+            copy_volume(name, keep, {"weave.before": name, **{f"weave.was.{k}": x for k, x in old["labels"].items()}})
+            j["before"][name] = keep
+            save(journal, j)
+            must("volume", "rm", name)
+        j["placed"].append(name)
+        save(journal, j)
+        copy_volume(spare(name, q["id"]), name, v["labels"])
+        must("volume", "rm", spare(name, q["id"]))
+    return {"before": j["before"]}
+
+
+def op_volundo(q, _):
+    """Take back what `volplace` did, by its journal, and drop what was only received."""
+    journal = os.path.join(q["staging"], "volumes.json")
+    j = load(journal)
+    for name in q["names"]:
+        if volume(spare(name, q["id"])) is not None:
+            must("volume", "rm", spare(name, q["id"]))
+        keep = j.get("before", {}).get(name)
+        if keep and (was := volume(keep)) is not None:
+            if volume(name) is not None:
+                must("volume", "rm", name)
+            copy_volume(keep, name, {k.removeprefix("weave.was."): x for k, x in was["labels"].items() if k.startswith("weave.was.")})
+            must("volume", "rm", keep)
+        elif name in j.get("placed", []) and volume(name) is not None:
+            must("volume", "rm", name)
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(journal)
+    return {}
+
+
+OPS = {n[3:]: f for n, f in list(globals().items()) if n.startswith("op_")}
+
+
+def serve(src=None):
+    """Read one request, do it, answer with one line. A lost connection doesn't stop a swap half way."""
+    src = src or sys.stdin.buffer
+    with contextlib.suppress(ValueError, AttributeError):
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    os.umask(0o077)
+    find_tools()
+    q = json.loads(src.readline())
+    try:
+        out = {"ok": OPS[q["op"]](q, src)}
+    except Far as exc:
+        out = {"far": str(exc)}
+    except OSError as exc:
+        name = os.path.basename(str(exc.filename)) if exc.filename else ""
+        out = {"far": f"{exc.strerror or 'the disk failed'}{': ' + name if name else ''}"}
+    except Exception as exc:            # its message could quote anything, so only its kind is said
+        out = {"far": f"{type(exc).__name__} while doing {q['op']}"}
+    with contextlib.suppress(OSError):
+        sys.stdout.write("\n" + MARK + json.dumps(out) + "\n")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    serve()

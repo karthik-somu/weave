@@ -798,7 +798,9 @@ class SameAsV020Tests(LoomTestCase):
             seen.append(re.sub(r"loom 0\.2\d\.\d", "loom X", re.sub(r"\b\d+[smh] ago|just now", "AGO", text)).splitlines())
         self.maxDiff = None
         self.assertGreater(len(seen[0]), 200)
-        self.assertEqual(seen[0], seen[1])
+        moved = {"move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json"}   # ignored since v0.25
+        self.assertLessEqual(moved, set(seen[1]))
+        self.assertEqual(seen[0], [x for x in seen[1] if x not in moved])
 
 
 class WorkspaceTests(Case):

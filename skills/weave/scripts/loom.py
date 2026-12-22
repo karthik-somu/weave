@@ -48,6 +48,7 @@ import status as ST  # noqa: E402  (sibling module: STATUS.md, ADR-0024)
 import harness as H  # noqa: E402  (sibling module: Harness profiles, routing and Hosts, ADR-0018)
 import models as M  # noqa: E402  (sibling module: context windows from published data)
 import machines as MA  # noqa: E402  (sibling module: other computers through herdr, and placement, ADR-0023)
+import spool  # noqa: E402  (sibling module: moving work in progress to another app or computer, ADR-0031)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
@@ -76,10 +77,10 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.24.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.25.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
-           "claude-settings.json"]
+           "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json"]
 # keys whose values loom itself reads back or matches on (IDs, paths, states); redaction leaves them alone
 PLAIN_KEYS = frozenset("""id agent_id feature features slug state frm to worktree path branch root project ticket tickets deps
     owns commit start skill repo repos prefix base num name components files changed tests_touched deleted_tests out_of_scope
@@ -121,6 +122,9 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   rethread [--resume]          recover stale Claims, rebuild indexes, refresh Harness profiles (recover)
                                --resume: end a pause, after free checks on what changed (resume)
   tie [--reason R] [--checkpoint]  pause: start no new Sessions; list running ones and your changes (pause)
+  spool [--to COMPUTER[:FOLDER]] [--volumes] [--also PATH]...  plan a move to another app or computer (move)
+  spool --note F [--replace]   save the Move note the user approved; the next rethread --resume reads it once
+  spool --to C ... --go | --unpack | --unlock   copy, check and lock / put secrets back / unlock (the user, in a terminal)
   bind --remove-volumes <project>  remove one bound Ticket's Compose volumes (after the user said yes)
   workspace plan [<repo>...] [--parent DIR] [--apply]  the one-folder layout for repos that belong together
   host [orca --allow]          Harness profiles and Hosts / set Orca up    (where work can run)
@@ -563,6 +567,8 @@ MODE_NOTE = "Token mode: low. `loom warp --token-mode high` spends more tokens f
 
 
 class Loom:
+    script = LOOM_PATH
+
     def __init__(self, cwd: Path | None = None):
         self.cwd = Path(cwd or os.getcwd()).resolve()
         env_root = os.environ.get("WEAVE_ROOT")
@@ -1365,6 +1371,11 @@ class Loom:
                 last = None
         return last
 
+    def refuse_new_session(self) -> None:
+        """The checks before any Session starts: weave isn't paused, and no Carried secret waits for an answer (ADR-0031)."""
+        spool.refuse_if_carried(self)
+        self.refuse_if_paused()
+
     def refuse_if_paused(self) -> None:
         p = self.paused()
         if p:
@@ -1604,7 +1615,7 @@ class Loom:
         """STATUS.md from the snapshot (ADR-0024); also gives the dashboard the pause and the Runtime facts."""
         try:
             facts = status_facts(self, state)
-            state["paused"], state["runtime"] = facts["paused"], self.clean_obj(facts["runtime"])
+            state["moved"], state["paused"], state["runtime"] = facts["moved"], facts["paused"], self.clean_obj(facts["runtime"])
             (self.orch / "STATUS.md").write_text(self.clean(ST.build(state, facts)))
         except Exception as exc:  # the status page must never block state changes
             print(f"warning: STATUS.md not rebuilt: {exc}", file=sys.stderr)
@@ -2526,8 +2537,12 @@ def cmd_pattern(loom: Loom, a) -> None:
         print("not set up for planning yet: run `loom warp` before planning a Feature")
     else:
         print(s["token_mode_line"])
-    if (p := loom.paused()):
+    if (mv := spool.lock_of(loom)):
+        print(f"Moved to {mv['to']} on {mv['at']}: this old copy is locked. `loom spool` says where it went and how to delete it.")
+    elif (p := loom.paused()):
         print(f"{pause_line(p)} `/weave-run` resumes.")
+    if (n := len(spool.carried_waiting(loom))):
+        print(f"{n} secret file{'s' if n != 1 else ''} from the old computer wait to be put back; no Session starts before that (`loom spool` prints the command)")
     for m in s.get("machines") or []:
         print(machine_line(m))
     if not loom.ws:
@@ -4133,7 +4148,7 @@ def cmd_shuttle(loom: Loom, a) -> None:
         return
     if not a.id:
         raise LoomError("give a Ticket ID or --frontier")
-    loom.refuse_if_paused()   # the one door new Sessions go through, rework included (ADR-0024)
+    loom.refuse_new_session()   # the one door new Sessions go through, rework included (ADR-0024)
     with loom.lock():
         t = loom.ticket(a.id)
         s = loom.snapshot()
@@ -5055,7 +5070,7 @@ def cmd_inspect(loom: Loom, a) -> None:
         raise LoomError(f"{t.id} is {t.state}; inspect needs AWAITING_VERIFICATION")
     wt = loom.ticket_worktree(t)
     if a.brief:
-        loom.refuse_if_paused()   # a Reviewer brief starts a Session too
+        loom.refuse_new_session()   # a Reviewer brief starts a Session too
         rnd = loom.round(t)
         d = plan_dispatch(loom, t, "reviewer", loom.dispatched(t) if loom.dispatched(t)[0] else
                           (loom.harness, loom.model_for(t.tier)))
@@ -5479,6 +5494,8 @@ def cmd_rethread(loom: Loom, a) -> None:
                 loom.event("resume", None, paused_since=pause["ts"], findings=len(lines))
         print(f"resumed: the pause since {pause_when(pause)} is over" if pause else "resume: weave was not paused")
         print("\n".join(f"  {x}" for x in lines) if lines else "  checks: nothing changed that needs you")
+        if note := spool.read_note(loom):
+            print("\n".join(note))
     report = []
     open_ids = [t.id for t in loom.tickets().values() if t.state in {"IN_PROGRESS", "AWAITING_VERIFICATION"}]
     gone = {tid for tid in open_ids if (c := loom.claim(tid)) and c.get("by") == "loom"
@@ -5597,6 +5614,8 @@ def live_session(loom: Loom, t: Ticket) -> tuple[str, str, str]:
     for role in roles:
         s = session_of(loom, t, role)
         if s:
+            if s.get("closed"):
+                return role, "ended", "you said it is closed"
             if (m := loom.machine_of(s)):
                 return role, *MA.session_state(m, s.get("ref", ""), loom.hc_lines())
             st, detail = H.session_state(s.get("route", ""), s.get("ref", ""), s.get("via", ""))
@@ -6285,7 +6304,7 @@ def inspect_proof(loom: Loom, a) -> None:
         if not (rnd.get("machine") or {}).get("pass"):
             raise LoomError(f"machine checks must pass first: loom inspect {t.id}")
         if a.brief:
-            loom.refuse_if_paused()   # a Prover brief starts a Session too
+            loom.refuse_new_session()   # a Prover brief starts a Session too
             if "proof_start" not in rnd or "proof" in rnd:  # a fresh Prover (or a redo the user asked for)
                 rnd.pop("proof", None)
                 dispatches = sum(1 for e in loom.events()[0] if e.get("ev") == "prover" and e.get("ticket") == t.id)
@@ -6364,7 +6383,7 @@ def inspect_feature(loom: Loom, a) -> None:
         rec_path = loom.feature_record_path(slug)
         rec_path.parent.mkdir(parents=True, exist_ok=True)
         if a.brief:
-            loom.refuse_if_paused()   # the journey Prover is a Session too
+            loom.refuse_new_session()   # the journey Prover is a Session too
             if not journey:
                 raise LoomError(f"'{slug}' has no journey (**Journey:** in its spec.md)")
             iw = iws[jr.name][1]
@@ -6891,7 +6910,7 @@ def record_fibre(name: str, source: str) -> None:
         return
     with contextlib.suppress(LoomError, OSError):
         lm = Loom()
-        if lm.warped:
+        if lm.warped and not spool.lock_of(lm):   # a Locked copy's history stays as it was (ADR-0031)
             with lm.lock():
                 lm.event("fibre", tid, skill=name, source=source)
 
@@ -7010,7 +7029,8 @@ def claude_settings(loom: Loom) -> dict:
     Permission rules cover Claude's own file tools, the sandbox covers shell commands; neither covers both.
     Paths are absolute (`//` in a rule), since worktrees sit outside the folder a Session starts in."""
     wts = [loom.wt_root(r) for r in loom.repos()]
-    globs = [re.sub(r"([*?\[\]\\])", r"\\\1", p.resolve().as_posix()) + "/**/.env*" for p in [loom.root, *wts]]
+    esc = lambda p: re.sub(r"([*?\[\]\\])", r"\\\1", p.resolve().as_posix())  # noqa: E731
+    globs = [esc(p) + "/**/.env*" for p in [loom.root, *wts]] + [esc(loom.orch / d) + "/**" for d in ("carried", "moves")]
     return {
         "permissions": {"deny": [f"Read(/{g})" for g in globs]},
         "sandbox": {
@@ -7099,10 +7119,7 @@ def cmd_tie(loom: Loom, a) -> None:
     already = loom.paused()
     sessions = open_sessions(loom)
     if not already:
-        with loom.lock():
-            loom.event("pause", None, reason=loom.clean(a.reason or ""), tips=branch_tips(loom),
-                       dirty=dirty_counts(loom), sessions=[x["id"] for x in sessions])
-            loom.rebuild(promote=False)
+        start_pause(loom, a.reason or "")
         print("paused: no new Sessions start until `/weave-run` resumes" + (f" ({a.reason})" if a.reason else ""))
     elif not a.checkpoint:
         print(f"{pause_line(already)} (already paused)")
@@ -7133,6 +7150,33 @@ def cmd_tie(loom: Loom, a) -> None:
     elif sendable:
         print(f"question: ask {'this Session' if len(sendable) == 1 else f'these {len(sendable)} Sessions'} to commit "
               "and write a NOT DONE note now? On a yes: `loom tie --checkpoint`")
+
+
+def start_pause(loom: Loom, reason: str) -> None:
+    sessions = [x["id"] for x in open_sessions(loom)]   # may ask other Machines, so before the lock
+    with loom.lock():
+        loom.event("pause", None, reason=loom.clean(reason), tips=branch_tips(loom), dirty=dirty_counts(loom), sessions=sessions)
+        loom.rebuild(promote=False)
+
+
+def session_closed(loom: Loom, x: dict) -> None:
+    """The user said a Session loom can't check is closed. Its Ticket keeps its state; collecting decides that."""
+    t = loom.ticket(x["id"])
+    with loom.lock():
+        if (s := session_of(loom, t, x["role"])):
+            edit_session(loom, t, s, closed=True)
+        if t.state != "IN_PROGRESS":     # an IN_PROGRESS Ticket's Claim goes when its Session is collected
+            loom.claim_path(t.id).unlink(missing_ok=True)
+
+
+def cmd_spool(loom: Loom, a) -> None:
+    """Move work in progress to another app or computer (v0.25, ADR-0031)."""
+    api = argparse.Namespace(open_sessions=open_sessions, collect=collect, session_text=session_text, session_of=session_of,
+                             session_closed=session_closed, pause=start_pause, version=LOOM_VERSION)
+    try:
+        spool.run(loom, a, api)
+    except spool.Far as exc:
+        raise LoomError(str(exc)) from None
 
 
 def ticket_of_branch(branch: str) -> str | None:
@@ -7210,7 +7254,8 @@ def status_facts(loom: Loom, state: dict) -> dict:
         if e.get("ev") == "transition" and dd.get("to") == "INTEGRATED" and e.get("ticket"):
             commits[e["ticket"]] = dd.get("commit", "")
     adr = loom.root / "docs" / "adr"
-    facts = {"paused": {"since": pause_when(p), "reason": (p.get("data") or {}).get("reason", "")} if p else None,
+    mv = spool.lock_of(loom)
+    facts = {"moved": {"to": mv["to"], "at": mv["at"]} if mv else None, "paused": {"since": pause_when(p), "reason": (p.get("data") or {}).get("reason", "")} if p else None,
              "commits": commits, "adrs": sorted(str(f.relative_to(loom.root)) for f in adr.glob("*.md")) if adr.is_dir() else [],
              "worktree_of": {}, "worktrees": []}
     by_path = {}
@@ -7395,6 +7440,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--accept", nargs="*", metavar="ID", help="only on the user's yes (ADR-0029)")
     p.add_argument("--leave", nargs="*", metavar="ID", help="the user says these may stay proposed")
     p = sp.add_parser("rethread"); p.add_argument("--resume", action="store_true")
+    p = sp.add_parser("spool"); p.add_argument("--to"); p.add_argument("--volumes", action="store_true")
+    p.add_argument("--also", action="append", default=[]); p.add_argument("--note"); p.add_argument("--replace", action="store_true")
+    g = p.add_mutually_exclusive_group(); g.add_argument("--set-aside", action="store_true"); g.add_argument("--in-place", action="store_true")
+    g = p.add_mutually_exclusive_group()
+    for x in ("--go", "--unpack", "--unlock"):
+        g.add_argument(x, action="store_true")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
@@ -7426,6 +7477,7 @@ COMMANDS = {
     "checklist": cmd_checklist, "pipeline": cmd_pipeline, "selvage": cmd_selvage,
     "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect, "tie": cmd_tie, "workspace": cmd_workspace,
     "frame": cmd_frame, "weft": cmd_weft, "migrate": cmd_migrate,
+    "spool": cmd_spool,
 }
 
 
@@ -7448,8 +7500,9 @@ def main(argv: list[str] | None = None) -> int:
             cmd_welcome(loom, args)
         else:
             loom = Loom()
+            spool.refuse_if_locked(loom, args)
             COMMANDS[args.cmd](loom, args)
-    except (LoomError, WorkspaceError, MA.MachineError) as exc:
+    except (LoomError, WorkspaceError, MA.MachineError, spool.SpoolError) as exc:
         msg = f"loom: {exc}"
         print(loom.clean(msg) if loom else msg, file=sys.stderr)  # it may quote a git hook's or a script's output
         return 2

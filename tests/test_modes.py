@@ -205,7 +205,7 @@ class WelcomeTextTests(unittest.TestCase):
                 block = re.search(rf"^(?:# )?\[{re.escape(sec)}\][^\n]*\n(.*?)(?=^(?:# )?\[|\Z)", cfg, re.M | re.S)
                 self.assertTrue(block, f"{name}: no [{sec}] in DEFAULT_CONFIG")
                 self.assertRegex(block[1], rf"(?m)^#?\s*{key}\s*=", f"{name}: [{sec}] {key}")
-            for skill in re.findall(r"\{\{(weave|weave_run|unravel|weave_help|weave_pause)\}\}", text):
+            for skill in re.findall(r"\{\{(weave|weave_run|unravel|weave_help|weave_pause|weave_move)\}\}", text):
                 self.assertTrue((SKILLS / skill.replace("_", "-") / "SKILL.md").exists(), skill)
 
     def facts(self, home="codex"):
@@ -219,7 +219,7 @@ class WelcomeTextTests(unittest.TestCase):
             for h in W.HARNESSES:
                 self.assertEqual(page.count(f'id="harness-{h}"'), 1, f"{home}: {h}")
                 self.assertIn(f'href="#start:harness-{h}"', page)
-            for topic in (None, *W.HARNESSES, "modes", "machines", "rules", "loop", "pause", "status", "docker", "repos"):
+            for topic in (None, *W.HARNESSES, "modes", "machines", "rules", "loop", "pause", "move", "status", "docker", "repos"):
                 self.assertIn(f'id="{W.anchor(topic, home)}"', page, f"{home}: {topic}")
         page = W.sections("codex", self.facts())
         self.assertLess(page.index('id="harness-codex"'), page.index('id="harness-claude-code"'))  # yours first

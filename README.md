@@ -1,6 +1,6 @@
 # weave
 
-Weave is a persistent multi-agent development orchestrator, packaged as three agent skills (`/weave`, `/weave-run`, `/unravel`) plus `loom`, a state engine written in Python using only the standard library. You give it an objective. It turns that into small Tickets that each fit in one session, and every Ticket has its tests defined before any code is written. Sub-agents carry out the Tickets in parallel git worktrees. Their work is verified independently, then merged into a feature branch. Everything is recorded in the repo, so any session in any harness can pick up where the last one stopped.
+Weave is a persistent multi-agent development orchestrator, packaged as agent skills (`/weave`, `/weave-run`, `/unravel`) plus `loom`, a state engine written in Python using only the standard library. You give it an objective. It turns that into small Tickets that each fit in one session, and every Ticket has its tests defined before any code is written. Sub-agents carry out the Tickets in parallel git worktrees. Their work is verified independently, then merged into a feature branch. Everything is recorded in the repo, so any session in any harness can pick up where the last one stopped.
 
 ## Commands
 
@@ -10,7 +10,8 @@ Weave is a persistent multi-agent development orchestrator, packaged as three ag
 | `/weave-run` | Recovers interrupted work, asks you to approve plans, dispatches ready Tickets, verifies the work, and integrates it |
 | `/unravel [<Component> \| flow "<journey>" \| all] [glance \| guide \| detail]` | Explains how the repo is built, read-only, at the depth you ask (see [Unravel](#unravel)). On a repo weave hasn't seen, it first offers one pass that maps the architecture and reads the existing plans |
 | `/weave-pause ["reason"]` | Pauses the project: no new Sessions start, running ones finish and are listed, and your own uncommitted changes are listed and left alone. Where the Host can deliver a message it offers to ask running Sessions to commit and note now. `/weave-run` resumes, after free checks on what changed |
-| `/weave-help [topic]` | Opens the **Start here** page in your browser, at your Harness's section or a topic's (a Harness name, `modes`, `machines`, `rules`, `loop`, `pause`, `status`, `docker`, `repos`). The model never reads the page |
+| `/weave-move [app \| computer[:folder]]` | Moves work in progress to another app on this computer, or to another computer over SSH, with uncommitted edits, worktrees and `.env` (see [Moving](#moving)). You run the copy yourself, in your own terminal |
+| `/weave-help [topic]` | Opens the **Start here** page in your browser, at your Harness's section or a topic's (a Harness name, `modes`, `machines`, `rules`, `loop`, `pause`, `move`, `status`, `docker`, `repos`). The model never reads the page |
 
 How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antigravity, Cursor and Grok Build; `/skill:weave` in Pi; `$weave` in Codex (type `$` to mention a skill); in OpenCode, mention the skill (`@weave`) or ask for it by name, since OpenCode has no slash command for a skill. Checked against each Harness's docs on 2026-12-18 (Cursor, Grok Build and Pi on 2026-12-22).
 
@@ -34,7 +35,7 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antig
 
 With no `[machine.*]` table, weave behaves as in v0.20.
 
-All five skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
+All six skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
 
 One folder over several git repos? Make it a **hub** with `loom warp --repo NAME=FOLDER` (once per child repo). Weave then plans, maps and runs work across every child while the children keep no weave files. See [Workspace mode](#workspace-mode).
 
@@ -104,13 +105,26 @@ Harnesses set up only the worktrees they make themselves, so loom reads the same
 - **It runs once per worktree.** If a Ticket adds a dependency, put the install command in its Verify list and in the suite.
 - In a workspace, each child repo uses its own two files. A repo with neither works as before.
 
+### Moving
+
+**Another app on this computer.** The plan and the records are in the repo, so nothing is copied. `/weave-move` writes a **Move note** of at most 40 lines (open questions, choices not recorded yet, the next step), shows it to you, and the next `/weave-run` reads it once. git ignores it.
+
+**Another computer (v0.25, ADR-0031).** `/weave-move mini` shows a free plan and gives you one command to run in your own terminal, so no model reads a secret on the way. The command pauses weave, copies the project folder and its worktrees over your own `ssh`, checks every file by hash and every repo with git, and only then locks this copy. If it breaks off, this copy stays usable and running it again carries on.
+
+- **The other computer needs** Remote Login (SSH), git, Python 3.11+ and the same weave version. Mac to Mac is supported, Linux is untried, Windows isn't supported. **Not yet tried on two real computers:** try a throwaway project first.
+- **Skipped:** `node_modules`, virtualenvs and caches that git ignores. The command lists what to install again.
+- **Only if you ask:** Docker volumes (`--volumes`, with the stack stopped), and files outside the project such as `~/.aws` (`--also PATH`). Those wait in one private folder on the new computer until you run `loom spool --unpack` there; no Session starts before each has an answer.
+- **If the project is already there:** `--set-aside` renames that copy with today's date, and `--in-place` updates it and keeps a dated copy of everything it replaces. Two copies are never merged.
+- **The old copy** refuses every command that changes something, and says where the project went. `loom spool` there prints how to delete it: it holds your secrets until you do. `loom spool --unlock`, run by you, makes it usable again. The lock stops loom, not an editor.
+- **Kept in both copies, never printed:** `.orchestrator/moves/` (what the project looked like, with a fingerprint of every file) and a private git ref with your uncommitted edits, for combining two copies in a later release. `git push --mirror` would send that ref, so loom asks first when a repo has a mirror remote.
+
 ### Secrets
 
 Git worktrees don't hide secrets. An agent can open the main checkout's `.env` by its path, and commands inherit your shell's variables. **List only development or dummy values in `.worktreeinclude`, never production credentials**: every agent in that worktree can read what it copies. loom warns once, naming the files.
 
 - **Records.** Before writing to `.orchestrator/` or printing, loom replaces secrets in command output, notes and dashboard data with `[redacted: NAME]`. It knows the values in the repo's `.env` files and in secret-named shell variables, plus common shapes: private keys, cloud and GitHub tokens, `API_KEY=...`. Short or common values (`true`, `3000`, `localhost`) are left alone. A secret printed in another form, such as base64, gets through. So does one an agent writes into its own files.
 - **Environment.** `run.env = "minimal"` gives the commands loom runs only basics such as `PATH` and `HOME`, plus the names in `run.env_allow`. It doesn't change what agents see in their own shells.
-- **Blocking reads.** Only the harness can stop an agent reading a file. For Claude Code, `loom selvage` prints settings that deny reading `.env*` in the repo, its child repos and their worktrees, and `loom selvage --write` saves them in `.orchestrator/` (gitignored). Nothing applies them until you start Claude Code with `claude --settings <that file>`. loom never edits a child repo's settings or your own.
+- **Blocking reads.** Only the harness can stop an agent reading a file. For Claude Code, `loom selvage` prints settings that deny reading `.env*` in the repo, its child repos and their worktrees, and the two private folders a Move uses, and `loom selvage --write` saves them in `.orchestrator/` (gitignored). Nothing applies them until you start Claude Code with `claude --settings <that file>`. loom never edits a child repo's settings or your own.
 
 What those settings **don't** cover:
 

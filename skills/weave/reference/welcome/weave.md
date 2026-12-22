@@ -10,8 +10,9 @@ weave turns an objective into a plan of small, checkable Tickets kept in your re
 - **Act:** `{{weave_run}}` recovers interrupted work, dispatches ready Tickets, verifies them and merges them into the Feature branch.
 - **Understand:** `{{unravel}}` explains how the repo is built: the Overview, one Component, one Flow, or all, at the depth you ask for. It only describes.
 - **Pause:** `{{weave_pause}} ["reason"]` stops new work without stopping running work, so you can walk away for a day or a month.
+- **Move:** `{{weave_move}}` takes the work to another app, or to another computer.
 
-`{{weave_help}}` opens this page again; `{{weave_help}} <topic>` opens one section (a Harness name, `modes`, `machines`, `rules`, `loop`, `pause`, `status`, `docker` or `repos`).
+`{{weave_help}}` opens this page again; `{{weave_help}} <topic>` opens one section (a Harness name, `modes`, `machines`, `rules`, `loop`, `pause`, `move`, `status`, `docker` or `repos`).
 
 ## 2. A typical loop {#loop}
 
@@ -63,11 +64,18 @@ How to call weave in each Harness: <!-- harness:nav -->
 - **Your own uncommitted changes** are listed by repo and never committed, stashed or reset.
 - **Resuming:** `{{weave_run}}` runs `loom rethread --resume`. It reports, in one line each and with no model: branches someone else moved, Sessions that are alive, stopped or gone, new uncommitted changes, stacks that aren't running, and sign-in setting names that aren't set (names only, never values).
 
-## 7. The status file {#status}
+## 7. Moving to another app or computer {#move}
+
+- **Another app on this computer:** `{{weave_move}} codex`. Nothing is copied: the plan is already in the repo. weave writes a short note of what only this chat holds, shows it to you, and the next `{{weave_run}}` reads it once.
+- **Another computer:** `{{weave_move}} mini`, where `mini` is anything `ssh` accepts. You see a free plan first, then get one command to run in your own terminal. It copies the whole project over SSH (uncommitted edits, worktrees, stashes and `.env` included), checks every file, and only then locks this copy. Docker volumes and files outside the project, such as `~/.aws`, come along only if you say so.
+- **First:** the other computer needs Remote Login (SSH), git, Python 3.11 or later and the same weave version. Mac to Mac is supported, Linux is untried, Windows isn't supported.
+- **Afterwards:** work in the new copy. `loom spool` in the old one shows how to delete it, and it holds secrets until you do. Moving back works the same way.
+
+## 8. The status file {#status}
 
 `.orchestrator/STATUS.md` is a page loom rewrites, for free, whenever it changes its state: whether weave is paused, each Feature's progress, what's done, what's running and where, what's next, what waits for you, the worktrees, each worktree's Compose stack, and which gates are on. It is gitignored and rebuilt from the Ticket files, like the dashboard. A `project-status.md` that you or another tool wrote is left alone.
 
-## 8. Docker stacks {#docker}
+## 9. Docker stacks {#docker}
 
 When a repo has a compose file, each worktree loom makes gets its own Compose project, so two Tickets' stacks never share containers, volumes or networks: `COMPOSE_PROJECT_NAME` is `<repo>-<feature>-<NN>` (`…-canfail` for the can-fail check, `<repo>-<feature>-integration` where `loom bind` runs the suite).
 
@@ -76,11 +84,11 @@ When a repo has a compose file, each worktree loom makes gets its own Compose pr
 - **Data stays:** `loom bind` stops a stack with `docker compose down`, never `-v`. Left-over volumes are listed in `STATUS.md`; `loom bind --remove-volumes <project>` removes one project's volumes after you say yes.
 - **Off switch:** `[runtime] isolate` set to false keeps stacks as they were before v0.20. No `docker` command: all of this is skipped.
 
-## 9. Several repos {#repos}
+## 10. Several repos {#repos}
 
 A project made of several repos lives in one parent folder, the hub: a git repo holding `.orchestrator/`, with each repo a gitignored folder inside it that keeps its own remote. When loom sees a repo pointing at a sibling (`../api` in a compose file, a `file:../shared` dependency), `loom pattern` names it and `loom workspace plan` prints the moves. The plan moves each repo's worktree folder with it and repairs its worktrees. `loom workspace plan --apply` runs it only after your yes, refuses while a repo has uncommitted changes or a running Session, and never runs `git init` or pushes.
 
-## 10. House rules {#rules}
+## 11. House rules {#rules}
 
 - **State changes only through `loom`.** Never edit files under `.orchestrator/` by hand; weave's skills and workers change state only with loom commands.
 - **Pausing never stops a Session;** it only stops new ones starting.
@@ -89,7 +97,7 @@ A project made of several repos lives in one parent folder, the hub: a git repo 
 - **Plans weave didn't write are read-only.** Issues from your own tracker show as External plans; a Ticket that takes one over points to it and leaves it untouched.
 - **Workers never run loom.** They commit and write one note file; loom collects it and checks the work itself.
 
-## 11. More {#more}
+## 12. More {#more}
 
 - [README]({{readme}}): install, commands, the full config reference, Harnesses and Hosts, secrets.
 - `loom help` lists every loom command. `loom pattern` shows where the repo stands.

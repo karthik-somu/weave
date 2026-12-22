@@ -357,7 +357,8 @@ function externalBoard() {
 }
 /* v0.20 (ADR-0024, ADR-0025): the pause, and each worktree's Compose stack */
 function pausedBanner() {
-  const p = S.paused;
+  const p = S.paused, m = S.moved;
+  if (m) return `<div class="card" style="border-left:4px solid var(--s-blocked, #c33)"><b>Moved to ${esc(m.to)}</b> on ${esc(m.at)}. This is the old copy, and it is locked. Work there.</div>`;
   return p ? `<div class="card" style="border-left:4px solid var(--s-paused, #c90)"><b>Paused since ${esc(p.since)}</b>: ${esc(p.reason || "no reason given")}. Running Sessions keep going; no new ones start. <code>/weave-run</code> resumes.</div>` : "";
 }
 function runtimePanel() {

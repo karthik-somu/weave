@@ -39,6 +39,8 @@ generated: weave
 | 0028-decisions-live-in-areas.md | Decisions live in Areas, one home each, cited by id everywhere else | human | accepted |
 | 0029-decisions-are-recorded-by-loom-and-accepted-by-a-person.md | Decisions are recorded by loom from a block and accepted only by a person | human | accepted |
 | 0030-areas-from-day-one-and-offered-as-a-project-grows.md | Areas from day one, and offered as a project grows | human | accepted |
+| 0031-work-in-progress-moves-by-a-command-the-user-runs.md | Work in progress moves to another app or computer by one command the user runs | human | accepted |
+| 0032-two-changed-copies-rejoin-ticket-by-ticket.md | Two copies that both changed rejoin one way, Ticket by Ticket | human | accepted |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -71,3 +73,5 @@ generated: weave
 - ADR-0028 Decisions live in Areas, one home each, cited by id everywhere else
 - ADR-0029 Decisions are recorded by loom from a block and accepted only by a person
 - ADR-0030 Areas from day one, and offered as a project grows
+- ADR-0031 Work in progress moves to another app or computer by one command the user runs
+- ADR-0032 Two copies that both changed rejoin one way, Ticket by Ticket
