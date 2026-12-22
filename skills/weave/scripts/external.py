@@ -78,11 +78,11 @@ def deps(value: str, plan: str) -> list[str]:
     return sorted({f"{plan}#{int(n):02d}" for n in re.findall(r"(?<![\w.#§-])(\d{1,3})(?![\w.%])", v)})
 
 
-def tracker_plans(root: Path, sources: dict[str, str] | None = None) -> list[dict]:
+def tracker_plans(root: Path, sources: dict[str, str] | None = None, children: bool = True) -> list[dict]:
     """Every External plan in the repo's trackers. `sources` maps an issue path to the weave Ticket that took it over."""
     sources = sources or {}
     plans = []
-    for tdir in tracker_dirs(root):
+    for tdir in tracker_dirs(root, children):
         for effort in sorted(p for p in tdir.iterdir() if p.is_dir()):
             idir, mp = effort / "issues", effort / "map.md"
             if not idir.is_dir() and not mp.exists():

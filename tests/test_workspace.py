@@ -117,6 +117,7 @@ Runs the edge proxy.
 
 class WorkspaceCase(unittest.TestCase):
     """A hub folder (its own git repo) holding two child repos it gitignores, like the Northwind layout."""
+    kind = ""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -131,7 +132,7 @@ class WorkspaceCase(unittest.TestCase):
         (b / "git").symlink_to(shutil.which("git"))
         (b / "python3").symlink_to(sys.executable)
         self.env.update(PATH=f"{b}:/usr/bin:/bin", WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", CODEX_HOME=f"{b}/../codex-home")
-        quick.copy_of(self.hub, self.first_hub)
+        quick.copy_of(self.hub, self.first_hub, self.kind)
 
     def first_hub(self, hub: Path) -> None:
         """The three repos, then a real `loom warp`; nothing in them holds an absolute path, so a copy is the same hub."""
@@ -143,7 +144,13 @@ class WorkspaceCase(unittest.TestCase):
         sh("git remote add origin git@github.com:acme/northwind-infra.git", infra)
         git_init(hub, {".gitignore": "/northwind-plan/\n/northwind-infra/\n", "CLAUDE.md": "manager\n",
                             "hub/status.sh": "echo ok\n"})
-        self.loom("warp", "--repo", "plan=northwind-plan", "--repo", "infra=northwind-infra", cwd=hub)
+        self.warp_hub(hub)
+
+    def warp_hub(self, hub: Path) -> None:
+        """A Hub from before v0.27: these tests show that one works as it always did."""
+        self.loom("warp", cwd=hub)
+        quick.one_record(hub, plan="northwind-plan", infra="northwind-infra")
+        self.loom("warp", cwd=hub)
 
     def tearDown(self):
         self.tmp.cleanup()

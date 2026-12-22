@@ -31,7 +31,7 @@ The dashboard shows it all as it happens: the Roadmap, the Board, the Weave map 
 
 ## 4. Token modes {#modes}
 
-This repo's token mode is **{{mode}}**. **Low** keeps token use down: each paid pass is offered with its estimate. **High** spends more tokens for more detail. A repo picks its mode once, on its first `{{weave}}`; `loom warp --token-mode low` or `loom warp --token-mode high` changes it, and so does the `token_mode = ...` line at the top of `.orchestrator/config.toml`. In a workspace hub the hub's mode covers every child repo.
+This repo's token mode is **{{mode}}**. **Low** keeps token use down: each paid pass is offered with its estimate. **High** spends more tokens for more detail. A repo picks its mode once, on its first `{{weave}}`; `loom warp --token-mode low` or `loom warp --token-mode high` changes it, and so does the `token_mode = ...` line at the top of `.orchestrator/config.toml`. A hub's mode applies to its repos unless one sets its own.
 
 | What | Low (default) | High (more detail) |
 |---|---|---|
@@ -86,7 +86,13 @@ When a repo has a compose file, each worktree loom makes gets its own Compose pr
 
 ## 10. Several repos {#repos}
 
-A project made of several repos lives in one parent folder, the hub: a git repo holding `.orchestrator/`, with each repo a gitignored folder inside it that keeps its own remote. When loom sees a repo pointing at a sibling (`../api` in a compose file, a `file:../shared` dependency), `loom pattern` names it and `loom workspace plan` prints the moves. The plan moves each repo's worktree folder with it and repairs its worktrees. `loom workspace plan --apply` runs it only after your yes, refuses while a repo has uncommitted changes or a running Session, and never runs `git init` or pushes.
+A project made of several repos lives in one parent folder, the hub: a git repo, with each repo a gitignored folder inside it that keeps its own remote. Each repo keeps its own Tickets and Weave map in its own `.orchestrator/`, so you can work inside one without the rest. The hub keeps its own Tickets, and reads the others' status when you ask. When loom sees a repo pointing at a sibling (`../api` in a compose file, a `file:../shared` dependency), `loom pattern` names it and `loom workspace plan` prints the moves. The plan moves each repo's worktree folder with it and repairs its worktrees. `loom workspace plan --apply` runs it only after your yes, refuses while a repo has uncommitted changes or a running Session, and never runs `git init` or pushes.
+
+- **Work across repos** is a Hub task: one Feature in each repo, and their order. A part can't start until the one before it is merged. You close the task.
+- **One session manages a repo or Area at a time.** Another can look, but not start work, until the first has stopped.
+- **Pausing** in the hub covers every repo; in one repo, only that one. A Move always takes the whole hub.
+- **Public or shared repos:** weave asks before a record is committed there, and can keep it on this computer only.
+- **A hub made before v0.27** keeps all records in the hub and works as before. `loom workspace records` shows how each repo would get its own, and changes nothing until you say yes.
 
 ## 11. House rules {#rules}
 

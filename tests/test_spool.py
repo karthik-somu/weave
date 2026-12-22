@@ -605,11 +605,11 @@ class SessionTests(SpoolCase):
         for state in ("working", "stopped", "unreachable"):
             api = mock.Mock(open_sessions=lambda lm, s=state: self.rows(s), session_text=L.session_text)
             with mock.patch.object(S, "ask", side_effect=AssertionError("asked")), self.assertRaises(S.SpoolError):
-                S.settle_sessions(None, api)
+                S.settle_sessions(LM, api)
 
     def test_ended_is_collected_and_does_not_block(self):
         api = mock.Mock(open_sessions=lambda lm: self.rows("ended"), session_text=L.session_text)
-        S.settle_sessions(None, api)
+        S.settle_sessions(LM, api)
         self.assertEqual(api.collect.call_args.kwargs["ended"], {"auth/01"})
 
     def test_work_left_on_a_worker_is_named(self):
@@ -619,6 +619,9 @@ class SessionTests(SpoolCase):
         d = json.loads(f.read_text())
         f.write_text(json.dumps(dict(d, machine="studio", kept="2 uncommitted files")))
         self.assertIn("2 uncommitted files still on studio", self.loom("spool", "--to", "mini"))
+
+
+LM = mock.Mock(every_record=lambda: [None])       # a repo with one record, as any without a Hub
 
 
 class HubTests(SpoolCase):
@@ -634,6 +637,42 @@ class HubTests(SpoolCase):
         for n in ("", "api", "web", "user-wt"):
             self.assertEqual(state_of(self.repo / n), state_of(self.there / n), n)
         self.assertTrue([r for r in F.refs_of(self.there / "web") if r.startswith(F.SPLIT_REFS)])
+
+
+class OwnRecordsTests(SpoolCase):
+    """A Hub whose repos keep their own records (ADR-0035): one Move takes them all, and its Split record says so."""
+
+    def test_every_record_moves_and_the_split_record_covers_them(self):
+        api = self.repo / "api"
+        api.mkdir()
+        sh("git init -q -b main && git config user.email t@t && git config user.name t && echo a > f && git add . && git commit -qm a", api)
+        self.loom("warp", "--repo", "api=api")
+        d = api / ".orchestrator/features/auth/issues"
+        d.mkdir(parents=True)
+        (d / "01-login.md").write_text("# 01: Login\n\n**What to build:** x\n\n**Blocked by:** None\n\n**Status:** ready-for-agent\n\n**Type:** code\n\n"
+                                       "**Owns:** `f`\n\n**Size:** S\n\n**Risk:** low\n\n**Tier:** standard\n\n**Verify:**\n- `true`\n\n- [ ] works\n\n"
+                                       "## Test contract\n\n- `test_x`: asserts it works.\n")
+        self.loom("thread", "auth", "--approve", cwd=api)
+        self.loom("braid", "launch", "--part", "api=auth")
+        with open(api / ".git/info/exclude", "a") as fh:       # a record kept out of git still travels, snapshot included
+            fh.write("/.orchestrator/\n")
+        (api / ".orchestrator/claims/seat.seat").write_text("{}")
+        self.go()
+        self.assertEqual((self.there / "api/.orchestrator/events.jsonl").read_bytes(), (api / ".orchestrator/events.jsonl").read_bytes())
+        self.assertFalse((self.there / "api/.orchestrator/claims/seat.seat").exists())
+        rec = next(json.loads(p.read_text()) for p in (self.there / ".orchestrator/moves").glob("*.json") if p.name != "pending.json")
+        ticket = "api/.orchestrator/features/auth/issues/01-login.md"
+        self.assertEqual(rec["plans"][ticket], (self.repo / ticket).read_text())
+        self.assertIn(".orchestrator/tasks/launch.md", rec["plans"])
+        self.assertEqual(rec["records"], {"api/": F.event_count(str(api))})
+        ref = rec["repos"]["0/api"]["snapshots"]["0/api"]
+        self.assertIn("features/auth/issues/01-login.md", sh(f"git ls-tree -r --name-only {ref}", self.there / "api"))
+        tops = [str(self.there), str(self.there) + ".weave"]
+        self.assertEqual(F.changed_since(rec, tops), [])
+        self.assertIn("moved to mini", self.loom("shuttle", "--frontier", cwd=api, ok=False))
+        self.far_loom("rethread", "--resume")
+        self.far_loom("shuttle", "auth/01", cwd=self.there / "api")
+        self.assertIn("weave's history in api", F.changed_since(rec, tops))
 
 
 class CarriedTests(SpoolCase):

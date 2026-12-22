@@ -138,7 +138,7 @@ def walk(top, project=True):
                 out["repos" if dot.is_dir(follow_symlinks=False) else "linked"].append(rel or ".")
         for e in entries:
             r = f"{rel}/{e.name}" if rel else e.name
-            if project and r in OWN:
+            if project and own(r):
                 continue
             if in_git and e.name.startswith("fsmonitor--daemon"):
                 continue
@@ -189,8 +189,15 @@ def in_git(rel):
     return ".git" in rel.split("/")
 
 
-def weaves(rel):
-    return rel == ".orchestrator" or rel.startswith(".orchestrator/")
+def own(rel):
+    """One of weave's files that belong to one copy only, in the project's record or a Child repo's (ADR-0035)."""
+    i = rel.find("/.orchestrator/")
+    return (rel[i + 1:] if i >= 0 else rel) in OWN
+
+
+def weaves(rel, kids=()):
+    """In weave's record: the project's, or that of a Child repo whose folder (`infra/`) is in `kids`."""
+    return any(rel == f"{k}.orchestrator" or rel.startswith(f"{k}.orchestrator/") for k in ("", *kids))
 
 
 def changed_since(rec, tops):
@@ -201,17 +208,19 @@ def changed_since(rec, tops):
         now = {k: v for k, v in (refs_of(path) if os.path.isdir(path) else {}).items() if k.startswith("refs/heads/")}
         if now != {k: v for k, v in r["refs"].items() if k.startswith("refs/heads/")}:
             out.append(f"branches{'' if key == '0/.' else ' in ' + key.split('/', 1)[1]}")
+    kids = rec.get("records", {})
     if event_count(tops[0]) != rec["events"]:
         out.append("weave's history")
+    out += [f"weave's history in {k.rstrip('/')}" for k, n in kids.items() if event_count(os.path.join(tops[0], k)) != n]
     left, n = dict(rec["files"]), 0
     for i, top in enumerate(tops):
         for rel, v in (walk(top, i == 0)["files"] if os.path.isdir(top) else {}).items():
-            if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel)):
+            if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)):
                 continue
             was = left.pop(f"{i}/{rel}", None)
             if was is None or was[0] != v[2] or was[1] != (digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]):
                 n += 1
-    n += sum(1 for k in left if not weaves(k.split("/", 1)[1]) or not k.startswith("0/"))
+    n += sum(1 for k in left if not weaves(k.split("/", 1)[1], kids) or not k.startswith("0/"))
     if n:
         out.append(f"{n} file{'s' if n != 1 else ''}")
     return out

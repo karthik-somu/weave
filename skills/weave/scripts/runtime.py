@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 import nodes
+import workspace
 
 DOCKER_TIMEOUT = 5          # seconds for a read-only docker question
 DOWN_TIMEOUT = 120          # seconds for `docker compose down`
@@ -172,14 +173,14 @@ def slot(path: Path, name: str, keep: bool = True, machine: str = "") -> int:
         if not keep:
             return n
         slots[name] = n
-        path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+        workspace.put(path, json.dumps(data, indent=1, sort_keys=True) + "\n")
     return int(slots[name])
 
 
 def free_slot(path: Path, name: str, machine: str = "") -> None:
     data = _load(path)
     if _slots(data, machine).pop(name, None) is not None:
-        path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+        workspace.put(path, json.dumps(data, indent=1, sort_keys=True) + "\n")
 
 
 def _load(path: Path) -> dict:

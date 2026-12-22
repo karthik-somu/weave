@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import quick
 from test_loom import L, LOOM, LoomTestCase, sh
 from test_harness import fake_bin, wait_for
 
@@ -810,7 +811,8 @@ class WorkspaceTests(Case):
         sh("git init -q -b main && git config user.email t@t && git config user.name t && echo a > a.txt && git add . "
            "&& git commit -qm init", api)
         (self.repo / ".gitignore").write_text("api/\n")
-        self.loom("warp", "--repo", "api=api")
+        quick.one_record(self.repo, api="api")
+        self.loom("warp")
         self.ticket("auth", 1, "Login form", owns="api/src/login_form.py")
         self.field("auth/01", "**Repo:** api")
         self.loom("thread", "auth", "--approve")

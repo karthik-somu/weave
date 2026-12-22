@@ -4,6 +4,8 @@ A hub declares its children in .orchestrator/config.toml:
 
     [workspace]
     repos = { "infra" = "northwind-infra" }   # name = folder inside the hub
+    records = "own"                          # each repo keeps its own .orchestrator/ (ADR-0035); without it, the hub
+                                             # holds every record (ADR-0011)
 
 Every path weave stores is hub-relative: a child's file is its own path prefixed with the child's folder
 (`northwind-infra/stacks/edge/compose.yml`). This module lists files and runs the few git questions weave
@@ -13,18 +15,46 @@ translating paths on the way in and out. A stamp's commit names one commit per r
 """
 from __future__ import annotations
 
+import contextlib
+import os
 import re
+import shutil
 import subprocess
+import threading
+import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 HUB = "hub"
+WINDOWS = os.name == "nt"
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 
 
 class WorkspaceError(Exception):
     pass
+
+
+def put(path: Path, text: str) -> None:
+    """Write a file in one step, so a reader that holds no lock sees the old text or the new, never half of it.
+    The `*.tmp` beside it is gitignored in a record and no `*.md` or `*.json` glob finds it."""
+    path = path.resolve() if path.is_symlink() else path
+    tmp = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text)
+        if path.exists():
+            shutil.copymode(path, tmp)
+        for left in range(40, -1, -1):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:        # Windows refuses while another process has the file open; readers close it at once
+                if not WINDOWS or not left:
+                    raise
+                time.sleep(0.05)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -70,6 +100,36 @@ def is_workspace(root: Path) -> bool:
     return config(root) is not None
 
 
+def own_records(root: Path) -> bool:
+    """A Hub whose Child repos each hold their own record (ADR-0035)."""
+    return (config(root) or {}).get("records") == "own"
+
+
+def absent(root: Path) -> list[str]:
+    """Child repos a Hub with own records names that aren't in this clone. The others work without them."""
+    if not own_records(root):
+        return []
+    repos = config(root).get("repos")
+    return [f"{n} ({f})" for n, f in repos.items() if isinstance(f, str) and not (Path(root) / f / ".git").exists()] \
+        if isinstance(repos, dict) else []
+
+
+def forget() -> None:
+    """After a config file was written: read the Child repos and their settings again."""
+    _CFG.clear()
+    _KIDS.clear()
+
+
+def _own_settings(path: Path) -> dict:
+    """What [workspace.<name>] says in an ADR-0011 Hub, from a Child repo's own config."""
+    try:
+        c = tomllib.loads((path / ".orchestrator" / "config.toml").read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+    keys = {"base": "git", "worktree_dir": "git", "suite": "verify", "test_globs": "verify", "setup": "worktree", "env": "run", "env_allow": "run"}
+    return {k: c[t][k] for k, t in keys.items() if isinstance(c.get(t), dict) and k in c[t]}
+
+
 def hub(root: Path) -> Repo:
     return Repo(HUB, Path(root), "")
 
@@ -106,9 +166,13 @@ def _children(root: Path, ws: dict) -> list[Repo]:
             raise WorkspaceError(f"repo '{name}': '{rel}' must be a folder inside the hub")
         folder = "/".join(parts)
         path = Path(root) / folder
+        if not (path / ".git").exists() and ws.get("records") == "own":
+            continue
         if not (path / ".git").exists():
             raise WorkspaceError(f"repo '{name}': {path} is missing or is not a git repo")
         settings = ws.get(name) if isinstance(ws.get(name), dict) else {}
+        if ws.get("records") == "own":
+            settings = {**settings, **_own_settings(path)}
         out.append(Repo(name, path, folder + "/", settings))
     pre = sorted(r.prefix for r in out)
     for a, b in zip(pre, pre[1:]):
@@ -147,6 +211,8 @@ def rel(root: Path, path: str) -> str:
 def top_dir(root: Path, path: str) -> str | None:
     """The top-level folder of a path within its own repo, hub-relative; None for a repo's top-level file."""
     r = repo_for(root, path)
+    if r.prefix and own_records(root):
+        return r.prefix.rstrip("/")   # the Hub's map is an overview: a Child repo is one box, and its own map has the rest
     rest = path[len(r.prefix):]
     return r.prefix + rest.split("/")[0] if "/" in rest else None
 
@@ -441,11 +507,20 @@ def move_plan(repos: list[Path], parent: Path | None = None) -> dict:
             out["pins"][r.name] = raw
             if hub_dir and hub_dir not in (wt_new.parents if not Path(raw).is_absolute() else ()):
                 out["notes"].append(f"{r.name}'s worktree_dir ({raw}) is outside the hub; it stays where it is")
-        if (r / ".orchestrator").is_dir():
-            out["adopts"].append(r.name)
+        if (r / ".orchestrator").is_dir() and hub_dir and is_workspace(hub_dir) and not own_records(hub_dir):
+            out["adopts"].append(r.name)      # an ADR-0011 hub takes its record; in any other hub it stays where it is
         out["gitignore"] += [f"/{r.name}/"] + ([] if custom else [f"/{r.name}.weave/"])
         out["repos"].append({"name": r.name, "from": str(r), "to": str(dest) if dest else ""})
     return out
+
+
+def pin_lines(plan: dict) -> list[str]:
+    """Where a repo's custom worktree folder is written after it joins the hub."""
+    if plan["hub"] and is_workspace(Path(plan["hub"])) and not own_records(Path(plan["hub"])):
+        return ["and keep each custom worktree folder under the child's table in .orchestrator/config.toml:"] + \
+            [f"  [workspace.{n}] worktree_dir = {_json(v)}" for n, v in plan["pins"].items()]
+    return ["and keep each custom worktree folder in that repo's own .orchestrator/config.toml, under [git]:"] + \
+        [f"  {n}: worktree_dir = {_json(v)}" for n, v in plan["pins"].items()]
 
 
 def plan_text(plan: dict, after_moves: bool = False) -> list[str]:
@@ -474,8 +549,7 @@ def plan_text(plan: dict, after_moves: bool = False) -> list[str]:
     pairs = " ".join(f"--repo {x['name']}={x['name']}" for x in plan["repos"])
     warp = [f"Set up workspace mode in the hub: cd {_q(hub)} && loom warp {pairs}"]
     if plan["pins"]:
-        warp += ["   and keep each custom worktree folder under the child's table in .orchestrator/config.toml:"]
-        warp += [f"     [workspace.{n}] worktree_dir = {_json(v)}" for n, v in plan["pins"].items()]
+        warp += ["   " + x for x in pin_lines(plan)]
     steps.append(warp)
     if plan["adopts"]:
         steps.append(["Move each child's own weave state into the hub: "

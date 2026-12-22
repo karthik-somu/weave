@@ -341,6 +341,15 @@ def idle_stubs(root: Path) -> list[str]:
 
 # ---------------------------------------------------------------- the Feature's Tickets
 
+def linked_repos(root: Path, p: Plan) -> list[str]:
+    """In a Hub whose repos keep their own Tickets: the repos that link to files this plan moves."""
+    if not ws.own_records(root):
+        return []
+    urls = web(next(r for r in ws.repos(root) if r.prefix == p.prefix).path)
+    return [r.name for r in ws.repos(root) if r.prefix != p.prefix
+            and (fix_links(r.path, r, p, urls, write=False) or mentions(r.path, p))]
+
+
 def plan_tickets(root: Path, p: Plan, slug: str) -> dict[str, str]:
     """{file name: text} for the Move, each Link fix, and an Extract per Area."""
     hub = ws.is_workspace(root)
@@ -370,7 +379,7 @@ def plan_tickets(root: Path, p: Plan, slug: str) -> dict[str, str]:
         "Run the command in your brief: it moves the files on the approved list, rewrites link targets and leaves Move stubs. Then read the diff.",
         [("Every file on the move list is at its new path, and no link broke", "every line of the move list was carried out"),
          ("No prose changed", "the diff changes link targets only")], kind="move")
-    for r in ws.repos(root):
+    for r in ws.repos(root) if not ws.own_records(root) else []:   # there, each repo keeps its own Tickets (ADR-0035)
         if r.prefix == p.prefix:
             continue
         linked, said = fix_links(r.path, r, p, urls, write=False), mentions(r.path, p)

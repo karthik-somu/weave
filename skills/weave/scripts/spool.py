@@ -577,16 +577,22 @@ def stop_lines(vols: dict) -> list[str]:
 def left_on_workers(loom, api) -> list[str]:
     """Paused Tickets whose Session left files on another Machine (v0.21): a Move can't see those."""
     out = []
-    for t in loom.tickets().values():
+    for rec, t in ((rec, t) for rec in loom.every_record() for t in rec.tickets().values()):
         if t.state in {"PAUSED", "REWORK", "BLOCKED"}:
             for role in ("implementer", "test-author"):
-                s = api.session_of(loom, t, role)
+                s = api.session_of(rec, t, role)
                 if s.get("kept"):
-                    out.append(f"{t.id}: {s['kept']} still on {s.get('machine') or 'its Machine'}")
+                    out.append(f"{rec.mark(t.id)}: {s['kept']} still on {s.get('machine') or 'its Machine'}")
     return out
 
 
 def settle_sessions(loom, api) -> None:
+    """Every record's Sessions: a Move takes the whole Hub (ADR-0035)."""
+    for rec in loom.every_record():
+        settle_record(rec, api)
+
+
+def settle_record(loom, api) -> None:
     """Collect the Sessions that ended; ask about those loom can't check; stop for any that runs."""
     rows = api.open_sessions(loom)
     if rows:
@@ -609,7 +615,9 @@ def settle_sessions(loom, api) -> None:
 def plan_files(loom) -> list[str]:
     """Every plan file weave reads, relative to the project folder."""
     root, out = loom.root, set()
-    for g in ("weave-map.md", "PROGRESS.md", "features/*/spec.md", "features/*/issues/*.md"):
+    for rec in loom.every_record()[1:]:      # each Child repo's own record (ADR-0035), by its path in the project
+        out |= {(rec.root / f).relative_to(root).as_posix() for f in plan_files(rec)}
+    for g in ("weave-map.md", "PROGRESS.md", "features/*/spec.md", "features/*/issues/*.md", *(["tasks/*.md"] if loom.split else [])):
         out |= {str(p.relative_to(root)) for p in loom.orch.glob(g)}
     for p in external.tracker_plans(root):
         out |= {t["path"] for t in p["tickets"]} | {f"{p['path']}/map.md"}
@@ -670,11 +678,14 @@ def make_split(loom, here: Here, mid: str, ends: list[str], extras: list[dict], 
     plans = plan_files(loom)
     rec = {"v": 1, "id": mid, "at": today(), "ends": ends, "repos": {}, "plans": {}, "events": F.event_count(str(loom.root)),
            "files": {}, "outside": {}, "left_out": []}
+    kids = {rec.root.relative_to(loom.root).as_posix() + "/": rec for rec in loom.every_record()[1:]}
+    if loom.split:                      # how many events each Child repo's own record holds
+        rec["records"] = {p: F.event_count(str(r.root)) for p, r in kids.items()}
     said, hidden = [], set()
     for r in loom.repos():
         mine = [f for f in plans if workspace.repo_for(loom.root, f).name == r.name]
         cut = len(r.prefix)
-        hidden |= {r.prefix + f for f in ignored(r.path, [f[cut:] for f in mine]) if not F.weaves(r.prefix + f)}
+        hidden |= {r.prefix + f for f in ignored(r.path, [f[cut:] for f in mine]) if not F.weaves(r.prefix + f, kids)}
     for key, wts in here.repos.items():
         path = F.at(here.tops, key)
         F.drop_snapshots([path], mid)
@@ -695,7 +706,8 @@ def make_split(loom, here: Here, mid: str, ends: list[str], extras: list[dict], 
                 name, n = f"{base}-{n}", n + 1
             used.add(name)
             ref = f"{F.SPLIT_REFS}{mid}/{name}"
-            force = [f for f in plans if F.weaves(f)] if k == "0/." else []
+            pre = "" if k == "0/." else k.partition("/")[2] + "/"
+            force = [f[len(pre):] for f in plans if f.startswith(pre) and F.weaves(f[len(pre):])] if k == "0/." or pre in kids else []
             try:
                 left = snapshot(F.at(here.tops, k), ref, mid, parents, force)
             except Far as exc:
@@ -861,7 +873,7 @@ def plan_same(loom, api) -> None:
         say(f"{many(len(w), 'secret file')} from the old computer: {names(e['path'] for e in w)}. The user puts them back in their own terminal:")
         say(f"  {loom_cmd(loom, 'spool', '--unpack')}")
     say("Moving to another app on this computer: nothing is copied, paused or locked.")
-    rows = api.open_sessions(loom)
+    rows = api.all_sessions(loom)
     stuck = [x for x in rows if x["route"] in ("native", "sequential", "acp", "manual", "")]
     if stuck:
         say("running Sessions the new app can't control:")
@@ -885,7 +897,7 @@ def plan_far(loom, a, api) -> None:
     say(f"Plan for moving {loom.root.name} to {target} (nothing has changed on either computer):")
     for x in lines:
         say(f"  {x}")
-    rows = api.open_sessions(loom)
+    rows = api.all_sessions(loom)
     for x in rows:
         if x["state"] == "ended":
             continue

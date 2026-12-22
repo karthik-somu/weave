@@ -198,6 +198,7 @@ const TABS = {
         ${ts.map(t => `<tr><td><code>${t.id}</code> ${esc(t.title)}${t.repo ? ` <span class="muted">· ${esc(t.repo)}</span>` : ""}</td><td>${pill(t.state)}</td><td>${t.size||"?"}</td><td>${t.risk||"?"}</td><td>${pmark(t) || '<span class="muted">none</span>'}</td><td>${t.deps.map(d=>`<code>${d}</code>`).join(" ")||'<span class="muted">none</span>'}</td></tr>`).join("")}
         </table>${blocked.map(t => `<p class="bad">⚠ ${t.id}: ${esc(t.snag)}</p>`).join("")}</div>`;
     }
+    h = hubPanel() + h;
     const P = S.progress;
     if (P) {
       const k = {}; P.milestones.forEach(m => k[m.status] = (k[m.status] || 0) + 1);
@@ -219,7 +220,7 @@ const TABS = {
         </table>${x.counts.done ? `<details><summary class="muted">${x.counts.done} done</summary><ul>${x.tickets.filter(t => t.bucket === "done").map(t => `<li><code>${esc(t.num)}</code> ${esc(t.title)}</li>`).join("")}</ul></details>` : ""}</div>`;
     }
     if (HYG(null).length) h += `<div class="card"><b>Hub docs</b> <span class="muted">· <code>docs/agents/</code> · read-only</span>${hygList(HYG(null))}</div>`;
-    if (!T.length && !P && !EXT().length) h += `<p class="muted">No plans yet. Plan with <code>/weave &lt;objective&gt;</code>.</p>`;
+    if (!T.length && !P && !EXT().length && !S.records) h += `<p class="muted">No plans yet. Plan with <code>/weave &lt;objective&gt;</code>.</p>`;
     return h;
   },
   board() {
@@ -354,6 +355,26 @@ function externalBoard() {
       return `<div class="col"><h3>${b} · ${cs.length}</h3>${(b === "done" ? cs.slice(-12) : cs).map(c => `<div class="tk" style="--c:${BCOL[b]}"><b><code>${esc(c.head)}</code></b>
         <div class="t">${esc(c.title)}</div><div class="muted">${esc(c.sub.length > 120 ? c.sub.slice(0, 119) + "…" : c.sub)}${c.extra ? `<br>${esc(c.extra)}` : ""}</div></div>`).join("")}
         ${b === "done" && cs.length > 12 ? `<p class="muted">…and ${cs.length - 12} more (see Roadmap)</p>` : ""}</div>`; }).join("")}</div>`;
+}
+/* v0.27 (ADR-0035): a Hub's repos and Hub tasks, or the Hub a repo is part of; read from each repo's record when written */
+function seatText(x) { return `${x.area ? "Area " + esc(x.area) + ": " : ""}${esc(x.harness || "a Session")}${x.stopped ? ` <span class="bad">stopped</span>` : ` · active ${ago(x.beat)}`}`; }
+function hubPanel() {
+  const R = S.records || [], K = (S.hub_tasks || []), U = S.under, N = S.hub_next || [];
+  if (!R.length && !U) return "";
+  let h = "";
+  if (U) h += `<div class="card">Part of the Hub <b>${esc(U.name)}</b> <span class="muted">as ${esc(U.as)} · <code>${esc(U.root)}</code></span></div>`;
+  if (R.length) h += `<div class="card"><b>Repos</b> <span class="muted">· each keeps its own Tickets and map</span>
+    <table><tr><th>Repo</th><th>Tickets</th><th>Running</th><th>Managed by</th></tr>${R.map(r => r.missing
+      ? `<tr><td><b>${esc(r.name)}</b> <code>${esc(r.path)}</code></td><td colspan="3" class="muted">no record yet</td></tr>`
+      : `<tr><td><b>${esc(r.name)}</b> <code>${esc(r.path)}</code>${r.paused ? ' <span class="pill" style="background:var(--s-paused)">paused</span>' : ""}</td>
+        <td>${r.counts.INTEGRATED}/${r.tickets} integrated in ${r.features} Feature${r.features === 1 ? "" : "s"}${r.unapproved.length ? `<br><span class="muted">plan not approved: ${r.unapproved.map(esc).join(", ")}</span>` : ""}</td>
+        <td>${r.running.map(t => `<code>${esc(t.id)}</code> ${esc(t.title)}`).join("<br>") || '<span class="muted">none</span>'}</td>
+        <td>${r.seats.map(seatText).join("<br>") || '<span class="muted">nobody now</span>'}</td></tr>`).join("")}</table></div>`;
+  for (const t of K.filter(t => !t.closed)) h += `<div class="card"><b>${esc(t.title)}</b> <span class="muted">· Hub task ${esc(t.slug)}</span>
+    <table><tr><th>Repo</th><th>Feature</th><th>After</th><th>Now</th></tr>${t.parts.map(p => `<tr><td>${esc(p.repo)}</td><td><code>${esc(p.feature)}</code></td>
+      <td>${p.after.map(esc).join(", ") || '<span class="muted">none</span>'}</td><td>${p.done ? '<span class="ok">✓</span> ' : ""}${p.waits.length ? `waits for ${p.waits.map(esc).join(", ")} · ` : ""}${esc(p.words)}</td></tr>`).join("")}</table></div>`;
+  if (N.length) h += `<div class="card next"><b>Next${U ? "" : " across the repos"}</b><ul>${N.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>`;
+  return h;
 }
 /* v0.20 (ADR-0024, ADR-0025): the pause, and each worktree's Compose stack */
 function pausedBanner() {
@@ -1017,6 +1038,14 @@ def render_state(state: dict) -> str:
     version = hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
     data = json.dumps(dict(state, version=version)).replace("</", "<\\/")
     return f"weaveState({data});\n"
+
+
+def read_state(text: str) -> dict | None:
+    """The state in a state.js this module wrote."""
+    try:
+        return json.loads(text.strip().removeprefix("weaveState(").removesuffix(");"))
+    except ValueError:
+        return None
 
 
 def render(state: dict, viz: bool = False) -> str:

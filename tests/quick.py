@@ -37,17 +37,25 @@ def no_background_git() -> None:
     os.environ["GIT_CONFIG_COUNT"] = str(n + 2)
 
 
-def copy_of(dest: Path, make: Callable[[Path], None]) -> None:
+def copy_of(dest: Path, make: Callable[[Path], None], kind: str = "") -> None:
     """`make` builds a folder once per process; `dest` becomes a copy of it, modification times included. The template
-    has the same name as `dest`, since `loom warp` writes that name into its config."""
-    home = scratch() / f"made-{dest.name}"
+    has the same name as `dest`, since `loom warp` writes that name into its config; `kind` tells two such templates apart."""
+    home = scratch() / f"made-{dest.name}{kind}"
     if not home.exists():
-        part = scratch() / f"part-{dest.name}"
+        part = scratch() / f"part-{dest.name}{kind}"
         shutil.rmtree(part, ignore_errors=True)
         (part / dest.name).mkdir(parents=True)
         make(part / dest.name)
         part.rename(home)
     shutil.copytree(home / dest.name, dest, symlinks=True)
+
+
+def one_record(hub: Path, **repos: str) -> None:
+    """Make a warped repo a Hub as weave made them before v0.27 (ADR-0011): one record for every repo. Run `warp` after."""
+    cfg = hub / ".orchestrator" / "config.toml"
+    line = "repos = { " + ", ".join(f'"{n}" = "{f}"' for n, f in repos.items()) + " }"
+    cfg.write_text(cfg.read_text().rstrip() + "\n\n# this repo is a hub: child repos (name = folder inside it) keep no weave files (ADR-0011)\n"
+                   "[workspace]\n" + line + "\n")
 
 
 keep_compiled()

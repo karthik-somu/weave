@@ -10,6 +10,7 @@ import argparse
 import contextlib
 import datetime as dt
 import fnmatch
+import functools
 import hashlib
 import io
 import json
@@ -49,6 +50,8 @@ import harness as H  # noqa: E402  (sibling module: Harness profiles, routing an
 import models as M  # noqa: E402  (sibling module: context windows from published data)
 import machines as MA  # noqa: E402  (sibling module: other computers through herdr, and placement, ADR-0023)
 import ply  # noqa: E402  (sibling module: SHARED.md and SPECIALTY.md, ADR-0034)
+import hubs  # noqa: E402  (sibling module: a record per repo, Hub tasks and seats, ADR-0035)
+import rehome  # noqa: E402  (sibling module: an ADR-0011 Hub's records into its repos, ADR-0035)
 import spool  # noqa: E402  (sibling module: moving work in progress to another app or computer, ADR-0031)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
@@ -78,7 +81,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.26.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.27.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json"]
@@ -94,7 +97,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
 
   warp [--repo NAME=FOLDER]    set up .orchestrator/ (--repo: a hub)    (init, workspace)
   warp --token-mode low|high   low token use, or high for more detail (ADR-0021) (token mode)
-  adopt <repo> [--clean]       move a child repo's weave state to the hub   (migrate)
+  adopt <repo> [--clean]       an older Hub: move a child repo's weave state into it (migrate)
   thread <feature> [--approve] validate a Feature's Tickets / approve plan  (lint, approve)
   pattern [--json | --component C]  status / one Component's work       (status)
   tapestry [--show | --open]   write the dashboard / show it in a browser   (dashboard)
@@ -129,6 +132,11 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   spool --to C ... --go | --unpack | --unlock   copy, check and lock / put secrets back / unlock (the user, in a terminal)
   bind --remove-volumes <project>  remove one bound Ticket's Compose volumes (after the user said yes)
   workspace plan [<repo>...] [--parent DIR] [--apply]  the one-folder layout for repos that belong together
+  workspace records [--apply]  give each repo of an older Hub its own record; shows its plan first (ADR-0035)
+  warp --records NAME=commit|private  a public or shared repo: commit its record, or keep it out of git
+  braid [TASK] [--part REPO=FEATURE]... [--after REPO=REPO]... [--check CMD]... [--merged REPO] [--close]
+                               work across repos: one Feature per repo, in order (Hub task)
+  seat [AREA] [--take | --leave]  who manages this repo or Area; one Session at a time (managing Session)
   host [orca --allow]          Harness profiles and Hosts / set Orca up    (where work can run)
   frame <machine>              check another computer herdr reaches and write its [machine.<name>] entry (machines)
   welcome [topic] [--first]    open the Start here page (--first: once per computer) (welcome, help)
@@ -342,6 +350,11 @@ class Ticket:
         return self.get("repo").strip("`* ")
 
     @property
+    def area(self) -> str:
+        """The Area whose files a Ticket changes, under a Hub with a record per repo (ADR-0035); loom sets it."""
+        return self.get("area").strip("`* ")
+
+    @property
     def owns(self) -> list[str]:
         raw = self.get("owns")
         return [g.strip().strip("`") for g in raw.split(",") if g.strip().strip("`")]
@@ -396,7 +409,7 @@ class Ticket:
             if anchor is None:
                 anchor = next((i for i, l in enumerate(lines) if TITLE_RE.match(l)), -1)
             lines[anchor + 1:anchor + 1] = ["", f"**{key}:** {value}"]
-        self.path.write_text("\n".join(lines).rstrip() + "\n")
+        workspace.put(self.path, "\n".join(lines).rstrip() + "\n")
         self.reload()
 
     def tick(self, texts: list[str]) -> int:
@@ -409,7 +422,7 @@ class Ticket:
                 lines[i] = line.replace("[ ]", "[x]", 1)
                 n += 1
         if n:
-            self.path.write_text("\n".join(lines).rstrip() + "\n")
+            workspace.put(self.path, "\n".join(lines).rstrip() + "\n")
             self.reload()
         return n
 
@@ -572,9 +585,9 @@ MODE_NOTE = "Token mode: low. `loom warp --token-mode high` spends more tokens f
 class Loom:
     script = LOOM_PATH
 
-    def __init__(self, cwd: Path | None = None):
-        self.cwd = Path(cwd or os.getcwd()).resolve()
-        env_root = os.environ.get("WEAVE_ROOT")
+    def __init__(self, cwd: Path | None = None, root: Path | None = None):
+        self.cwd = Path(cwd or root or os.getcwd()).resolve()
+        env_root = root or os.environ.get("WEAVE_ROOT")
         if env_root:
             self.root = Path(env_root).resolve()
         else:
@@ -584,8 +597,10 @@ class Loom:
                                 "run `git init`, make a first commit, and run `loom warp`")
             common = (self.cwd / r.stdout.strip()).resolve()
             self.root = common.parent
-            if not (self.root / ".orchestrator").exists():  # inside a hub's child repo: weave state is the hub's
-                self.root = workspace.enclosing_hub(self.root) or self.root
+            if not (self.root / ".orchestrator").exists() and (above := workspace.enclosing_hub(self.root)):
+                if workspace.own_records(above):   # each repo has its own record there (ADR-0035)
+                    raise LoomError(f"{self.root.name} has no record of its own yet; run `loom warp` in its Hub ({above}) first")
+                self.root = above   # inside an ADR-0011 hub's child repo: weave state is the hub's
         self.orch = self.root / ".orchestrator"
         self.role = os.environ.get("WEAVE_ROLE", "orchestrator")
         if self.role not in ROLES:
@@ -598,15 +613,126 @@ class Loom:
         self._cf: dict[str, dict] = {}
         self._hc: dict | None = None            # {"lines": …}: `hc machine ls`, asked once per command or poll
         self.waiting: dict[str, str] = {}       # Tickets the last frontier held back for a Machine, and why
+        self.held: dict[str, str] = {}          # Features the last frontier held back for a Hub task's order, and why
+        self._kids: list[Loom] | None = None
         self.left_there: dict[str, list[str]] = {}   # uncommitted files in a Ticket's worktree on a worker
+
+    # -- a Hub whose repos each hold their own record (ADR-0035); in any other repo these are False, None and [self]
+    @property
+    def split(self) -> bool:
+        return workspace.own_records(self.root)
+
+    @functools.cached_property
+    def hub(self) -> "Loom | None":
+        """The Hub over this repo, when this record is one of several."""
+        if self.split or not self.orch.exists():
+            return None
+        above = workspace.enclosing_hub(self.root)
+        return type(self)(root=above) if above and workspace.own_records(above) else None
+
+    @property
+    def top(self) -> "Loom":
+        return self.hub or self
+
+    @functools.cached_property
+    def name(self) -> str:
+        """This record's name under its Hub: the repo's name there, or `hub`. '' outside one."""
+        if self.split:
+            return HUB
+        return next((r.name for r in self.hub.repos()[1:] if r.path.resolve() == self.root), "") if self.hub else ""
+
+    def every_record(self) -> list["Loom"]:
+        """This record, then in a Hub each Child repo's."""
+        if not self.split:
+            return [self]
+        if self._kids is None:
+            self._kids = []
+            for r in self.repos()[1:]:
+                if (r.path / ".orchestrator" / "config.toml").exists():
+                    kid = type(self)(root=r.path)
+                    kid.__dict__.update(hub=self, name=r.name)
+                    self._kids.append(kid)
+        return [self, *self._kids]
+
+    def others(self) -> list["Loom"]:
+        """Every other record under the same Hub: what the shared limits on Sessions also count."""
+        return [r for r in self.top.every_record() if r.root != self.root]
+
+    def mark(self, tid: str) -> str:
+        """A Ticket's id where several records meet: `infra:audit/01`."""
+        return f"{self.name}:{tid}" if self.name else tid
+
+    def whose(self, marked: str) -> tuple["Loom", str]:
+        """The record a marked id belongs to, and the id there."""
+        name, sep, tid = marked.partition(":")
+        rec = next((r for r in self.top.every_record() if r.name == name), None) if sep else None
+        return (rec, tid) if rec else (self, marked)
+
+    def busy_elsewhere(self) -> list[tuple["Loom", "Ticket", dict | None]]:
+        return [(r, t, c) for r in self.others() for t in r.tickets().values()
+                for c in [r.claim(t.id)] if t.state == "IN_PROGRESS" or r.claim_live(c)]
+
+    @contextlib.contextmanager
+    def dispatching(self):
+        """One dispatch at a time under a Hub, so two repos can't both take the last slot. Taken before `lock`."""
+        if not (self.hub or self.split):
+            yield
+            return
+        (self.top.orch / "claims").mkdir(parents=True, exist_ok=True)
+        with self.top.lock("claims/dispatch.lock"):
+            yield
+
+    @contextlib.contextmanager
+    def port_slots(self):
+        """The file of Compose port slots, which every repo under a Hub shares: changed by one command at a time."""
+        path = self.top.orch / "runtime.json"
+        if not (self.hub or self.split):
+            yield path                     # the record's own lock covers it
+            return
+        (self.top.orch / "claims").mkdir(parents=True, exist_ok=True)
+        with self.top.lock("claims/ports.lock"):
+            yield path
+
+    def slot(self, name: str, **kw) -> int:
+        with self.port_slots() as path:
+            return runtime.slot(path, name, **kw)
+
+    def free_slot(self, name: str, **kw) -> None:
+        with self.port_slots() as path:
+            runtime.free_slot(path, name, **kw)
+
+    @property
+    def private(self) -> bool:
+        """A Child repo's record the user keeps out of git: loom then writes nothing about it into tracked files."""
+        p = hubs.exclude_file(workspace.hub(self.root)) if self.hub else None
+        return bool(p and p.exists() and "/.orchestrator/" in p.read_text().splitlines())
+
+    def wide_areas(self):
+        """The Hub's Decisions, so a mention of one in this repo isn't called unknown. None outside a Hub."""
+        return areas.load(self.hub.root) if self.hub and areas.has_any(self.root) else None
 
     # -- config
     @property
+    def own_cfg(self) -> dict:
+        """This repo's config.toml as written."""
+        p = self.orch / "config.toml"
+        return tomllib.loads(p.read_text()) if p.exists() else {}
+
+    @property
     def cfg(self) -> dict:
         if self._cfg is None:
-            p = self.orch / "config.toml"
-            self._cfg = tomllib.loads(p.read_text()) if p.exists() else {}
+            self._cfg = self.own_cfg
+            if self.hub:
+                self._cfg = hubs.effective(self._cfg, self.hub.cfg)
+            elif self._cfg.get("settings") == hubs.FROM_HUB:   # a Child repo cloned without its Hub
+                base = DEFAULT_CONFIG.format(base="main", repo=self.root.name, suite="[]", mode="low", harness="")
+                self._cfg = hubs.merge(tomllib.loads(base), self._cfg)
         return self._cfg
+
+    @property
+    def follows_hub(self) -> bool:
+        """Its settings come from the Hub, so loom writes no defaults into its own config."""
+        return self.hub is not None and self.own_cfg.get("settings") == hubs.FROM_HUB
 
     def c(self, section: str, key: str, default):
         return self.cfg.get(section, {}).get(key, default)
@@ -709,8 +835,8 @@ class Loom:
                screen: bool = False) -> H.Choice:
         """The Harness for one dispatch of `t` in `role` (loom's rule, no model), here or on a worker."""
         busy: dict[str, int] = {}
-        for c in (self.claim(x) for x in self.tickets()):
-            if self.claim_live(c):
+        for r, c in ((r, r.claim(x)) for r in [self, *self.others()] for x in r.tickets()):
+            if r.claim_live(c):
                 busy[c.get("harness", "")] = busy.get(c.get("harness", ""), 0) + 1
         tier = "standard" if role in {"reviewer", "prover"} else t.tier
         worker = on is not None and not on.main
@@ -746,6 +872,9 @@ class Loom:
 
     def working(self, skip: tuple[str, str] = ("", "")) -> list[dict]:
         """Sessions loom believes are running, with their Machine: what each Machine's `cap` counts."""
+        return self.working_here(skip) + [dict(x, ticket=r.mark(x["ticket"])) for r in self.others() for x in r.working_here()]
+
+    def working_here(self, skip: tuple[str, str] = ("", "")) -> list[dict]:
         out = []
         for t in self.tickets().values():
             if t.state == "IN_PROGRESS":
@@ -763,7 +892,7 @@ class Loom:
         return out
 
     def screen_lock(self, m: MA.Machine) -> Path:
-        return self.orch / "claims" / f"machine-{m.name}.lock"
+        return self.top.orch / "claims" / f"machine-{m.name}.lock"
 
     def screen_holder(self, m: MA.Machine) -> str:
         """The Ticket whose computer-use Session controls this Machine's screen, or ''."""
@@ -791,7 +920,7 @@ class Loom:
                 return f"{m.name} is at its cap ({m.cap})"
             if screen and not planning:
                 held = self.screen_holder(m)
-                if (held and held != t.id) or m.name in screens:
+                if (held and held != self.mark(t.id)) or m.name in screens:
                     return f"{m.name}'s screen is in use" + (f" by {held}" if held else "")
             return ""
 
@@ -988,7 +1117,7 @@ class Loom:
 
     def external_plans(self, tickets: dict[str, Ticket]) -> list[dict]:
         taken = {t.get("source").strip("` "): t.id for t in tickets.values() if t.get("source")}
-        return external.tracker_plans(self.root, taken)
+        return external.tracker_plans(self.root, taken, children=not self.split)
 
     def hygiene(self, plans: list[dict]) -> list[dict]:
         """Where trackers and hub docs have drifted (ADR-0027). It describes, so it must never block a command."""
@@ -1001,7 +1130,7 @@ class Loom:
     def area_state(self) -> tuple[list[dict], list[dict]]:
         """(Areas, findings) for ADR-0028: both empty in a repo with no Area. It describes, so it never blocks a command."""
         try:
-            st = areas.load(self.root)
+            st = areas.load(self.root, self.wide_areas())
             return areas.facts(st), areas.check(st, {r.name: self.base_of(r) for r in workspace.repos(self.root)})
         except Exception as exc:
             print(f"warning: decision checks didn't run: {exc}", file=sys.stderr)
@@ -1011,6 +1140,12 @@ class Loom:
         """An Area's INDEX.md is its Context file: loom writes no second one for it (ADR-0014, ADR-0028)."""
         p = self.root / mend.base_dir(c["paths"][0]) / "INDEX.md" if c.get("type") == "area" and c["paths"] else None
         return p if p and p.exists() else None
+
+    def repo_box(self, c: dict) -> Repo | None:
+        """In a Hub's overview map (ADR-0035): the Child repo a Component stands for, which has a map of its own."""
+        if not self.split or not c["paths"]:
+            return None
+        return next((r for r in self.repos()[1:] if all(draft.strip_dot_slash(g).rstrip("/*") + "/" == r.prefix for g in c["paths"])), None)
 
     def map_state(self, tix: dict, ext: list[dict] | None = None, prog: dict | None = None) -> dict | None:
         if not self.map_path.exists():
@@ -1041,9 +1176,9 @@ class Loom:
 
     # -- locking
     @contextlib.contextmanager
-    def lock(self):
+    def lock(self, name: str = ".lock"):
         self.orch.mkdir(parents=True, exist_ok=True)
-        path = self.orch / ".lock"
+        path = self.orch / name
         fh = open(path, "a+")
         try:
             try:
@@ -1057,6 +1192,8 @@ class Loom:
                         break
                     except OSError:
                         time.sleep(0.1)
+            if not path.exists() or os.fstat(fh.fileno()).st_ino != path.stat().st_ino:   # the record moved while this waited
+                raise LoomError("weave's records changed place while this command waited; run it again")
             yield
         finally:
             fh.close()
@@ -1086,8 +1223,13 @@ class Loom:
         return out, bad
 
     def approved_features(self) -> set[str]:
-        evs, _ = self.events()
-        return {e["data"]["feature"] for e in evs if e.get("ev") == "approve" and "data" in e}
+        out = set()
+        for e in self.events()[0]:
+            if e.get("ev") == "approve" and "data" in e:
+                out.add(e["data"]["feature"])
+            elif e.get("ev") == "records-moved":   # they went to another repo's record; the slug may be used again here
+                out -= set((e.get("data") or {}).get("features") or [])
+        return out
 
     # -- tickets
     def features(self) -> list[str]:
@@ -1116,6 +1258,10 @@ class Loom:
             if '"ev": "filed"' in line:
                 with contextlib.suppress(json.JSONDecodeError):
                     at.update(json.loads(line)["data"]["tickets"])
+            elif '"ev": "records-moved"' in line:
+                with contextlib.suppress(json.JSONDecodeError, KeyError):
+                    for tid in json.loads(line)["data"]["tickets"]:
+                        at.pop(tid, None)
         out = {}
         for tid, rel in at.items():
             f, n = tid.split("/")
@@ -1151,8 +1297,10 @@ class Loom:
         return self.orch / "claims" / (tid.replace("/", "__") + ".json")
 
     def claim(self, tid: str) -> dict | None:
-        p = self.claim_path(tid)
-        return json.loads(p.read_text()) if p.exists() else None
+        try:
+            return json.loads(self.claim_path(tid).read_text())
+        except FileNotFoundError:      # also when it is dropped by another command just now
+            return None
 
     def claim_live(self, c: dict | None) -> bool:
         """A Claim `pick` made lives on heartbeats (v0.13). One loom made at dispatch (ADR-0019) lives until its
@@ -1309,7 +1457,7 @@ class Loom:
         name = self.project_of(wt, repo)
         env = {"COMPOSE_PROJECT_NAME": name}
         if (opted := runtime.opted_of(cf)):
-            ports, over = runtime.port_env(opted, runtime.slot(self.orch / "runtime.json", name, machine=on.name if on else ""))
+            ports, over = runtime.port_env(opted, self.slot(name, machine=on.name if on else ""))
             env.update(ports)
             if over:
                 print(f"warning: {name}: {', '.join(f'WEAVE_PORT_{p}' for p in over)} would pass port 65535 in this "
@@ -1323,7 +1471,7 @@ class Loom:
             return []
         name = self.project_of(wt, repo)
         why = runtime.down(name, wt)
-        runtime.free_slot(self.orch / "runtime.json", name)
+        self.free_slot(name)
         vols = runtime.volumes(name)
         if vols:
             self.event("volumes-left", record, project=name, volumes=vols)
@@ -1358,7 +1506,7 @@ class Loom:
         ports, over = runtime.ports_of(cf, files), []
         if (opted := runtime.opted_of(cf, files)):   # opted-in ports move per slot; one that would pass 65535 clashes
             name = runtime.project_name(self.repo_label(repo), f"{t['id'].split('/')[0]}-{t['id'].split('/')[1]}")
-            _, over = runtime.port_env(opted, runtime.slot(self.orch / "runtime.json", name, keep=False, machine=on.name if on else ""))
+            _, over = runtime.port_env(opted, self.slot(name, keep=False, machine=on.name if on else ""))
             ports |= set(over)
         return {"repo": repo.name, "files": files, "ports": ports, "over": over, "opted": opted,
                 "warned": bool(runtime.warnings_of(cf, files))}
@@ -1376,13 +1524,15 @@ class Loom:
 
     def refuse_new_session(self) -> None:
         """The checks before any Session starts: weave isn't paused, and no Carried secret waits for an answer (ADR-0031)."""
-        spool.refuse_if_carried(self)
+        spool.refuse_if_carried(self.top)
         self.refuse_if_paused()
 
     def refuse_if_paused(self) -> None:
         p = self.paused()
         if p:
             raise LoomError(f"{pause_line(p)} `/weave-run` resumes.")
+        if self.hub and (p := self.hub.paused()):
+            raise LoomError(f"The whole Hub is paused. {pause_line(p)} `/weave-run` in the Hub ({self.hub.root}) resumes.")
 
     def sh(self, cmd: str, cwd: Path, repo: Repo | None = None, setup: bool = False) -> tuple[int, str, list[str]]:
         """Run one of the project's commands: exit code (-1: timed out), redacted output, what was redacted."""
@@ -1402,7 +1552,7 @@ class Loom:
         """Knows the secrets in every repo's .env files (the hub's folder holds its children's) and in `dirs`."""
         if self._secrets is None:
             self._secrets = [(k, v) for k, v in os.environ.items() if k != "PWD" and redact.secret_name(k)] \
-                + redact.env_values(self.root)
+                + redact.env_values(self.top.root)
             self._redactor = redact.Redactor(self._secrets)
         extra = redact.env_values(*[d for d in dirs if d.exists()])
         return redact.Redactor(self._secrets + extra) if extra else self._redactor
@@ -1426,7 +1576,7 @@ class Loom:
         return workspace.named(self.root, name) if self.ws else None
 
     def repo_of(self, t: Ticket) -> Repo:
-        if not self.ws:
+        if not self.ws or self.split:   # with a record per repo, a Ticket changes the repo its record is in
             return workspace.hub(self.root)
         r = self.repo_named(t.repo) if t.repo else None
         if not r:
@@ -1463,7 +1613,7 @@ class Loom:
 
     def feature_repos(self, tickets) -> list[Repo]:
         """The repos a Feature's Tickets change, hub first (Ticket objects or snapshot dicts)."""
-        if not self.ws:
+        if not self.ws or self.split:
             return [workspace.hub(self.root)]
         names = {(t["repo"] if isinstance(t, dict) else t.repo) for t in tickets}
         return [r for r in self.repos() if r.name in names]
@@ -1548,7 +1698,7 @@ class Loom:
 
     def journey_repo(self, feature: str, tickets) -> Repo | None:
         """Where a Feature's journey runs: **Journey repo:** in its spec, else its only repo (the hub alone, single-repo)."""
-        if not self.ws:
+        if not self.ws or self.split:
             return workspace.hub(self.root)
         spec = self.orch / "features" / feature / "spec.md"
         named = next((m["v"] for l in (spec.read_text().splitlines() if spec.exists() else [])
@@ -1606,10 +1756,13 @@ class Loom:
         state = self.snapshot(tickets, approved)
         if self.warped:
             self.write_status(state)
-            (self.orch / "STATE.json").write_text(json.dumps(state, indent=2) + "\n")
+            mine = {k: v for k, v in state.items() if k not in LIVE}   # other repos' status is never kept (ADR-0035)
+            (self.orch / "STATE.json").write_text(json.dumps(mine, indent=2) + "\n")
         try:
             from_tapestry = write_tapestry(self, state)
             state["dashboard"] = str(from_tapestry)
+            if self.hub:
+                refresh_live(self.hub)
         except Exception as exc:  # dashboard must never block state changes
             print(f"warning: dashboard not rebuilt: {exc}", file=sys.stderr)
         return state
@@ -1670,6 +1823,7 @@ class Loom:
                 "harness": t.get("harness").strip("` "), "ran_on": ran_on.get(t.id, {}),
                 "note": self.note_state(t, c),
                 **({"needs": t.needs, "evidence": t.evidence} if t.needs or t.evidence else {}),
+                **({"area": t.area} if t.area and self.name else {}),
             }
         feats = []
         for f in self.features():
@@ -1706,7 +1860,8 @@ class Loom:
         wo = lenses.work_order(tix)
         for i, t in tix.items():
             t["critical"], t["ready_now"] = i in wo["critical"], i in wo["ready"]
-        return self.clean_obj({
+        facts = hub_facts(self)
+        state = self.clean_obj({
             "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
             "hygiene": self.hygiene(ext), "areas": ars, "decisions": decided,
             "waiting_decisions": waiting(self) if ars else [],
@@ -1725,9 +1880,13 @@ class Loom:
                         "role": e.get("role"), "harness": e.get("harness"), "session": e.get("session")}
                        for a, e in sorted(last_seen.items(), key=lambda kv: kv[1]["ts"], reverse=True)],
             **({"machines": machine_facts(self)} if self.machines else {}),
+            **facts,
             "events_tail": evs[-60:], "corrupt_events": bad,
             "next": self.next_steps(tix, feats, mp, prog),
         })
+        if self.held:   # why, which another repo's status decides: said, not kept
+            state["hub_next"] = state.get("hub_next", []) + [self.clean(f"waiting: '{f}': {why}") for f, why in self.held.items()]
+        return state
 
     def note_state(self, t: Ticket, c: dict | None) -> dict | None:
         """The live note of the Session working on `t` (ADR-0019): read from its worktree, never recorded here."""
@@ -1747,13 +1906,15 @@ class Loom:
     def frontier(self, tix: dict | None = None) -> list[str]:
         tix = tix if tix is not None else self.snapshot()["tickets"]
         busy = [t for t in tix.values() if t["state"] == "IN_PROGRESS" or t["claim_live"]]
-        slots = self.c("run", "concurrency", 3) - len(busy)
+        elsewhere = self.busy_elsewhere()
+        slots = self.c("run", "concurrency", 3) - len(busy) - len(elsewhere)
         taken = [o for t in busy for o in t["owns"]]
         stacks: dict[str, dict | None] = {}
         ms = self.machines
         given: dict[str, int] = {}
         screens: set[str] = set()
-        self.waiting = {}
+        self.waiting, self.held = {}, {}
+        order_of = functools.cache(lambda f: hubs.waits(self, f))
 
         def st(t: dict, on: MA.Machine | None = None) -> dict | None:
             key = f"{t['id']}@{on.name if on else ''}"
@@ -1763,12 +1924,19 @@ class Loom:
         # two stacks clash only on one computer (ADR-0025, per Machine)
         up = [(on.name if on else MA.MAIN, x) for t in busy for on in [self.machine_of(t["claim"] or {}) if ms else None]
               if (x := st(t, on))]
+        for r, t, c in elsewhere:
+            on = self.machine_of(c or {}) if ms else None
+            if (x := r.stack_of({"id": t.id, "repo": "", "owns": t.owns}, on)):
+                up.append((on.name if on else MA.MAIN, x))
         out = []
         order = sorted(tix.values(), key=lambda t: ({"REWORK": 0, "PAUSED": 1, "READY": 2}.get(t["state"], 9), t["id"]))
         for t in order:
-            if slots <= 0:
-                break
             if t["state"] not in DISPATCHABLE or t["claim_live"]:
+                continue
+            if (why := order_of(t["feature"])):
+                self.held[t["feature"]] = why
+                continue
+            if slots <= 0:
                 continue
             if any(tix.get(d, {}).get("state") != "INTEGRATED" for d in t["deps"]):
                 continue
@@ -1969,7 +2137,7 @@ def write_context_files(loom: Loom, m: dict, create_folders: bool) -> list[str]:
     owned, _, _ = draft.assign(files, m["components"], loom.root)
     notes = []
     for c in m["components"]:
-        if loom.area_index(c):
+        if loom.area_index(c) or loom.repo_box(c):
             continue
         links = links_md(c, data, m, owned.get(c["name"], []))
         p = loom.guide_path(c["name"])
@@ -2016,6 +2184,11 @@ def context_index(loom: Loom, m: dict, old_text: str) -> str:
     u = loom.unravel_state(m) or {"guides": {}}
     rows = []
     for c in m["components"]:
+        if (r := loom.repo_box(c)):
+            if (r.path / ".orchestrator" / "weave-map.md").exists():
+                rows.append({"file": f"{r.prefix}.orchestrator/weave-map.md", "for": f"Repo {c['name']}: {c.get('purpose', '')}",
+                             "load_when": f"your work is in {r.prefix}", "state": "Repo map"})
+            continue
         p = loom.guide_path(c["name"])
         if not p.exists() and (ix := loom.area_index(c)):
             rows.append({"file": str(ix.relative_to(loom.root)), "for": f"Area {c['name']}: {c.get('purpose', '')}",
@@ -2099,6 +2272,10 @@ def workspace_note(loom: Loom) -> str:
     if not loom.ws:
         return ""
     kids = ", ".join(f"`{r.name}` → `{r.prefix}`" for r in loom.repos()[1:])
+    if loom.split:
+        return (f"\nThis folder is a weave Hub over child repos ({kids}). Each is its own git repo with its own Tickets and Weave map "
+                "in its own `.orchestrator/`: plan and run a repo's work in that repo's folder. The Hub holds only its own Tickets, "
+                "and its Hub tasks (`loom braid`), which say what each repo does of a larger piece of work.")
     return (f"\nThis folder is a weave hub over child repos ({kids}), each its own git repo with no weave files. "
             "Weave paths are hub-relative (`<child folder>/<path>`); a Ticket's `**Repo:**` names the one repo it changes.")
 
@@ -2122,10 +2299,128 @@ def upsert_block(path: Path, block: str) -> None:
     path.write_text(text)
 
 
+def agent_files(loom: Loom) -> tuple[Path, list[str]]:
+    """weave's block in the repo's instructions file, and docs/agents/. Returns that file and what was created."""
+    # agent instruction files: edit whichever exists; never create AGENTS.md beside an existing CLAUDE.md
+    created = []
+    claude, agents = loom.root / "CLAUDE.md", loom.root / "AGENTS.md"
+    target = claude if claude.exists() and not agents.exists() else agents
+    upsert_block(target, agents_block(loom))
+    if target == agents and not claude.exists():
+        claude.write_text("@AGENTS.md\n")
+        created.append("CLAUDE.md")
+    docs = loom.root / "docs" / "agents"
+    it = docs / "issue-tracker.md"
+    existing = (it.exists() and ".orchestrator/features" not in it.read_text()) or \
+        (not it.exists() and external.tracker_dirs(loom.root, children=False))
+    if "## Agent skills" not in target.read_text():
+        tracker = ("Unchanged: Matt Pocock's skills keep publishing to this repo's existing tracker "
+                   "(see `docs/agents/issue-tracker.md`, or `.scratch/` by default). Weave shows it read-only "
+                   "as External plans." if existing else
+                   "Local markdown under `.orchestrator/features/`, managed by weave. See `docs/agents/issue-tracker.md`.")
+        target.write_text(target.read_text().rstrip() + "\n\n" + AGENT_SKILLS_BLOCK.format(tracker=tracker))
+    docs.mkdir(parents=True, exist_ok=True)
+    if existing:
+        print("note: this repo already has an issue tracker; left as it is (weave shows it as External plans)")
+    elif not it.exists():
+        it.write_text(ISSUE_TRACKER_DOC)
+        created.append("docs/agents/issue-tracker.md")
+    if not (docs / "domain.md").exists():
+        (docs / "domain.md").write_text(DOMAIN_DOC)
+    return target, created
+
+
+RECORD_ANSWERS = {"commit": False, "private": True}
+
+
+def record_answers(loom: Loom, given: list[str] | None) -> dict[str, str]:
+    """How each Child repo's record is kept, as the user answered before or in `NAME=commit|private` now."""
+    table = loom.own_cfg.get("workspace") or {}
+    out = {n: t["record"] for n, t in table.items() if isinstance(t, dict) and t.get("record") in RECORD_ANSWERS}
+    names = {r.name for r in loom.repos()[1:]}
+    for x in given or []:
+        name, _, how = x.partition("=")
+        if name not in names or how not in RECORD_ANSWERS:
+            raise LoomError(f"--records takes NAME=commit or NAME=private, with a repo of this Hub ({', '.join(sorted(names))}), not '{x}'")
+        out[name] = how
+    return out
+
+
+def record_question(loom: Loom, r: Repo, why: str, cmd: str) -> str:
+    return (f"question: {r.name}: {why}. Its Tickets, plans and map would be in its git history, where anyone who can read the repo can "
+            f"read them. Commit them there, or keep them out of git on this computer? → {cmd} --records {r.name}=commit  (or {r.name}=private)")
+
+
+def save_answer(loom: Loom, name: str, how: str) -> None:
+    cfg = loom.orch / "config.toml"
+    note = {"commit": "its record is committed there", "private": "its record stays out of git"}[how]
+    if (loom.own_cfg.get("workspace") or {}).get(name, {}).get("record") == how:
+        return
+    text = re.sub(rf"(^\[workspace\.{re.escape(name)}\]\s*\n(?:(?!\[).*\n)*?)record\s*=.*\n", r"\1", cfg.read_text(), flags=re.M)
+    workspace.put(cfg, toml_set(text, f"workspace.{name}", "record", f'record = "{how}"   # {note} (your answer, ADR-0035)'))
+    tomllib.loads(cfg.read_text())
+    loom._cfg = None
+    workspace.forget()
+
+
+def child_records(loom: Loom, given: list[str] | None) -> list[str]:
+    """Give each Child repo its own record (ADR-0035). One that is public or shared waits for the user's answer."""
+    out, answers = [], record_answers(loom, given)
+    for r in loom.repos()[1:]:
+        if run(["git", "rev-parse", "--verify", "HEAD"], r.path, False).returncode != 0:
+            raise LoomError(f"repo '{r.name}' ({r.path}) has no commits yet; make an initial commit there first")
+    for r in loom.repos()[1:]:
+        how = answers.get(r.name)
+        if (r.path / ".orchestrator" / "config.toml").exists():
+            if how and any(x.startswith(f"{r.name}=") for x in given or []):
+                if how == "private" and git(r.path, "ls-files", "--", ".orchestrator", check=False):
+                    raise LoomError(f"{r.name}'s record is in its git history already. To keep it out from now on, the user runs "
+                                    f"`git rm -r --cached .orchestrator` there and commits; what was pushed stays readable")
+                hubs.keep_out_of_git(r, RECORD_ANSWERS[how])
+                save_answer(loom, r.name, how)
+                out.append(f"{r.name}: its record is {'kept out of git' if how == 'private' else 'committed with the repo'} from now on")
+            elif how == "private":
+                hubs.keep_out_of_git(r)
+            continue
+        if not how and (why := hubs.exposure(r)):
+            out.append(record_question(loom, r, why, "loom warp"))
+            continue
+        if how:
+            save_answer(loom, r.name, how)
+        hubs.keep_out_of_git(r, how == "private")
+        base = git(r.path, "rev-parse", "--abbrev-ref", "HEAD")
+        kid = start_record(r, {"git": {"base": base, "worktree_dir": r.settings.get("worktree_dir", f"../{r.path.name}.weave")},
+                               "verify": {"suite": detect_suite(r.path)}})
+        out.append(f"{r.name}: new record in {r.prefix}.orchestrator/ (" + ("kept out of git" if kid.private else "commit it there") + ")")
+        usual = git(r.path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False).strip().removeprefix("origin/")
+        if base != usual and (usual or base not in ("main", "master")):
+            out.append(f"  note: {r.name}'s base branch is set to '{base}', the one checked out now" + (f"; its remote's default is '{usual}'" if usual else "")
+                       + f". Work counts as merged once it is in there. To change it: `base` in {r.prefix}.orchestrator/config.toml")
+    return out
+
+
+def start_record(r: Repo, values: dict[str, dict]) -> Loom:
+    """An empty record in a Child repo, with settings that follow the Hub's."""
+    orch = r.path / ".orchestrator"
+    for d in ("features", "claims"):
+        (orch / d).mkdir(parents=True, exist_ok=True)
+    workspace.put(orch / "config.toml", hubs.child_config(values))
+    (orch / "events.jsonl").touch()
+    workspace.forget()
+    kid = Loom(root=r.path)
+    kid.ensure_gitignore()
+    if not kid.private:
+        agent_files(kid)
+    kid.event("warp", None, harness=kid.harness)
+    kid.rebuild()
+    return kid
+
+
 def set_workspace_repos(loom: Loom, pairs: list[str]) -> None:
     """Add `--repo NAME=FOLDER` children to [workspace] repos in config.toml, keeping everything else as written."""
     cfg = loom.orch / "config.toml"
     have = dict((loom.cfg.get("workspace") or {}).get("repos") or {})
+    own = loom.split or not have   # a new Hub: each repo keeps its own record (ADR-0035). An ADR-0011 one stays as it is
     for pair in pairs:
         name, sep, folder = pair.partition("=")
         if not sep or not name.strip() or not folder.strip():
@@ -2138,21 +2433,25 @@ def set_workspace_repos(loom: Loom, pairs: list[str]) -> None:
         text = re.sub(r"^repos\s*=.*$", line, text, count=1, flags=re.M) if re.search(r"^repos\s*=", text, re.M) else \
             re.sub(r"^\[workspace\]\s*$", "[workspace]\n" + line, text, count=1, flags=re.M)
     else:
-        text = text.rstrip() + "\n\n# this repo is a hub: child repos (name = folder inside it) keep no weave files (ADR-0011)\n[workspace]\n" + line + "\n"
-    cfg.write_text(text)
+        text = text.rstrip() + "\n\n# this repo is a Hub over child repos (name = folder inside it)\n[workspace]\n" + line + "\n"
+    if own and not loom.split:
+        text = re.sub(r"^\[workspace\][ \t]*$", '[workspace]\nrecords = "own"   # each repo keeps its own Tickets in its own .orchestrator/ (ADR-0035)',
+                      text, count=1, flags=re.M)
+    workspace.put(cfg, text)
     loom._cfg = None
+    workspace.forget()
 
 
-def warp_workspace(loom: Loom) -> list[str]:
-    """Check each child, write its detected settings, keep worktree folders out of the hub's git. Hub only."""
-    notes = []
+def warp_workspace(loom: Loom, given: list[str] | None = None) -> list[str]:
+    """Check each child, write its detected settings (or start its record), keep worktree folders out of the hub's git."""
+    notes = child_records(loom, given) if loom.split else []
     cfg = loom.orch / "config.toml"
-    for r in loom.repos()[1:]:
+    for r in loom.repos()[1:] if not loom.split else []:
         if run(["git", "rev-parse", "--verify", "HEAD"], r.path, False).returncode != 0:
             raise LoomError(f"repo '{r.name}' ({r.path}) has no commits yet; make an initial commit there first")
         if not re.search(rf"^\[workspace\.{re.escape(r.name)}\]", cfg.read_text(), re.M):
             base = git(r.path, "rev-parse", "--abbrev-ref", "HEAD")
-            cfg.write_text(cfg.read_text().rstrip() + f"\n\n# {r.name}'s own settings; everything else comes from the hub\n[workspace.{r.name}]\n"
+            workspace.put(cfg, cfg.read_text().rstrip() + f"\n\n# {r.name}'s own settings; everything else comes from the hub\n[workspace.{r.name}]\n"
                            f"base = {json.dumps(base)}   # its feature branches start here and its PRs target it\n"
                            f"suite = {json.dumps(detect_suite(r.path))}\n"
                            f"# worktree_dir = \"../{r.path.name}.weave\"  # relative to {r.prefix}\n"
@@ -2189,7 +2488,7 @@ def set_mode(loom: Loom, mode: str) -> str:
     else:
         after = next((i + 1 for i in range(top) if re.match(r"^\s*autonomy\s*=", lines[i])), None)
         lines.insert(after if after is not None else top, MODE_LINE.format(v=mode))
-    p.write_text("\n".join(lines) + "\n")
+    workspace.put(p, "\n".join(lines) + "\n")
     loom._cfg = None
     return mode
 
@@ -2202,13 +2501,13 @@ def free_map_detail(loom: Loom) -> None:
     p = loom.orch / "config.toml"
     text = p.read_text()
     if re.search(rf"^{re.escape(OLD_MAP_DETAIL)}$", text, re.M):
-        p.write_text(re.sub(rf"^{re.escape(OLD_MAP_DETAIL)}$", "# " + OLD_MAP_DETAIL + " (high mode)", text, flags=re.M))
+        workspace.put(p, re.sub(rf"^{re.escape(OLD_MAP_DETAIL)}$", "# " + OLD_MAP_DETAIL + " (high mode)", text, flags=re.M))
         loom._cfg = None
 
 
 def ensure_mode(loom: Loom) -> list[str]:
     """Repos set up before v0.19 get `token_mode = "low"` without a question, and one printed line (ADR-0021)."""
-    if not loom.warped or "token_mode" in loom.cfg:
+    if not loom.warped or "token_mode" in loom.cfg or loom.follows_hub:
         return []
     free_map_detail(loom)
     set_mode(loom, "low")
@@ -2220,6 +2519,8 @@ def cmd_warp(loom: Loom, a) -> None:
     if run(["git", "rev-parse", "--verify", "HEAD"], loom.root, False).returncode != 0:
         raise LoomError("the repo has no commits yet; make an initial commit first (an empty one will do: "
                         "`git commit --allow-empty -m \"Initial commit\"`), then `loom warp`")
+    if loom.hub and (a.repo or a.records or a.decisions):
+        raise LoomError(f"this repo is part of a Hub; run that in the Hub ({loom.hub.root})")
     created, mode_notes, ask = [], [], False
     with loom.lock():
         for d in ("features", "claims"):
@@ -2229,7 +2530,7 @@ def cmd_warp(loom: Loom, a) -> None:
             base = git(loom.root, "rev-parse", "--abbrev-ref", "HEAD")
             suite = json.dumps(detect_suite(loom.root))
             names = [n for n in dict.fromkeys(H.installed({}) + [loom.harness]) if n in H.KNOWN]
-            cfg.write_text(DEFAULT_CONFIG.format(base=base, repo=loom.root.name, suite=suite, mode=a.token_mode or "low",
+            workspace.put(cfg, DEFAULT_CONFIG.format(base=base, repo=loom.root.name, suite=suite, mode=a.token_mode or "low",
                                                  harness=harness_tables(names, {}, models_offline(loom))))
             created.append(".orchestrator/config.toml")
             ask = not a.token_mode  # a repo's first run: the skill relays the question, loom words it
@@ -2248,31 +2549,10 @@ def cmd_warp(loom: Loom, a) -> None:
             mode_notes += refresh_profiles(loom)
         loom.ensure_gitignore()
         (loom.orch / "events.jsonl").touch()
-        # agent instruction files: edit whichever exists; never create AGENTS.md beside an existing CLAUDE.md
-        claude, agents = loom.root / "CLAUDE.md", loom.root / "AGENTS.md"
-        target = claude if claude.exists() and not agents.exists() else agents
-        upsert_block(target, agents_block(loom))
-        if target == agents and not claude.exists():
-            claude.write_text("@AGENTS.md\n")
-            created.append("CLAUDE.md")
-        docs = loom.root / "docs" / "agents"
-        it = docs / "issue-tracker.md"
-        existing = (it.exists() and ".orchestrator/features" not in it.read_text()) or \
-            (not it.exists() and external.tracker_dirs(loom.root, children=False))
-        if "## Agent skills" not in target.read_text():
-            tracker = ("Unchanged: Matt Pocock's skills keep publishing to this repo's existing tracker "
-                       "(see `docs/agents/issue-tracker.md`, or `.scratch/` by default). Weave shows it read-only "
-                       "as External plans." if existing else
-                       "Local markdown under `.orchestrator/features/`, managed by weave. See `docs/agents/issue-tracker.md`.")
-            target.write_text(target.read_text().rstrip() + "\n\n" + AGENT_SKILLS_BLOCK.format(tracker=tracker))
-        docs.mkdir(parents=True, exist_ok=True)
-        if existing:
-            print("note: this repo already has an issue tracker; left as it is (weave shows it as External plans)")
-        elif not it.exists():
-            it.write_text(ISSUE_TRACKER_DOC)
-            created.append("docs/agents/issue-tracker.md")
-        if not (docs / "domain.md").exists():
-            (docs / "domain.md").write_text(DOMAIN_DOC)
+        target = None
+        if not loom.private:
+            target, made = agent_files(loom)
+            created += made
         loom._cfg = None
         if getattr(a, "repo", None):
             outside = [Path(pr.partition("=")[2]).expanduser() for pr in a.repo if pr.partition("=")[2].strip()]
@@ -2282,14 +2562,18 @@ def cmd_warp(loom: Loom, a) -> None:
                 raise LoomError("a child repo must be a folder inside the hub (ADR-0011). Recommended, as a plan "
                                 "the user runs or approves:\n" + "\n".join(workspace.plan_text(plan)))
             set_workspace_repos(loom, a.repo)
-        ws_notes = warp_workspace(loom) if loom.ws else []
+        if a.records and not loom.split:
+            raise LoomError("--records is for a Hub whose repos each keep their own record (ADR-0035)")
+        ws_notes = warp_workspace(loom, a.records) if loom.ws else []
         for name in a.decisions or []:
             ws_notes += decisions_repo(loom, name)
         ws_notes += looks_like_decisions(loom) if a.repo else []
-        upsert_block(target, agents_block(loom))
+        if target:
+            upsert_block(target, agents_block(loom))
         loom.event("warp", None, harness=loom.harness, **({"repos": [r.name for r in loom.repos()[1:]]} if loom.ws else {}))
         loom.rebuild()
-    print(f"warped {loom.root}" + (" (a workspace hub; child repos get no weave files)" if loom.ws else ""))
+    print(f"warped {loom.root}" + (" (a Hub; each repo keeps its own record)" if loom.split else
+                                    " (a workspace hub; child repos get no weave files)" if loom.ws else ""))
     for r in loom.repos()[1:] if loom.ws else []:
         print(f"  repo    {r.name} → {r.prefix}  base {loom.base_of(r)} · suite {loom.suite_of(r) or '(none detected)'}")
     for n in ws_notes:
@@ -2298,7 +2582,7 @@ def cmd_warp(loom: Loom, a) -> None:
     for line in harness_summary(loom):
         print(f"  {line}")
     print(f"  suite   {loom.c('verify', 'suite', []) or '(none detected: set [verify].suite in .orchestrator/config.toml)'}")
-    print(f"  agents  {target.name} (weave block)")
+    print(f"  agents  {target.name} (weave block)" if target else "  agents  none (this record stays out of git, so no tracked file names weave)")
     for c in created:
         print(f"  created {c}")
     for n in mode_notes:
@@ -2323,6 +2607,7 @@ def cmd_thread(loom: Loom, a) -> None:
         files = draft.repo_files(loom.root) if comps else []
         routes: dict[str, H.Choice] = {}
         places: dict[str, MA.Place] = {}
+        mark_areas(loom, tix)
         ms = loom.machines
         if not ms and (asks := [t.id for t in tix.values() if t.needs or t.get("machine")]):
             warnings.append(f"{', '.join(asks)}: **Needs:** and **Machine:** do nothing until a Machine is set up (`loom frame <name>`)")
@@ -2419,6 +2704,8 @@ def cmd_thread(loom: Loom, a) -> None:
             loom.rebuild(promote=not loom.gate("plan_approval"))
             print(f"'{feature}': {len(tix)} Tickets valid"
                   + ("" if loom.gate("plan_approval") else " (autonomous: no approval needed)"))
+        if (why := hubs.waits(loom, feature)):
+            print(f"  note: it can't start yet: {why}")
         for x, y in overlaps:
             print(f"  note: {x} and {y} share files; they will run one after the other")
         for line in stack_notes(loom, tix):
@@ -2428,6 +2715,18 @@ def cmd_thread(loom: Loom, a) -> None:
             for tid, ch in routes.items():
                 print(f"    {tid}  {ch.profile.name} · {ch.model} · window {ch.profile.window()}"
                       + (f" · {places[tid].text()}" if tid in places else ""))
+
+
+def mark_areas(loom: Loom, tix: dict[str, Ticket]) -> None:
+    """Under a Hub with a record per repo, a Ticket whose files are all in one Area says so (ADR-0035)."""
+    st = areas.load(loom.root) if loom.name else None
+    if not st:
+        return
+    for t in tix.values():
+        homes = [areas.area_of(literal_prefix(draft.strip_dot_slash(g)) + "x", st.areas) for g in t.owns]
+        code = homes[0].code if homes and homes[0] and not homes[0].is_root and all(h is homes[0] for h in homes) else ""
+        if t.area != code:
+            t.set_field("Area", code or None)
 
 
 def stack_notes(loom: Loom, tix: dict[str, Ticket]) -> list[str]:
@@ -2506,6 +2805,14 @@ def type_warnings(loom: Loom, t: Ticket, comps: list[dict], files: list[str]) ->
 
 def repo_problems(loom: Loom, t: Ticket) -> list[str]:
     """A workspace Ticket names one repo and owns only files inside it (ADR-0011)."""
+    if loom.name:   # a record per repo (ADR-0035): a Ticket changes only the repo its record is in
+        out = [f"**Repo:** {t.repo}: each repo keeps its own Tickets, so remove the field, or plan this in {t.repo}'s folder"] \
+            if t.repo and t.repo != loom.name else []
+        for g in t.owns if loom.split else []:
+            if not (r := loom.repo_for_path(g)).is_hub:
+                out.append(f"Owns `{g}` is in {r.name}, which keeps its own Tickets: plan it in {r.path}, and tie the parts together "
+                           "with a Hub task (`loom braid`)")
+        return out
     if not loom.ws:
         return ["**Repo:** is set, but this .orchestrator/ has no [workspace]; remove the field"] if t.repo else []
     names = ", ".join(r.name for r in loom.repos())
@@ -2540,11 +2847,15 @@ def cmd_pattern(loom: Loom, a) -> None:
         print("not set up for planning yet: run `loom warp` before planning a Feature")
     else:
         print(s["token_mode_line"])
-    if (mv := spool.lock_of(loom)):
+    if (mv := spool.lock_of(loom.top)):
         print(f"Moved to {mv['to']} on {mv['at']}: this old copy is locked. `loom spool` says where it went and how to delete it.")
     elif (p := loom.paused()):
         print(f"{pause_line(p)} `/weave-run` resumes.")
-    if (n := len(spool.carried_waiting(loom))):
+    elif loom.hub and (p := loom.hub.paused()):
+        print(f"The whole Hub is paused. {pause_line(p)} `/weave-run` in the Hub ({loom.hub.root}) resumes.")
+    for line in hub_lines(loom, s):
+        print(line)
+    if (n := len(spool.carried_waiting(loom.top))):
         print(f"{n} secret file{'s' if n != 1 else ''} from the old computer wait to be put back; no Session starts before that (`loom spool` prints the command)")
     for m in s.get("machines") or []:
         print(machine_line(m))
@@ -2632,7 +2943,7 @@ def cmd_pattern(loom: Loom, a) -> None:
     if s["corrupt_events"]:
         print(f"\nwarning: {s['corrupt_events']} unreadable lines in events.jsonl")
     print("\nnext:")
-    for n in s["next"] or ["nothing to do: plan a Feature with /weave <objective>"]:
+    for n in s["next"] + s.get("hub_next", []) or ["nothing to do: plan a Feature with /weave <objective>"]:
         print(f"  - {n}")
 
 
@@ -3049,7 +3360,7 @@ def cmd_pipeline(loom: Loom, a) -> None:
                     else re.sub(r"^\[pipeline\]\s*$", "[pipeline]\n" + line, text, count=1, flags=re.M)
             else:
                 text = text.rstrip() + f"\n\n[pipeline]\n{line}\n"
-            cfg.write_text(text)
+            workspace.put(cfg, text)
             loom.event("pipeline", None, decision=a.decide)
         print(f"pipeline: recorded '{a.decide}' in config.toml" + ("; /weave won't offer it again" if a.decide == "declined" else ""))
         return
@@ -3064,8 +3375,9 @@ def cmd_pipeline(loom: Loom, a) -> None:
 
 def refresh_areas(loom: Loom) -> list[str]:
     """Free, on `draft` and `mend`: Area indexes, changelogs and named regions, and a map row per Area (ADR-0028)."""
+    more = loom.wide_areas()
     out = [f"decisions: rewrote {p}" for p in areas.write(loom.root)]
-    st = areas.load(loom.root)
+    st = areas.load(loom.root, more)
     if st:
         out += [f"decisions: {a.index} has no `generated: weave`, so it is yours and loom left it alone" for a in st.areas if not a.ours]
         if loom.map_path.exists():
@@ -3091,6 +3403,8 @@ def cmd_migrate(loom: Loom, a) -> None:
         repo = workspace.named(loom.root, a.repo) if a.repo else workspace.hub(loom.root)
         if not repo:
             raise LoomError(f"no repo named '{a.repo}' in this workspace")
+        if loom.split and not repo.is_hub:
+            raise LoomError(f"{repo.name} keeps its own Tickets, so run this there: cd {shlex.quote(str(repo.path))}")
         if a.tickets:
             if not path.exists():
                 raise LoomError(f"no move list yet: run `loom migrate {slug}` first")
@@ -3109,6 +3423,8 @@ def cmd_migrate(loom: Loom, a) -> None:
                     (path.parent / "spec.md").write_text(migrate.spec_text(plan))
                 loom.event("migrate", None, feature=slug, tickets=len(made))
             print("\n".join(f"wrote {slug}/{n}" for n in made) + f"\nnext: loom thread {slug}")
+            if (names := migrate.linked_repos(loom.root, plan)):
+                print(f"note: {', '.join(names)} links to files that move. Each keeps its own Tickets, so plan the fix there")
             return
         if path.exists() and not a.areas:
             plan = migrate.parse_list(path.read_text(), loom.root)
@@ -3238,7 +3554,7 @@ def decisions_repo(loom: Loom, name: str) -> list[str]:
     if not repo or repo.is_hub:
         raise LoomError(f"no child repo named '{name}' ([workspace] repos lists them)")
     cfg = loom.orch / "config.toml"
-    cfg.write_text(toml_set(cfg.read_text(), f"workspace.{repo.name}", "kind", 'kind = "decisions"   # holds decisions, not code (ADR-0030)'))
+    workspace.put(cfg, toml_set(cfg.read_text(), f"workspace.{repo.name}", "kind", 'kind = "decisions"   # holds decisions, not code (ADR-0030)'))
     loom._cfg = None
     st = areas.load(loom.root)
     if not any(x.is_root and x.repo == repo.prefix for x in st.areas) if st else True:
@@ -3365,7 +3681,7 @@ def cmd_mend(loom: Loom, a) -> None:
                 loom.map_path.write_text(draft.with_diagram(text1, draft.parse(text1), root=loom.root))
             out += notes_c + [f"deployment: {x}" for x in notes_d]
             m = draft.parse(loom.map_path.read_text())
-            out += write_context_files(loom, m, create_folders=loom.warped)
+            out += write_context_files(loom, m, create_folders=loom.warped and not loom.private)
             text = loom.map_path.read_text()
             new = draft.with_diagram(text, m, context_index(loom, m, text), root=loom.root)
             if new != text:
@@ -3870,7 +4186,7 @@ def cmd_draft(loom: Loom, a) -> None:
         m = draft.parse(text)
         text = draft.restamp(text, commit=head, drawn=iso(), detail=detail)
         path.write_text(draft.with_diagram(text, m, root=loom.root))
-        notes = write_context_files(loom, m, create_folders=loom.warped)
+        notes = write_context_files(loom, m, create_folders=loom.warped and not loom.private)
         path.write_text(draft.with_diagram(path.read_text(), m, context_index(loom, m, text), root=loom.root))
         if loom.warped:
             loom.event("draft", None, components=len(m["components"]), edges=len(m["edges"]), commit=head)
@@ -4005,7 +4321,7 @@ def toml_set(text: str, section: str, key: str, line: str) -> str:
 def migrate_config(loom: Loom) -> list[str]:
     """v0.13: [models.*] tables become Harness profiles once; the old tables are commented out, not deleted."""
     p = loom.orch / "config.toml"
-    if not p.exists():
+    if not p.exists() or loom.follows_hub:
         return []
     text = p.read_text()
     cfg = tomllib.loads(text)
@@ -4031,7 +4347,7 @@ def migrate_config(loom: Loom) -> list[str]:
             + harness_tables(names, legacy, models_offline(loom))
         out.append(f"config: Harness profiles added for {', '.join(names)}")
     if out:
-        p.write_text(text)
+        workspace.put(p, text)
         loom._cfg = None
     return out
 
@@ -4051,7 +4367,7 @@ def add_profiles(loom: Loom) -> list[str]:
     missing = unprofiled(loom)
     if not missing:
         return []
-    p.write_text(p.read_text().rstrip() + "\n\n" + harness_tables(missing, {}, models_offline(loom)))
+    workspace.put(p, p.read_text().rstrip() + "\n\n" + harness_tables(missing, {}, models_offline(loom)))
     loom._cfg = None
     return [f"config: Harness profiles added for {', '.join(missing)}"]
 
@@ -4059,7 +4375,7 @@ def add_profiles(loom: Loom) -> list[str]:
 def refresh_profiles(loom: Loom) -> list[str]:
     """Re-look-up context windows and ACP commands on lines loom wrote; never touch yours."""
     p = loom.orch / "config.toml"
-    if not p.exists() or not isinstance(loom.cfg.get("harness"), dict):
+    if not p.exists() or loom.follows_hub or not isinstance(loom.cfg.get("harness"), dict):
         return []
     out = add_profiles(loom)
     text = p.read_text()
@@ -4074,7 +4390,7 @@ def refresh_profiles(loom: Loom) -> list[str]:
                 text = new
                 out.append(f"config: {section} {line.split(LOOM_MARK)[0].strip() or key}")
     if text != p.read_text():
-        p.write_text(text)
+        workspace.put(p, text)
         loom._cfg = None
     return out
 
@@ -4152,8 +4468,10 @@ def cmd_shuttle(loom: Loom, a) -> None:
     if not a.id:
         raise LoomError("give a Ticket ID or --frontier")
     loom.refuse_new_session()   # the one door new Sessions go through, rework included (ADR-0024)
-    with loom.lock():
+    with loom.dispatching(), loom.lock():
         t = loom.ticket(a.id)
+        if (why := hubs.waits(loom, t.feature)):   # --force doesn't get past it (ADR-0035)
+            raise LoomError(f"{t.id} can't start yet: {why}")
         s = loom.snapshot()
         c = loom.claim(t.id)
         again = a.force and t.state == "IN_PROGRESS" and c and c.get("by") == "loom"
@@ -4192,10 +4510,10 @@ def cmd_shuttle(loom: Loom, a) -> None:
         old.unlink(missing_ok=True)   # a note from an earlier Session was collected or is stale
         p = loom.claim_path(t.id)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"agent": agent, "role": role, "by": "loom", "harness": d.harness, "model": d.model,
+        workspace.put(p, json.dumps({"agent": agent, "role": role, "by": "loom", "harness": d.harness, "model": d.model,
                                  "route": d.route, "started": iso(), "beat": iso(), "worktree": str(wt), **d.where()}))
         if d.screen:
-            loom.screen_lock(d.place.machine).write_text(t.id + "\n")
+            workspace.put(loom.screen_lock(d.place.machine), loom.mark(t.id) + "\n")
         if t.state != "IN_PROGRESS":
             loom.move(t, "IN_PROGRESS", f"dispatched to {agent}")
         loom.rebuild(promote=False)
@@ -4347,7 +4665,7 @@ def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", 
             more.update(hc=d.machine.hc, rwt=d.rwt, pushed=d.pushed)
         if not ref and old.get("machine") != more["machine"]:
             old["ref"] = ""   # that handle was on another Machine
-    p.write_text(json.dumps({"agent": agent, "role": d.role, "route": d.route, "harness": d.harness, "model": d.model,
+    workspace.put(p, json.dumps({"agent": agent, "role": d.role, "route": d.route, "harness": d.harness, "model": d.model,
                              "started": old.get("started") or iso(), "ref": ref or old.get("ref", ""),
                              "via": via or old.get("via", ""), **more}))
 
@@ -4390,14 +4708,15 @@ def context_lines(loom: Loom, repo: Repo, owns: list[str], role: str, home: str 
     """The short files that apply to this work (ADR-0034): the Hub's SHARED.md and the nearest SPECIALTY.md of each folder
     it owns. No file, no line. `home`: where a worker on another Machine has its copies, with the Hub files its Ticket names."""
     out = []
-    at = lambda p: f"{home}/{p.relative_to(loom.root).as_posix()}" if home else str(p)  # noqa: E731
+    top = loom.top.root   # the Hub's folder, which holds this repo too (ADR-0035); without a Hub, the repo itself
+    at = lambda p: f"{home}/{p.relative_to(top).as_posix()}" if home else str(p)  # noqa: E731
     for p, most in context_files(loom, repo, owns):
         n = ply.lines(p.read_text(errors="replace"))
         if n > most:
-            print(f"note: {p.relative_to(loom.root).as_posix()} has {n} lines, over its {most}: every worker it applies to reads them. Suggest cuts to the user",
+            print(f"note: {p.relative_to(top).as_posix()} has {n} lines, over its {most}: every worker it applies to reads them. Suggest cuts to the user",
                   file=sys.stderr)
         if p.name == ply.SHARED:
-            where = "It names files of the Hub, which isn't on this computer." if home else f"Paths in it start at {loom.root}/."
+            where = "It names files of the Hub, which isn't on this computer." if home else f"Paths in it start at {top}/."
             out.append(f"- Shared facts (read them): {at(p)}. {where} Your repo's own rules win over it. Never change it or the "
                        "files it names: suggest a change in your note.")
         else:
@@ -4409,7 +4728,7 @@ def context_lines(loom: Loom, repo: Repo, owns: list[str], role: str, home: str 
 
 
 def context_files(loom: Loom, repo: Repo, owns: list[str]) -> list[tuple[Path, int]]:
-    shared = loom.root / ply.SHARED
+    shared = loom.top.root / ply.SHARED
     folders = []
     for g in owns or [repo.prefix]:
         g = literal_prefix(draft.norm_glob(g, loom.root))
@@ -4417,10 +4736,10 @@ def context_files(loom: Loom, repo: Repo, owns: list[str]) -> list[tuple[Path, i
             f = g[len(repo.prefix):]
             folders.append(f if (repo.path / f).is_dir() else f.rpartition("/")[0])
     out = []
-    for p, most, top in [*([(shared, ply.SHARED_MAX, loom.root)] if loom.ws and shared.is_file() else []),
+    for p, most, top in [*([(shared, ply.SHARED_MAX, loom.top.root)] if loom.top.ws and shared.is_file() else []),
                          *((p, ply.SPECIALTY_MAX, repo.path) for p in ply.nearest(repo.path, folders))]:
         if p.is_symlink() or not p.resolve().is_relative_to(top.resolve()):   # its text could be anything, and go to another computer
-            print(f"note: {p.relative_to(loom.root)} is a link, so no brief names it; make it a plain file", file=sys.stderr)
+            print(f"note: {p.relative_to(loom.top.root)} is a link, so no brief names it; make it a plain file", file=sys.stderr)
         else:
             out.append((p, most))
     return out
@@ -4428,19 +4747,23 @@ def context_files(loom: Loom, repo: Repo, owns: list[str]) -> list[tuple[Path, i
 
 def hub_files(loom: Loom, t: Ticket) -> list[str]:
     """The Hub's own files a Ticket names, in backticks or as a link: only ones the Hub's git tracks, so nothing private goes."""
-    if not loom.ws or loom.repo_of(t).is_hub:
+    if not loom.hub and (not loom.ws or loom.repo_of(t).is_hub):
         return []   # a Ticket in the Hub has them in its worktree
     text = t.path.read_text()
     names = {x.strip().removeprefix("./").split("#")[0] for x in [*re.findall(r"`([^`\n]+)`", text), *re.findall(r"\]\(([^)\s]+)\)", text)]}
-    tracked = set(git(loom.root, "ls-files", "-z", check=False).split("\0"))
+    top = loom.top.root
+    tracked = set(git(top, "ls-files", "-z", check=False).split("\0"))
+    if loom.hub:   # this repo's own file of that name is the one meant
+        names = {x for x in names if not (loom.root / x).exists()}
     return sorted(x for x in names & tracked if x and not x.startswith(".orchestrator/") and x != ply.SHARED
-                  and (loom.root / x).is_file() and not (loom.root / x).is_symlink())
+                  and (top / x).is_file() and not (top / x).is_symlink())
 
 
 def cmd_ply(loom: Loom, a) -> None:
     """`ply "<fact>"`: add one fact to the Hub's SHARED.md, which every worker reads (ADR-0034)."""
     loom.require_role("orchestrator")
     loom.require_warped()
+    loom = loom.top   # from a Child repo, the fact goes into the Hub's file
     if not loom.ws:
         raise LoomError(f"{ply.SHARED} is for a Hub with Child repos; here, put the fact in CLAUDE.md or AGENTS.md")
     p = loom.root / ply.SHARED
@@ -4552,16 +4875,18 @@ def cmd_pick(loom: Loom, a) -> None:
             if not c or c["agent"] != loom.agent:
                 raise LoomError(f"{t.id}: you hold no Claim to beat; run pick without --beat")
             c["beat"] = iso()
-            loom.claim_path(t.id).write_text(json.dumps(c))
+            workspace.put(loom.claim_path(t.id), json.dumps(c))
             print(f"beat {t.id}")
             return
         if c and loom.claim_live(c) and c["agent"] != loom.agent and c.get("by") != "loom":
             raise LoomError(f"{t.id} is claimed by {c['agent']} (last beat {ago(c['beat'])})")
         if t.state != "IN_PROGRESS":
+            if (why := hubs.waits(loom, t.feature)):
+                raise LoomError(f"{t.id} can't start yet: {why}")
             loom.move(t, "IN_PROGRESS", f"picked by {loom.agent}")
         p = loom.claim_path(t.id)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"agent": loom.agent, "role": loom.role, "session": loom.session,
+        workspace.put(p, json.dumps({"agent": loom.agent, "role": loom.role, "session": loom.session,
                                  "harness": loom.harness, "model": os.environ.get("WEAVE_MODEL", ""),
                                  "started": iso(), "beat": iso(),
                                  "worktree": str(loom.ticket_worktree(t))}))
@@ -4595,7 +4920,7 @@ def touch_beat(loom: Loom, t: Ticket) -> None:
     c = loom.claim(t.id)
     if c and c["agent"] == loom.agent:
         c["beat"] = iso()
-        loom.claim_path(t.id).write_text(json.dumps(c))
+        workspace.put(loom.claim_path(t.id), json.dumps(c))
 
 
 def cmd_knot(loom: Loom, a) -> None:
@@ -5013,7 +5338,7 @@ def file_tickets(loom: Loom, feature: str) -> list[str]:
     """When a Feature's last Ticket is integrated or cancelled, copy each Ticket into its Area on the Feature branch
     (ADR-0029). The originals go once that branch reaches the checkout (`settle_filed`)."""
     tix = loom.tickets(feature)
-    if not tix or any(t.state not in {"INTEGRATED", "CANCELLED"} for t in tix.values()):
+    if not tix or any(t.state not in {"INTEGRATED", "CANCELLED"} for t in tix.values()) or loom.private:
         return []
     have, out = loom.filed(feature), []
     by_repo: dict[str, list[Ticket]] = {}
@@ -5585,6 +5910,11 @@ def cmd_rethread(loom: Loom, a) -> None:
         print("\n".join(f"  {x}" for x in lines) if lines else "  checks: nothing changed that needs you")
         if note := spool.read_note(loom):
             print("\n".join(note))
+        for r in loom.every_record()[1:]:
+            if (q := r.paused()):
+                print(f"  {r.name} has a pause of its own, still on: {pause_line(q)} `/weave-run` there resumes it")
+        if loom.hub and (q := loom.hub.paused()):
+            print(f"  the whole Hub is still paused: {pause_line(q)} Nothing starts here until `/weave-run` in the Hub ({loom.hub.root})")
     report = []
     open_ids = [t.id for t in loom.tickets().values() if t.state in {"IN_PROGRESS", "AWAITING_VERIFICATION"}]
     gone = {tid for tid in open_ids if (c := loom.claim(tid)) and c.get("by") == "loom"
@@ -5646,7 +5976,7 @@ def cmd_host(loom: Loom, a) -> None:
             except H.HarnessError as exc:
                 raise LoomError(str(exc)) from exc
             p = loom.orch / "config.toml"
-            p.write_text(toml_set(p.read_text(), "host.orca", "allowed", "allowed = true  # the user agreed to weave setting Orca up"))
+            workspace.put(p, toml_set(p.read_text(), "host.orca", "allowed", "allowed = true  # the user agreed to weave setting Orca up"))
             loom.event("host-allow", None, host="orca")
         print("Orca set up for weave:\n" + "\n".join(f"  ran {c}" for c in done))
         return
@@ -5794,7 +6124,7 @@ def far_sessions(loom: Loom, t: Ticket) -> list[tuple[str, dict, MA.Machine]]:
 def edit_session(loom: Loom, t: Ticket, s: dict, **more) -> None:
     p = session_files(loom, t, s["agent"])[0].with_name(f"{t.num}-{s['agent']}.json")
     s.update(more)
-    p.write_text(json.dumps(s))
+    workspace.put(p, json.dumps(s))
 
 
 def mirror_note(loom: Loom, t: Ticket) -> None:
@@ -5919,14 +6249,14 @@ def free_screens(loom: Loom) -> list[str]:
         tid = loom.screen_holder(m)
         if not tid:
             continue
-        t = None
+        t, (rec, there) = None, loom.whose(tid)   # the screen is one for the whole Hub
         with contextlib.suppress(LoomError):
-            t = loom.ticket(tid)
+            t = rec.ticket(there)
         if t and t.state == "IN_PROGRESS":
             continue
         why = ""
         for role in ("implementer",) if t else ():
-            s = session_of(loom, t, role)
+            s = session_of(rec, t, role)
             if s.get("screen") and s.get("ref") and s.get("machine") == m.name and s.get("route") == "herdr":
                 st, why = H.session_state("herdr", s["ref"]) if m.main else MA.session_state(m, s["ref"], loom.hc_lines())
                 why = "it is still working" if st == "working" else why if st == "unreachable" else MA.close(s["ref"])
@@ -5961,7 +6291,7 @@ def carry(loom: Loom, t: Ticket, d: Dispatch, text: str, wt: Path) -> tuple[str,
     if (ctx := context_files(loom, repo, t.owns)):   # and the Hub files the Ticket names (ADR-0034)
         named, room = [], MA.PART   # together within what one `hc exec` was tried with
         for rel in hub_files(loom, t):
-            data = (loom.root / rel).read_bytes()
+            data = (loom.top.root / rel).read_bytes()
             with contextlib.suppress(UnicodeDecodeError):   # a logo goes as it is
                 data = loom.clean(data.decode()).encode()
             if len(data) > room:
@@ -5971,7 +6301,7 @@ def carry(loom: Loom, t: Ticket, d: Dispatch, text: str, wt: Path) -> tuple[str,
             files[f"brief/hub/{rel}"] = data
             named.append(rel)
         for p, _ in ctx:
-            files[f"brief/hub/{p.relative_to(loom.root).as_posix()}"] = loom.clean(p.read_text(errors="replace")).encode()
+            files[f"brief/hub/{p.relative_to(loom.top.root).as_posix()}"] = loom.clean(p.read_text(errors="replace")).encode()
         with contextlib.redirect_stderr(io.StringIO()):   # its notes were printed with the first brief
             here = context_lines(loom, repo, t.owns, d.role)
             there = context_lines(loom, repo, t.owns, d.role, f"{d.rwt}/{NOTE_DIR}/brief/hub", named)
@@ -6176,7 +6506,7 @@ def clean_machine(loom: Loom, x: dict) -> list[str]:
             out += stack_down_there(m, x["stack"], x["there"])
         MA.must(m, "git", "worktree", "remove", x["there"], cwd=f"{MA.home_of(m)}/{x['clone']}")
     if x["stack"]:
-        runtime.free_slot(loom.orch / "runtime.json", x["stack"], machine=m.name)
+        loom.free_slot(x["stack"], machine=m.name)
     return out
 
 
@@ -6198,7 +6528,7 @@ def leave_machines(loom: Loom, t: Ticket) -> list[str]:
             loom.event("machine-left", t.id, **x)
             out.append(f"{m.name}: not cleaned up yet ({exc}); `loom rethread` tries again")
     for m in loom.machines.values():
-        if loom.screen_holder(m) == t.id:
+        if loom.screen_holder(m) == loom.mark(t.id):
             loom.screen_lock(m).unlink(missing_ok=True)
     return out
 
@@ -6281,7 +6611,7 @@ def cmd_frame(loom: Loom, a) -> None:
             text = toml_set(text, sec, "sh", f"sh = {json.dumps(m.sh)}  {LOOM_MARK} Git for Windows, for git and its Unix tools")
         text = toml_set(text, sec, "harnesses", f"harnesses = {json.dumps(have)}  {LOOM_MARK} {ver or 'none found'}")
         tomllib.loads(text)   # never leave a config loom can't read
-        p.write_text(text)
+        workspace.put(p, text)
         loom._cfg = None
         loom.event("frame", None, machine=name, harnesses=have)
         loom.rebuild(promote=False)
@@ -6424,7 +6754,7 @@ def run_there(loom: Loom, m: MA.Machine, cmds: list[str], wt: Path, repo: Repo, 
             if env:
                 for line in stack_down_there(m, env["COMPOSE_PROJECT_NAME"], there):
                     print(f"note: {line}", file=sys.stderr)
-                runtime.free_slot(loom.orch / "runtime.json", env["COMPOSE_PROJECT_NAME"], machine=m.name)
+                loom.free_slot(env["COMPOSE_PROJECT_NAME"], machine=m.name)
             MA.must(m, "sh", "-c", drop, "sh", there, cwd=clone)
             for x in refs:
                 MA.must(m, "git", "update-ref", "-d", x, cwd=clone)
@@ -6852,6 +7182,8 @@ def cmd_adopt(loom: Loom, a) -> None:
     """Move a child repo's own .orchestrator/ (from warping it on its own) into this hub."""
     loom.require_role("orchestrator")
     loom.require_warped()
+    if loom.split:
+        raise LoomError("each repo of this Hub keeps its own record (ADR-0035), so there is nothing to adopt")
     if not loom.ws:
         raise LoomError("adopt needs a hub: declare its child repos first with `loom warp --repo NAME=FOLDER`")
     r = loom.repo_named(a.repo)
@@ -7251,9 +7583,7 @@ def write_tapestry(loom: Loom, state: dict) -> Path:
         out = loom.orch / name
         if out.exists() and out.read_text() == body:
             continue
-        tmp = out.with_suffix(out.suffix + ".tmp")
-        tmp.write_text(body)
-        tmp.replace(out)
+        workspace.put(out, body)
     return loom.orch / "dashboard.html"
 
 
@@ -7264,7 +7594,7 @@ def claude_settings(loom: Loom) -> dict:
     Paths are absolute (`//` in a rule), since worktrees sit outside the folder a Session starts in."""
     wts = [loom.wt_root(r) for r in loom.repos()]
     esc = lambda p: re.sub(r"([*?\[\]\\])", r"\\\1", p.resolve().as_posix())  # noqa: E731
-    globs = [esc(p) + "/**/.env*" for p in [loom.root, *wts]] + [esc(loom.orch / d) + "/**" for d in ("carried", "moves")]
+    globs = [esc(p) + "/**/.env*" for p in [loom.root, *wts]] + [esc(o / d) + "/**" for o in dict.fromkeys((loom.orch, loom.top.orch)) for d in ("carried", "moves")]
     return {
         "permissions": {"deny": [f"Read(/{g})" for g in globs]},
         "sandbox": {
@@ -7338,6 +7668,11 @@ def open_sessions(loom: Loom) -> list[dict]:
     return out
 
 
+def all_sessions(loom: Loom) -> list[dict]:
+    """The open Sessions a pause here covers: a Hub's are its own and every Child repo's, with the repo in their ids."""
+    return open_sessions(loom) + [dict(x, id=r.mark(x["id"])) for r in loom.every_record()[1:] for x in open_sessions(r)]
+
+
 def session_text(x: dict) -> str:
     host = {"native": "sub-agent", "sequential": "this Session", "manual": "pasted"}.get(x["route"], x["route"] or "?")
     host = f"{x['machine']} · {host}" if x.get("machine") else host
@@ -7351,10 +7686,12 @@ def cmd_tie(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
     already = loom.paused()
-    sessions = open_sessions(loom)
+    sessions = all_sessions(loom)
     if not already:
         start_pause(loom, a.reason or "")
-        print("paused: no new Sessions start until `/weave-run` resumes" + (f" ({a.reason})" if a.reason else ""))
+        print("paused: no new Sessions start until `/weave-run` resumes" + (f" ({a.reason})" if a.reason else "")
+              + (f". This covers the Hub and {', '.join(r.name for r in loom.every_record()[1:])}" if len(loom.every_record()) > 1 else "")
+              + (f". This covers {loom.name} only; `loom tie` in the Hub ({loom.hub.root}) pauses everything" if loom.hub else ""))
     elif not a.checkpoint:
         print(f"{pause_line(already)} (already paused)")
     print("running Sessions (they keep going; their notes are collected on resume):" if sessions else
@@ -7387,7 +7724,7 @@ def cmd_tie(loom: Loom, a) -> None:
 
 
 def start_pause(loom: Loom, reason: str) -> None:
-    sessions = [x["id"] for x in open_sessions(loom)]   # may ask other Machines, so before the lock
+    sessions = [x["id"] for x in all_sessions(loom)]   # may ask other Machines, so before the lock
     with loom.lock():
         loom.event("pause", None, reason=loom.clean(reason), tips=branch_tips(loom), dirty=dirty_counts(loom), sessions=sessions)
         loom.rebuild(promote=False)
@@ -7405,12 +7742,265 @@ def session_closed(loom: Loom, x: dict) -> None:
 
 def cmd_spool(loom: Loom, a) -> None:
     """Move work in progress to another app or computer (v0.25, ADR-0031)."""
-    api = argparse.Namespace(open_sessions=open_sessions, collect=collect, session_text=session_text, session_of=session_of,
+    if loom.hub:
+        raise LoomError(f"a Move always takes the whole Hub. Run it there: cd {shlex.quote(str(loom.hub.root))} && loom spool")
+    api = argparse.Namespace(open_sessions=open_sessions, all_sessions=all_sessions, collect=collect, session_text=session_text, session_of=session_of,
                              session_closed=session_closed, pause=start_pause, version=LOOM_VERSION)
     try:
         spool.run(loom, a, api)
     except spool.Far as exc:
         raise LoomError(str(exc)) from None
+
+
+# ---------------------------------------------------------------- a record per repo: Hub tasks and seats (v0.27, ADR-0035)
+
+LIVE = ("records", "hub_tasks", "hub_next", "under", "seats")   # read from other repos' records when asked, never kept in STATE.json
+
+
+def task_facts(loom: Loom) -> list[dict]:
+    return [{"slug": t.slug, "title": t.title, "closed": t.closed, "checks": t.checks, "parts": [] if t.closed else hubs.look(loom.top, t)}
+            for t in hubs.tasks(loom.top)]
+
+
+def refresh_live(hub: Loom) -> None:
+    """After a Child repo's change: what the Hub's dashboard shows of its repos, read again. Nothing else in it is touched."""
+    from tapestry import read_state, render_state  # sibling module
+    p = hub.orch / "state.js"
+    state = read_state(p.read_text()) if p.exists() else None
+    if state is None:
+        return
+    for k in LIVE:
+        state.pop(k, None)
+    state.update(hub.clean_obj(hub_facts(hub)), generated=iso())
+    workspace.put(p, render_state(state))
+
+
+def hub_facts(loom: Loom) -> dict:
+    """What a Hub shows of its repos, and a Child repo of its Hub: {} anywhere else."""
+    if loom.hub:
+        mine = [t for t in task_facts(loom) if not t["closed"] and any(p["repo"] == loom.name for p in t["parts"])]
+        return {"under": {"root": str(loom.hub.root), "name": loom.hub.root.name, "as": loom.name}, "hub_tasks": mine, "seats": seat_facts(loom)}
+    if not loom.split:
+        return {}
+    recs, nxt = [], []
+    kids = {r.name: r for r in loom.every_record()[1:]}
+    for r in loom.repos()[1:]:
+        k = kids.get(r.name)
+        if not k:
+            recs.append({"name": r.name, "path": r.prefix, "missing": True})
+            nxt.append(f"record: {r.name} has none yet → loom warp")
+            continue
+        tix, ok = list(k.tickets().values()), k.approved_features()
+        n = {s: sum(t.state == s for t in tix) for s in STATES}
+        feats = [f for f in k.features() if any(t.feature == f for t in tix)]
+        waiting_plan = [f for f in feats if f not in ok and k.gate("plan_approval")]
+        p = k.paused()
+        recs.append({"name": r.name, "path": r.prefix, "features": len(feats), "tickets": len(tix), "counts": n,
+                     "unapproved": waiting_plan, "paused": pause_line(p) if p else "", "seats": seat_facts(k),
+                     "running": [{"id": t.id, "title": t.title, "state": t.state} for t in tix if t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION")]})
+        there = f"(cd {shlex.quote(str(r.path))})"
+        nxt += [f"human: {r.name}: approve plan for '{f}' → loom thread {f} --approve  {there}" for f in waiting_plan]
+        todo = [t.id for t in tix if t.state in DISPATCHABLE | {"VERIFIED", "AWAITING_VERIFICATION"} and not hubs.waits(k, t.feature)]
+        if todo and not p:
+            nxt.append(f"{r.name}: {len(todo)} Ticket{'s' if len(todo) != 1 else ''} can go on → /weave-run {there}")
+    tasks = task_facts(loom)
+    for t in tasks:
+        if not t["closed"] and t["parts"] and all(p["done"] for p in t["parts"]):
+            nxt.append(f"human: every part of '{t['slug']}' is merged; close it → loom braid {t['slug']} --close")
+        nxt += [f"human: {p['repo']}: merge '{p['feature']}' into its base branch, by a pull request there (Hub task '{t['slug']}')"
+                for p in t["parts"] if not p["done"] and "not merged" in p["words"]]
+    return {"records": recs, "hub_tasks": tasks, "hub_next": nxt, "seats": seat_facts(loom)}
+
+
+def seat_facts(loom: Loom) -> list[dict]:
+    return [{"area": s.get("area", ""), "harness": s.get("harness", ""), "since": s["at"], "beat": s["beat"], "stopped": hubs.stopped(loom, s)}
+            for s in hubs.seats(loom)]
+
+
+def seat_text(s: dict) -> str:
+    return (f"managed by a {(s['harness'] + ' Session').strip()}" + (f" for Area {s['area']}" if s["area"] else "")
+            + (f" that has stopped ({s['stopped']})" if s["stopped"] else f", last active {ago(s['beat'])}"))
+
+
+def task_lines(t: dict) -> list[str]:
+    out = [f"  {t['slug']}  {t['title']}  " + (f"closed {t['closed']}" if t["closed"] else f"{sum(p['done'] for p in t['parts'])} of {len(t['parts'])} parts merged")]
+    for p in t["parts"] if not t["closed"] else []:
+        out.append(f"    {p['repo']:<14} {p['feature']:<24} " + (f"waits for {', '.join(p['waits'])} · " if p["waits"] else "") + p["words"])
+    return out
+
+
+def hub_lines(loom: Loom, s: dict) -> list[str]:
+    """For `loom pattern`: the Hub's repos and tasks, read just now."""
+    out = []
+    if (u := s.get("under")):
+        out.append(f"part of the Hub {u['name']} ({u['root']}) as {u['as']}: its settings and its limits on Sessions apply")
+        if (x := hubs.ignored_limits(loom.own_cfg)):
+            out.append(f"note: {', '.join(x)} in this repo's config does nothing; the Hub sets the limits on Sessions")
+    out += [f"this record is {seat_text(x)}" for x in s.get("seats") or []]
+    for r in s.get("records") or []:
+        out += ["repos (each keeps its own record; read just now):"] if r is s["records"][0] else []
+        out.append(f"  {r['name']:<14} {r['path']:<24} " + ("no record yet" if r.get("missing") else " · ".join(x for x in (
+            f"{hubs.many(r['features'], 'Feature')}, {r['counts']['INTEGRATED']} of {r['tickets']} Tickets integrated",
+            f"{len(r['running'])} under way" if r["running"] else "", r["paused"], *map(seat_text, r["seats"])) if x)))
+    out += [f"note: not in this clone: {', '.join(gone)}" for gone in [workspace.absent(loom.root)] if gone]
+    if (ts := s.get("hub_tasks")):
+        out.append("Hub tasks:")
+        out += [x for t in ts if not t["closed"] for x in task_lines(t)]
+        if (n := sum(bool(t["closed"]) for t in ts)):
+            out.append(f"  {n} closed (`loom braid` lists them)")
+    return out
+
+
+def cmd_braid(loom: Loom, a) -> None:
+    """Hub tasks: which part of a larger piece of work each repo does, and in what order (ADR-0035)."""
+    loom.require_role("orchestrator")
+    loom.require_warped()
+    changes = any((a.title, a.about, a.part, a.after, a.check, a.no_checks, a.drop, a.merged, a.close))
+    if not loom.split and not loom.hub:
+        raise LoomError("Hub tasks are for a Hub whose repos each keep their own record" +
+                        (" (`loom workspace records` shows how to move this one)" if loom.ws else "; a single repo needs only Features"))
+    if loom.hub and changes:
+        raise LoomError(f"Hub tasks are changed in the Hub: cd {shlex.quote(str(loom.hub.root))}")
+    if not changes:
+        ts = [t for t in task_facts(loom) if a.task in (None, t["slug"])]
+        if a.task and not ts:
+            raise LoomError(f"no Hub task '{a.task}'")
+        for t in ts:
+            print("\n".join(loom.clean(x) for x in task_lines(t)))
+            if a.task:
+                print("\n".join(f"    check: {c}" for c in t["checks"]) or "    no checks across the repos")
+        return None if ts else print("no Hub tasks yet: loom braid <task> --part REPO=FEATURE --part REPO=FEATURE --after REPO=REPO")
+    if not a.task or not hubs.SLUG_RE.fullmatch(a.task):
+        raise LoomError("name the Hub task with small letters, digits and '-': loom braid <task> --part REPO=FEATURE …")
+    with loom.lock():
+        have = {t.slug: t for t in hubs.tasks(loom)}
+        t = have.get(a.task) or hubs.Task(a.task, a.title or a.task)
+        if t.closed:
+            raise LoomError(f"'{t.slug}' was closed on {t.closed}; start a new Hub task for more work")
+        if a.task not in have and not a.part:
+            raise LoomError(f"no Hub task '{a.task}' yet; start it with its parts: --part REPO=FEATURE")
+        t.title = loom.clean(a.title).strip() if a.title else t.title
+        t.about = loom.clean(read_note(a.about)).strip() if a.about else t.about
+        if re.search(r"^(#|\*\*Status:)", t.about, re.M):
+            raise LoomError("--about is plain text: no headings and no Status line")
+        names = [r.name for r in loom.repos()]
+        for x in a.drop:
+            if not t.part(x):
+                raise LoomError(f"'{t.slug}' has no part in '{x}'")
+            t.parts = [hubs.Part(p.repo, p.feature, [y for y in p.after if y != x]) for p in t.parts if p.repo != x]
+        for x in a.part:
+            repo, _, feature = x.partition("=")
+            if repo not in names or not hubs.SLUG_RE.fullmatch(feature):
+                raise LoomError(f"--part takes REPO=FEATURE, with a repo of this Hub ({', '.join(names)}) and a Feature's name, not '{x}'")
+            if (p := t.part(repo)):
+                p.feature = feature
+            else:
+                t.parts.append(hubs.Part(repo, feature))
+        for x in a.after:
+            repo, _, rest = x.partition("=")
+            after = [y.strip() for y in rest.split(",") if y.strip()]
+            if bad := [y for y in (repo, *after) if not t.part(y)]:
+                raise LoomError(f"--after {x}: '{t.slug}' has no part in {', '.join(bad)}")
+            t.part(repo).after = after
+        if ring := hubs.circle([x for x in have.values() if x.slug != t.slug] + [t]):
+            raise LoomError(f"these parts wait for each other: {', '.join(ring)}. Split one of them into two Features")
+        t.checks = ([] if a.no_checks else t.checks) + [c for c in a.check if a.no_checks or c not in t.checks]
+        if any("`" in c or "\n" in c for c in t.checks):
+            raise LoomError("--check is one command, with no backtick in it")
+        if a.merged:
+            p, rec = t.part(a.merged), hubs.record_named(loom, a.merged)
+            if not p or not rec:
+                raise LoomError(f"'{t.slug}' has no part in '{a.merged}'")
+            tix = rec.tickets(p.feature)
+            if not tix or any(x.state not in {"INTEGRATED", "CANCELLED"} for x in tix.values()):
+                raise LoomError(f"{a.merged}'s Feature {p.feature} still has open Tickets, so it can't be merged yet")
+            rec.event("merged", None, feature=p.feature, said="the user")
+        if a.title or a.about or a.part or a.after or a.check or a.no_checks or a.drop or a.merged:
+            if t.slug not in have or t != hubs.read_task(hubs.tasks_dir(loom) / f"{t.slug}.md"):
+                hubs.write_task(loom, t)
+            loom.event("braid", None, task=t.slug, closed=False, parts={p.repo: p.feature for p in t.parts})
+            loom.rebuild()
+    if a.close:
+        close_task(loom, t.slug)
+    fact = next(x for x in task_facts(loom) if x["slug"] == t.slug)
+    print("\n".join(["Hub task" + (" closed" if a.close else "")] + task_lines(fact)))
+
+
+def close_task(loom: Loom, slug: str) -> None:
+    """The user closes a Hub task: every part merged, every check passed. The checks run without the lock, since they may
+    take long or run loom themselves; so the task and its parts are read again before it closes."""
+    path = hubs.tasks_dir(loom) / f"{slug}.md"
+
+    def ready() -> hubs.Task:
+        t = hubs.read_task(path)
+        if left := [p for p in hubs.look(loom, t) if not p["done"]]:
+            raise LoomError(f"'{slug}' can't close yet:\n" + "\n".join(f"  {p['repo']}: {p['words']}" for p in left))
+        return t
+    with loom.lock():
+        t = ready()
+    for c in t.checks:
+        rc, out, _ = loom.sh(c, loom.root)
+        print(f"  {'✓' if rc == 0 else '✗'} {c}")
+        if rc != 0:
+            raise LoomError(f"'{slug}' stays open: `{c}` failed\n{out}")
+    with loom.lock():
+        if not path.exists() or ready() != t:
+            raise LoomError(f"'{slug}' stays open: it was changed while its checks ran. Run this again")
+        t.closed = now().strftime("%Y-%m-%d")
+        hubs.write_task(loom, t)
+        loom.event("braid", None, task=slug, closed=True, parts={p.repo: p.feature for p in t.parts})
+        loom.rebuild()
+
+
+def cmd_seat(loom: Loom, a) -> None:
+    """Which Session manages this repo, or one of its Areas (ADR-0035)."""
+    loom.require_role("orchestrator")
+    loom.require_warped()
+    if not loom.name:
+        raise LoomError("only the repos of a Hub with a record per repo have a managing Session")
+    st = areas.load(loom.root) if a.area else None
+    if a.area and a.area not in {x.code for x in (st.areas if st else []) if not x.repo}:
+        raise LoomError(f"no Area {a.area} in {loom.root.name}")
+    if a.leave:
+        with loom.lock():
+            s, m = hubs.seat(loom, a.area), hubs.me(loom)
+            if s and m and not hubs.same(s, m):
+                raise LoomError(f"another Session manages {hubs.place_of(loom, a.area)}; only it can give that up")
+            hubs.seat_file(loom, a.area).unlink(missing_ok=True)
+        return print(f"nobody manages {hubs.place_of(loom, a.area)} now")
+    if a.area or a.take:
+        with loom.lock():
+            note = hubs.take(loom, a.area, a.take, iso())
+            if a.area and (s := hubs.seat(loom)) and (m := hubs.me(loom)) and hubs.same(s, m):
+                hubs.seat_file(loom).unlink(missing_ok=True)   # it manages the Area, no longer the whole repo
+        return print(note or f"this Session manages {hubs.place_of(loom, a.area)}" if hubs.me(loom) else
+                     "loom can't tell Sessions apart here, so nobody is kept out")
+    print("\n".join(seat_text(s) for s in seat_facts(loom)) or f"nobody manages {hubs.place_of(loom)}; the first Session that works here does")
+
+
+WORK = {"shuttle", "collect", "wait", "inspect", "darn", "bind", "snag", "cut", "rethread"}   # what only the managing Session does
+
+
+def sit_down(loom: Loom, a) -> None:
+    """Under a Hub with a record per repo: one Session at a time does a repo's work. Looking and pausing are free to all."""
+    if loom.role != "orchestrator" or not loom.name or not loom.warped:
+        return
+    approves = a.cmd == "thread" and not a.proofs and (a.approve or not loom.gate("plan_approval"))
+    looks = a.cmd not in WORK and not approves or getattr(a, "frontier", False) or getattr(a, "human", None) or getattr(a, "remove_volumes", None)
+    with loom.lock():
+        if looks:
+            return hubs.beat(loom, iso()) if a.cmd != "seat" else None
+        ids = [x for x in [getattr(a, "id", None), *(getattr(a, "ids", None) or [])] if x]
+        areas_ = [] if a.cmd == "rethread" or (a.cmd == "collect" and not ids) else ["" for _ in ids[:1]] or [""]
+        if ids and hubs.seats(loom):
+            tix = loom.tickets()
+            areas_ = [tix[i].area if i in tix else "" for i in ids]
+        if approves and hubs.seats(loom):
+            tix = loom.tickets(a.feature)
+            mark_areas(loom, tix)
+            areas_ = [t.area for t in tix.values()] or [""]
+        if (note := hubs.guard(loom, areas_, iso(), sit=not approves)):
+            print(note, file=sys.stderr)
 
 
 def ticket_of_branch(branch: str) -> str | None:
@@ -7425,10 +8015,14 @@ def resume_checks(loom: Loom, pause: dict | None) -> list[str]:
     d = (pause or {}).get("data") or {}
     since = (pause or {}).get("ts", "")
     evs = [e for e in loom.events()[0] if e.get("ts", "") >= since] if pause else []
-    bound = {e["ticket"].split("/")[0] for e in evs if e.get("ev") == "transition" and e.get("ticket")
-             and (e.get("data") or {}).get("to") == "INTEGRATED"}
+    done = lambda es: {e["ticket"].split("/")[0] for e in es if e.get("ev") == "transition" and e.get("ticket")  # noqa: E731
+                       and (e.get("data") or {}).get("to") == "INTEGRATED"}
+    bound = done(evs)
     had = set(d.get("sessions") or [])
-    tickets = loom.tickets()
+    recs = {r.name: r for r in loom.every_record()[1:]}   # a Hub's pause covered these too
+    bound_in = {n: done([e for e in r.events()[0] if e.get("ts", "") >= since]) if pause else set() for n, r in recs.items()}
+    tickets = [(loom, t, t.id) for t in loom.tickets().values()] + \
+        [(r, t, r.mark(t.id)) for r in recs.values() for t in r.tickets().values()]
     if pause:
         now_tips = branch_tips(loom)
         for repo, old in (d.get("tips") or {}).items():
@@ -7441,7 +8035,8 @@ def resume_checks(loom: Loom, pause: dict | None) -> list[str]:
                     out.append(f"branch {b}{where} appeared since the pause")
                 elif old[b] != cur[b]:
                     tid = ticket_of_branch(b)
-                    if (tid and tid in had) or (not tid and b.removeprefix("weave/") in bound):
+                    shown = recs[repo].mark(tid) if tid and repo in recs else tid
+                    if (tid and shown in had) or (not tid and b.removeprefix("weave/") in bound_in.get(repo, bound)):
                         continue   # its own Session, or a bind
                     out.append(f"branch {b}{where} moved since the pause ({old[b]} → {cur[b]}), not by loom")
         for repo, n in dirty_counts(loom).items():
@@ -7449,26 +8044,26 @@ def resume_checks(loom: Loom, pause: dict | None) -> list[str]:
             if n > before:
                 out.append(f"{loom.root.name if repo == HUB else repo}: {n} uncommitted files in the main checkout "
                            f"({before} at the pause)")
-    for t in tickets.values():
-        wt = loom.ticket_worktree(t)
-        if wt.exists() and t.state not in {"INTEGRATED", "CANCELLED"} and not loom.claim_live(loom.claim(t.id)) \
-                and t.id not in had:
+    for rec, t, tid in tickets:
+        wt = rec.ticket_worktree(t)
+        if wt.exists() and t.state not in {"INTEGRATED", "CANCELLED"} and not rec.claim_live(rec.claim(t.id)) \
+                and tid not in had:
             n = len(git(wt, "status", "--porcelain", check=False).splitlines())
             if n:
-                out.append(f"{t.id}: its worktree has {n} uncommitted changes and no Session is working there")
-    for x in open_sessions(loom):
+                out.append(f"{tid}: its worktree has {n} uncommitted changes and no Session is working there")
+    for x in all_sessions(loom):
         out.append(f"Session {session_text(x)}")
     if loom.isolate:
         up = runtime.running()
         if up is None:
             out.append("docker didn't answer: stack checks skipped")
         else:
-            for t in tickets.values():
-                wt = loom.ticket_worktree(t)
-                if wt.exists() and loom.compose_of(wt):
-                    name = loom.project_of(wt, loom.repo_of(t))
+            for rec, t, tid in tickets:
+                wt = rec.ticket_worktree(t)
+                if wt.exists() and rec.compose_of(wt):
+                    name = rec.project_of(wt, rec.repo_of(t))
                     if name in up and not up[name].startswith("running"):
-                        out.append(f"{t.id}: its stack {name} is {up[name]}")
+                        out.append(f"{tid}: its stack {name} is {up[name]}")
     with contextlib.suppress(Exception):
         facts = ((((loom.lens_data() or {}).get("deploy") or {}).get("picture") or {}).get("facts")) or {}
         for svc, f in facts.items():
@@ -7481,14 +8076,14 @@ def resume_checks(loom: Loom, pause: dict | None) -> list[str]:
 def status_facts(loom: Loom, state: dict) -> dict:
     """What STATUS.md needs beyond the snapshot. Read for free; never an environment variable's value."""
     tix = state.get("tickets") or {}
-    p = loom.paused()
+    p = loom.paused() or (loom.hub.paused() if loom.hub else None)
     commits = {}
     for e in loom.events()[0]:
         dd = e.get("data") or {}
         if e.get("ev") == "transition" and dd.get("to") == "INTEGRATED" and e.get("ticket"):
             commits[e["ticket"]] = dd.get("commit", "")
     adr = loom.root / "docs" / "adr"
-    mv = spool.lock_of(loom)
+    mv = spool.lock_of(loom.top)
     facts = {"moved": {"to": mv["to"], "at": mv["at"]} if mv else None, "paused": {"since": pause_when(p), "reason": (p.get("data") or {}).get("reason", "")} if p else None,
              "commits": commits, "adrs": sorted(str(f.relative_to(loom.root)) for f in adr.glob("*.md")) if adr.is_dir() else [],
              "worktree_of": {}, "worktrees": []}
@@ -7499,6 +8094,8 @@ def status_facts(loom: Loom, state: dict) -> dict:
             by_path[str(wt.resolve())] = t.id
             if wt.exists() and t.id in tix:
                 facts["worktree_of"][t.id] = str(wt)
+        for r in loom.every_record()[1:]:
+            by_path.update({str(r.ticket_worktree(t).resolve()): r.mark(t.id) for t in r.tickets().values()})
     stacks, warnings = [], []
     want_stacks = loom.isolate
     for r in loom.repos():
@@ -7559,6 +8156,14 @@ def cmd_workspace(loom: Loom, a) -> None:
     """`workspace plan`: print the one-folder layout for repos that belong together; `--apply` runs the moves,
     `git worktree repair` and `adopt` after the user said yes. Never `git init`, never a remote, never a push."""
     loom.require_role("orchestrator")
+    if a.action == "records":
+        return rehome.run(loom, a, argparse.Namespace(
+            Loom=Loom, prefix_paths=prefix_paths, open_sessions=open_sessions, session_text=session_text, record_answers=record_answers,
+            record_question=record_question, save_answer=save_answer, agent_files=agent_files, upsert_block=upsert_block,
+            agents_block=agents_block, context_index=context_index, write_context_files=write_context_files, iso=iso, version=LOOM_VERSION,
+            CONTEXT_MARK=CONTEXT_MARK))
+    if loom.hub:
+        raise LoomError(f"this repo is already part of the Hub {loom.hub.root}")
     if loom.ws:
         raise LoomError("this repo is already a hub; add a child with `loom warp --repo NAME=FOLDER`")
     paths = [Path(x).expanduser().resolve() for x in a.repos] or \
@@ -7618,8 +8223,7 @@ def cmd_workspace(loom: Loom, a) -> None:
             r2 = subprocess.run([sys.executable, str(LOOM_PATH), "adopt", n], cwd=hub, capture_output=True, text=True, env=env)
             print(tail(r2.stdout + r2.stderr, 6))
         if plan["pins"]:
-            print("keep each custom worktree folder under its child's table in .orchestrator/config.toml:")
-            print("\n".join(f"  [workspace.{n}] worktree_dir = {json.dumps(v)}" for n, v in plan["pins"].items()))
+            print("\n".join(workspace.pin_lines(plan)))
     else:
         print(f"{hub} isn't a git repo yet. You make it one (loom never runs git init or creates a remote):")
         print("\n".join(workspace.plan_text(plan, after_moves=True)))
@@ -7633,6 +8237,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_parser("help")
     p = sp.add_parser("warp"); p.add_argument("--repo", action="append", metavar="NAME=FOLDER")
     p.add_argument("--decisions", action="append", metavar="NAME", help="the user agreed this child repo holds decisions, not code")
+    p.add_argument("--records", action="append", metavar="NAME=commit|private", help="the user's answer for a public or shared repo (ADR-0035)")
     p.add_argument("--token-mode", choices=list(MODES), help="low token use, or high for more detail (ADR-0021)")
     p = sp.add_parser("adopt"); p.add_argument("repo"); p.add_argument("--clean", action="store_true")
     p = sp.add_parser("thread"); p.add_argument("feature"); p.add_argument("--approve", action="store_true")
@@ -7682,8 +8287,17 @@ def build_parser() -> argparse.ArgumentParser:
     for x in ("--go", "--unpack", "--unlock"):
         g.add_argument(x, action="store_true")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
-    p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan"]); p.add_argument("repos", nargs="*")
+    p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan", "records"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
+    p.add_argument("--records", action="append", metavar="NAME=commit|private", help="with `records`: the user's answer for a public or shared repo")
+    p = sp.add_parser("braid"); p.add_argument("task", nargs="?"); p.add_argument("--title"); p.add_argument("--about", metavar="FILE")
+    p.add_argument("--part", action="append", default=[], metavar="REPO=FEATURE"); p.add_argument("--after", action="append", default=[], metavar="REPO=REPO,…")
+    p.add_argument("--check", action="append", default=[], metavar="COMMAND"); p.add_argument("--no-checks", action="store_true")
+    p.add_argument("--drop", action="append", default=[], metavar="REPO")
+    p.add_argument("--merged", metavar="REPO", help="the user says this part is merged"); p.add_argument("--close", action="store_true", help="only on the user's yes")
+    p = sp.add_parser("seat"); p.add_argument("area", nargs="?", default="")
+    g = p.add_mutually_exclusive_group(); g.add_argument("--take", action="store_true", help="only when the user says the other Session is closed")
+    g.add_argument("--leave", action="store_true")
     p = sp.add_parser("host"); p.add_argument("name", nargs="?"); p.add_argument("--allow", action="store_true")
     p = sp.add_parser("frame"); p.add_argument("machine")
     p = sp.add_parser("wait"); p.add_argument("ids", nargs="+"); p.add_argument("--timeout", type=float, default=4 * 3600)
@@ -7712,7 +8326,7 @@ COMMANDS = {
     "checklist": cmd_checklist, "pipeline": cmd_pipeline, "selvage": cmd_selvage,
     "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect, "tie": cmd_tie, "workspace": cmd_workspace,
     "frame": cmd_frame, "ply": cmd_ply, "weft": cmd_weft, "migrate": cmd_migrate,
-    "spool": cmd_spool,
+    "spool": cmd_spool, "braid": cmd_braid, "seat": cmd_seat,
 }
 
 
@@ -7735,7 +8349,9 @@ def main(argv: list[str] | None = None) -> int:
             cmd_welcome(loom, args)
         else:
             loom = Loom()
-            spool.refuse_if_locked(loom, args)
+            spool.refuse_if_locked(loom.top, args)
+            rehome.refuse_if_moving(loom, args)
+            sit_down(loom, args)
             COMMANDS[args.cmd](loom, args)
     except (LoomError, WorkspaceError, MA.MachineError, spool.SpoolError) as exc:
         msg = f"loom: {exc}"

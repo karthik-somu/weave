@@ -1,6 +1,6 @@
 # Each repo keeps its own record, and the Hub points to it
 
-**Status:** accepted, to be built in v0.27 (decided in a grilling session on 2026-12-23). Details are in `docs/proposals/hubs-and-leads.md`. This replaces the Hub-only record of ADR-0011 (decision 5) and amends ADR-0004 and ADR-0006.
+**Status:** accepted (decided in a grilling session on 2026-12-23), built in v0.27. Details are in `docs/proposals/hubs-and-leads.md`. This replaces the Hub-only record of ADR-0011 (decision 5) and amends ADR-0004 and ADR-0006.
 
 ADR-0011 put every Ticket in the Hub, so that Child repos stayed free of weave files and one Feature could span repos. In use, that has two costs. Work inside a Child repo depends on the Hub, and `/weave-run` there acts on every repo's Tickets. And the Hub fills up with the tasks of every folder under it.
 
@@ -37,3 +37,13 @@ ADR-0011 put every Ticket in the Hub, so that Child repos stayed free of weave f
 - **One record in the Hub, with each Session limited to its repo.** Less to build, and one place to look. The user wants sub-folder tasks out of the Hub, and Child repos that work without it.
 - **Copy each repo's status into the Hub.** Faster to show, but wrong as soon as someone works in the Child repo.
 - **A record per folder.** An Area isn't a git repo, so its record would have no history of its own.
+
+## Built differently (2026-12-23)
+
+What the decisions left open, and how it was settled. More detail is in "Built differently (v0.27, part 1)" in `docs/proposals/hubs-and-leads.md`.
+
+- **A part of a Hub task is finished when it is merged into its repo's base branch** (the user, 2026-12-23). The part after it can't start before that.
+- **`[workspace] records = "own"` marks a Hub like this.** A new Hub gets it from `warp`, and an existing one when the user moves it. Without it, a Hub works as before v0.27.
+- **When loom can't tell whether a repo is shared, it asks,** as for one that is.
+- **A Session is recognised by its Harness's session id, else by its process.** One with neither isn't kept out.
+- **A Child repo cloned without its Hub** can't know that one of its Features is waiting for another repo.

@@ -109,12 +109,24 @@ The sub-agent that carries out one Ticket inside its own Session.
 _Avoid_: worker, sub-agent (as a role name), coder
 
 **Hub**:
-A git repo whose `.orchestrator/` holds every weave record for itself and the Child repos it declares in `[workspace]`. Paths in its records are hub-relative: a Child repo's file starts with that repo's folder.
+A git repo that holds other repos in its folder and declares them in `[workspace]`. Its own record has its own Tickets, its Hub tasks and where each Child repo is. A Hub from before v0.27 that hasn't moved holds every Child repo's records too.
 _Avoid_: monorepo, umbrella repo, parent repo
 
 **Child repo**:
-A separate git repo inside a Hub's folder, with its own `origin`, base branch and suite, and no weave files of its own. A Ticket's `**Repo:**` names the one repo it changes.
+A separate git repo inside a Hub's folder, with its own `origin`, base branch, suite, record and Weave map.
 _Avoid_: submodule, sub-repo, package
+
+**Record**:
+A repo's `.orchestrator/`: its Tickets, history, Weave map and settings.
+_Avoid_: state folder, database
+
+**Hub task**:
+A piece of work that spans repos, kept in the Hub: one part per repo, each an ordinary Feature there, and which part waits for which. A part is finished once it is merged into its repo's base branch. The user closes the task.
+_Avoid_: epic, cross-repo Feature, parent Ticket
+
+**Seat**:
+The claim of the one Session that manages a repo or Area at a time. Others can look but not start work there.
+_Avoid_: lock, owner
 
 **Pause**:
 A deliberate stopping point (`/weave-pause`, `loom tie`): a `pause` event after which no new Session starts until `/weave-run` resumes. Running Sessions are never stopped, and the user's own changes are never touched. Not a Ticket's `PAUSED` state, which means its Session ended without finishing.

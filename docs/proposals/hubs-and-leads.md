@@ -1,6 +1,6 @@
 # Proposal: shared context, hubs and leads (v0.26–v0.27)
 
-Status: agreed. `SHARED.md` and `SPECIALTY.md` were built in v0.26 (ADR-0034); ADR-0035 and ADR-0036 are not built. The user confirmed the plan on 2026-12-23. Research: `docs/research/home-repo.md`.
+Status: agreed. `SHARED.md` and `SPECIALTY.md` were built in v0.26 (ADR-0034); Separate records (ADR-0035) were built in v0.27, part 1. ADR-0036 is not built. The user confirmed the plan on 2026-12-23. Research: `docs/research/home-repo.md`.
 
 ## What the user asked for (2026-12-23)
 
@@ -88,3 +88,17 @@ What the order rests on, counted in `loom.py` on 2026-12-23: 61 of 387 functions
 - **A file over its limit is still named in briefs,** with a note to the Orchestrator, so a long file never hides facts.
 - **`SPECIALTY.md` works in a single repo too,** for its Areas. `SHARED.md` is for a Hub only.
 - **Hub files a Ticket names** go to another computer only if the Hub's git tracks them, up to 3 MB in all, and only when one of the two files applies, so briefs without them are unchanged.
+
+## Built differently (v0.27, part 1)
+
+- **"Done" for a part means merged into its repo's base branch** (the user, 2026-12-23), not only integrated on `weave/<feature>`. loom sees ordinary, squashed and rebased merges, here or on the fetched remote branch. When it can't, `loom braid <task> --merged <repo>` records the user's word, which covers only the Tickets integrated by then.
+- **The switch is `[workspace] records = "own"`** in the Hub's config. `warp --repo` writes it when it first makes a Hub, and `loom workspace records --apply` when it moves one. Without it a Hub works as in v0.26, so nothing changes for a Hub until the user moves it.
+- **Names:** `loom braid` for Hub tasks (files in `.orchestrator/tasks/`), `loom seat` for the managing Session, `loom workspace records` for the move, `--records NAME=commit|private` for the answer about a public or shared repo.
+- **A repo loom can't check counts as shared.** It asks `gh` whether the repo is public or has other collaborators. With no `gh`, or no answer, it asks the user. A repo with no remote is committed without a question.
+- **A private record** is kept out of git through the repo's own `.git/info/exclude`, and no tracked file there mentions weave.
+- **The managing Session is recognised** by the Harness's session id, else by the process that started loom. A Harness that gives neither can't be told apart from another, so it isn't kept out. Reading is always allowed. Approving a plan needs the seat to be free or one's own, but doesn't take it, so one Session can plan and another run.
+- **A child cloned without its Hub** can't know that one of its Features is a part that waits. It works alone, as decided.
+- **The Hub's dashboard** is refreshed when a repo under it changes. What it read from other repos goes only in the gitignored `state.js`, never in `STATE.json` or `STATUS.md`.
+- **Moving a Hub** gives a Feature that spans repos one Feature per repo and a Hub task that ties them. New records are built beside the old ones and swapped in, and the old ones stay in `.orchestrator/before-records/`, ignored by git. It refuses while a Session runs, and loom refuses other work there until a move that broke off is run again. Secrets that came with an earlier `/weave-move` must be put back first, and they and the Split record are moved, never copied. A Feature's journey stays in the one repo its spec names. If that repo has no part in the Feature, or none is named, its commands are noted in the Hub task.
+- **`loom migrate`** (Decisions into Areas) runs in the repo it is about, not in the Hub.
+- **The Split record** of a Move also holds each record's event count, and each repo's snapshot holds its plan files even when they are kept out of git, so Rejoin can compare every record.

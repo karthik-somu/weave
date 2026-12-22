@@ -25,7 +25,7 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antig
 
 **Docker stacks (v0.20, ADR-0025).** In a repo with a compose file, every worktree loom makes gets its own Compose project (`COMPOSE_PROJECT_NAME=<repo>-<feature>-<NN>`, `…-canfail` for the can-fail check, `<repo>-<feature>-integration` for `bind`'s suite), set for every command loom runs there and every Session it launches (briefs carry an `export` line, since some Hosts start agents from their own process). Tickets whose stacks publish the same host port run one after the other, unless the repo writes a port as `"${WEAVE_PORT_5432:-5432}:5432"`: loom then sets `WEAVE_PORT_<P>` to P + 100 × the worktree's slot (the first worktree keeps P), and outside weave the default applies. A port that would pass 65535 keeps its own number, and that Ticket waits. A fixed `container_name`, `external: true` volumes or networks and bind mounts outside the repo are warned about at planning, and Tickets using them run one at a time. `bind` runs `docker compose down` without `-v`, so volumes keep their data; `loom bind --remove-volumes <project>` removes one project's volumes after you say yes. `[runtime] isolate = false` switches it all off; with no `docker` command it is skipped.
 
-**Several repos (v0.20, ADR-0026).** A project made of several repos lives in one parent folder, the hub (see [Workspace mode](#workspace-mode)). When a repo points at a sibling with `../` (compose build paths, `file:` dependencies, path dependencies in `pyproject.toml`, `go.mod` or `Cargo.toml`), `loom pattern` prints `siblings:` and `loom workspace plan [<repo>…] [--parent DIR]` prints the moves: each repo and its `<repo>.weave` worktree folder, `git worktree repair`, `loom adopt`, the `.gitignore` lines and the `[workspace]` table. `--apply` runs it after your yes, refuses with uncommitted changes or a running Session, and never runs `git init`, creates a remote or pushes.
+**Several repos (v0.20, ADR-0026).** A project made of several repos lives in one parent folder, the hub (see [Workspace mode](#workspace-mode)). When a repo points at a sibling with `../` (compose build paths, `file:` dependencies, path dependencies in `pyproject.toml`, `go.mod` or `Cargo.toml`), `loom pattern` prints `siblings:` and `loom workspace plan [<repo>…] [--parent DIR]` prints the moves: each repo and its `<repo>.weave` worktree folder, `git worktree repair`, the `.gitignore` lines, the `[workspace]` table and each repo's own record. `--apply` runs it after your yes, refuses with uncommitted changes or a running Session, and never runs `git init`, creates a remote or pushes.
 
 **Other computers (v0.21, ADR-0023).** `/weave-run` can send Sessions to other computers on your network through herdr (`hc`, over SSH), while this one keeps every record and every gate. You add a computer (`hc machine add <ssh target>`), then `loom frame <name>` finds its Harnesses and writes `[machine.<name>]` in `config.toml`. loom pushes the Ticket's branch to a bare clone there (`~/.weave/clones/`), makes a worktree, starts the Harness in an `hc` terminal, and fetches the commits back for the usual checks here.
 - **Where a Ticket runs:** its `**Machine:**` pin, then your `[placement]` rules, then the defaults. Implementers, Test authors and Reviewers go to a free worker, else here at once. Provers and `**Needs:** you-look` Tickets stay here.
@@ -142,20 +142,34 @@ They have a cost: loom, run by an agent, is inside the sandbox too. It can't cop
 
 ### Workspace mode
 
-Use it when one folder holds several separate git repos (each with its own `origin`) and you want a single plan, map and dashboard over all of them, without weave files in each repo. The folder itself must be a git repo with at least one commit: it is the **hub**. Each child repo must be a folder inside it. The hub can gitignore the children.
+Use it when one folder holds several separate git repos (each with its own `origin`). The folder itself must be a git repo with at least one commit: it is the **Hub**. Each child repo must be a folder inside it, and the Hub can gitignore them.
 
 ```bash
-cd ~/work/acme                                   # the hub: a git repo with the children inside it
+cd ~/work/acme                                   # the Hub: a git repo with the children inside it
 python3 <weave>/skills/weave/scripts/loom.py warp --repo plan=acme-plan --repo infra=acme-infra
 ```
 
-`warp` writes only to the hub. It adds `[workspace] repos` to `.orchestrator/config.toml`, plus one `[workspace.<name>]` table per child holding that repo's own base branch and detected test suite. It also gitignores any child worktree folders that fall inside the hub. After that, everything works across the children:
+**Each repo keeps its own record (v0.27, ADR-0035).** `warp` gives every child its own `.orchestrator/`, with its own Tickets and Weave map. You can open a session in `acme-infra`, run `/weave` and `/weave-run` there, and nothing outside it is touched. The Hub keeps its own Tickets, and reads the others' status when you ask or when its dashboard is written.
+
+- **Work across repos.** Plan one Feature in each repo, then tie them together in the Hub: `loom braid launch --part infra=edge --part plan=words --after plan=infra`. loom won't start `plan`'s part, from anywhere, until `infra`'s is merged into its base branch (squashed and rebased merges count). You close the task when every part is merged and its `--check` commands pass.
+- **One session manages a repo or Area at a time.** A second one can look, but not start work, and is told who has it. It can take over when the first has stopped.
+- **Records are committed** with each repo. For a public or shared repo, or one loom can't check with `gh`, it asks first: `--records infra=commit` or `--records infra=private`. A private record stays on this computer, and no tracked file mentions weave.
+- **Settings.** The Hub's config is the default and a child's own keys win, except the limits on Sessions (`run.concurrency`, a Machine's `cap`), which are the Hub's and count every repo together. A child cloned without its Hub works on its own with weave's defaults.
+- **Maps.** Each repo has its own Weave map. The Hub's is an overview with one box per repo.
+- **Pause and move.** `/weave-pause` in the Hub covers every repo, and in a child only that one. `/weave-move` takes the whole Hub.
+
+**A Hub from before v0.27** keeps every repo's records in the Hub, and goes on working as it did. To move it, run `loom workspace records` in the Hub: it prints what goes where and changes nothing. With `--apply` it gives each repo its own record and turns a Feature that spans repos into one Feature per repo plus a Hub task. It refuses while a Session is running. If it breaks off, run it again. The records as they were stay in `.orchestrator/before-records/`, which git ignores, and nothing is committed for you.
+
+<details>
+<summary>How a Hub that hasn't moved works</summary>
 
 - **Paths are hub-relative.** A child's file is `acme-infra/stacks/edge/compose.yml`. The Weave map, `loom draft --outline`, `mend`, plan-item linking (commits are read from each repo's own history), `/unravel` and the dashboard all use these paths. A stamp records one commit per repo (`hub@1a2b3c4+plan@5d6e7f8+infra@9a0b1c2`), so drift is checked per repo.
 - **Tickets name their repo.** `**Repo:** infra` (or `hub` for the hub's own files) is required, and every Owns path must sit under that repo's folder. `loom thread` rejects a Ticket whose Owns spans two repos. A Feature can span repos: each repo it touches gets its own `weave/<slug>` branch, made from that repo's own base branch.
 - **Work happens in the child.** The worktree is `<child>/../<child>.weave/<feature>-<NN>`. Verify, the can-fail check and Proofs run there. `loom bind` merges into the child's feature branch and runs the child's `suite`. When a Feature is done, `loom pattern` lists one PR per repo, each with that repo's `origin` and base branch. Briefs carry `WEAVE_ROOT=<hub>` and tell the agent that the child's own `CLAUDE.md` or `AGENTS.md` rules apply. Run inside a child, `loom` also finds its hub on its own.
 
 **Moving a repo you warped on its own into a hub.** Declare it with `loom warp --repo`, then run `loom adopt <name>`. This copies the child's `.orchestrator/` into the hub. Features get `**Repo:**` and prefixed Owns. The Weave map's Component paths, PROGRESS sources and guide cites gain the child's folder (merged into the hub's map if it already has one), and the child's events are appended. Feature branches and worktrees stay where they are. Then run `loom draft`, `loom draft --progress` and `loom unravel stale` in the hub to re-check and re-stamp what was copied. `loom adopt <name> --clean` also removes the child's `.orchestrator/`, its weave block and "Agent skills" section, and the `docs/agents/` files weave wrote. These are ordinary uncommitted changes: commit them in the child through its usual branch-and-PR flow. Loom never commits in a child.
+
+</details>
 
 ## Unravel
 
@@ -227,7 +241,7 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `gates.scope_change` | `true` | You approve changes to a Ticket's Owns or criteria mid-flight |
 | `gates.human_review_high_risk` | `true` | `Risk: high` Tickets need your review before they count as verified |
 | `gates.max_rework` | `2` | Failed verification rounds before a Ticket is escalated to you |
-| `run.concurrency` | `3` | Tickets in progress at once |
+| `run.concurrency` | `3` | Tickets in progress at once. In a Hub, across all its repos; only the Hub's value counts |
 | `run.stale_minutes` | `30` | A Claim a worker made with `pick` (briefs before v0.15) with no heartbeat for this long counts as dead |
 | `run.session_timeout` | `240` | Minutes with no change to a Session's note, and no Host saying it is still there, before loom counts it as gone |
 | `run.command_timeout` | `900` | Seconds allowed per verification or setup command |
