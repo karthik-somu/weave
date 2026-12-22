@@ -14,15 +14,17 @@ import subprocess
 from pathlib import Path
 
 DIR = Path(__file__).resolve().parent.parent / "reference" / "welcome"
-HARNESSES = ("claude-code", "codex", "opencode", "hermes", "antigravity")
+HARNESSES = ("claude-code", "codex", "opencode", "hermes", "antigravity", "cursor", "grok", "pi")
 TITLES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "hermes": "Hermes",
-          "antigravity": "Antigravity"}
-# How a user calls a skill named `s` in each Harness; checked against each Harness's docs on 2026-12-18
-CALL = {"claude-code": "/{s}", "codex": "${s}", "opencode": "@{s}", "hermes": "/{s}", "antigravity": "/{s}"}
+          "antigravity": "Antigravity", "cursor": "Cursor", "grok": "Grok Build", "pi": "Pi"}
+# How a user calls a skill named `s` in each Harness; checked against each Harness's docs on 2026-12-18 (Cursor, Grok, Pi: 2026-12-22)
+CALL = {"claude-code": "/{s}", "codex": "${s}", "opencode": "@{s}", "hermes": "/{s}", "antigravity": "/{s}",
+        "cursor": "/{s}", "grok": "/{s}", "pi": "/skill:{s}"}
 TOPICS = {"modes": "modes", "machines": "others", "hosts": "others", "rules": "rules", "loop": "loop",
           "start": "what", "harness": "harness", "pause": "pause", "status": "status", "docker": "docker",
           "repos": "repos"}
-ALIASES = {"claude": "claude-code", "claudecode": "claude-code", "agy": "antigravity", "gemini": "antigravity"}
+ALIASES = {"claude": "claude-code", "claudecode": "claude-code", "agy": "antigravity", "gemini": "antigravity",
+           "grok-build": "grok"}
 PLACEHOLDER = re.compile(r"\{\{\s*([a-z_]+)\s*\}\}")
 
 

@@ -17,7 +17,7 @@ One bounded run of one agent in one harness. It starts and ends; it holds no sta
 _Avoid_: conversation, chat, run
 
 **Harness**:
-The agent environment a Session runs in (Claude Code, Codex, Cursor, OpenCode, Hermes).
+The agent environment a Session runs in (Claude Code, Codex, Cursor, OpenCode, Antigravity, Hermes, Grok Build, Pi).
 _Avoid_: provider, platform, environment, IDE
 
 **Harness profile**:

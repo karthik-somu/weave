@@ -128,7 +128,7 @@ class WorkspaceCase(unittest.TestCase):
         sh("git remote add origin git@github.com:acme/northwind-infra.git", self.infra)
         git_init(self.hub, {".gitignore": "/northwind-plan/\n/northwind-infra/\n", "CLAUDE.md": "manager\n",
                             "hub/status.sh": "echo ok\n"})
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_"))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_", "CURSOR_", "GROK_", "ANTIGRAVITY_", "PI_"))}
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
         b = self.base / "bin"
         b.mkdir()

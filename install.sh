@@ -5,7 +5,7 @@
 #   ./install.sh DIR [DIR...]            -> only these folders
 #   ./install.sh --only unravel [DIR...] -> just /unravel, to understand a repo without running weave
 # It ends with a fixed message: where the skills went and the first command in each Harness (ADR-0022).
-# ~/.agents/skills is read by Codex, OpenCode, Gemini and (in a workspace) Antigravity.
+# ~/.agents/skills is read by Codex, OpenCode, Gemini, Cursor, Grok Build, Pi and (in a workspace) Antigravity.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 skills=(weave weave-run weave-pause unravel weave-help)
@@ -48,5 +48,8 @@ First command, in the Harness you use (open a repo there first):
   OpenCode       @weave <objective>     (mention the skill by name; reads ~/.agents/skills)
   Hermes         /weave <objective>     (reads ~/.hermes/skills)
   Antigravity    /weave <objective>     (reads ~/.gemini/config/skills and ~/.agents/skills)
+  Cursor         /weave <objective>     (reads ~/.agents/skills and ~/.claude/skills)
+  Grok Build     /weave <objective>     (reads ~/.agents/skills)
+  Pi             /skill:weave <objective>  (reads ~/.agents/skills)
 The first /weave or /unravel on this computer opens the welcome page in your browser; /weave-help opens it again.
 EOF

@@ -48,7 +48,8 @@ SNAPSHOT = {
         "google/gemini-4-live": 128_000,
     },
 }
-PROVIDER_OF = {"claude-code": "anthropic", "codex": "openai", "antigravity": "google", "gemini": "google"}
+PROVIDER_OF = {"claude-code": "anthropic", "codex": "openai", "antigravity": "google", "gemini": "google",
+               "grok": "xai"}
 LOCAL = {"ollama", "lmstudio", "llamacpp", "llama.cpp"}
 
 

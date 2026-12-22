@@ -83,7 +83,7 @@ class LoomTestCase(unittest.TestCase):
         self.repo.mkdir()
         sh("git init -q -b main && git config user.email t@t && git config user.name t "
            "&& echo hi > README.md && git add . && git commit -qm init", self.repo)
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_"))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_", "CURSOR_", "GROK_", "ANTIGRAVITY_", "PI_"))}
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
         # Deterministic Harnesses and Hosts: only git and python on PATH, no Hosts probed, no catalogue fetched
         self.env.update(isolated_path(self.base), WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", WEAVE_FIBRE_OFFLINE="1", CODEX_HOME=str(Path(self.base) / "codex-home"))

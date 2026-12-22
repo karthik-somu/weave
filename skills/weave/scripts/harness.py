@@ -26,6 +26,7 @@ XS_MAX_OWNS = 2
 #   native: has its own sub-agents · acp: ACP launch commands from the ACP registry, first installed wins
 #   model_flag: how its CLI takes a model (ACP launch when the agent offers no model option; herdr)
 #   overhead: its own system prompt and tools, in tokens (a guess you should correct)
+#   current: variables naming the model its Session runs on now, joined with "/" (used when no models are listed)
 #   one_model: sub-agents can't take a per-call model (Hermes: its delegation config decides)
 KNOWN: dict[str, dict] = {
     "claude-code": {"bin": "claude", "env": ["CLAUDECODE"], "native": True, "acp": ["claude-agent-acp"],
@@ -38,7 +39,8 @@ KNOWN: dict[str, dict] = {
                  "model_flag": "", "overhead": 10_000,
                  # 2.x: no model flag in its TUI; a private server reads the model from inline config (trial)
                  "model_env": "OPENCODE_CONFIG_CONTENT", "tui_args": ["--standalone"]},
-    "antigravity": {"bin": "agy", "env": [], "native": True, "acp": ["agy acp"], "model_flag": "--model",
+    # both are set in its agent's shell (named in agy 1.6.1's own skill text); ANTIGRAVITY_PROJECT_ID is one too
+    "antigravity": {"bin": "agy", "env": ["ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"], "native": True, "acp": ["agy acp"], "model_flag": "--model",
                     "overhead": 15_000},
     "gemini": {"bin": "gemini", "env": ["GEMINI_CLI"], "native": False, "acp": ["gemini --acp"],
                "model_flag": "-m", "overhead": 15_000},
@@ -48,10 +50,19 @@ KNOWN: dict[str, dict] = {
     "kiro": {"bin": "kiro-cli", "env": [], "native": False, "acp": ["kiro-cli acp"], "model_flag": "", "overhead": 15_000},
     "copilot": {"bin": "copilot", "env": [], "native": False, "acp": ["copilot --acp"], "model_flag": "--model",
                 "overhead": 15_000},
-    "cursor": {"bin": "cursor-agent", "env": [], "native": False, "acp": ["cursor-agent acp"], "model_flag": "--model",
-               "overhead": 15_000},
+    # CURSOR_AGENT is the agent's shell; CURSOR_TRACE_ID is also in terminals the user opens, so it isn't used
+    "cursor": {"bin": "cursor-agent", "env": ["CURSOR_AGENT"], "native": True, "acp": ["cursor-agent acp"],
+               "model_flag": "--model", "overhead": 15_000},
+    # Grok Build, where Cursor's docs now point; its tool commands get GROK_SESSION_ID (its changelog, 1.0.4).
+    # GROK_AGENT is also a setting users make, so it isn't used
+    "grok": {"bin": "grok", "env": ["GROK_SESSION_ID"], "native": True, "acp": ["grok agent stdio"],
+             "model_flag": "--model", "overhead": 15_000},
+    # no sub-agents and no ACP of its own (Pi 1.10 docs); after the others, since programs Pi starts inherit its marker
+    "pi": {"bin": "pi", "env": ["PI_CODING_AGENT"], "native": False, "acp": [], "model_flag": "--model",
+           "overhead": 5_000, "current": ["PI_PROVIDER", "PI_MODEL"]},
 }
-ALIASES = {"claude": "claude-code", "claudecode": "claude-code", "agy": "antigravity", "gemini-cli": "gemini"}
+ALIASES = {"claude": "claude-code", "claudecode": "claude-code", "agy": "antigravity", "gemini-cli": "gemini",
+           "grok-build": "grok"}
 
 # Hosts: apps that run Sessions in many Harnesses. env = set in the Sessions they start; ids = the Host's
 # name for each Harness (a profile's `hosts = { t3 = "..." }` overrides). T3's provider instance ids are
@@ -66,7 +77,8 @@ HOSTS: dict[str, dict] = {
              "probe": ["status", "--json"],
              # Orca's `--agent` ids; before routing, loom checks the id against `orca agent installed --json`
              "ids": {"claude-code": "claude", "codex": "codex", "opencode": "opencode", "antigravity": "antigravity",
-                     "hermes": "hermes", "copilot": "copilot", "cursor": "cursor"},
+                     "hermes": "hermes", "copilot": "copilot", "cursor": "cursor", "grok": "grok",
+                     "pi": "pi"},
              "bundle": ["/Applications/Orca.app/Contents/Resources/bin/orca",
                         "~/Applications/Orca.app/Contents/Resources/bin/orca"],
              "running": lambda out: (json.loads(out).get("result") or {}).get("app", {}).get("running", True)},
@@ -74,7 +86,8 @@ HOSTS: dict[str, dict] = {
     "herdr": {"title": "herdr", "bin": "hc", "alt_bin": "herdr-core", "env": ["HC_TERMINAL_ID"],
               "probe": ["server", "status", "--json"],
               "ids": {"claude-code": "claude", "codex": "codex", "opencode": "opencode", "antigravity": "agy",
-                      "gemini": "gemini", "hermes": "hermes", "copilot": "copilot", "cursor": "cursor", "kiro": "kiro"}},
+                      "gemini": "gemini", "hermes": "hermes", "copilot": "copilot", "cursor": "cursor", "kiro": "kiro",
+                      "grok": "grok", "pi": "pi"}},
     # Hermes Agent's kanban board (v0.15): a Host for the Hermes Harness only; its id is the assignee profile
     # ([host.hermes] profile overrides). A kanban worker committed with no approval prompt (trial 2026-12-13)
     "hermes": {"title": "Hermes kanban", "bin": "hermes", "env": [], "probe": ["gateway", "status"],
@@ -88,6 +101,7 @@ HC_READY_TRIES = 3     # each `hc wait` checks in after 45 s (under LAUNCH_TIMEO
 PROBE_TIMEOUT = 5
 NO_SCREEN = "computer_use isn't set to true in its profile"
 LAUNCH_TIMEOUT = 60
+CURRENT = "its current model"   # shown for the Home Harness when its profile lists no models; never passed as a flag
 
 
 class HarnessError(Exception):
@@ -117,9 +131,12 @@ class Profile:
     hosts: dict[str, str] = field(default_factory=dict)
     legacy: bool = False        # read from an old [models.<harness>] table
     computer_use: bool = False  # only the user sets it: this Harness may control a screen (ADR-0023)
+    current: str = ""           # the Home Harness only: the model every tier uses while its profile lists none
 
     def model(self, tier: str) -> str | None:
-        if self.one_model and self.models:
+        if not self.models:
+            return self.current or None
+        if self.one_model:
             return next(iter(self.models.values()))
         return self.models.get(tier)
 
@@ -177,10 +194,28 @@ def detect_home(cfg: dict, environ: dict | None = None) -> str:
     set_ = (cfg.get("run") or {}).get("home") or cfg.get("harness") or "auto"
     if set_ != "auto":
         return canon(set_)
+    return detected(env) or "manual"
+
+
+def detected(environ: dict | None = None) -> str | None:
+    """The Harness whose shell this is, from the variables it sets; None when it sets none weave knows."""
+    env = os.environ if environ is None else environ
     for name, k in KNOWN.items():
         if any(env.get(v) for v in k["env"]):
             return name
-    return "manual"
+    return None
+
+
+def current_model(name: str, environ: dict | None = None) -> str:
+    """The model a Harness's own Session runs on, when it says so (Pi does), else CURRENT."""
+    env = os.environ if environ is None else environ
+    parts = [env.get(v, "") for v in KNOWN.get(name, {}).get("current", [])]
+    return "/".join(parts) if parts and all(parts) else CURRENT
+
+
+def flag_model(model: str) -> str:
+    """The model to pass to a launch: '' (the Harness's own default) for CURRENT."""
+    return "" if model == CURRENT else model
 
 
 def installed(cfg: dict) -> list[str]:
@@ -424,7 +459,7 @@ def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None,
 def launch_t3(p: Profile, model: str, wt: Path, brief: str, title: str = "") -> dict:
     exe = host_bin("t3") or "t3"
     _run([exe, "project", "add", str(wt)])   # already known → harmless failure; thread start reports a real one
-    r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, "--model", model,
+    r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, *(["--model", model] if model else []),
               *(["--title", title] if title else []), "--json",
               str(wt), "-"], cwd=wt, stdin=brief)   # T3's CLI wants flags before its arguments
     if r.returncode != 0:   # exit 2 means "waiting" only with --wait, which loom never passes

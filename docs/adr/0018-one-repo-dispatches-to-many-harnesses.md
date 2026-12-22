@@ -28,6 +28,8 @@ The committed Handover remains the only signal that a session finished. `loom wa
 
 There is no off switch. This release adds no model cost and changes nothing that passes verification, so `DESIGN.md`'s rule narrows to require off switches only for releases that do.
 
+**Added 2026-12-22: a Home Harness with no models listed runs on its current model.** loom knows default models only for Claude Code and Codex. Until now, opening weave in any other Harness detected it and then gave it no Tickets, so switching Harness meant editing `config.toml` first. Now its sub-agents inherit the model you are using, every Tier included. This holds only for the Home Harness and only while its profile lists no models: any `models` you write restore the Tier rule, and `roles = []` keeps it out entirely. Cursor, Grok Build, Antigravity and Pi are detected from variables their agents' shells set.
+
 ## Considered options
 
 - **The Orchestrator model picks a Harness per Ticket.** It costs context on every dispatch, varies between runs, and is invisible until it happens. A rule in loom is free and shows in the plan.

@@ -552,7 +552,8 @@ class Loom:
         else:
             r = run(["git", "rev-parse", "--git-common-dir"], self.cwd, check=False)
             if r.returncode != 0:
-                raise LoomError("not inside a git repository; weave needs git")
+                raise LoomError("not inside a git repository; weave needs git. In a new folder, ask the user, then "
+                                "run `git init`, make a first commit, and run `loom warp`")
             common = (self.cwd / r.stdout.strip()).resolve()
             self.root = common.parent
             if not (self.root / ".orchestrator").exists():  # inside a hub's child repo: weave state is the hub's
@@ -654,7 +655,18 @@ class Loom:
             ps.update(H.profiles({"harness": {n: {**(base.get(n) or {}), **t} for n, t in mine.items()}}))
         if home not in ps and home in H.KNOWN:
             ps[home] = H.profiles({"harness": {home: {"models": H.KNOWN[home].get("models", {})}}})[home]
+        if home in ps and not ps[home].models:   # no models listed: its sub-agents run on the model you're using
+            ps[home].current = H.current_model(home)
         return ps
+
+    @property
+    def home_note(self) -> str:
+        """Said when `[run] home` names one Harness and this Session runs in another."""
+        here = H.detected()
+        if not here or here == self.harness or os.environ.get("WEAVE_HARNESS"):
+            return ""
+        return (f"note: config.toml pins the Home Harness to {self.harness}, but this Session runs in {here}; "
+                'set `home = "auto"` under [run] to follow whichever Harness you open')
 
     @property
     def routable(self) -> bool:
@@ -2099,7 +2111,8 @@ def ensure_mode(loom: Loom) -> list[str]:
 def cmd_warp(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     if run(["git", "rev-parse", "--verify", "HEAD"], loom.root, False).returncode != 0:
-        raise LoomError("the repo has no commits yet; make an initial commit first")
+        raise LoomError("the repo has no commits yet; make an initial commit first (an empty one will do: "
+                        "`git commit --allow-empty -m \"Initial commit\"`), then `loom warp`")
     created, mode_notes, ask = [], [], False
     with loom.lock():
         for d in ("features", "claims"):
@@ -2123,6 +2136,9 @@ def cmd_warp(loom: Loom, a) -> None:
         else:
             loom._cfg = None
             mode_notes += ensure_mode(loom)
+        if not ask:   # an existing config: add Harnesses installed since, refresh loom's own lines
+            loom._cfg = None
+            mode_notes += refresh_profiles(loom)
         loom.ensure_gitignore()
         (loom.orch / "events.jsonl").touch()
         # agent instruction files: edit whichever exists; never create AGENTS.md beside an existing CLAUDE.md
@@ -2404,6 +2420,10 @@ def cmd_pattern(loom: Loom, a) -> None:
         print(json.dumps(s, indent=2))
         return
     print(f"weave · {s['harness']} ({s['tier']}) · {s['autonomy']} · {len(s['features'])} features")
+    if loom.home_note:
+        print(loom.home_note)
+    if loom.warped and (new := unprofiled(loom)):
+        print(f"new Harness installed: {', '.join(new)} (`loom warp` adds a profile, so it can take Tickets)")
     if s.get("workspace"):
         print("workspace · hub + " + ", ".join(f"{r['name']} ({r['prefix']}, base {r['base']})" for r in s["workspace"][1:]))
     if not s["warped"]:
@@ -3560,7 +3580,8 @@ def harness_tables(names: list[str], legacy: dict, offline: bool) -> str:
         if models:
             lines.append(f"models = {toml_str({t: models[t] for t in H.TIERS if t in models})}{note}")
         else:
-            lines.append('models = {}  # add yours, e.g. { standard = "provider/model", fast = "provider/small-model" }')
+            lines.append('models = {}  # none: work only while you run weave in it, on its current model. To send it work from '
+                         'other Harnesses, list yours: { standard = "provider/model", fast = "provider/small-model" }')
         lines += [line for _, line in profile_lines(n, models, offline)]
         lines.append('# dispatch = "acp"  # only you set this: start Sessions here over ACP (approves every request)')
         blocks.append("\n".join(lines))
@@ -3625,19 +3646,33 @@ def migrate_config(loom: Loom) -> list[str]:
     return out
 
 
+def unprofiled(loom: Loom) -> list[str]:
+    """Installed Harnesses config.toml has no profile for."""
+    tables = loom.cfg.get("harness")
+    have = {H.canon(k) for k in tables} if isinstance(tables, dict) else set()
+    return [n for n in H.installed(loom.cfg) if n not in have and n in H.KNOWN]
+
+
+def add_profiles(loom: Loom) -> list[str]:
+    """A profile for every Harness installed since config.toml was written; existing lines are left alone."""
+    p = loom.orch / "config.toml"
+    if not p.exists() or not isinstance(loom.cfg.get("harness"), dict):
+        return []
+    missing = unprofiled(loom)
+    if not missing:
+        return []
+    p.write_text(p.read_text().rstrip() + "\n\n" + harness_tables(missing, {}, models_offline(loom)))
+    loom._cfg = None
+    return [f"config: Harness profiles added for {', '.join(missing)}"]
+
+
 def refresh_profiles(loom: Loom) -> list[str]:
     """Re-look-up context windows and ACP commands on lines loom wrote; never touch yours."""
     p = loom.orch / "config.toml"
     if not p.exists() or not isinstance(loom.cfg.get("harness"), dict):
         return []
-    text, out = p.read_text(), []
-    have = {H.canon(k) for k in loom.cfg["harness"]}
-    missing = [n for n in H.installed(loom.cfg) if n not in have and n in H.KNOWN]
-    if missing:
-        text = text.rstrip() + "\n\n" + harness_tables(missing, {}, models_offline(loom))
-        out.append(f"config: Harness profiles added for {', '.join(missing)}")
-        p.write_text(text)
-        loom._cfg = None
+    out = add_profiles(loom)
+    text = p.read_text()
     for name, prof in loom.profiles.items():
         raw = loom.cfg["harness"].get(name) or next((v for k, v in loom.cfg["harness"].items() if H.canon(k) == name), {})
         section = next((f"harness.{k}" for k in loom.cfg["harness"] if H.canon(k) == name), f"harness.{name}")
@@ -3657,7 +3692,9 @@ def refresh_profiles(loom: Loom) -> list[str]:
 def harness_summary(loom: Loom) -> list[str]:
     out = []
     for n, p in loom.profiles.items():
-        tiers = ", ".join(f"{t} {p.models[t]}" for t in H.TIERS if t in p.models) or "no models yet"
+        tiers = ", ".join(f"{t} {p.models[t]}" for t in H.TIERS if t in p.models) \
+            or (f"{p.current} for every tier (none listed)" if p.current else
+                "no models listed, so it gets work only while you run weave in it")
         state = "home" if n == loom.harness else ("installed" if p.installed else "not installed")
         out.append(f"harness {n} ({state}) · window {p.window()} · {tiers}" + (" · dispatch acp" if p.dispatch == "acp" else ""))
         if p.context and p.context * 2 // 3 - p.overhead < H.room_for("XS", loom.cfg):
@@ -3862,30 +3899,31 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
             f"Route: T3 Code (you are inside it). Call delegate_task: provider {H.host_id('t3', d.choice.profile)}, "
             f"model {d.model}, folder {wt} (use this folder; no new worktree), prompt = the brief below. "
             f"If delegate_task can't use that folder: `t3 project add {shlex.quote(str(wt))}`, then "
-            f"`t3 thread start --provider {H.host_id('t3', d.choice.profile)} --model {shlex.quote(d.model)} "
+            f"`t3 thread start --provider {H.host_id('t3', d.choice.profile)} "
+            f"{'--model ' + shlex.quote(m) + ' ' if (m := H.flag_model(d.model)) else ''}"
             f"{shlex.quote(str(wt))} -` with the brief on stdin.", "", text])
     bf, log = session_files(loom, t, agent)
     bf.write_text(text + "\n")
     title = H.HOSTS[d.route]["title"] if d.route in H.HOSTS else {"acp": "ACP", "vscode": "VS Code"}[d.route]
     if not launch:
         return "\n".join(notes + [f"Route: {title} · {who} (not launched: --no-launch)", f"Brief: {bf}", "", text])
-    p = d.choice.profile
+    p, model = d.choice.profile, H.flag_model(d.model)
     repo = loom.repo_of(t)
     label = H.session_title(loom.repo_label(repo), t.id, d.role)   # `<repo> — <ID> — <role>` (v0.20)
     env = loom.stack_env(wt, repo)
     n = int(m.group(1)) if (m := re.search(r"-d(\d+)$", agent)) else 1
     try:
         if d.route == "t3":
-            res = H.launch_t3(p, d.model, wt, text, label)
+            res = H.launch_t3(p, model, wt, text, label)
         elif d.route == "orca":
-            res = H.launch_orca(p, d.model, wt, text, loom.cfg, bf, label)
+            res = H.launch_orca(p, model, wt, text, loom.cfg, bf, label)
         elif d.route == "herdr":
-            res = H.launch_herdr(p, d.model, wt, bf, H.herdr_session(loom.repo_label(repo), t.id, d.role, n), log, env,
+            res = H.launch_herdr(p, model, wt, bf, H.herdr_session(loom.repo_label(repo), t.id, d.role, n), log, env,
                                  d.extra(loom))
         elif d.route == "hermes":
-            res = H.launch_hermes(p, d.model, wt, bf, agent, label, loom.cfg)
+            res = H.launch_hermes(p, model, wt, bf, agent, label, loom.cfg)
         elif d.route == "acp":
-            res = H.launch_acp(p, d.model, wt, bf, log, env)
+            res = H.launch_acp(p, model, wt, bf, log, env)
         else:
             res = H.launch_vscode(wt, bf, log, env)
     except H.HarnessError as exc:
@@ -4800,6 +4838,8 @@ def cmd_host(loom: Loom, a) -> None:
         print("Orca set up for weave:\n" + "\n".join(f"  ran {c}" for c in done))
         return
     print(f"home: {loom.harness} · dispatch tier {loom.tier}")
+    if loom.home_note:
+        print(loom.home_note)
     for line in harness_summary(loom) or ["no Harness profiles: run `loom rethread`"]:
         print(f"  {line}")
     inner = H.inside_host()

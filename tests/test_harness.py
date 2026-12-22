@@ -141,6 +141,28 @@ class ChooseTests(unittest.TestCase):
         self.assertEqual(H.detect_home({}, {"CLAUDECODE": "1"}), "claude-code")
         self.assertEqual(H.detect_home({}, {"OPENCODE": "1"}), "opencode")
         self.assertEqual(H.detect_home({}, {"CODEX_HOME": "/x"}), "manual")  # a user setting, not a Codex shell
+        self.assertEqual(H.detect_home({}, {"CURSOR_AGENT": "1"}), "cursor")
+        self.assertEqual(H.detect_home({}, {"CURSOR_TRACE_ID": "x"}), "manual")  # any terminal in Cursor's editor
+        self.assertEqual(H.detect_home({}, {"ANTIGRAVITY_AGENT": "1"}), "antigravity")
+        self.assertEqual(H.detect_home({}, {"ANTIGRAVITY_CONVERSATION_ID": "x"}), "antigravity")
+        self.assertEqual(H.detect_home({}, {"PI_CODING_AGENT": "true"}), "pi")
+        self.assertEqual(H.detect_home({}, {"PI_CODING_AGENT_DIR": "/x"}), "manual")  # a user setting
+        self.assertEqual(H.detect_home({}, {"GROK_SESSION_ID": "x"}), "grok")
+        self.assertEqual(H.detect_home({}, {"GROK_AGENT": "my-profile"}), "manual")  # a user setting
+        self.assertEqual(H.detect_home({}, {"WEAVE_HARNESS": "grok-build"}), "grok")
+        for v in ("CURSOR_AGENT", "GROK_SESSION_ID", "PI_CODING_AGENT"):   # a Harness started from their terminal inherits theirs
+            self.assertEqual(H.detect_home({}, {v: "1", "CLAUDECODE": "1"}), "claude-code")
+
+    def test_only_a_home_with_no_models_uses_its_current_model(self):
+        self.assertEqual(H.current_model("pi", {"PI_PROVIDER": "ollama", "PI_MODEL": "qwen"}), "ollama/qwen")
+        self.assertEqual(H.current_model("pi", {}), H.CURRENT)
+        self.assertEqual(H.current_model("cursor", {}), H.CURRENT)
+        self.assertEqual((H.flag_model(H.CURRENT), H.flag_model("ollama/qwen")), ("", "ollama/qwen"))
+        p = H.Profile("cursor", current=H.CURRENT)
+        self.assertEqual(p.model("deep"), H.CURRENT)
+        p.models = {"fast": "x"}
+        self.assertIsNone(p.model("deep"))   # models you list bring the Tier rule back
+        self.assertIsNone(H.Profile("cursor").model("deep"))
 
 
 class ModelsTests(unittest.TestCase):
@@ -511,6 +533,56 @@ class RoutingRepoTests(LoomTestCase):
         out = self.loom("thread", "auth", ok=False)
         self.assertIn("fits no Harness", out)
         self.assertIn("claude-code: no model for the standard tier", out)
+
+    def open_in(self, **env):
+        """The same repo, opened in another Harness."""
+        for v in [x for k in H.KNOWN.values() for x in k["env"]] + ["PI_PROVIDER", "PI_MODEL"]:
+            self.env.pop(v, None)
+        self.env.update(env)
+
+    def test_a_new_repo_follows_you_between_harnesses(self):
+        self.ticket("auth", 1, "Login form")
+        self.open_in(CLAUDECODE="1")
+        self.assertIn("auth/01  claude-code · sonnet", self.loom("thread", "auth", "--approve"))
+        for var, name in (("CURSOR_AGENT", "cursor"), ("GROK_SESSION_ID", "grok"), ("ANTIGRAVITY_CONVERSATION_ID", "antigravity"),
+                          ("OPENCODE", "opencode"), ("HERMES_AGENT", "hermes")):
+            self.open_in(**{var: "1"})
+            self.assertIn(f"weave · {name} (native)", self.loom("pattern"))
+            self.assertIn(f"auth/01  {name} · {H.CURRENT}", self.loom("thread", "auth"))
+        self.open_in(PI_CODING_AGENT="true", PI_PROVIDER="ollama", PI_MODEL="qwen")
+        self.set_config('prefer = []', 'prefer = ["pi"]')
+        self.assertIn("auth/01  pi · ollama/qwen", self.loom("thread", "auth"))
+        self.open_in(CURSOR_AGENT="1")
+        out = self.loom("shuttle", "auth/01")   # started in Claude Code, worked in Cursor
+        self.assertIn(f"- Harness: cursor · {H.CURRENT}", out)
+        self.assertNotIn("Paste into", out)
+
+    def test_a_harness_installed_later_is_offered_and_warp_adds_its_profile(self):
+        cfg = self.repo / ".orchestrator/config.toml"
+        self.loom("warp")
+        self.assertNotIn("new Harness installed", self.loom("pattern"))
+        exe = Path(self.env["PATH"].split(":")[0]) / "pi"
+        exe.write_text("#!/bin/sh\n"); exe.chmod(0o755)
+        self.assertIn("new Harness installed: pi", self.loom("pattern"))
+        self.assertNotIn("[harness.pi]", cfg.read_text())   # only offered: reading state changes nothing
+        cfg.write_text(cfg.read_text() + "\n# my own line\n")
+        self.assertIn("Harness profiles added for pi", self.loom("warp"))
+        self.assertIn("[harness.pi]", cfg.read_text())
+        self.assertIn("# my own line", cfg.read_text())
+        self.assertNotIn("profiles added", self.loom("warp"))
+
+    def test_a_pinned_home_says_it_does_not_follow_you(self):
+        self.open_in(CURSOR_AGENT="1")
+        self.assertNotIn("pins the Home Harness", self.loom("pattern"))
+        self.set_config('home = "auto"', 'home = "codex"')
+        for cmd in ("pattern", "host"):
+            self.assertIn("pins the Home Harness to codex, but this Session runs in cursor", self.loom(cmd))
+
+    def test_a_new_folder_says_how_to_start(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIn("git init", self.loom("pattern", cwd=d, ok=False))
+            sh("git init -q", Path(d))
+            self.assertIn("--allow-empty", self.loom("warp", cwd=d, ok=False))
 
     def test_xs_is_for_mechanical_work(self):
         self.ticket("auth", 1, "Login form", size="XS")
