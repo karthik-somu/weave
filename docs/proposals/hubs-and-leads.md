@@ -1,6 +1,6 @@
 # Proposal: shared context, hubs and leads (v0.26–v0.27)
 
-Status: agreed, not built (ADR-0034, ADR-0035, ADR-0036). The user confirmed the plan on 2026-12-23. Research: `docs/research/home-repo.md`.
+Status: agreed. `SHARED.md` and `SPECIALTY.md` were built in v0.26 (ADR-0034); ADR-0035 and ADR-0036 are not built. The user confirmed the plan on 2026-12-23. Research: `docs/research/home-repo.md`.
 
 ## What the user asked for (2026-12-23)
 
@@ -80,3 +80,11 @@ What the order rests on, counted in `loom.py` on 2026-12-23: 61 of 387 functions
 - **ADR-0003:** state changes only through loom.
 - **ADR-0004 and ADR-0011:** Tickets and events live only in the Hub, never in a Child repo.
 - **GLOSSARY.md** lists "coordinator" and "lead agent" as words to avoid for the Orchestrator. Round 6 settled the new terms.
+
+## Built differently (v0.26)
+
+- **`loom ply "<fact>"`** adds a fact: one line of at most 300 characters, with who wrote it and when, between two markers. Everything outside them is the user's and stays byte for byte as it was. `loom ply` alone says how full the file is.
+- **Cuts are made by hand.** When the file is full loom refuses and says to suggest cuts; it has no command to remove a line.
+- **A file over its limit is still named in briefs,** with a note to the Orchestrator, so a long file never hides facts.
+- **`SPECIALTY.md` works in a single repo too,** for its Areas. `SHARED.md` is for a Hub only.
+- **Hub files a Ticket names** go to another computer only if the Hub's git tracks them, up to 3 MB in all, and only when one of the two files applies, so briefs without them are unchanged.

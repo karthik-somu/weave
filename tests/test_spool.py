@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from quick import RUN_LOOM
 from test_loom import LOOM, L, LoomTestCase, sh
 import spool as S
 import spool_far as F
@@ -48,7 +49,7 @@ if target == "locked-out" and os.environ.get("_B"):
     sys.stderr.write("me@mini: Permission denied (publickey,password).\n"); sys.exit(255)
 if target == "windows":
     sys.stderr.write("'sh' is not recognized\n"); sys.exit(1)
-env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE", "GIT_", "SSH_PLAN"))}
+env = {k: v for k, v in os.environ.items() if k.startswith("GIT_CONFIG_") or not k.startswith(("WEAVE", "GIT_", "SSH_PLAN"))}
 env["HOME"] = os.environ["FAR_HOME"]
 if os.environ.get("FAR_PATH"): env["PATH"] = os.environ["FAR_PATH"]
 if want == op and how == "half":
@@ -90,7 +91,7 @@ class SpoolCase(LoomTestCase):
     def there(self) -> Path:
         return self.far / "proj"
 
-    def tty(self, *args, answers="\n", ok=True, cwd=None, home=None, script=LOOM, env=None):
+    def tty(self, *args, answers="\n", ok=True, cwd=None, home=None, script=RUN_LOOM, env=None):
         """Run loom in a terminal of its own, typing `answers`."""
         master, slave = pty.openpty()
         e = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", **(env or {}))

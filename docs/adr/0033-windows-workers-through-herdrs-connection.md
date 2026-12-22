@@ -1,6 +1,6 @@
 # Windows workers get their commits through herdr's connection, and Windows Tickets are checked there
 
-**Status:** accepted, to be built in v0.26 (decided in a grilling session on 2026-12-23). Details and test results are in `docs/proposals/windows-workers.md`. This extends ADR-0023 (Machines).
+**Status:** accepted (decided in a grilling session on 2026-12-23), built in v0.26, not yet tried with an agent on a real PC. Details and test results are in `docs/proposals/windows-workers.md`. This extends ADR-0023 (Machines).
 
 ADR-0023 assumes that a worker has a Unix shell, a home folder starting with `/`, and SSH that git can use without a password. The user's second computer is a Windows 11 PC. herdr runs on it natively and connects to it, but git over SSH is refused without a password there, and `sh` isn't on its PATH.
 
@@ -33,3 +33,12 @@ None. With no Windows worker in `config.toml`, nothing changes.
 - **A PowerShell version of every worker step.** A second copy of each step to keep in line with the first.
 - **git over SSH with a key.** It reuses today's code, but the user has to set up a key, and herdr's connection already carries data both ways.
 - **Ordinary work by default, as on other workers.** Failures would often be about Windows and not about the work.
+
+## Built differently (2026-12-23)
+
+What the decisions left open, and how it was settled. More detail is in "Built differently" in `docs/proposals/windows-workers.md`.
+
+- **A rule for `"workers"` means Macs and Linux only** (the user, 2026-12-23). A rule sends work to a PC only when it names it. A Ticket that needs Windows goes only to a PC once one is set up, whatever the rule says, or waits.
+- **`**Needs:** windows` sends Implementers, Test authors and Provers there.** A Reviewer only reads, so it runs as for any Ticket.
+- **At `bind`,** the repo's `[verify] suite` still runs on the main machine. With no suite, the Ticket's own Verify commands run again on the PC, on the merged commit.
+- **If no Windows worker is set up,** a Ticket that needs Windows is checked on the main machine, as before v0.26. If one is set up but not connected, loom says so and records nothing.

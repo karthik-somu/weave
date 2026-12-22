@@ -49,11 +49,11 @@ An app the user has open that can run Sessions in many Harnesses and show them, 
 _Avoid_: provider, multiplexer, IDE (on its own)
 
 **Machine**:
-A computer weave can run Sessions on: the main machine, where `/weave-run` runs and all state lives, or a worker that herdr reaches over SSH. The user adds workers; loom only uses them.
+A computer weave can run Sessions on: the main machine, where `/weave-run` runs and all state lives, or a worker that herdr reaches. A Windows PC is a worker that takes only Tickets chosen for it. The user adds workers; loom only uses them.
 _Avoid_: node (that is where the product runs), host, server, remote
 
 **Needs**:
-What a Ticket's work needs of the Machine it runs on: `computer-use` (a screen to control), `you-look` (the user's eyes), or another label.
+What a Ticket's work needs of the Machine it runs on: `computer-use` (a screen to control), `you-look` (the user's eyes), `windows` (it is then checked there too), or another label.
 _Avoid_: requirements, capabilities
 
 **Placement**:
@@ -215,6 +215,14 @@ _Avoid_: handoff file, notes, README, component doc
 **Context index**:
 The table in the Weave map that lists every Context file with its purpose and freshness, so an agent opens only the files its task names. The user may add rows and notes of their own.
 _Avoid_: table of contents, manifest, file map
+
+**Shared facts**:
+`SHARED.md` at the top of a Hub: what every worker in every repo should know, and where the Hub's shared material is. The user writes one part, loom the other (`loom ply`).
+_Avoid_: shared memory, global context, knowledge base
+
+**Specialty**:
+How one field works, in a `SPECIALTY.md` in a Child repo's or an Area's folder: skills, preferred Tier, what a Reviewer checks. The nearest one above a Ticket's files applies.
+_Avoid_: role, persona, department
 
 **Outside service**:
 A system the repo talks to but does not contain, such as a payment provider, a database or a third-party API. It appears on the Weave map with the evidence that it is used.

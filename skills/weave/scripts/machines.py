@@ -7,6 +7,9 @@ updates a Machine. `place` is pure (no hc, no git).
 What loom assumes about hc's output sits in one small function each, so a wrong guess is easy to correct:
 `parse_lines`, `error_kind`, `parse_exec`, `parse_address`, `session_state`, `git_url`. The shapes come from
 `hc schema` (0.1.23); docs/proposals/machines-trial.md lists what only a real second computer can confirm.
+
+A Windows worker (v0.26, ADR-0033) differs in three places, all here: `argv_there` runs every program through Git for
+Windows' `sh.exe`, paths are written `C:/…`, and `send_commits` / `take_commits` carry git bundles through hc.
 """
 from __future__ import annotations
 
@@ -20,7 +23,9 @@ import re
 import shlex
 import subprocess
 import tarfile
-from dataclasses import dataclass, field
+import tempfile
+import uuid
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Callable
 
@@ -28,22 +33,26 @@ import harness as H
 
 MAIN = "main"
 WORKERS = "workers"
-SCREEN, LOOK = "computer-use", "you-look"
+SCREEN, LOOK, WINDOWS = "computer-use", "you-look", "windows"
 MAIN_CAP = WORKER_CAP = 2
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 HC_TIMEOUT = 20          # seconds for a question to hc, over the network
 EXEC_MAX = 600           # `hc exec --timeout` takes at most this
 GIT_TIMEOUT = 600        # a first push sends the whole repo
 OUTPUT_MAX = 8_000_000   # `hc exec` keeps the first 8 MB
+PART = 3_000_000         # bytes per `hc exec` when commits go through herdr: a size tried on a real PC, both ways
 HOME_DIR = ".weave"      # on a worker, under its home
+GIT_SH = "C:/Program Files/Git/bin/sh.exe"   # where Git for Windows puts it by default
+GET_GIT = "https://git-scm.com/download/win"
 
 
 class MachineError(Exception):
-    """A Machine didn't do what loom asked. `lost`: it couldn't be reached, so nothing is known about it."""
+    """A Machine didn't do what loom asked. `lost`: it couldn't be reached, so nothing is known about it.
+    `late`: the command was reached and ran out of time."""
 
-    def __init__(self, msg: str, lost: bool = False):
+    def __init__(self, msg: str, lost: bool = False, late: bool = False):
         super().__init__(msg)
-        self.lost = lost
+        self.lost, self.late = lost, late
 
 
 @dataclass
@@ -56,10 +65,16 @@ class Machine:
     harnesses: list[str] = field(default_factory=list)
     tables: dict[str, dict] = field(default_factory=dict)   # [machine.<m>.harness.<h>]: only what differs
     ssh: str = ""               # yours, only if `hc machine ls` doesn't give the SSH target
+    os: str = ""                # "windows", written by `loom frame`; "" for a Mac or Linux
+    sh: str = ""                # on Windows: Git's sh.exe
 
     @property
     def main(self) -> bool:
         return self.name == MAIN
+
+    @property
+    def windows(self) -> bool:
+        return self.os == WINDOWS
 
 
 def load(cfg: dict) -> dict[str, Machine]:
@@ -78,7 +93,9 @@ def load(cfg: dict) -> dict[str, Machine]:
             cap=cap if isinstance(cap, int) and not isinstance(cap, bool) and cap >= 0 else (MAIN_CAP if main else WORKER_CAP),
             copy=[str(x) for x in t.get("copy") or []], harnesses=[H.canon(x) for x in t.get("harnesses") or []],
             tables={H.canon(k): v for k, v in (t.get("harness") or {}).items() if isinstance(v, dict)},
-            ssh=str(t.get("ssh") or ""))
+            ssh=str(t.get("ssh") or ""), os="" if main else str(t.get("os") or "").strip().lower(), sh=str(t.get("sh") or ""))
+        if out[name].windows:
+            out[name].labels.add(WINDOWS)
     return out
 
 
@@ -197,7 +214,7 @@ def parse_exec(r: subprocess.CompletedProcess, what: str) -> Ran:
         d = json.loads(r.stdout)
         if "stdout" in d:
             if d.get("timed_out"):
-                raise MachineError(f"`{what}` ran out of time")
+                raise MachineError(f"`{what}` ran out of time", late=True)
             if d.get("truncated"):
                 raise MachineError(f"`{what}` wrote more than hc keeps")
             code = d.get("code")
@@ -210,13 +227,21 @@ def parse_exec(r: subprocess.CompletedProcess, what: str) -> Ran:
                        lost=error_kind(said) not in {"spawn_failed", "invalid_params", "needs_update"})
 
 
+def argv_there(m: Machine, argv: tuple[str, ...]) -> list[str]:
+    """The command hc starts. On Windows it goes through Git's sh.exe, which has git and the Unix tools on its PATH.
+    That program re-reads its command line and drops quotes, so the real command travels as base64."""
+    if not m.windows:
+        return list(argv)
+    return [m.sh or GIT_SH, "-c", 'eval "$(printf %s "$0" | base64 -d)"', base64.b64encode(shlex.join(argv).encode()).decode()]
+
+
 def exec_(m: Machine, *argv: str, cwd: str = "", env: dict | None = None, stdin: bytes | None = None,
           timeout: float = 60) -> Ran:
     """A short command on a worker, with its exact output (no terminal)."""
     t = max(1, min(int(timeout), EXEC_MAX))
     cmd = ["exec", "--json", "--on", m.hc, "--timeout", str(t), *(["--cwd", cwd] if cwd else []),
            *[x for k, v in (env or {}).items() for x in ("--env", f"{k}={v}")], *(["-i"] if stdin is not None else []),
-           "--", *argv]
+           "--", *argv_there(m, argv)]
     return parse_exec(hc(*cmd, stdin=stdin, timeout=t + HC_TIMEOUT), shlex.join(argv)[:120])
 
 
@@ -280,6 +305,8 @@ def parse_address(out: str, m: Machine) -> str:
 def launch(m: Machine, argv: list[str], wt: str, name: str, brief: Path, log: Path) -> str:
     """Start the agent in a terminal on the worker, then let a detached helper wait for it and send the brief.
     Returns the terminal's address. The terminal outlives the connection."""
+    if m.windows and argv[0] == "env":   # not on a PC's PATH; Git for Windows has it
+        argv = [re.sub(r"/(usr/)?bin/sh\.exe$", "", m.sh or GIT_SH) + "/usr/bin/env.exe", *argv[1:]]
     r = hc("run", "--bg", "--json", "--on", m.hc, "--name", name, "--cwd", wt, "--outlive-parent", *argv, timeout=60)
     if r.returncode != 0:
         raise MachineError(f"`hc run` on {m.name} failed: {error_text(r.stderr.decode(errors='replace'))}")
@@ -342,7 +369,49 @@ def worktree_rel(repo: Path, name: str) -> str:
     return f"{HOME_DIR}/worktrees/{clone_name(repo)}/{name}"
 
 
+def recognise(m: Machine) -> tuple[str, str]:
+    """(os, sh) for a Machine, asked of it: ("", "") for a Mac or Linux, ("windows", sh.exe) for a PC with Git for
+    Windows. Raises, saying what to install, for a PC without it. Changes nothing there."""
+    plain = replace(m, os="")
+    found = []
+    try:
+        if not re.match(r"MINGW|MSYS|CYGWIN", must(plain, "sh", "-c", "uname -s")):
+            return "", ""
+        no_sh = None
+    except MachineError as exc:
+        if exc.lost:
+            raise
+        no_sh = exc
+    try:   # hc couldn't start `sh`: a PC, unless it can't start this either
+        found = exec_(plain, "where.exe", "git").text.replace("\\", "/").split("\n")
+    except MachineError as exc:
+        if exc.lost or no_sh:
+            raise (exc if exc.lost else no_sh) from None
+    tries = [m.sh] + [f"{x[1]}/bin/sh.exe" for f in found if (x := re.match(r"(.+)/(?:cmd|bin|(?:mingw64|ucrt64|clangarm64)/bin)/git\.exe\s*$", f, re.I))]
+    tries.append(GIT_SH)
+    try:   # Git installed for one user only
+        local = exec_(plain, "cmd.exe", "/c", "echo %LOCALAPPDATA%").text.strip().replace("\\", "/")
+        tries += [f"{local}/Programs/Git/bin/sh.exe"] if re.match(r"[A-Za-z]:/", local) else []
+    except MachineError as exc:
+        if exc.lost:
+            raise
+    for sh in dict.fromkeys(x for x in tries if x):
+        try:
+            if exec_(replace(m, os=WINDOWS, sh=sh), "sh", "-c", "command -v git base64 cygpath sha256sum tar >/dev/null").code == 0:
+                return WINDOWS, sh
+        except MachineError as exc:
+            if exc.lost:
+                raise
+    raise MachineError(f"{m.name} runs Windows and has no Git for Windows, which weave needs there for git and its Unix tools. "
+                       f"Install it there yourself ({GET_GIT}), then run `loom frame {m.name}` again")
+
+
 def home_of(m: Machine) -> str:
+    if m.windows:   # `$HOME` is /c/Users/… there, which hc and Windows programs don't accept
+        h = must(m, "sh", "-c", 'cygpath -m "$HOME"').strip()
+        if not re.fullmatch(r"[A-Za-z]:/[^/].*", h):
+            raise MachineError(f"{m.name} gave no usable home folder")
+        return h.rstrip("/")
     h = must(m, "sh", "-c", 'printf %s "$HOME"')
     if not h.startswith("/") or h == "/":
         raise MachineError(f"{m.name} gave no usable home folder")
@@ -372,6 +441,123 @@ def git_remote(repo: Path, m: Machine, *args: str) -> None:
         raise MachineError(f"git {args[0]} with {m.name} didn't finish", lost=True) from exc
     if r.returncode != 0:
         raise MachineError(f"git {args[0]} with {m.name} failed: {r.stderr.strip()[-300:]}", lost=r.returncode == 128)
+
+
+# ---------------------------------------------------------------- git without SSH: bundles through hc (Windows, ADR-0033)
+
+def git_here(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", *args], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+
+def refs_there(m: Machine, clone: str) -> dict[str, str]:
+    out = must(m, "git", "for-each-ref", "--format=%(objectname) %(refname)", cwd=clone)
+    return {ref: sha for sha, _, ref in (x.partition(" ") for x in out.splitlines())}
+
+
+def has_here(repo: Path, sha: str) -> bool:
+    """Is this commit here, with everything it needs?"""
+    return git_here(repo, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0 and \
+        git_here(repo, "rev-list", "--objects", "--quiet", sha, "--not", "--all").returncode == 0
+
+
+def shared(repo: Path, there: dict[str, str]) -> list[str]:
+    """Commits both sides have, as `^<sha>` for git, so they aren't sent. Branches first and at most 100: a Windows
+    command line is short, and leaving one out only sends more."""
+    order = sorted(there, key=lambda ref: not ref.startswith("refs/heads/"))
+    return [f"^{x}" for x in list(dict.fromkeys(there[ref] for ref in order))[:100] if has_here(repo, x)]
+
+
+def put(m: Machine, path: str, data: bytes) -> None:
+    """Write any file on a worker, in parts, and check that it arrived unchanged."""
+    for i in range(0, max(len(data), 1), PART):
+        must(m, "sh", "-c", f'cat {">>" if i else ">"} "$1"', "sh", path, stdin=data[i:i + PART], timeout=EXEC_MAX)
+    if must(m, "sh", "-c", 'sha256sum < "$1"', "sh", path).split()[:1] != [hashlib.sha256(data).hexdigest()]:
+        raise MachineError(f"what loom sent to {m.name} arrived changed; run the same command again")
+
+
+def get(m: Machine, path: str) -> bytes:
+    """Read any file on a worker, in parts, and check that it arrived unchanged."""
+    size, want = must(m, "sh", "-c", 'wc -c < "$1" && sha256sum < "$1"', "sh", path).split()[:2]
+    data = b""
+    while len(data) < int(size):
+        r = exec_(m, "sh", "-c", 'tail -c "+$2" "$1" | head -c "$3"', "sh", path, str(len(data) + 1), str(PART), timeout=EXEC_MAX)
+        if r.code != 0 or not r.out:
+            raise MachineError(f"can't read {path} on {m.name}: {r.err.strip()[-160:]}")
+        data += r.out
+    if hashlib.sha256(data).hexdigest() != want:
+        raise MachineError(f"what {m.name} sent arrived changed; run the same command again")
+    return data
+
+
+def carry_name() -> str:
+    return f"weave-carry-{uuid.uuid4().hex[:12]}"
+
+
+def drop_there(m: Machine, clone: str, name: str) -> None:
+    """Remove a carried file. A failure is harmless: the next `send_commits` sweeps files older than a day."""
+    try:
+        exec_(m, "rm", "-f", name, cwd=clone)
+    except MachineError:
+        pass
+
+
+def send_commits(repo: Path, m: Machine, clone: str, refs: dict[str, str]) -> None:
+    """Make each ref in the worker's clone point at the commit given, sending only what it doesn't have. git packs the
+    commits (a bundle), hc carries it, and git there checks that nothing is missing before it moves a ref."""
+    must(m, "sh", "-c", "find . -maxdepth 1 -name 'weave-carry-*' -mmin +1440 -exec rm -f {} +", cwd=clone)
+    there = refs_there(m, clone)
+    known = shared(repo, there)
+    refs = {ref: sha for ref, sha in refs.items() if there.get(ref) != sha}
+    fresh = {ref: sha for ref, sha in refs.items()
+             if git_here(repo, "rev-list", "-n", "1", sha, *known).stdout.strip()}
+    if fresh:
+        name = carry_name()
+        temp = {ref: f"refs/weave/out/{name}/{i}" for i, ref in enumerate(fresh)}   # a bundle holds refs, not bare commits
+        try:
+            for ref, sha in fresh.items():
+                git_here(repo, "update-ref", temp[ref], sha)
+            with tempfile.TemporaryDirectory() as d:
+                f = Path(d) / name
+                r = git_here(repo, "bundle", "create", "--quiet", str(f), *temp.values(), *known)
+                if r.returncode != 0:
+                    raise MachineError(f"git couldn't pack the commits for {m.name}: {r.stderr.strip()[-300:]}")
+                put(m, f"{clone}/{name}", f.read_bytes())
+            must(m, "git", "fetch", "--quiet", "--no-tags", "--no-auto-maintenance", f"./{name}",
+                 *[f"+{temp[ref]}:{ref}" for ref in fresh], cwd=clone, timeout=EXEC_MAX)
+        finally:
+            for x in temp.values():
+                git_here(repo, "update-ref", "-d", x)
+            drop_there(m, clone, name)
+    for ref, sha in refs.items():
+        if ref not in fresh:
+            must(m, "git", "update-ref", ref, sha, cwd=clone)
+    now = refs_there(m, clone) if refs else {}
+    if any(now.get(ref) != sha for ref, sha in refs.items()):
+        raise MachineError(f"the commits loom sent to {m.name} didn't all arrive; run the same command again")
+
+
+def take_commits(repo: Path, m: Machine, clone: str, there: str, here: str) -> None:
+    """Point the local ref `here` at the worker's ref `there`, bringing back only commits this repo doesn't have."""
+    refs = refs_there(m, clone)
+    tip = refs.get(there)
+    if not tip:
+        raise MachineError(f"{m.name}'s clone has no {there}")
+    if has_here(repo, tip):
+        r = git_here(repo, "update-ref", here, tip)
+    else:
+        name = carry_name()
+        known = shared(repo, refs)
+        try:
+            must(m, "git", "bundle", "create", "--quiet", name, there, *known, cwd=clone, timeout=EXEC_MAX)
+            data = get(m, f"{clone}/{name}")
+        finally:
+            drop_there(m, clone, name)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / name
+            f.write_bytes(data)
+            r = git_here(repo, "fetch", "--quiet", "--no-tags", str(f), f"+{there}:{here}")
+    if r.returncode != 0 or git_here(repo, "rev-parse", here).stdout.strip() != tip:
+        raise MachineError(f"{m.name}'s commits didn't arrive whole: {r.stderr.strip()[-300:] or 'its branch moved meanwhile'}")
 
 
 def ssh_ok(target: str) -> bool:
@@ -444,30 +630,42 @@ def place(ms: dict[str, Machine], rules: dict, role: str, needs: list[str], pin:
     ('' when it can); `choose` picks the Harness there. `avoid`: the Implementer's Harness, for its Reviewer."""
     screen = SCREEN in needs and role == "implementer"
     looks = LOOK in needs and role == "implementer"
-    workers = [m for m in ms.values() if not m.main]
+    pc = WINDOWS in needs and role != "reviewer"
+    workers = [m for m in ms.values() if not m.main and (pc or not m.windows)]   # a PC only takes work chosen for it (ADR-0033)
     main = ms[MAIN]
+    ok, skipped = [], []
     where, key = rule_for(rules, role, needs)
     why = f"your rule: {key}"
     if pin:
         where, why = pin, "pinned"
     if where == WORKERS:
         cands = workers
+        skipped = [f"{m.name} runs Windows, so it takes a Ticket only by its name, by a rule that names it, or by "
+                   f"`**Needs:** {WINDOWS}`" for m in ms.values() if m.windows and m not in workers]
     elif where:
         if where not in ms:
             return Place(None, None, why, [f"{why} names {where}, which has no [machine.{where}] in config.toml"])
         cands = [ms[where]]
     elif screen:
         cands, why = workers + ([main] if SCREEN in main.labels else []), "computer-use"
+    elif pc and any(m.windows for m in workers):   # Provers and `you-look` too: here it can't run at all
+        cands, why = [m for m in workers if m.windows], "needs windows"
     elif role == "prover" or looks:
         cands, why = [main], LOOK if looks else "Prover, default"
     else:
         cands, why = workers + [main], "headless, default"
     labels = [n for n in needs if n not in (LOOK, SCREEN) and key != f"needs.{n}"] if role != "reviewer" else []
     labels += [SCREEN] if screen else []   # a pin or a rule never puts GUI work on a screen you didn't label
+    only = pc and any(m.windows for m in ms.values())   # no rule or label makes another Machine run Windows
     order = list(ms.values())
     cands = sorted(cands, key=lambda m: (m.name != last, m.main, load(m), order.index(m)))
-    ok, skipped = [], []
     for m in cands:
+        if screen and m.windows:
+            skipped.append(f"{m.name} runs Windows, where weave doesn't do computer use")
+            continue
+        if only and not m.windows:
+            skipped.append(f"{m.name} doesn't run Windows")
+            continue
         missing = [x for x in labels if x not in m.labels]
         if missing:
             skipped.append(f"{m.name} isn't labelled {', '.join(missing)}")

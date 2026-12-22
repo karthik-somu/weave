@@ -82,6 +82,14 @@ class CollectTests(NoteTestCase):
         self.assertEqual(self.state("auth/01")["state"], "PAUSED")
         self.assertIn("not committed", out)
 
+    def test_an_uncommitted_change_to_a_tracked_file_is_named_in_full(self):
+        for name in ("alpha.py", "beta.py"):
+            (self.repo / name).write_text("x = 1\n")
+        sh("git add alpha.py beta.py && git commit -qm two", self.repo)
+        self.one(owns="*.py")
+        self.work("auth/01", {"alpha.py": "x = 2\n", "beta.py": "x = 2\n"}, commit=False)
+        self.assertIn("2 changed file(s) were not committed (alpha.py, beta.py)", self.loom("collect", "auth/01"))
+
     def test_new_files_outside_owns_such_as_caches_do_not_block_done(self):
         self.one()
         wt = self.work("auth/01", {"src/login_form.py": "x = 1\n"})

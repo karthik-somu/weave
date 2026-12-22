@@ -51,7 +51,7 @@ This repo's token mode is **{{mode}}**. **Low** keeps token use down: each paid 
 
 - **Harnesses found on this computer:** {{harnesses}}. Each has a profile in `.orchestrator/config.toml`; loom routes each Ticket to one that fits its Size, and sends the Reviewer to a different one where it can. `loom host` lists them.
 - **Hosts:** {{hosts}}. A running Host (T3 Code, Orca, herdr, Hermes kanban) starts worker Sessions you can watch; loom never starts a Host itself. `[run] hosts` lists the ones weave may use.
-- **Machines:** {{machines}}. Other computers on your network can run worker Sessions, through herdr: add one with `hc machine add <ssh target>`, then `loom frame <name>` writes its entry in `config.toml`. Headless work goes to a free one; Provers and anything you must look at stay here. Work that controls a screen goes only to a Machine you labelled `computer-use`, one Session at a time. This computer keeps every record and every check.
+- **Machines:** {{machines}}. Other computers on your network can run worker Sessions, through herdr: add one with `hc machine add <ssh target>`, then `loom frame <name>` writes its entry in `config.toml`. Headless work goes to a free one, but to a Windows PC only when a Ticket or your rule asks for it; Provers and anything you must look at stay here. Work that controls a screen goes only to a Machine you labelled `computer-use`, one Session at a time. This computer keeps every record and every check.
 
 How to call weave in each Harness: <!-- harness:nav -->
 

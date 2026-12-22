@@ -31,6 +31,7 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antig
 - **Where a Ticket runs:** its `**Machine:**` pin, then your `[placement]` rules, then the defaults. Implementers, Test authors and Reviewers go to a free worker, else here at once. Provers and `**Needs:** you-look` Tickets stay here.
 - **Computer use:** a `**Needs:** computer-use` Ticket goes only to a Machine you labelled `computer-use`, with a Harness you gave `computer_use = true`, one Session per screen. Codex gets its computer-use tools only for such Tickets. Evidence is text first, with a few screenshots.
 - **What leaves this computer:** the Ticket's, Feature's and base branches, and redacted copies of the weave files its brief names (the Ticket, spec, guides, skills). No untracked project file goes unless you list it in that Machine's `copy`.
+- **A Windows PC (v0.26, ADR-0033)** needs herdr, [Git for Windows](https://git-scm.com/download/win) and a Harness; `loom frame` says what is missing and installs nothing. Commits travel through herdr's own connection, so it needs no SSH key. It gets only Tickets chosen for it: by its name, by a `[placement]` rule that names it (`"workers"` means Macs and Linux), or by `**Needs:** windows`. A Ticket that needs Windows also has its Verify and Proof commands run there, started by loom in a fresh worktree, with Git's `sh`; a repo's own `[verify] suite` still runs here at `bind`. No computer use there, and `/weave-move` doesn't support Windows. Not yet tried with an agent on a real PC.
 - **A worker that drops off** shows as *unreachable*: its Session keeps running there, and only `run.session_timeout` pauses the Ticket.
 
 With no `[machine.*]` table, weave behaves as in v0.20.
@@ -70,6 +71,10 @@ Requires git and Python 3.11+.
 - **Cited links (v0.12)**: some links leave no import line, such as one Component calling another over HTTP or through a queue. weave reuses Component guides that already cite such calls, at no cost. For Components with no guide, it offers one `fast`-tier pass, showing the token cost first, that reads their code and proposes links. Each proposed link must cite a line in each Component that share the same route, topic or setting name, or one line that names the other Component. loom checks every cited line and keeps only the links that pass, in the Weave map's Edges table with their citations. They are drawn with a hollow arrowhead ("found by a model reading the code"), listed in Impact and Context files with their lines, and checked again on every `draft` and `mend`: when the lines move the line numbers are updated, and when the text is gone the link is marked stale and that Component is offered for reading again. Nothing is asked twice for code that hasn't changed (ADR-0017).
 - **Impact and the Release checklist**: `loom unravel impact <Component|Decision id|file>` prints what a change reaches, as counts and names. When a Feature is done, `/weave-run` runs `loom checklist <slug>` on its real diff and puts the list in the PR description: which Components may be affected and why, which tests to run, which journeys to try (ADR-0013). It describes reach; it never says a change is safe.
 - **Context files (v0.10)**: every Component gets one markdown file an agent reads instead of the code around it. loom writes its **Links** section from code (uses, used by, Outside services, changes together, tests) and keeps it fresh; the prose comes with `/unravel <Component> guide`. The Weave map's **Context index** lists every file, and the block in `AGENTS.md` tells any agent to read the map first and open only the files its task names (ADR-0014). You can add your own rows and "Load when" notes to the index; loom keeps them. In a project weave builds from scratch, each new Component gets its own folder with its Context file inside as `AGENTS.md`, which harnesses load on their own (ADR-0015). Each Feature's records (handovers, checkpoints, verification) live in its own folder.
+- **Shared context (v0.26, ADR-0034)**: two short files you may add, named in the brief of every Implementer, Test author, Reviewer and Prover they apply to, whatever its Harness or Machine.
+  - **`SHARED.md`**, at the top of a hub, at most 100 lines: facts every repo needs, and the paths of shared material such as branding or research. You write your part; the Orchestrator adds one fact at a time with `loom ply "<fact>"`, which notes who wrote it, never touches your part and refuses when the file is full. A repo's own rules win over it.
+  - **`SPECIALTY.md`**, in a repo's or an Area's folder, at most 60 lines: how that field works, which skills to use, the preferred Tier, what a Reviewer checks. The nearest one above a Ticket's files applies. `/weave` drafts it and you approve it. A program repo doesn't need one: its `AGENTS.md` covers this.
+  - A worker on another computer gets copies of both, and of the hub files its Ticket names. Without these files, briefs are as before.
 - **CI/CD while planning**: in a repo without CI, `/weave` offers a final **Pipeline** Feature, built after the others: a GitHub Actions workflow that runs the suite and every Proof (`loom pipeline --template`). Your answer is recorded, so it asks once.
 - **Areas and Decisions (v0.23, ADR-0028)**: a repo whose product is decisions (prices, policies, a study) gets one home for each. An **Area** is a folder whose `INDEX.md` declares a code, such as `code: PRC`. Its Decisions are entries in `DECISIONS.md` (or one file each in an `adr/` folder), and everything else cites them by id: `US$60/h (PRC-07)`.
   - **Start:** `loom draft --areas` proposes Areas, and `loom draft --areas pricing=PRC:product --approve` makes them.
@@ -215,8 +220,9 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `machine.main.cap` · `labels` | `2` · `[]` | Sessions at once on this computer, once any `[machine.*]` table exists. Label it `computer-use` only if GUI work may take over this screen |
 | `machine.<name>.hc` · `cap` · `harnesses` | written by `loom frame` | Its name in `hc machine ls`, Sessions at once there, and the Harnesses found. A line you write yourself wins |
 | `machine.<name>.labels` · `harness.<h>.computer_use` | unset | Yours; loom never sets them. `["computer-use"]` and `true` let GUI work go there |
+| `machine.<name>.os` · `sh` | written by `loom frame` | Only for a Windows PC: `"windows"`, and where Git's `sh.exe` is |
 | `machine.<name>.copy` · `ssh` | `[]` · from hc | Untracked, git-ignored files to send there, such as `[".env.test"]`; the SSH target, if hc doesn't give one |
-| `placement.<role>` · `placement.needs.<value>` | unset | Your rules: a Machine, `"main"` or `"workers"` (wait for a worker, never fall back here) |
+| `placement.<role>` · `placement.needs.<value>` | unset | Your rules: a Machine, `"main"` or `"workers"` (any Mac or Linux worker; waits for one, never falls back here) |
 | `gates.plan_approval` | `true` | You approve the Tickets before any work starts |
 | `gates.scope_change` | `true` | You approve changes to a Ticket's Owns or criteria mid-flight |
 | `gates.human_review_high_risk` | `true` | `Risk: high` Tickets need your review before they count as verified |
@@ -362,10 +368,11 @@ The skills use the open [Agent Skills](https://agentskills.io) `SKILL.md` format
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 tests/parallel.py                       # every test, one worker process per CPU (-k NAME for some)
+python3 -m unittest discover -s tests -v        # the same tests, one after another
 ```
 
-CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs this on every PR and push to `main`, on Python 3.11 and 3.15, with outbound network blocked (`unshare -rn`).
+CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs the first on every PR and push to `main`, on Python 3.11 and 3.15, with outbound network blocked (`unshare -rn`).
 
 ## License
 

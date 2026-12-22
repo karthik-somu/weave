@@ -1,6 +1,6 @@
 # Proposal: Windows workers and shared context (v0.26)
 
-Status: agreed, not built (ADR-0033, ADR-0034). The user confirmed the plan on 2026-12-23. The release order is in `docs/proposals/hubs-and-leads.md`.
+Status: built in v0.26 (ADR-0033, ADR-0034), not yet tried with an agent on a real PC. "Built differently" at the end lists what the code settled. The user confirmed the plan on 2026-12-23. The release order is in `docs/proposals/hubs-and-leads.md`.
 
 ## Settled (2026-12-23)
 
@@ -41,3 +41,17 @@ When a Session says a Ticket is done but leaves changes uncommitted, loom's mess
 - **When:** the first file listed is a tracked file with an unstaged change. Reproduced on a throwaway repo on 2026-12-23. The v0.25 branch has it too.
 - **Fix:** keep the leading space for this call, as `machines.py` already does for workers (`rstrip()`).
 - **Done when:** a test with an unstaged change to `alpha.py` as the first file sees the full name in the message.
+
+## Built differently
+
+- **Every command goes through `sh.exe` as base64.** Git's `sh.exe` re-reads its command line and drops quotes, so loom sends the real command encoded and the shell there decodes it. Tried on the user's PC on 2026-12-23 with quotes, `*`, `$HOME`, accents, backslashes and a line break: all arrived unchanged.
+- **Finding `sh.exe`:** from where Windows finds `git`, then Git's usual folders. `loom frame` writes `os = "windows"` and `sh = "…"` under `[machine.<name>]`.
+- **Commits** are git bundles holding only what the other side lacks, sent in parts of 3 MB. Each side compares a SHA-256 before git reads it, and git itself refuses a bundle with something missing.
+- **loom's clone there** also sets `core.eol = lf` and `core.longpaths = true` (Windows stops at 260 characters by default).
+- **A check on the PC** uses a new worktree of the exact commit, not the agent's, and removes it afterwards. The Machine's `copy` files and the worktree setup apply to it. herdr stops a command after 600 seconds, so a longer `run.command_timeout` doesn't help there.
+- **Not available in a check there:** `$WEAVE_LOOM`, since loom isn't on the PC. Git for Windows has no `python3` either; the PC's own is usually `python`.
+- **herdr names a PC by its address by default** (`100.66.…`), and a Machine's name can't hold dots. Rename it first with `hc machine rename`.
+
+## Still to try on the real PC
+
+Only read-only commands ran there. Not tried: a Harness starting in a worktree, a brief typed into it, git writing the clone and worktrees, commits both ways, and a check. The offline tests do all of these against a fake PC.

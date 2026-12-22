@@ -1,6 +1,6 @@
 # Shared context and Specialties reach workers through loom's briefs, not through a Harness's own files
 
-**Status:** accepted, to be built in v0.26 (decided in a grilling session on 2026-12-23). Details are in `docs/proposals/hubs-and-leads.md`, and evidence is in `docs/research/home-repo.md`. This extends ADR-0014 (Context files).
+**Status:** accepted (decided in a grilling session on 2026-12-23), built in v0.26. Details are in `docs/proposals/hubs-and-leads.md`, and evidence is in `docs/research/home-repo.md`. This extends ADR-0014 (Context files).
 
 A worker in a Child repo is told that repo's rules and nothing about the Hub's. Whether it sees the Hub's `CLAUDE.md` or `AGENTS.md` depends on the Harness: by their docs, Claude Code looks in the folders above, while Codex starts at the repo's root. A worker on another Machine has no Hub folder above it at all. There is also nowhere to say how a field such as marketing works.
 

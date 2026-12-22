@@ -20,7 +20,7 @@ jobs:
   test:
     name: Python ${{ matrix.python }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20   # v0.24 took 9 min 40 s
+    timeout-minutes: 20   # v0.25 took 9 to 13 minutes, one test after another
     strategy:
       fail-fast: false
       matrix:
@@ -62,4 +62,5 @@ jobs:
           done
 
       - name: Run tests (network blocked)
-        run: unshare -rn python3 -m unittest discover -s tests -v
+        # The same tests as `python3 -m unittest discover -s tests`, one worker process per CPU.
+        run: unshare -rn python3 tests/parallel.py --slowest 15

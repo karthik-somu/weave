@@ -15,6 +15,9 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+import quick  # first: it decides where compiled files go
+from quick import RUN_LOOM
+
 LOOM = Path(__file__).resolve().parent.parent / "skills" / "weave" / "scripts" / "loom.py"
 sys.path.insert(0, str(LOOM.parent))
 import loom as L  # noqa: E402
@@ -36,12 +39,13 @@ def isolated_path(base: Path) -> dict:
             (b / name).symlink_to(target)
     if not any(Path(d, "docker").exists() for d in SYSTEM_DIRS):
         return {"PATH": ":".join([str(b), *SYSTEM_DIRS])}
-    tools = base / "system-bin"   # CI runners have a real docker in /usr/bin: the same tools, without it
-    tools.mkdir(exist_ok=True)
-    for d in SYSTEM_DIRS:
-        for f in Path(d).iterdir():
-            if f.name != "docker" and not (tools / f.name).is_symlink():
-                (tools / f.name).symlink_to(f)
+    tools = quick.scratch() / "system-bin"   # CI runners have a real docker in /usr/bin: the same tools, without it
+    if not tools.exists():   # about 1,500 links, so once per process; tests only read it
+        tools.mkdir()
+        for d in SYSTEM_DIRS:
+            for f in Path(d).iterdir():
+                if f.name != "docker" and not (tools / f.name).is_symlink():
+                    (tools / f.name).symlink_to(f)
     return {"PATH": f"{b}:{tools}"}
 
 
@@ -80,21 +84,24 @@ class LoomTestCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
         self.repo = self.base / "proj"
-        self.repo.mkdir()
-        sh("git init -q -b main && git config user.email t@t && git config user.name t "
-           "&& echo hi > README.md && git add . && git commit -qm init", self.repo)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_", "CURSOR_", "GROK_", "ANTIGRAVITY_", "PI_"))}
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
         # Deterministic Harnesses and Hosts: only git and python on PATH, no Hosts probed, no catalogue fetched
         self.env.update(isolated_path(self.base), WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", WEAVE_FIBRE_OFFLINE="1", CODEX_HOME=str(Path(self.base) / "codex-home"))
-        self.loom("warp")
+        quick.copy_of(self.repo, self.first_repo)
+
+    def first_repo(self, repo: Path) -> None:
+        """One commit, then a real `loom warp`; it writes no absolute path, so a copy is the same repo."""
+        sh("git init -q -b main && git config user.email t@t && git config user.name t "
+           "&& echo hi > README.md && git add . && git commit -qm init", repo)
+        self.loom("warp", cwd=repo)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def loom(self, *args, role="orchestrator", agent=None, cwd=None, ok=True, stdin=None):
         env = dict(self.env, WEAVE_ROLE=role, WEAVE_AGENT=agent or role)
-        r = subprocess.run([sys.executable, str(LOOM), *args], cwd=cwd or self.repo, env=env,
+        r = subprocess.run([sys.executable, str(RUN_LOOM), *args], cwd=cwd or self.repo, env=env,
                            capture_output=True, text=True, input=stdin)
         if ok and r.returncode != 0:
             self.fail(f"loom {' '.join(args)} failed:\n{r.stdout}\n{r.stderr}")

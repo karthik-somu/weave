@@ -10,6 +10,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import quick
+from quick import RUN_LOOM
+
 LOOM = Path(__file__).resolve().parent.parent / "skills" / "weave" / "scripts" / "loom.py"
 
 
@@ -121,13 +124,6 @@ class WorkspaceCase(unittest.TestCase):
         self.hub = self.base / "hub"
         self.plan = self.hub / "northwind-plan"
         self.infra = self.hub / "northwind-infra"
-        git_init(self.plan, {"README.md": "# plan\n", "docs/strategy.md": "# Strategy\n", "CLAUDE.md": "plan rules\n"})
-        sh("git remote add origin git@github.com:acme/northwind-plan.git", self.plan)
-        git_init(self.infra, {"README.md": "# infra\n", "stacks/edge/compose.yml": "services: {}\n",
-                              "CLAUDE.md": "infra rules\n"})
-        sh("git remote add origin git@github.com:acme/northwind-infra.git", self.infra)
-        git_init(self.hub, {".gitignore": "/northwind-plan/\n/northwind-infra/\n", "CLAUDE.md": "manager\n",
-                            "hub/status.sh": "echo ok\n"})
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_", "CURSOR_", "GROK_", "ANTIGRAVITY_", "PI_"))}
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
         b = self.base / "bin"
@@ -135,14 +131,26 @@ class WorkspaceCase(unittest.TestCase):
         (b / "git").symlink_to(shutil.which("git"))
         (b / "python3").symlink_to(sys.executable)
         self.env.update(PATH=f"{b}:/usr/bin:/bin", WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", CODEX_HOME=f"{b}/../codex-home")
-        self.loom("warp", "--repo", "plan=northwind-plan", "--repo", "infra=northwind-infra")
+        quick.copy_of(self.hub, self.first_hub)
+
+    def first_hub(self, hub: Path) -> None:
+        """The three repos, then a real `loom warp`; nothing in them holds an absolute path, so a copy is the same hub."""
+        plan, infra = hub / "northwind-plan", hub / "northwind-infra"
+        git_init(plan, {"README.md": "# plan\n", "docs/strategy.md": "# Strategy\n", "CLAUDE.md": "plan rules\n"})
+        sh("git remote add origin git@github.com:acme/northwind-plan.git", plan)
+        git_init(infra, {"README.md": "# infra\n", "stacks/edge/compose.yml": "services: {}\n",
+                              "CLAUDE.md": "infra rules\n"})
+        sh("git remote add origin git@github.com:acme/northwind-infra.git", infra)
+        git_init(hub, {".gitignore": "/northwind-plan/\n/northwind-infra/\n", "CLAUDE.md": "manager\n",
+                            "hub/status.sh": "echo ok\n"})
+        self.loom("warp", "--repo", "plan=northwind-plan", "--repo", "infra=northwind-infra", cwd=hub)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def loom(self, *args, role="orchestrator", agent=None, cwd=None, ok=True, stdin=None, env=None):
         e = dict(self.env, WEAVE_ROLE=role, WEAVE_AGENT=agent or role, **(env or {}))
-        r = subprocess.run([sys.executable, str(LOOM), *args], cwd=cwd or self.hub, env=e,
+        r = subprocess.run([sys.executable, str(RUN_LOOM), *args], cwd=cwd or self.hub, env=e,
                            capture_output=True, text=True, input=stdin)
         if ok and r.returncode != 0:
             self.fail(f"loom {' '.join(args)} failed:\n{r.stdout}\n{r.stderr}")
