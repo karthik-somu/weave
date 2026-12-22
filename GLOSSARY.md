@@ -188,6 +188,10 @@ _Avoid_: deployed to, hosted by, lives on
 The picture of one environment's Nodes, nested inside one another, with the Components that run on each and the Outside services they reach. It sits beside the Weave map, not on it.
 _Avoid_: infra diagram, deployment view, infra map, topology
 
+**Hygiene finding**:
+One place where a tracker or a hub doc in `docs/agents/` has drifted, found from files and git alone, such as a ticket number used on two branches. Weave describes it and never fixes it.
+_Avoid_: lint error, violation, audit
+
 **External plan**:
 A plan that lives outside weave and that weave only displays, such as a wayfinder effort in Matt Pocock's local tracker or a repo's own progress docs. Weave never edits it.
 _Avoid_: imported plan, legacy plan, Feature (a Feature is weave's own)

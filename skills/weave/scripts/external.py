@@ -2,6 +2,7 @@
 
 - **Tracker plans**: Matt Pocock's local tracker. Each `<tracker>/<effort>/` holding a wayfinder
   `map.md` or an `issues/` folder is one External plan; each `issues/NN-*.md` is an External Ticket.
+- **Hygiene checks** (ADR-0027): where a tracker or a hub doc in `docs/agents/` has drifted, from files and git alone.
 - **PROGRESS.md**: `.orchestrator/PROGRESS.md`, a digest of the repo's own progress docs written
   by the mapping sub-agent. loom validates it, stamps it, and checks the stamped sources for drift.
 
@@ -114,6 +115,301 @@ def tracker_plans(root: Path, sources: dict[str, str] | None = None) -> list[dic
             plans.append({"slug": slug, "title": title, "destination": destination,
                           "path": str(effort.relative_to(root)), "tickets": tickets, "counts": counts})
     return plans
+
+
+# ---------------------------------------------------------------- hygiene checks (v0.22, ADR-0027)
+
+HYGIENE = ("duplicate-number", "map-gap", "unknown-status", "stale-claim", "dead-path")
+CLAIM_DAYS = 7
+TICK_RE = re.compile(r"`([^`\s]+)`")
+LINE_REF_RE = re.compile(r"(?::\d+(?:[-:]\d+)?|#[\w-]*)$")
+# folders the docs weave and Matt Pocock's skills write name before anything is in them
+LATER = (".scratch", ".orchestrator", "docs/adr", "docs/agents")
+MIME = ("application/", "text/", "image/", "audio/", "video/", "font/", "multipart/")
+
+
+def _git(cwd: Path, *args: str, stdin: str | None = None) -> str:
+    """Read-only git; '' when it fails."""
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="replace", input=stdin)
+    return r.stdout if r.returncode == 0 else ""
+
+
+def _prose(text: str) -> list[str]:
+    """The file's lines, with code blocks and HTML comments blanked so line numbers stay right."""
+    text = re.sub(r"<!--.*?-->", lambda m: "\n" * m[0].count("\n"), text, flags=re.S)
+    out, fence = [], ""
+    for line in text.splitlines():
+        m = re.match(r"\s*(```+|~~~+)", line)
+        if m and (not fence or m[1].startswith(fence)):
+            fence = "" if fence else m[1]
+            out.append("")
+        else:
+            out.append("" if fence else line)
+    return out
+
+
+def hygiene(root: Path, plans: list[dict], cfg: dict | None = None, now: float | None = None) -> list[dict]:
+    """Where trackers and hub docs have drifted: file and git facts only. Describes, never fixes, writes nothing.
+    Each finding: {check, file, line, what, plan}, `plan` being the External plan's path or None for a hub doc."""
+    import workspace  # sibling module
+    cfg = cfg or {}
+    off = set(cfg.get("off") or [])
+    now = dt.datetime.now(dt.timezone.utc).timestamp() if now is None else now
+    refs: dict[Path, list[tuple[str, str, int]]] = {}
+    out: list[dict] = []
+    for xp in plans:
+        repo = workspace.repo_for(root, xp["path"] + "/")
+        if repo.path not in refs:
+            refs[repo.path] = _refs(repo.path)
+        found = []
+        if "duplicate-number" not in off:
+            found += _duplicates(root, repo, xp, refs[repo.path])
+        if "map-gap" not in off:
+            found += _map_gaps(root, xp)
+        if "unknown-status" not in off:
+            found += _statuses(root, xp, cfg.get("statuses") or [])
+        if "stale-claim" not in off:
+            found += _stale_claims(root, repo, xp, refs[repo.path], cfg.get("claim_days", CLAIM_DAYS), now)
+        out += [dict(f, plan=xp["path"]) for f in found]
+    if "dead-path" not in off:
+        out += _dead_paths(root, plans)
+    return sorted(out, key=lambda f: (HYGIENE.index(f["check"]), f["file"], f["line"] or 0))
+
+
+def _finding(check: str, file: str, line: int | None, what: str) -> dict:
+    return {"check": check, "file": file, "line": line, "what": what}
+
+
+def _refs(repo: Path) -> list[tuple[str, str, int]]:
+    """(name, commit, commit time) of every local and remote branch, local ones first."""
+    out = []
+    for line in _git(repo, "for-each-ref", "--format=%(refname)%09%(objectname)%09%(committerdate:unix)%09%(symref)",
+                     "refs/heads", "refs/remotes").splitlines():
+        name, oid, when, sym = line.split("\t")
+        if not sym:
+            out.append((re.sub(r"^refs/(heads|remotes)/", "", name), oid, int(when or 0)))
+    return out
+
+
+def _issue_nums(names) -> dict[int, set[str]]:
+    out: dict[int, set[str]] = {}
+    for n in names:
+        if m := ISSUE_RE.match(n):
+            out.setdefault(int(m["num"]), set()).add(n)
+    return out
+
+
+def _duplicates(root: Path, repo, xp: dict, refs: list[tuple[str, str, int]]) -> list[dict]:
+    """One number, two files: in this folder, or here and on a branch that took the same number. A branch that only
+    holds a ticket's older name isn't a clash, so a name this branch's history knows is passed over."""
+    folder = f"{xp['path']}/issues"
+    here = _issue_nums(Path(t["path"]).name for t in xp["tickets"])
+    inrepo = folder[len(repo.prefix):]
+    trees: dict[str, str] = {}   # the folder's tree → the first branch that has it, so equal branches cost nothing
+    got = _git(repo.path, "cat-file", "--batch-check=%(objectname) %(objecttype)",
+               stdin="".join(f"{oid}:{inrepo}\n" for _, oid, _ in refs)).splitlines()
+    for (name, oid, _), line in zip(refs, got):
+        if line.endswith(" tree"):
+            trees.setdefault(line.split()[0], f"{name}\t{oid}")
+    also: dict[int, dict[str, str]] = {}   # number → {file name: branch}, only names this folder doesn't have
+    for tree, ref in trees.items():
+        name, oid = ref.split("\t")
+        there = _issue_nums(_git(repo.path, "ls-tree", "-z", "--name-only", tree).split("\0"))
+        base = None
+        for num, files in there.items():
+            for f in files - here.get(num, set()):
+                if f in also.get(num, {}):
+                    continue
+                if _git(repo.path, "log", "-1", "--format=%h", "HEAD", "--", f"{inrepo}/{f}").strip():
+                    continue   # this branch once had it: renamed or removed here, not a clash
+                if len(files) == 1 and num in here:   # renamed over there? the old name was in both, and is gone there
+                    base = base or _git(repo.path, "merge-base", "HEAD", oid).strip()
+                    if base and any(_git(repo.path, "cat-file", "-t", f"{base}:{inrepo}/{h}").strip() for h in here[num]):
+                        continue
+                also.setdefault(num, {})[f] = name
+    out = []
+    for num in sorted(set(here) | set(also)):
+        mine, theirs = sorted(here.get(num, ())), sorted(also.get(num, {}).items())
+        names = [(f, "") for f in mine] + [(f, f" on branch {b}") for f, b in theirs]
+        if len(names) > 1:
+            (first, where), rest = names[0], names[1:]
+            out.append(_finding("duplicate-number", f"{folder}/{first}", None,
+                                f"number {num:02d}{where} is also " + ", ".join(f"{f}{w}" for f, w in rest)))
+    return out
+
+
+def _map_gaps(root: Path, xp: dict) -> list[dict]:
+    """Tickets map.md never names, or lists twice in one section. A wayfinder map indexes closed tickets and leaves
+    open ones off on purpose, so an open ticket is a gap only when the map names another one that isn't done."""
+    mp = root / xp["path"] / "map.md"
+    if not mp.exists() or not xp["tickets"]:
+        return []
+    stems = {Path(t["path"]).stem: int(t["num"]) for t in xp["tickets"]}
+    names = "|".join(re.escape(s) for s in sorted(stems, key=len, reverse=True))
+    ref = re.compile(rf"(?<![\w&/#])#0*(?P<hash>\d{{1,4}})\b|(?<![\w-])(?P<stem>{names})(?![\w-])"
+                     r"|(?<![\w-])0*(?P<file>\d{1,4})-[\w-]+\.md\b")
+
+    def num(m: re.Match) -> int:
+        return stems[m["stem"]] if m["stem"] else int(m["hash"] or m["file"])
+
+    named: set[int] = set()
+    section, listed, twice = "", {}, {}
+    for i, line in enumerate(_prose(mp.read_text(errors="ignore")), 1):
+        if line.startswith("#") and re.match(r"#{1,6}\s", line):
+            section = line
+        hits = list(ref.finditer(line))
+        named |= {num(m) for m in hits}
+        item = re.match(r"\s*(?:[-*+]|\d+[.)]|\|)\s*(?:\[[ xX]\]\s*)?[*_`~|\s]*", line)
+        if not item or not hits:
+            continue
+        lead = re.compile(r"\[[^\]]*\]\([^)]*\)").match(line, item.end())   # `[title](issues/07-x.md)`
+        first = hits[0] if (lead and hits[0].start() < lead.end()) or hits[0].start() - item.end() <= 1 else None
+        if first:
+            key = (section, num(first))
+            if key in listed:
+                twice.setdefault(num(first), (i, listed[key]))
+            else:
+                listed[key] = i
+    rel = f"{xp['path']}/map.md"
+    lists_open = any(int(t["num"]) in named for t in xp["tickets"] if t["bucket"] != "done")
+    out = [_finding("map-gap", rel, None, f"never names {Path(t['path']).name}" + (" (done)" if t["bucket"] == "done" else ""))
+           for t in xp["tickets"] if int(t["num"]) not in named and (t["bucket"] == "done" or lists_open)]
+    have = set(stems.values())
+    return out + [_finding("map-gap", rel, at, f"lists {n:02d} twice (also line {first})")
+                  for n, (at, first) in sorted(twice.items()) if n in have]
+
+
+def _status_line(root: Path, path: str) -> int | None:
+    with contextlib.suppress(OSError):
+        for i, line in enumerate((root / path).read_text(errors="ignore").splitlines()[:30], 1):
+            if (m := FIELD_RE.match(line.strip())) and m["k"].strip().lower() == "status":
+                return i
+    return None
+
+
+def _statuses(root: Path, xp: dict, extra: list) -> list[dict]:
+    fine = [str(x).strip().lower() for x in extra if str(x).strip()]
+    out = []
+    for t in xp["tickets"]:
+        s = t["status"].strip()
+        if t["bucket"] != "other" or any(re.match(rf"{re.escape(x)}(?!\w)", s.lower()) for x in fine):
+            continue
+        short = s if len(s) <= 60 else s[:59] + "…"
+        out.append(_finding("unknown-status", t["path"], _status_line(root, t["path"]),
+                            f"Status \"{short}\" is no state weave knows" if s else "has no Status"))
+    return out
+
+
+def _stale_claims(root: Path, repo, xp: dict, refs: list[tuple[str, str, int]], days, now: float) -> list[dict]:
+    """In progress, with no commit to the file (on any branch) or on the ticket's own branch for `days`. A file with
+    changes git hasn't recorded, or that git doesn't track, counts from when it was last saved."""
+    out = []
+    for t in xp["tickets"]:
+        if t["bucket"] != "in progress" or t["taken_over"]:   # a weave Ticket has its own Claim
+            continue
+        p, inrepo = root / t["path"], t["path"][len(repo.prefix):]
+        times = [int(x) for x in _git(repo.path, "log", "-1", "--branches", "--remotes", "HEAD", "--format=%ct",
+                                      "--", inrepo).split()]
+        if not times or _git(repo.path, "status", "--porcelain", "--", inrepo).strip():
+            with contextlib.suppress(OSError):
+                times.append(int(p.stat().st_mtime))
+        with contextlib.suppress(OSError):
+            named = fields(p.read_text(errors="ignore")).get("branch", "").strip("` ")
+            slug = p.stem.split("-", 1)[1]
+            for name, _, when in refs:
+                last = name.split("/")[-1]
+                if (named and named in (name, name.partition("/")[2])) or last in (p.stem, slug):
+                    times.append(when)
+        if times and (idle := int((now - max(times)) // 86400)) >= days:
+            out.append(_finding("stale-claim", t["path"], _status_line(root, t["path"]),
+                                f"{t['status'].split('(')[0].strip() or 'in progress'}, with no commit for {idle} days"))
+    return out
+
+
+def _path_of(tok: str) -> str:
+    """The path a backticked word names, or '' when it isn't clearly one."""
+    tok = LINE_REF_RE.sub("", tok.rstrip(".,;"))
+    if "/" not in tok or not re.fullmatch(r"[\w.@+/-]+", tok) or tok.startswith(("/", "-", "@", *MIME)) or "//" in tok \
+            or "..." in tok or re.search(r"(?:^|/)(?:NN|XX|YYYY)\b", tok):
+        return ""
+    return tok
+
+
+def _dead_paths(root: Path, plans: list[dict]) -> list[dict]:
+    """Backticked paths that aren't there. In a ticket, only a path git once had: a ticket may name files its work
+    will add. Paths git ignores (build output, local files) are passed over."""
+    import workspace  # sibling module
+    rs = workspace.repos(root)
+    docs: list[tuple[Path, str | None, bool]] = []
+    for xp in plans:
+        mp = root / xp["path"] / "map.md"
+        docs += [(mp, xp["path"], False)] if mp.exists() else []
+        docs += [(root / t["path"], xp["path"], True) for t in xp["tickets"]]
+    for r in rs:
+        docs += [(p, None, False) for p in sorted((r.path / "docs" / "agents").glob("*.md"))]
+    missing: list[tuple[str, int, str, str | None, bool, list]] = []
+    for doc, plan, ticket in docs:
+        rel = str(doc.relative_to(root))
+        own = workspace.repo_for(root, rel)
+        homes = [own] + [r for r in rs if r != own]
+        seen: set[str] = set()
+        try:
+            lines = _prose(doc.read_text(errors="ignore"))
+        except OSError:
+            continue
+        for i, line in enumerate(lines, 1):
+            for tok in TICK_RE.findall(line):
+                path = _path_of(tok)
+                if not path or path in seen:
+                    continue
+                seen.add(path)
+                clean = path.rstrip("/")
+                while clean.startswith("./"):
+                    clean = clean[2:]
+                if clean.startswith(LATER) and not re.search(r"\.\w+$", clean):
+                    continue
+                top = clean.split("/")[0]
+                if not (path.endswith("/") or re.search(r"\.[A-Za-z]\w{0,9}$", clean) or top == ".."
+                        or any((r.path / top).exists() for r in homes)):
+                    continue   # `owner/repo`, `feature/x`, `and/or`
+                if "." in top.strip(".") and not top.startswith(".") and not any((r.path / top).exists() for r in homes):
+                    continue   # `example.com/page.html`
+                if any((base / clean).exists() for base in [r.path for r in homes] + [doc.parent, doc.parent.parent]):
+                    continue
+                missing.append((rel, i, clean, plan, ticket, homes))
+    if not missing:
+        return []
+    ignored: set[tuple[Path, str]] = set()
+    known: dict[Path, set[str]] = {}
+    for r in rs:
+        asks = {c for *_, c, _, _, homes in missing if r in homes and not c.startswith("..")}
+        if asks:
+            ignored |= {(r.path, x) for x in _git(r.path, "check-ignore", "--stdin", stdin="\n".join(sorted(asks))).splitlines()}
+        olds = sorted({c for *_, c, _, ticket, _ in missing if ticket and not c.startswith("..")})
+        if olds:
+            log = _git(r.path, "--literal-pathspecs", "log", "--all", "--no-renames", "--format=", "--name-only", "--", *olds)
+            known[r.path] = {o for o in olds for f in set(log.splitlines()) if f == o or f.startswith(o + "/")}
+    out = []
+    for rel, line, path, plan, ticket, homes in missing:
+        if any((r.path, path) in ignored for r in homes):
+            continue
+        if ticket and not any(path in known.get(r.path, ()) for r in homes):
+            continue
+        out.append(dict(_finding("dead-path", rel, line, f"`{path}` " + ("is no longer in the repo" if ticket else "doesn't exist")),
+                        plan=plan))
+    return out
+
+
+def hygiene_lines(found: list[dict], each: int = 0) -> list[str]:
+    """`hygiene: <check> · <file>[:<line>] · <what>`; with `each`, at most that many per check and then a count."""
+    out = []
+    for check in HYGIENE:
+        fs = [f for f in found if f["check"] == check]
+        show = fs[:each] if each and len(fs) > each else fs
+        out += [f"hygiene: {check} · {f['file']}{':' + str(f['line']) if f['line'] else ''} · {f['what']}" for f in show]
+        if len(show) < len(fs):
+            out.append(f"hygiene: {check} · {len(fs) - len(show)} more (all in the dashboard and `loom pattern --json`)")
+    return out
 
 
 # ---------------------------------------------------------------- PROGRESS.md

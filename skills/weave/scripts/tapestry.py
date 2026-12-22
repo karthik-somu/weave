@@ -210,13 +210,14 @@ const TABS = {
       const live = x.tickets.filter(t => t.bucket !== "done");
       h += `<div class="card"><b>${esc(x.title)}</b> <span class="muted">· External plan · <code>${esc(x.path)}</code> · read-only</span>
         ${x.destination ? `<p class="muted">${esc(x.destination.length > 280 ? x.destination.slice(0, 279) + "…" : x.destination)}</p>` : ""}
-        ${xbar(x.counts, BCOL)}<p class="muted">${Object.entries(x.counts).map(([k, v]) => `${v} ${k}`).join(" · ")}</p>
+        ${xbar(x.counts, BCOL)}<p class="muted">${Object.entries(x.counts).map(([k, v]) => `${v} ${k}`).join(" · ")}</p>${hygList(HYG(x.path))}
         <table><tr><th>Issue</th><th>Status</th><th>Type</th><th>Builds on / blocked by</th></tr>
         ${live.map(t => `<tr><td><code>${esc(t.num)}</code> ${esc(t.title)}${t.taken_over ? ` <span class="muted">→ ${esc(t.taken_over)}</span>` : ""}</td>
           <td>${xpill(t.bucket, BCOL[t.bucket])}${t.bucket === "other" || t.bucket === "in progress" ? `<br><span class="muted">${esc(t.status.length > 90 ? t.status.slice(0, 89) + "…" : t.status)}</span>` : ""}</td>
           <td>${esc(t.type)}</td><td>${t.deps.map(d => `<code>${esc(d.split("#")[1])}</code>`).join(" ") || '<span class="muted">none</span>'}</td></tr>`).join("")}
         </table>${x.counts.done ? `<details><summary class="muted">${x.counts.done} done</summary><ul>${x.tickets.filter(t => t.bucket === "done").map(t => `<li><code>${esc(t.num)}</code> ${esc(t.title)}</li>`).join("")}</ul></details>` : ""}</div>`;
     }
+    if (HYG(null).length) h += `<div class="card"><b>Hub docs</b> <span class="muted">· <code>docs/agents/</code> · read-only</span>${hygList(HYG(null))}</div>`;
     if (!T.length && !P && !EXT().length) h += `<p class="muted">No plans yet. Plan with <code>/weave &lt;objective&gt;</code>.</p>`;
     return h;
   },
@@ -293,6 +294,10 @@ const MCOL = {"done": "var(--s-integrated)", "in progress": "var(--s-progress)",
 const MBUCKET = {"done": "done", "in progress": "in progress", "next": "open", "later": "open", "blocked": "other"};
 const xpill = (label, c) => `<span class="pill" style="background:${c}">${esc(label)}</span>`;
 const EXT = () => S.external || [];
+/* v0.22 (ADR-0027): drift in trackers and hub docs; plan = an External plan's path, or null for docs/agents/ */
+const HYG = plan => (S.hygiene || []).filter(f => (f.plan || null) === plan);
+const hygList = fs => fs.length ? `<details><summary class="bad">${fs.length} hygiene finding${fs.length > 1 ? "s" : ""}</summary><ul>${fs.map(f =>
+  `<li>${esc(f.check)} · <code>${esc(f.file)}${f.line ? ":" + f.line : ""}</code> · ${esc(f.what)}</li>`).join("")}</ul></details>` : "";
 function xbar(counts, cols) { const n = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
   return `<div class="bar">${Object.entries(counts).map(([k, v]) => v ? `<span title="${esc(k)}: ${v}" style="width:${100*v/n}%;background:${cols[k]}"></span>` : "").join("")}</div>`; }
 function depGraph(items, note) {

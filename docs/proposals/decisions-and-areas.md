@@ -1,6 +1,6 @@
 # Proposal: hygiene checks, Decisions in Areas, and recording decisions (v0.22–v0.24)
 
-Status: proposed, not built (ADR-0027, ADR-0028, ADR-0029, ADR-0030). Every decision here was settled in grilling sessions on 2026-12-21 and 2026-12-22 (moving existing files, Areas for new and growing projects). Items marked *unconfirmed* are checked before the code that depends on them is written.
+Status: v0.22 is built (ADR-0027); v0.23 and v0.24 are proposed, not built (ADR-0028, ADR-0029, ADR-0030). Every decision here was settled in grilling sessions on 2026-12-21 and 2026-12-22 (moving existing files, Areas for new and growing projects). Items marked *unconfirmed* are checked before the code that depends on them is written.
 
 ## The problem
 
@@ -34,6 +34,7 @@ Free STALE-style lines in `loom pattern`. They describe and never fix.
   off = []               # checks to skip, by name
   ```
 
+- **Built differently:** see that section of ADR-0027. The names for `off` are `duplicate-number`, `map-gap`, `unknown-status`, `stale-claim` and `dead-path`.
 - *Unconfirmed:* how map files in the trial name tickets. The parser takes the three forms above and treats anything else as "not named", so a false gap is possible. The fixture covers each form.
 
 ## v0.23: Areas and Decisions (ADR-0028)

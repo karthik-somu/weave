@@ -73,7 +73,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.21.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.22.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json"]
@@ -514,6 +514,11 @@ ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top o
 
 [runtime]
 isolate = true    # each worktree gets its own Compose project (ADR-0025); false: stacks as before v0.20
+
+[hygiene]             # free checks on trackers and docs/agents/, printed by `loom pattern` (ADR-0027); they never fix
+claim_days = 7        # a claimed ticket with no commit for this many days is stale
+statuses = []         # extra Status words that are fine in this repo
+off = []              # checks to skip: "duplicate-number", "map-gap", "unknown-status", "stale-claim", "dead-path"
 
 [pipeline]
 decision = "ask"  # "ask": /weave proposes a final Pipeline Feature when the repo has no CI · "planned" · "later" · "declined"
@@ -957,6 +962,14 @@ class Loom:
     def external_plans(self, tickets: dict[str, Ticket]) -> list[dict]:
         taken = {t.get("source").strip("` "): t.id for t in tickets.values() if t.get("source")}
         return external.tracker_plans(self.root, taken)
+
+    def hygiene(self, plans: list[dict]) -> list[dict]:
+        """Where trackers and hub docs have drifted (ADR-0027). It describes, so it must never block a command."""
+        try:
+            return external.hygiene(self.root, plans, self.cfg.get("hygiene"))
+        except Exception as exc:
+            print(f"warning: hygiene checks didn't run: {exc}", file=sys.stderr)
+            return []
 
     def map_state(self, tix: dict, ext: list[dict] | None = None, prog: dict | None = None) -> dict | None:
         if not self.map_path.exists():
@@ -1624,6 +1637,7 @@ class Loom:
             t["critical"], t["ready_now"] = i in wo["critical"], i in wo["ready"]
         return self.clean_obj({
             "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
+            "hygiene": self.hygiene(ext),
             "unravel": un, "lenses": self.lens_state(self.lens_data((un or {}).get("flows"))) if mp else None,
             "work_order": wo,
             "check_seconds": self.c("dashboard", "check_seconds", 30),
@@ -2494,6 +2508,12 @@ def cmd_pattern(loom: Loom, a) -> None:
             if t["bucket"] in ("in progress", "open", "other"):
                 tk = f"  → {t['taken_over']}" if t["taken_over"] else ""
                 print(f"  {t['id']:<34} {t['bucket']:<12} {t['title'][:50]}{tk}")
+    if (bad_off := [x for x in (loom.cfg.get("hygiene") or {}).get("off") or [] if x not in external.HYGIENE]):
+        print(f"\nnote: [hygiene] off names no check {', '.join(map(repr, bad_off))}; the checks are {', '.join(external.HYGIENE)}")
+    if s["hygiene"]:
+        print(f"\nhygiene · {len(s['hygiene'])} findings (weave only describes them: it never edits these files)")
+        for line in external.hygiene_lines(s["hygiene"], each=10):
+            print(line)
     if s["corrupt_events"]:
         print(f"\nwarning: {s['corrupt_events']} unreadable lines in events.jsonl")
     print("\nnext:")
@@ -2635,7 +2655,8 @@ def cmd_unravel(loom: Loom, a) -> None:
             c = loom.component(target)
             facts = loom.unravel_facts([c["name"]])
             print(unravel.facts_text(facts[c["name"]], loom.detail(None, draft.parse(loom.map_path.read_text())["detail"])))
-        loom.rebuild(promote=False)
+        if (n := len(loom.rebuild(promote=False)["hygiene"])):
+            print(f"hygiene: {n} findings in trackers and hub docs (`loom pattern` lists them)")
         g = {n: x for n, x in ((loom.unravel_state(None) or {}).get("guides") or {}).items() if n in facts}
         for n, x in g.items():
             print(f"guide: {x['path']}" + (f"  (out of date: {', '.join(x['stale'])})" if x["stale"] else ""))
