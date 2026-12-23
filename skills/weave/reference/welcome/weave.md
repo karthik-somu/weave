@@ -89,6 +89,7 @@ When a repo has a compose file, each worktree loom makes gets its own Compose pr
 A project made of several repos lives in one parent folder, the hub: a git repo, with each repo a gitignored folder inside it that keeps its own remote. Each repo keeps its own Tickets and Weave map in its own `.orchestrator/`, so you can work inside one without the rest. The hub keeps its own Tickets, and reads the others' status when you ask. When loom sees a repo pointing at a sibling (`../api` in a compose file, a `file:../shared` dependency), `loom pattern` names it and `loom workspace plan` prints the moves. The plan moves each repo's worktree folder with it and repairs its worktrees. `loom workspace plan --apply` runs it only after your yes, refuses while a repo has uncommitted changes or a running Session, and never runs `git init` or pushes.
 
 - **Work across repos** is a Hub task: one Feature in each repo, and their order. A part can't start until the one before it is merged. You close the task.
+- **Larger work in one repo** can get a Lead: a session of its own that you can open and talk to. weave shows the cost and asks first. You approve every plan; a Lead never does.
 - **One session manages a repo or Area at a time.** Another can look, but not start work, until the first has stopped.
 - **Pausing** in the hub covers every repo; in one repo, only that one. A Move always takes the whole hub.
 - **Public or shared repos:** weave asks before a record is committed there, and can keep it on this computer only.

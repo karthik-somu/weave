@@ -1,6 +1,6 @@
 # Proposal: shared context, hubs and leads (v0.26–v0.27)
 
-Status: agreed. `SHARED.md` and `SPECIALTY.md` were built in v0.26 (ADR-0034); Separate records (ADR-0035) were built in v0.27, part 1. ADR-0036 is not built. The user confirmed the plan on 2026-12-23. Research: `docs/research/home-repo.md`.
+Status: agreed. `SHARED.md` and `SPECIALTY.md` were built in v0.26 (ADR-0034); Separate records (ADR-0035) were built in v0.27, part 1, and Leads (ADR-0036) in part 2. The user confirmed the plan on 2026-12-23. Research: `docs/research/home-repo.md`.
 
 ## What the user asked for (2026-12-23)
 
@@ -102,3 +102,16 @@ What the order rests on, counted in `loom.py` on 2026-12-23: 61 of 387 functions
 - **Moving a Hub** gives a Feature that spans repos one Feature per repo and a Hub task that ties them. New records are built beside the old ones and swapped in, and the old ones stay in `.orchestrator/before-records/`, ignored by git. It refuses while a Session runs, and loom refuses other work there until a move that broke off is run again. Secrets that came with an earlier `/weave-move` must be put back first, and they and the Split record are moved, never copied. A Feature's journey stays in the one repo its spec names. If that repo has no part in the Feature, or none is named, its commands are noted in the Hub task.
 - **`loom migrate`** (Decisions into Areas) runs in the repo it is about, not in the Hub.
 - **The Split record** of a Move also holds each record's event count, and each repo's snapshot holds its plan files even when they are kept out of git, so Rejoin can compare every record.
+
+## Built differently (v0.27, part 2)
+
+- **One command, `loom lead <REPO[/AREA]>`.** `--tickets N --about FILE` plans one and prints its estimate; `--start` and `--close` are the Coordinator's; `--join`, `--note`, `--leave` and `--done` are the Lead's own. Leads need a Hub whose repos keep their own records.
+- **The estimate** is 40k tokens for each Session to begin, plus 15k for each Ticket it plans, dispatches, checks and integrates. The Lead's extra cost is the first part. Both numbers are guesses to correct with use.
+- **What a Lead is for** is in the Hub's `leads/<place>.md`, committed. What its last Session held is in `lead-note.md` in its own repo's record. A new Session goes on from these and the Tickets.
+- **A slot is held** from the moment a Host starts the Session until that Session stops: it leaves, its program ends, its Host says it is gone, it never begins within 15 minutes, or nothing is heard for `run.session_timeout`. With no Host, no slot is taken until the Lead's first command, which checks the limit again.
+- **Only Hosts the user can open and talk in start a Lead:** T3 Code, Orca and herdr. Hermes kanban and ACP don't.
+- **Approval** is accepted from the Session that manages the Hub, or from the user at a terminal, where loom asks. A new Coordinator first runs `loom rethread` in the Hub.
+- **Telling Sessions apart.** A Session started from another one's shell inherits its session id. loom looks at which agent is nearest above the command, and herdr starts a Lead without those variables. On Windows, or for a Harness that runs several Sessions in one program and gives no session id, loom can't always tell; then it refuses to make that Session a Lead, or goes by the id alone.
+- **A Lead that lost its place can only look.** After `--leave`, `--done`, `--close` or a timeout it does no work there until `--join` lets it back in, which checks the limit, switch and pause again. When its repo or Area is gone, its record can still be shown and closed.
+- **An Area Lead** can't pause its repo, since a pause covers all of it, and can't change another Area's Decisions or the repo's Areas, Weave map and settings. A repo and one of its Areas can't both have a Lead.
+- **Turned off while a Lead works,** it can finish what runs but starts no more Tickets.

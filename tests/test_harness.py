@@ -243,6 +243,58 @@ class AcpClientTests(unittest.TestCase):
     def test_a_missing_agent_is_a_launch_error(self):
         self.assertEqual(acp.run("/nonexistent/agent acp", tempfile.gettempdir(), "x", timeout=2), 2)
 
+    def ended(self, code: str, before=None) -> tuple[int, str]:
+        """Run an agent that is only this Python code, through main(). `before(client, message)`: just before each write.
+        Returns (exit file, log); the timeout is long, so waiting for it fails the test."""
+        send = acp.Client._send
+
+        def late(client, msg):
+            if before:
+                before(client, msg)
+            send(client, msg)
+        with tempfile.TemporaryDirectory() as d:
+            agent, brief, end, out = (Path(d) / x for x in ("agent.py", "brief", "exit", "log"))
+            agent.write_text(code)
+            brief.write_text("x")
+            began = time.time()
+            with mock.patch.object(acp.Client, "_send", late), open(out, "w") as fh, mock.patch.object(sys, "stdout", fh):
+                acp.main(["--command", f"{sys.executable} {agent}", "--cwd", d, "--brief", str(brief), "--exit-file", str(end), "--timeout", "60"])
+            self.assertLess(time.time() - began, 30)
+            return int(end.read_text()), out.read_text()
+
+    def test_an_agent_that_is_gone_before_a_request_is_written_ends_the_session(self):
+        rc, out = self.ended("", lambda c, m: c.proc.wait())
+        self.assertEqual(rc, 4)
+        self.assertIn("the agent exited during initialize", out)
+
+    def test_the_same_at_a_later_request(self):
+        code = ("import json, sys\nm = json.loads(sys.stdin.readline())\n"
+                "print(json.dumps({'id': m['id'], 'result': {}}), flush=True)")
+        rc, out = self.ended(code, lambda c, m: c.proc.wait() if m.get("method") == "session/new" else None)
+        self.assertEqual(rc, 4)
+        self.assertIn("the agent exited during session/new", out)
+
+    def test_output_that_ended_before_the_request_is_not_waited_for(self):
+        """The agent closed its output but still reads, so the write succeeds and no answer can come."""
+        with tempfile.TemporaryDirectory() as d:
+            c = acp.Client([sys.executable, "-c", "import os, sys; os.close(1); sys.stdin.read()"], d, 60)
+            try:
+                c.reader.join(20)
+                self.assertFalse(c.reader.is_alive())
+                began = time.time()
+                with self.assertRaisesRegex(acp.AcpError, "exited during initialize"):
+                    c.request("initialize", {})
+                self.assertLess(time.time() - began, 30)
+            finally:
+                c.close()
+
+    def test_an_agent_that_asks_and_stops_listening_ends_the_session(self):
+        code = ("import json, os, sys\nsys.stdin.readline()\nos.close(0)\n"
+                "print(json.dumps({'id': 9, 'method': 'fs/read_text_file', 'params': {}}), flush=True)")
+        rc, out = self.ended(code, lambda c, m: c.proc.wait() if "error" in m else None)
+        self.assertEqual(rc, 4)
+        self.assertIn("the agent exited during initialize", out)
+
 
 def serve(routes: dict):
     """Answer loom's HTTP calls from `routes` (path with query → (status, json)), with no sockets: CI runs the

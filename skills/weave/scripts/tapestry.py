@@ -358,6 +358,20 @@ function externalBoard() {
 }
 /* v0.27 (ADR-0035): a Hub's repos and Hub tasks, or the Hub a repo is part of; read from each repo's record when written */
 function seatText(x) { return `${x.area ? "Area " + esc(x.area) + ": " : ""}${esc(x.harness || "a Session")}${x.stopped ? ` <span class="bad">stopped</span>` : ` · active ${ago(x.beat)}`}`; }
+/* v0.27 (ADR-0036): the Coordinator, its Leads, and the Tickets under way below each */
+function leadTree() {
+  const L = S.leads;
+  if (!L || !(L.leads.length || L.workers.length)) return "";
+  const work = ws => ws.map(w => `<li><code>${esc(w.id)}</code> ${esc(w.title)} ${pill(w.state)} <span class="muted">${[w.role, w.harness, w.model].filter(Boolean).map(esc).join(" · ")}</span></li>`).join("");
+  const how = x => x.running ? `<span class="ok">${x.joined ? "at work" : "starting"}</span>${x.route ? " in " + esc(HOST[x.route] || x.route) : ""}`
+    : x.gone ? `<span class="bad">${esc(x.gone)}</span>` : x.status === "asked" ? "in a plan, waits for your yes" : x.status === "open" ? "waits for you to open it" : x.status === "done" ? "says its work is done"
+    : `<span class="bad">stopped</span>${x.stopped ? " · " + esc(x.stopped) : ""}`;
+  const boss = (S.seats || []).find(s => !s.area);
+  return `<div class="card"><b>Who is at work</b> <span class="muted">· ${L.on ? `${L.leads.filter(x => x.running).length} of at most ${L.max} Leads` : "Leads are turned off"}</span>
+    <ul><li><b>Coordinator</b> · the Hub <span class="muted">${boss ? seatText(boss) : "nobody now"}</span>
+      <ul>${L.leads.map(x => `<li><b>Lead of ${esc(x.place)}</b> · ${how(x)} <span class="muted">${[x.harness, x.model].filter(Boolean).map(esc).join(" · ")}</span>
+        ${x.workers.length ? `<ul>${work(x.workers)}</ul>` : ""}</li>`).join("")}${work(L.workers)}</ul></li></ul></div>`;
+}
 function hubPanel() {
   const R = S.records || [], K = (S.hub_tasks || []), U = S.under, N = S.hub_next || [];
   if (!R.length && !U) return "";
@@ -370,6 +384,7 @@ function hubPanel() {
         <td>${r.counts.INTEGRATED}/${r.tickets} integrated in ${r.features} Feature${r.features === 1 ? "" : "s"}${r.unapproved.length ? `<br><span class="muted">plan not approved: ${r.unapproved.map(esc).join(", ")}</span>` : ""}</td>
         <td>${r.running.map(t => `<code>${esc(t.id)}</code> ${esc(t.title)}`).join("<br>") || '<span class="muted">none</span>'}</td>
         <td>${r.seats.map(seatText).join("<br>") || '<span class="muted">nobody now</span>'}</td></tr>`).join("")}</table></div>`;
+  h += leadTree();
   for (const t of K.filter(t => !t.closed)) h += `<div class="card"><b>${esc(t.title)}</b> <span class="muted">· Hub task ${esc(t.slug)}</span>
     <table><tr><th>Repo</th><th>Feature</th><th>After</th><th>Now</th></tr>${t.parts.map(p => `<tr><td>${esc(p.repo)}</td><td><code>${esc(p.feature)}</code></td>
       <td>${p.after.map(esc).join(", ") || '<span class="muted">none</span>'}</td><td>${p.done ? '<span class="ok">✓</span> ' : ""}${p.waits.length ? `waits for ${p.waits.map(esc).join(", ")} · ` : ""}${esc(p.words)}</td></tr>`).join("")}</table></div>`;

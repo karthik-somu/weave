@@ -621,7 +621,7 @@ class SessionTests(SpoolCase):
         self.assertIn("2 uncommitted files still on studio", self.loom("spool", "--to", "mini"))
 
 
-LM = mock.Mock(every_record=lambda: [None])       # a repo with one record, as any without a Hub
+LM = mock.Mock(every_record=lambda: [None], split=False)       # a repo with one record, as any without a Hub
 
 
 class HubTests(SpoolCase):

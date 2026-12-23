@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import json
 import os
 import platform
@@ -25,6 +26,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import workspace
 from workspace import HUB, Repo, WorkspaceError
@@ -70,6 +72,9 @@ def effective(own: dict, hub: dict) -> dict:
     if isinstance(base.get("areas"), dict):
         base["areas"] = {k: v for k, v in base["areas"].items() if not k.startswith("declined")}
     out = merge(base, own)
+    out.pop("leads", None)               # whether there are Leads, and how many, is the Hub's to say (ADR-0036)
+    if "leads" in hub:
+        out["leads"] = copy.deepcopy(hub["leads"])
     for path, _ in _limits(out).items():
         want = _limits(hub).get(path)
         if want is None and path[0] not in out:
@@ -86,7 +91,7 @@ def effective(own: dict, hub: dict) -> dict:
 
 def ignored_limits(own: dict) -> list[str]:
     """Shared limits a Child repo's config sets, where they do nothing."""
-    return [f"[{'.'.join(p[:-1])}] {p[-1]}" for p, v in _limits(own).items() if v is not None]
+    return [f"[{'.'.join(p[:-1])}] {p[-1]}" for p, v in _limits(own).items() if v is not None] + (["[leads]"] if "leads" in own else [])
 
 
 CHILD_CONFIG = """\
@@ -364,33 +369,76 @@ def waits(loom, feature: str) -> str:
 # ---------------------------------------------------------------- the managing Session of a repo or Area
 
 SESSION_VARS = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "GROK_SESSION_ID")
+VAR_OF = {"CLAUDE_CODE_SESSION_ID": "claude", "CODEX_THREAD_ID": "codex", "CODEX_SESSION_ID": "codex", "GROK_SESSION_ID": "grok"}
+HARNESSES = {"claude", "codex", "grok", "opencode", "agy", "gemini", "hermes", "copilot", "cursor-agent", "kiro-cli", "goose", "pi"}   # their programs
 SHELLS = re.compile(r"^-?(?:sh|bash|zsh|dash|fish|ksh|env|timeout|python[\d.]*|Python|loom|pwsh|powershell|cmd)(?:\.exe)?$")
 
 
 def _ps(pid: int, what: str) -> str:
     try:
-        return subprocess.run(["ps", "-o", f"{what}=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout.strip()
+        out = subprocess.run(["ps", "-o", f"{what}=", "-p", str(pid)], capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"}).stdout
+        return " ".join(out.split()) if what == "lstart" else out.strip()
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
 
+class Proc(NamedTuple):
+    pid: int
+    name: str
+    born: str
+
+
+@functools.cache
+def above() -> list[Proc]:
+    """The processes this command runs under, nearest first. [] when they can't be read."""
+    try:
+        text = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,comm="], capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"}).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    table = {}
+    for line in text.splitlines():
+        f = line.split(None, 7)             # pid, ppid, five words of start time, the program
+        if len(f) == 8 and f[0].isdigit() and f[1].isdigit():
+            table[int(f[0])] = (int(f[1]), Proc(int(f[0]), f[7].rsplit("/", 1)[-1], " ".join(f[2:7])))
+    out, pid = [], os.getppid()
+    while pid > 1 and pid in table and len(out) < 40:
+        out.append(table[pid][1])
+        pid = table[pid][0]
+    return out
+
+
 def _owner_pid() -> int:
     """The program that runs this loom command: the first process above it that isn't a shell. 0 when it can't be told."""
-    pid = os.getppid()
-    for _ in range(12):
-        name = _ps(pid, "comm")
-        if not name or pid <= 1:
-            return 0
-        if not SHELLS.match(name.rsplit("/", 1)[-1]):
-            return pid
-        up = _ps(pid, "ppid")
-        pid = int(up) if up.isdigit() else 0
-    return 0
+    return next((p.pid for p in above()[:12] if not SHELLS.match(p.name)), 0)
+
+
+def _harness_above() -> list[tuple[str, Proc]]:
+    claude = os.environ.get("CLAUDE_PID", "")
+    return [("claude" if str(p.pid) == claude else p.name, p) for p in above() if str(p.pid) == claude or p.name in HARNESSES]
+
+
+def harness_pid() -> tuple[int, str] | None:
+    """The nearest coding agent this command runs under, as (pid, start time)."""
+    return next(((p.pid, p.born) for _, p in _harness_above()), None)
+
+
+def session_var() -> str | None:
+    """The variable that names this Session. One Session can start another from its shell, and the new one inherits the first
+    one's variables: those are left out, by looking at which agent is nearest above."""
+    have = [v for v in SESSION_VARS if os.environ.get(v)]
+    near = [n for n, _ in _harness_above()]
+    pid = os.environ.get("CLAUDE_PID", "")
+    if have and above() and pid.isdigit() and int(pid) not in [p.pid for p in above()]:
+        have = [v for v in have if VAR_OF[v] != "claude"]
+    if near:
+        have = [v for v in have if VAR_OF[v] == near[0] or VAR_OF[v] not in near]
+        have.sort(key=lambda v: VAR_OF[v] != near[0])
+    return have[0] if have else None
 
 
 def me(loom) -> dict | None:
     """This Session: its Harness's id for it, else the program it runs in. None when neither can be told."""
-    var = next((v for v in SESSION_VARS if os.environ.get(v)), None)
+    var = session_var()
     raw = os.environ.get("CLAUDE_PID", "") if var == "CLAUDE_CODE_SESSION_ID" else ""
     pid = int(raw) if raw.isdigit() else 0
     if not var and not (pid := _owner_pid()):

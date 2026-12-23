@@ -1,6 +1,6 @@
 # A Coordinator runs the Hub, and Leads run larger work in one repo or Area
 
-**Status:** accepted, to be built in v0.27 (decided in a grilling session on 2026-12-23). Details are in `docs/proposals/hubs-and-leads.md`. It needs ADR-0035 first, and builds on ADR-0001 and ADR-0034.
+**Status:** accepted, built in v0.27, part 2 (decided in a grilling session on 2026-12-23). Details are in `docs/proposals/hubs-and-leads.md`. It needs ADR-0035 first, and builds on ADR-0001 and ADR-0034.
 
 One Orchestrator plans, dispatches and checks everything under a Hub. A large piece of work in one department fills its context, and the user can't talk to anyone closer to that work.
 
@@ -34,3 +34,13 @@ One Hub setting turns Leads off, and the Coordinator then runs all the work itse
 - **A Lead as a hidden sub-agent.** The user couldn't easily talk to it, and it depends on each Harness allowing sub-agents inside sub-agents.
 - **Specialties only, with no Leads.** It covers how a field works, but not work too large for one Orchestrator's context.
 - **"Orchestrator" for all three.** The user talks to two kinds and needs to tell them apart.
+
+## Built differently (2026-12-23)
+
+What the decisions left open, and how it was settled. More detail is in "Built differently (v0.27, part 2)" in `docs/proposals/hubs-and-leads.md`.
+
+- **A yes the user gives to a Lead is confirmed outside it.** loom can't see who typed the yes, so it takes no approval from a Lead's Session. The Lead shows the plan, and the user approves it with the Coordinator or with a command in a terminal of their own.
+- **Where a Lead works, no setting skips the approval:** not `autonomy = "autonomous"` or `[gates]`, in the repo or the Hub, until the Coordinator closes the Lead.
+- **"Several Tickets, likely to outlast one Session"** is at least 3 Tickets, and an estimate above one Session's window. Below that loom starts a Lead only with `--anyway`.
+- **The settings are `[leads] max` and `[leads] enabled`,** read from the Hub's config only.
+- **These are checks against mistakes, not a security boundary.** An agent runs as the user and can write any file. loom recognises a Lead by its session id and its program, so changed variables or folders don't hide it.

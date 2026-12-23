@@ -153,6 +153,7 @@ python3 <weave>/skills/weave/scripts/loom.py warp --repo plan=acme-plan --repo i
 
 - **Work across repos.** Plan one Feature in each repo, then tie them together in the Hub: `loom braid launch --part infra=edge --part plan=words --after plan=infra`. loom won't start `plan`'s part, from anywhere, until `infra`'s is merged into its base branch (squashed and rebased merges count). You close the task when every part is merged and its `--check` commands pass.
 - **One session manages a repo or Area at a time.** A second one can look, but not start work, and is told who has it. It can take over when the first has stopped.
+- **Leads for larger work (ADR-0036).** You mainly talk to the session in the Hub, the **Coordinator**. When work in one repo or Area takes several Tickets and more than one session, it proposes a **Lead**: a session of its own that plans, dispatches and checks that work, which you can open and talk to. The plan shows the estimated cost first. On your yes, `loom lead infra --start` opens it in a running Host (T3 Code, Orca or herdr), or prints the command for you to run. A Lead works only in its place and never approves its own plan: you do, with the Coordinator or in your own terminal. At most 2 run at once. `[leads] enabled = false` in the Hub turns them off.
 - **Records are committed** with each repo. For a public or shared repo, or one loom can't check with `gh`, it asks first: `--records infra=commit` or `--records infra=private`. A private record stays on this computer, and no tracked file mentions weave.
 - **Settings.** The Hub's config is the default and a child's own keys win, except the limits on Sessions (`run.concurrency`, a Machine's `cap`), which are the Hub's and count every repo together. A child cloned without its Hub works on its own with weave's defaults.
 - **Maps.** Each repo has its own Weave map. The Hub's is an overview with one box per repo.
@@ -242,6 +243,8 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `gates.human_review_high_risk` | `true` | `Risk: high` Tickets need your review before they count as verified |
 | `gates.max_rework` | `2` | Failed verification rounds before a Ticket is escalated to you |
 | `run.concurrency` | `3` | Tickets in progress at once. In a Hub, across all its repos; only the Hub's value counts |
+| `leads.max` | `2` | Leads at work at once across a Hub. Only the Hub's value counts |
+| `leads.enabled` | `true` | `false` turns Leads off, and the Coordinator runs all the work itself. Only the Hub's value counts |
 | `run.stale_minutes` | `30` | A Claim a worker made with `pick` (briefs before v0.15) with no heartbeat for this long counts as dead |
 | `run.session_timeout` | `240` | Minutes with no change to a Session's note, and no Host saying it is still there, before loom counts it as gone |
 | `run.command_timeout` | `900` | Seconds allowed per verification or setup command |

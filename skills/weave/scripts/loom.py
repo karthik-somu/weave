@@ -52,6 +52,7 @@ import machines as MA  # noqa: E402  (sibling module: other computers through he
 import ply  # noqa: E402  (sibling module: SHARED.md and SPECIALTY.md, ADR-0034)
 import hubs  # noqa: E402  (sibling module: a record per repo, Hub tasks and seats, ADR-0035)
 import rehome  # noqa: E402  (sibling module: an ADR-0011 Hub's records into its repos, ADR-0035)
+import leads  # noqa: E402  (sibling module: Leads under a Hub's Coordinator, ADR-0036)
 import spool  # noqa: E402  (sibling module: moving work in progress to another app or computer, ADR-0031)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
@@ -136,6 +137,9 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   warp --records NAME=commit|private  a public or shared repo: commit its record, or keep it out of git
   braid [TASK] [--part REPO=FEATURE]... [--after REPO=REPO]... [--check CMD]... [--merged REPO] [--close]
                                work across repos: one Feature per repo, in order (Hub task)
+  lead [REPO[/AREA]] [--tickets N --about FILE | --start | --close]
+                               a Session of its own for larger work in one repo or Area (Lead, ADR-0036)
+  lead PLACE --join | --note F | --leave | --done   what that Session runs itself
   seat [AREA] [--take | --leave]  who manages this repo or Area; one Session at a time (managing Session)
   host [orca --allow]          Harness profiles and Hosts / set Orca up    (where work can run)
   frame <machine>              check another computer herdr reaches and write its [machine.<name>] entry (machines)
@@ -738,9 +742,9 @@ class Loom:
         return self.cfg.get(section, {}).get(key, default)
 
     def gate(self, name: str) -> bool:
-        if self.cfg.get("autonomy") == "autonomous" and name in {"plan_approval", "scope_change"}:
-            return False
-        return bool(self.c("gates", name, True))
+        on = False if self.cfg.get("autonomy") == "autonomous" and name in {"plan_approval", "scope_change"} else bool(self.c("gates", name, True))
+        # a Lead never approves its own plan, so no setting turns this off where one works (ADR-0036)
+        return on or name == "plan_approval" and bool(leads.governed(self) or leads.this_is(self.top))
 
     @property
     def token_mode(self) -> str:
@@ -2597,6 +2601,10 @@ def cmd_thread(loom: Loom, a) -> None:
     feature = a.feature
     if a.proofs:
         return proof_offers(loom, feature)
+    by = ""
+    if a.approve and leads.governed(loom):
+        n = len(loom.tickets(feature))
+        by = leads.approver(loom, lambda: spool.ask(f"Approve '{feature}' in {loom.name} ({hubs.many(n, 'Ticket')})?") if spool.terminal() else None)
     with loom.lock():
         tix = loom.tickets(feature)
         if not tix:
@@ -2697,7 +2705,7 @@ def cmd_thread(loom: Loom, a) -> None:
             print("\n".join(["thread: fix these before approval:"] + [f"  - {p}" for p in problems]))
             sys.exit(1)
         if a.approve:
-            loom.event("approve", None, feature=feature)
+            loom.event("approve", None, feature=feature, **({"by": by} if by else {}))
             loom.rebuild()
             print(f"approved '{feature}' ({len(tix)} Tickets)")
         else:
@@ -2717,14 +2725,21 @@ def cmd_thread(loom: Loom, a) -> None:
                       + (f" · {places[tid].text()}" if tid in places else ""))
 
 
+def area_now(loom: Loom, t: Ticket, st=None) -> str:
+    """The Area all of a Ticket's files are in, or ''."""
+    if not (st := st or areas.load(loom.root)):
+        return ""
+    homes = [areas.area_of(literal_prefix(draft.strip_dot_slash(g)) + "x", st.areas) for g in t.owns]
+    return homes[0].code if homes and homes[0] and not homes[0].is_root and all(h is homes[0] for h in homes) else ""
+
+
 def mark_areas(loom: Loom, tix: dict[str, Ticket]) -> None:
     """Under a Hub with a record per repo, a Ticket whose files are all in one Area says so (ADR-0035)."""
     st = areas.load(loom.root) if loom.name else None
     if not st:
         return
     for t in tix.values():
-        homes = [areas.area_of(literal_prefix(draft.strip_dot_slash(g)) + "x", st.areas) for g in t.owns]
-        code = homes[0].code if homes and homes[0] and not homes[0].is_root and all(h is homes[0] for h in homes) else ""
+        code = area_now(loom, t, st)
         if t.area != code:
             t.set_field("Area", code or None)
 
@@ -4448,8 +4463,11 @@ def cmd_shuttle(loom: Loom, a) -> None:
         s = loom.snapshot()
         given: dict[str, int] = {}
         screens: set[str] = set()
+        lead = leads.this_is(loom.top)
         for tid in loom.frontier(s["tickets"]):
             t = s["tickets"][tid]
+            if lead and lead["area"] and area_now(loom, loom.ticket(tid)) != lead["area"]:
+                continue                   # not this Lead's
             role = "test-author" if needs_test_author(loom, t) else "implementer"
             pl = loom.place(loom.ticket(tid), role, extra=given, screens=screens) if loom.machines else None
             ch = pl.choice if pl and pl.machine else loom.choose(loom.ticket(tid), role)
@@ -5226,6 +5244,18 @@ def waiting(loom: Loom) -> list[dict]:
     return list(out.values())
 
 
+def keep_to_area(loom: Loom, codes: dict[str, str]) -> None:
+    """The Lead of one Area changes no other Area's Decisions. `codes`: each Decision, and the Area it is in."""
+    d = leads.this_is(loom.top)
+    if d and d["area"] and (out := [k for k, c in codes.items() if c != d["area"]]):
+        raise LoomError(f"nothing changed: this Session is the Lead of Area {d['area']}, and {', '.join(out)} is outside it. "
+                        "Tell the user or the Coordinator what you suggest")
+
+
+def decision_codes(st, keys) -> dict[str, str]:
+    return {e.id: e.area.code for k in keys if (e := st.get(k))} if st else {}
+
+
 def cmd_weft(loom: Loom, a) -> None:
     """`weft <file|->`: record a ```decisions block as proposed. `weft --accept <id>…`: the person said yes (ADR-0029)."""
     loom.require_role("orchestrator")
@@ -5251,6 +5281,8 @@ def cmd_weft(loom: Loom, a) -> None:
             items = weft.parse(text)
             if not items:
                 raise LoomError(f"no ```decisions block in {a.file}")
+            keep_to_area(loom, {f"a new Decision in {x.code}": x.code for x in items if x.do in ("new", "open")}
+                         | decision_codes(areas.load(loom.root), [k for x in items for k in [x.old, *x.supersedes] if k]))
             got = weft.record(loom.root, items, src, [x for r in loom.repos() for x in taken_refs(loom, r)])
         except weft.WeftError as exc:
             raise LoomError(f"nothing recorded: {exc}") from exc
@@ -5302,6 +5334,8 @@ def weft_answer(loom: Loom, wanted: list[str], yes: bool, note: str) -> None:
                 e = found[0] if found else None
                 raise LoomError(f"{areas.shown(k)} " + ("doesn't exist here" if not e else "is still open: it has no statement to accept"
                                 if e.status == "proposed" else f"is {e.status or 'without a status'} already"))
+            e, st = ready[3], areas.load(ready[2], None if ready[2] == loom.root else areas.load(loom.root))
+            keep_to_area(loom, {e.id: e.area.code} | (decision_codes(st, e.supersedes) if yes else {}))
             jobs.append((k, *ready))
         for k, where, t, path, _ in jobs:
             st = areas.load(path, None if path == loom.root else areas.load(loom.root))
@@ -7670,7 +7704,15 @@ def open_sessions(loom: Loom) -> list[dict]:
 
 def all_sessions(loom: Loom) -> list[dict]:
     """The open Sessions a pause here covers: a Hub's are its own and every Child repo's, with the repo in their ids."""
-    return open_sessions(loom) + [dict(x, id=r.mark(x["id"])) for r in loom.every_record()[1:] for x in open_sessions(r)]
+    return lead_sessions(loom) + open_sessions(loom) + [dict(x, id=r.mark(x["id"])) for r in loom.every_record()[1:] for x in open_sessions(r)]
+
+
+def lead_sessions(loom: Loom) -> list[dict]:
+    if not loom.split:
+        return []
+    return [{"id": x.place, "role": "Lead", "route": d.get("route", ""), "harness": d.get("harness", ""), "model": d.get("model", ""),
+             "ref": d.get("ref", ""), "via": d.get("via", ""), "state": "working" if d.get("me") else "starting", "detail": ""}
+            for x, d in leads.running(loom, ask=True)]
 
 
 def session_text(x: dict) -> str:
@@ -7709,7 +7751,7 @@ def cmd_tie(loom: Loom, a) -> None:
     if a.checkpoint:
         sent = []
         for x in sendable:
-            why = H.send_checkpoint(x["route"], x["ref"], x["via"])
+            why = H.send_checkpoint(x["route"], x["ref"], x["via"], *([leads.CHECKPOINT.format(place=x["id"])] if x["role"] == "Lead" else []))
             print(f"  {x['id']}: " + ("asked to commit and write a NOT DONE note" if not why else f"not sent: {why}"))
             if not why:
                 sent.append(x["id"])
@@ -7754,7 +7796,7 @@ def cmd_spool(loom: Loom, a) -> None:
 
 # ---------------------------------------------------------------- a record per repo: Hub tasks and seats (v0.27, ADR-0035)
 
-LIVE = ("records", "hub_tasks", "hub_next", "under", "seats")   # read from other repos' records when asked, never kept in STATE.json
+LIVE = ("records", "hub_tasks", "hub_next", "under", "seats", "leads")   # read from other repos' records when asked, never kept in STATE.json
 
 
 def task_facts(loom: Loom) -> list[dict]:
@@ -7809,7 +7851,17 @@ def hub_facts(loom: Loom) -> dict:
             nxt.append(f"human: every part of '{t['slug']}' is merged; close it → loom braid {t['slug']} --close")
         nxt += [f"human: {p['repo']}: merge '{p['feature']}' into its base branch, by a pull request there (Hub task '{t['slug']}')"
                 for p in t["parts"] if not p["done"] and "not merged" in p["words"]]
-    return {"records": recs, "hub_tasks": tasks, "hub_next": nxt, "seats": seat_facts(loom)}
+    team = leads.facts(loom)
+    for x in team["leads"]:
+        if x["gone"]:
+            nxt.append(f"lead: {x['gone']}, so end its Lead → loom lead {x['place']} --close")
+        elif x["status"] == leads.OPEN and not x["running"]:
+            nxt.append(f"human: open the Lead of {x['place']}; `loom lead {x['place']} --start` prints the command again")
+        elif x["status"] == leads.STARTED and not x["running"]:
+            nxt.append(f"lead: the Lead of {x['place']} has stopped; start it again → loom lead {x['place']} --start")
+        elif x["status"] == leads.DONE:
+            nxt.append(f"lead: the Lead of {x['place']} says its work is done; check it, then → loom lead {x['place']} --close")
+    return {"records": recs, "hub_tasks": tasks, "hub_next": nxt, "seats": seat_facts(loom), "leads": team}
 
 
 def seat_facts(loom: Loom) -> list[dict]:
@@ -7843,6 +7895,7 @@ def hub_lines(loom: Loom, s: dict) -> list[str]:
             f"{hubs.many(r['features'], 'Feature')}, {r['counts']['INTEGRATED']} of {r['tickets']} Tickets integrated",
             f"{len(r['running'])} under way" if r["running"] else "", r["paused"], *map(seat_text, r["seats"])) if x)))
     out += [f"note: not in this clone: {', '.join(gone)}" for gone in [workspace.absent(loom.root)] if gone]
+    out += leads.lines(s["leads"]) if s.get("leads") else []
     if (ts := s.get("hub_tasks")):
         out.append("Hub tasks:")
         out += [x for t in ts if not t["closed"] for x in task_lines(t)]
@@ -7978,6 +8031,190 @@ def cmd_seat(loom: Loom, a) -> None:
     print("\n".join(seat_text(s) for s in seat_facts(loom)) or f"nobody manages {hubs.place_of(loom)}; the first Session that works here does")
 
 
+def cmd_lead(loom: Loom, a) -> None:
+    """Leads: an Orchestrator of its own for larger work in one repo or Area under a Hub (ADR-0036)."""
+    loom.require_role("orchestrator")
+    loom.require_warped()
+    hub = loom.top
+    if not hub.split:
+        raise LoomError("Leads are for a Hub whose repos each keep their own record" +
+                        (" (`loom workspace records` shows how to move this one)" if loom.ws else "; here you run the work yourself"))
+    if not a.place:
+        out = leads.lines(leads.facts(hub))
+        return print("\n".join(out) if out else "no Leads. For larger work in one repo or Area: loom lead <REPO[/AREA]> --tickets N --about FILE")
+    starts = a.start or a.join or a.about or a.tickets is not None
+    x = leads.place(hub, a.place, recorded=not starts)
+    rec = leads.rec_of(hub, x.repo)             # None when that repo is gone
+    if a.join or a.leave or a.done or a.note:
+        if not rec or loom.root != rec.root:
+            raise LoomError(leads.gone(hub, x) if not rec else f"the Lead of {x.place} runs this in its own folder: cd {shlex.quote(str(rec.root))}")
+        return lead_joins(rec, x, a) if a.join else lead_leaves(rec, x, a)
+    if loom is not hub:
+        raise LoomError(f"Leads are planned, started and closed in the Hub: cd {shlex.quote(str(hub.root))}")
+    old = leads.known(hub, x)
+    if a.about or a.tickets is not None:
+        if old and old.status in (leads.OPEN, leads.STARTED, leads.DONE):
+            raise LoomError(f"{x.place} has a Lead already ({old.status}). Close it first: loom lead {x.place} --close")
+        if not a.about or not a.tickets or a.tickets < 1:
+            raise LoomError("say what the Lead is for and how many Tickets you expect: --about FILE --tickets N")
+        x.about, x.tickets, x.since = loom.clean(read_note(a.about)).strip(), a.tickets, iso()
+        if not x.about:
+            raise LoomError("--about is empty: write what the Lead is for, what done looks like, and what is out of its hands")
+        with hub.lock():
+            leads.write(hub, x)
+            hub.event("lead", None, place=x.place, did="planned", tickets=x.tickets)
+            hub.rebuild()
+        return print("\n".join(leads.offer(hub, x)))
+    if not old:
+        raise LoomError(f"no Lead is planned for {x.place}: loom lead {x.place} --tickets N --about FILE")
+    if a.start:
+        return lead_starts(hub, rec, old, a)
+    if a.close:
+        with hub.dispatching():
+            if any(y.key == x.key for y, _ in leads.running(hub, ask=True)) and not a.anyway:
+                raise LoomError(f"the Lead of {x.place} is still at work. Ask it to finish and run `loom lead {x.place} --leave`. If the user says its "
+                                f"Session is closed: loom lead {x.place} --close --anyway")
+            with hub.lock():
+                hubs.take(hub, "", False, iso())
+                lead_frees(hub, rec, old)
+                old.status, old.since = leads.CLOSED, iso()
+                leads.write(hub, old)
+                hub.event("lead", None, place=x.place, did="closed")
+                hub.rebuild()
+        return print(f"the Lead of {x.place} is closed; its record stays in {leads.path_of(hub, x).relative_to(hub.root)}")
+    team = leads.facts(hub)
+    print("\n".join([*(leads.lines(dict(team, leads=[y for y in team["leads"] if y["place"] == x.place])) or [f"{x.place}: {old.status}"]),
+                     "", old.about, *(["", f"What the last Session here left ({n}):", n.read_text().strip()] if rec and (n := leads.note_file(rec, x.area)).exists() else [])]))
+
+
+def lead_frees(hub: Loom, rec: Loom | None, x) -> None:
+    """Its slot, and its seat when it still has that."""
+    d = leads.live(hub, x)
+    s = hubs.seat(rec, x.area) if rec else None
+    if s and d.get("me") and hubs.same(s, d["me"]):
+        hubs.seat_file(rec, x.area).unlink(missing_ok=True)
+    leads.live_file(hub, x).unlink(missing_ok=True)
+
+
+def lead_starts(hub: Loom, rec: Loom, x, a) -> None:
+    """The user said yes: a Session of its own in a running Host, or the command to open it."""
+    if x.status == leads.CLOSED:
+        raise LoomError(f"the Lead of {x.place} was closed. Plan the new work first: loom lead {x.place} --tickets N --about FILE")
+    if not a.anyway and x.status == leads.ASKED and not leads.cost(hub, x.tickets)["needed"]:
+        raise LoomError(f"this work needs no Lead: {hubs.many(x.tickets, 'Ticket')} fit in one Session of the Coordinator. If the user wants one anyway: "
+                        f"loom lead {x.place} --start --anyway")
+    hub.refuse_new_session()
+    rec.refuse_if_paused()
+    with hub.dispatching():
+        leads.may_run(hub, x)
+        with hub.lock():
+            hubs.take(hub, "", False, iso())
+        if any(y.key == x.key for y, _ in leads.running(hub, ask=True)):
+            raise LoomError(f"the Lead of {x.place} is at work already")
+        m = hubs.me(hub)
+        with rec.lock():
+            for s in hubs.seats(rec):
+                if (x.area and s.get("area") != x.area) or (not x.area and rec is hub):
+                    continue
+                if m and hubs.same(s, m):       # the Coordinator worked here itself until now
+                    hubs.seat_file(rec, s.get("area", "")).unlink(missing_ok=True)
+                elif not hubs.stopped(rec, s):
+                    raise LoomError(f"another Session manages {hubs.place_of(rec, s.get('area', ''))}; it has to stop before a Lead starts there")
+        with hub.lock():
+            lead_frees(hub, rec, x)
+            x.status, x.since = leads.OPEN, iso()
+            leads.write(hub, x)
+            bf = leads.live_file(hub, x).with_suffix(".lead-brief.md")
+            bf.write_text(leads.brief(hub, x, REFERENCE, LOOM_PATH))
+            p = hub.profiles.get(hub.harness)
+            host, notes = leads.pick_host(hub, p) if p and not a.no_launch else (None, [])
+            hub.event("lead", None, place=x.place, did="started" if host else "to open")
+        out = [f"note: {n}" for n in notes]
+        if host:
+            live = {"at": time.time(), "route": host, "harness": p.name, "model": p.model("deep") or "", "ref": "", "via": ""}
+            workspace.put(leads.live_file(hub, x), json.dumps(live))    # it holds its slot from here on
+            try:
+                res = leads.launch(hub, x, p, host, bf)
+                workspace.put(leads.live_file(hub, x), json.dumps({**live, "ref": res.get("ref", ""), "via": res.get("via", "")}))
+                out += [f"note: {res['note']}"] if res.get("note") else []
+                out += [f"Started the Lead of {x.place} in {H.HOSTS[host]['title']} · {p.name} · {live['model'] or H.CURRENT}. The user can open it there and talk to it."]
+            except H.HarnessError as exc:
+                leads.live_file(hub, x).unlink(missing_ok=True)
+                hub.event("lead", None, place=x.place, did="not started", error=str(exc)[:300])
+                out.append(f"note: starting it in {H.HOSTS[host]['title']} failed: {exc}")
+                host = None
+        if not host:
+            out += [f"No Lead runs yet. Give the user this to open it{'' if a.no_launch else ' (no Host such as herdr is running)' if not notes else ''}:", "",
+                    *leads.command(hub, x, p, bf)]
+        with hub.lock():
+            hub.rebuild()
+    print("\n".join(out))
+
+
+def lead_joins(rec: Loom, x, a) -> None:
+    """The new Session's first command: from here on it is this place's Lead."""
+    hub, was = rec.top, leads.known(rec.top, x)
+    if not was or was.status not in (leads.OPEN, leads.STARTED):
+        raise LoomError(f"no Lead of {x.place} is waiting to begin; the Coordinator starts one after the user's yes (`loom lead {x.place} --start` in the Hub)")
+    m = hubs.me(rec)
+    if not m:
+        raise LoomError("loom can't tell this Session apart from others here, so it can't be a Lead. The Coordinator runs this work itself")
+    hub.refuse_new_session()
+    rec.refuse_if_paused()
+    with hub.dispatching():
+        if (s := hubs.seat(hub)) and hubs.same(s, m):
+            raise LoomError("this Session is the Coordinator. A Lead is a Session of its own, opened with the command from `loom lead … --start`")
+        leads.may_run(hub, x)
+        with rec.lock():
+            if note := hubs.take(rec, x.area, False, iso()):
+                print(note, file=sys.stderr)
+        leads.mark(hub, x, m)
+        workspace.put(leads.live_file(hub, x), json.dumps({"harness": m["harness"], "route": "", **leads.live(hub, x), "at": time.time(), "me": m}))
+        with hub.lock():
+            was.status = leads.STARTED
+            leads.write(hub, was)
+            hub.event("lead", None, place=x.place, did="began", harness=m["harness"])
+            hub.rebuild()
+    n = leads.note_file(rec, x.area)
+    print(f"this Session is the Lead of {x.where}. What it is for: {leads.path_of(hub, x)}"
+          + (f"\nWhat the last Session here left: {n}" if n.exists() else "") + "\nNow: loom rethread, then loom pattern")
+
+
+def lead_leaves(rec: Loom, x, a) -> None:
+    """`--note`: what it holds, for the next Session. `--leave`: it stops, and another can go on. `--done`: the work is finished."""
+    hub = rec.top
+    d = leads.this_is(hub)
+    if not d or (d["repo"], d["area"]) != (x.repo, x.area):
+        raise LoomError(f"only the Lead of {x.place} runs this")
+    now_, m = leads.live(hub, x).get("me"), hubs.me(hub)
+    if not now_ or not m or not hubs.same(now_, m):      # another Session may be the Lead there now
+        raise LoomError(f"this Session no longer is the Lead of {x.place}, so nothing changed. {leads.back(hub, x)}")
+    if a.note:
+        text = rec.clean(read_note(a.note)).strip()
+        if not text or len(text.splitlines()) > leads.NOTE_MAX:
+            raise LoomError(f"the note is 1 to {leads.NOTE_MAX} lines; what belongs in a Ticket, spec or Decision goes there")
+        with rec.lock():
+            workspace.put(leads.note_file(rec, x.area), f"# What the Lead of {x.place} held at {iso()}\n\n{text}\n")
+            rec.event("lead-note", None, place=x.place)
+        print(f"saved in {leads.note_file(rec, x.area).relative_to(rec.root)}")
+    if not (a.leave or a.done):
+        return
+    if a.done and (left := [t.id for t in rec.tickets().values() if t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION", "VERIFIED")
+                            and (not x.area or area_now(rec, t) == x.area)]):
+        raise LoomError(f"not done: {', '.join(left)} still under way. To stop here and let another Session go on: loom lead {x.place} --leave")
+    now = leads.known(hub, x)
+    with hub.dispatching():
+        with rec.lock():
+            lead_frees(hub, rec, x)
+        with hub.lock():
+            if now and a.done and now.status == leads.STARTED:
+                now.status, now.since = leads.DONE, iso()
+                leads.write(hub, now)
+            hub.event("lead", None, place=x.place, did="done" if a.done else "left")
+            hub.rebuild()
+    print(f"the Lead of {x.place} {'has finished; the Coordinator checks and closes it' if a.done else 'has stopped; `loom lead ' + x.place + ' --start` in the Hub starts it again'}")
+
+
 WORK = {"shuttle", "collect", "wait", "inspect", "darn", "bind", "snag", "cut", "rethread"}   # what only the managing Session does
 
 
@@ -7989,12 +8226,17 @@ def sit_down(loom: Loom, a) -> None:
     looks = a.cmd not in WORK and not approves or getattr(a, "frontier", False) or getattr(a, "human", None) or getattr(a, "remove_volumes", None)
     with loom.lock():
         if looks:
-            return hubs.beat(loom, iso()) if a.cmd != "seat" else None
+            d = leads.this_is(loom.top)
+            if a.cmd == "seat" or d and not leads.holds(loom.top, leads.Lead(d["repo"], d["area"])):
+                return None                # a Lead that timed out doesn't get its place back by looking
+            return hubs.beat(loom, iso())
         ids = [x for x in [getattr(a, "id", None), *(getattr(a, "ids", None) or [])] if x]
         areas_ = [] if a.cmd == "rethread" or (a.cmd == "collect" and not ids) else ["" for _ in ids[:1]] or [""]
         if ids and hubs.seats(loom):
             tix = loom.tickets()
             areas_ = [tix[i].area if i in tix else "" for i in ids]
+        if approves and leads.governed(loom):
+            return None                    # leads.approver decides, and it may be the Coordinator while the Lead has the seat
         if approves and hubs.seats(loom):
             tix = loom.tickets(a.feature)
             mark_areas(loom, tix)
@@ -8295,6 +8537,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--check", action="append", default=[], metavar="COMMAND"); p.add_argument("--no-checks", action="store_true")
     p.add_argument("--drop", action="append", default=[], metavar="REPO")
     p.add_argument("--merged", metavar="REPO", help="the user says this part is merged"); p.add_argument("--close", action="store_true", help="only on the user's yes")
+    p = sp.add_parser("lead"); p.add_argument("place", nargs="?", metavar="REPO[/AREA]")
+    p.add_argument("--about", metavar="FILE", help="what it is for, and what done looks like"); p.add_argument("--tickets", type=int, help="how many you expect")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--start", action="store_true", help="only on the user's yes"); g.add_argument("--close", action="store_true")
+    g.add_argument("--join", action="store_true", help="the Lead's first command"); g.add_argument("--leave", action="store_true"); g.add_argument("--done", action="store_true")
+    p.add_argument("--note", metavar="FILE", help="what the Lead holds, for the next Session"); p.add_argument("--anyway", action="store_true"); p.add_argument("--no-launch", action="store_true")
     p = sp.add_parser("seat"); p.add_argument("area", nargs="?", default="")
     g = p.add_mutually_exclusive_group(); g.add_argument("--take", action="store_true", help="only when the user says the other Session is closed")
     g.add_argument("--leave", action="store_true")
@@ -8326,7 +8574,7 @@ COMMANDS = {
     "checklist": cmd_checklist, "pipeline": cmd_pipeline, "selvage": cmd_selvage,
     "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect, "tie": cmd_tie, "workspace": cmd_workspace,
     "frame": cmd_frame, "ply": cmd_ply, "weft": cmd_weft, "migrate": cmd_migrate,
-    "spool": cmd_spool, "braid": cmd_braid, "seat": cmd_seat,
+    "spool": cmd_spool, "braid": cmd_braid, "seat": cmd_seat, "lead": cmd_lead,
 }
 
 
@@ -8351,6 +8599,7 @@ def main(argv: list[str] | None = None) -> int:
             loom = Loom()
             spool.refuse_if_locked(loom.top, args)
             rehome.refuse_if_moving(loom, args)
+            leads.guard(loom, args, area_now)
             sit_down(loom, args)
             COMMANDS[args.cmd](loom, args)
     except (LoomError, WorkspaceError, MA.MachineError, spool.SpoolError) as exc:

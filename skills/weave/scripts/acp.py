@@ -43,10 +43,13 @@ class Client:
         self.timeout = timeout
         self.next_id = 0
         self.pending: dict[int, queue.Queue] = {}
-        self.lock = threading.Lock()
+        self.ended = False                 # the agent's output is over, so no answer can come any more
+        self.waiting = threading.Lock()    # over `pending` and `ended`
+        self.lock = threading.Lock()       # one message at a time to the agent
         self.approvals = 0
         self.text: list[str] = []
-        threading.Thread(target=self._read, daemon=True).start()
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
 
     # -- wire
     def _send(self, msg: dict) -> None:
@@ -58,8 +61,14 @@ class Client:
     def request(self, method: str, params: dict, timeout: float | None = None) -> dict:
         self.next_id += 1
         rid, q = self.next_id, queue.Queue()
-        self.pending[rid] = q
-        self._send({"id": rid, "method": method, "params": params})
+        with self.waiting:
+            if self.ended:
+                raise AcpError(f"the agent exited during {method}")
+            self.pending[rid] = q
+        try:
+            self._send({"id": rid, "method": method, "params": params})
+        except OSError as exc:
+            raise AcpError(f"the agent exited during {method}") from exc
         try:
             msg = q.get(timeout=timeout or self.timeout)
         except queue.Empty as exc:
@@ -75,6 +84,16 @@ class Client:
         return msg.get("result") or {}
 
     def _read(self) -> None:
+        try:
+            self._read_all()
+        finally:                           # however it ends, nobody goes on waiting
+            with self.waiting:
+                self.ended = True
+                left = list(self.pending.values())
+            for q in left:
+                q.put(None)
+
+    def _read_all(self) -> None:
         for line in self.proc.stdout:
             line = line.strip()
             if not line:
@@ -85,13 +104,14 @@ class Client:
                 log(f"agent: {line[:300]}")
                 continue
             if "method" in msg and "id" in msg:
-                self._answer(msg)
+                try:
+                    self._answer(msg)
+                except OSError:
+                    log(f"the agent stopped listening before the answer to {msg['method']}")
             elif "method" in msg:
                 self._notify(msg)
             elif msg.get("id") in self.pending:
                 self.pending.pop(msg["id"]).put(msg)
-        for q in list(self.pending.values()):
-            q.put(None)
 
     # -- the agent asks
     def _answer(self, msg: dict) -> None:
@@ -228,9 +248,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--timeout", type=float, default=600, help="seconds for each setup request")
     ap.add_argument("--exit-file", default="", help="write the exit code here when the Session ends")
     a = ap.parse_args(argv)
-    brief = sys.stdin.read() if a.brief == "-" else open(a.brief).read()
-    code = run(a.command, a.cwd, brief, a.model, a.model_flag, a.timeout)
-    write_exit(a.exit_file, code)
+    code = 4
+    try:
+        brief = sys.stdin.read() if a.brief == "-" else open(a.brief).read()
+        code = run(a.command, a.cwd, brief, a.model, a.model_flag, a.timeout)
+    finally:                               # also after an error nobody expected: `loom wait` looks for this file
+        write_exit(a.exit_file, code)
     return code
 
 

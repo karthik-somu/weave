@@ -633,11 +633,13 @@ def send_when_ready(ref: str, brief_file: Path, log: Path) -> int:
 
 
 def launch_herdr(p: Profile, model: str, wt: Path, brief_file: Path, agent: str, log: Path, env: dict | None = None,
-                 extra: list[str] | None = None) -> dict:
+                 extra: list[str] | None = None, drop: list[str] | None = None) -> dict:
     """hc: start the agent in a terminal that stays alive, wait until it is ready, then send the Brief.
     Waiting can take a minute, so the sequence runs in a detached helper. hc has no option for variables, so
     `env` (the worktree's Compose project, v0.20) goes in front of the agent's command as `env K=V`."""
     argv = with_env(agent_argv(p, host_id("herdr", p) or p.name, model, extra), env)
+    if drop:   # variables of the Session that starts it, which would make the new one pass as that Session
+        argv = ["env", *(x for v in drop for x in ("-u", v)), *(argv[1:] if argv[0] == "env" else argv)]
     cmd = [sys.executable, str(Path(__file__).resolve()), "herdr-launch", "--wt", str(wt), "--agent", herdr_name(agent),
            "--brief", str(brief_file), "--", *argv]
     return {"ok": True, "pid": detach(cmd, wt, log), "ref": herdr_name(agent)}
