@@ -155,14 +155,26 @@ class Profile:
         return f"{self.context // 1000}k" if self.context else "unknown"
 
 
+def tables(cfg: dict) -> dict:
+    """The [harness.*] tables; {} when there are none, or when `harness` is still the one name it was before v0.13."""
+    t = cfg.get("harness")
+    return t if isinstance(t, dict) else {}
+
+
+def old_home(cfg: dict) -> str | None:
+    """The top-level `harness = "<name>"` of a config from before v0.13 (now `[run] home`), or None."""
+    h = cfg.get("harness")
+    return h if isinstance(h, str) else None
+
+
 def profiles(cfg: dict) -> dict[str, Profile]:
     """Every Harness profile: [harness.*] tables, else the old [models.*] tables (read as profiles)."""
     out: dict[str, Profile] = {}
-    tables = cfg.get("harness")
-    legacy = not isinstance(tables, dict) or not tables
+    found = tables(cfg)
+    legacy = not found
     if legacy:
-        tables = {k: {"models": v} for k, v in (cfg.get("models") or {}).items() if isinstance(v, dict)}
-    for raw_name, t in tables.items():
+        found = {k: {"models": v} for k, v in (cfg.get("models") or {}).items() if isinstance(v, dict)}
+    for raw_name, t in found.items():
         if not isinstance(t, dict):
             continue
         name = canon(raw_name)
@@ -191,7 +203,7 @@ def detect_home(cfg: dict, environ: dict | None = None) -> str:
     env = os.environ if environ is None else environ
     if env.get("WEAVE_HARNESS"):
         return canon(env["WEAVE_HARNESS"])
-    set_ = (cfg.get("run") or {}).get("home") or cfg.get("harness") or "auto"
+    set_ = (cfg.get("run") or {}).get("home") or old_home(cfg) or "auto"
     if set_ != "auto":
         return canon(set_)
     return detected(env) or "manual"
@@ -222,7 +234,7 @@ def installed(cfg: dict) -> list[str]:
     """Harnesses whose CLI is on PATH (a profile's `bin` wins over the known one)."""
     out = []
     for name, k in KNOWN.items():
-        b = ((cfg.get("harness") or {}).get(name) or {}).get("bin", k["bin"])
+        b = (tables(cfg).get(name) or {}).get("bin", k["bin"])
         if shutil.which(b):
             out.append(name)
     return out

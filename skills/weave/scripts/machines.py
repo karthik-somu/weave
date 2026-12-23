@@ -101,8 +101,7 @@ def load(cfg: dict) -> dict[str, Machine]:
 
 def profiles(m: Machine, cfg: dict) -> dict[str, H.Profile]:
     """A worker's Harness profiles: the main machine's, with this Machine's differences on top."""
-    base = {H.canon(k): v for k, v in (cfg.get("harness") or {}).items() if isinstance(v, dict)} \
-        if isinstance(cfg.get("harness"), dict) else {}
+    base = {H.canon(k): v for k, v in H.tables(cfg).items() if isinstance(v, dict)}
     names = list(dict.fromkeys([*m.harnesses, *m.tables]))
     out = {n: {**(base.get(n) or {"models": H.KNOWN.get(n, {}).get("models", {})}), **m.tables.get(n, {})} for n in names}
     return {n: p for n, p in H.profiles({"harness": out}).items() if H.host_id("herdr", p)} if out else {}

@@ -189,6 +189,7 @@ There is no server (ADR-0006).
 - **v0.27.1 (ADR-0036):** where a Lead works, a Ticket added to an approved Feature waits for a new yes; the approved ones go on.
 - **v0.27.2 (ADR-0036):** the same for an approved Ticket whose title, Owns or acceptance criteria change.
 - **v0.28 (ADR-0032):** Rejoin (`loom spool --to … --rejoin`, `rejoin.py`), for two copies that both changed after a Move: the user picks the Kept copy, loom replays the Incoming copy's Tickets into a new folder beside it, tests the result and swaps it in; the user chooses where both sides changed the same Ticket, plan or Decision; misfits go to `REWORK`; `loom spool --undo-rejoin` undoes it. In a Hub, each record is joined with its own other half and the whole Hub is swapped at once. Not yet tried on two real computers. Needs the Split record and snapshot that every Move to a second computer saves. Details: `docs/proposals/rejoin.md`.
+- **v0.28.1 (ADR-0018):** loom reads a `config.toml` from before v0.13 again, whose top-level `harness` is one name; `loom rethread` moves that name to `[run] home`, and leaves the file as it was when the result would be invalid or change another setting.
 - **v2:** keeping formal models current (`maintain-formal-verification-skill`), `statechart`, API/SDK execution, budget tracking, hybrid mode, scheduled waking.
 
 ## Done when

@@ -82,7 +82,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.28.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.28.1"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json"]
@@ -817,7 +817,7 @@ class Loom:
         ps = H.profiles(self.cfg)
         home = self.harness
         if (mine := (self.machines.get(MA.MAIN) or MA.Machine(MA.MAIN)).tables):   # [machine.main.harness.<name>]
-            base = self.cfg.get("harness") if isinstance(self.cfg.get("harness"), dict) else {}
+            base = H.tables(self.cfg)
             ps.update(H.profiles({"harness": {n: {**(base.get(n) or {}), **t} for n, t in mine.items()}}))
         if home not in ps and home in H.KNOWN:
             ps[home] = H.profiles({"harness": {home: {"models": H.KNOWN[home].get("models", {})}}})[home]
@@ -2950,7 +2950,8 @@ def cmd_pattern(loom: Loom, a) -> None:
     if loom.home_note:
         print(loom.home_note)
     if loom.warped and (new := unprofiled(loom)):
-        print(f"new Harness installed: {', '.join(new)} (`loom warp` adds a profile, so it can take Tickets)")
+        how = "warp" if H.tables(loom.cfg) else "rethread"   # warp adds to profiles; only rethread makes the first ones
+        print(f"new Harness installed: {', '.join(new)} (`loom {how}` adds a profile, so it can take Tickets)")
     if s.get("workspace"):
         print("workspace · hub + " + ", ".join(f"{r['name']} ({r['prefix']}, base {r['base']})" for r in s["workspace"][1:]))
     if not s["warped"]:
@@ -4429,27 +4430,37 @@ def toml_set(text: str, section: str, key: str, line: str) -> str:
 
 
 def migrate_config(loom: Loom) -> list[str]:
-    """v0.13: [models.*] tables become Harness profiles once; the old tables are commented out, not deleted."""
+    """v0.13: [models.*] tables become Harness profiles once, and the old top-level `harness` becomes `[run] home`.
+    The old lines are commented out, not deleted."""
     p = loom.orch / "config.toml"
     if not p.exists() or loom.follows_hub:
         return []
     text = p.read_text()
     cfg = tomllib.loads(text)
-    if cfg.get("harness") and isinstance(cfg["harness"], dict):
+    if H.tables(cfg):
         return []
     legacy = {H.canon(k): v for k, v in (cfg.get("models") or {}).items() if isinstance(v, dict)}
     home = H.detect_home(cfg)
     names = [n for n in dict.fromkeys(list(legacy) + H.installed(cfg) + [home]) if n in H.KNOWN or n in legacy]
-    out, keep, skip = [], [], False
+    old = H.old_home(cfg)
+    move = old is not None and "home" not in (cfg.get("run") or {})
+    home_line = f"home = {json.dumps(old or 'auto')}  # from the top-level `harness` of before v0.13"
+    out, keep, skip, section = [], [], False, ""
     for line in text.splitlines():
         m = SECTION_RE.match(line)
         if m:
-            skip = m["name"].strip().startswith("models.")
-        if skip:
-            keep.append(f"# {line}" if line.strip() else line)
-        else:
-            keep.append(line)
+            section = m["name"].strip()
+            skip = section.startswith("models.")
+        gone = skip or (old is not None and not section and re.match(r"\s*harness\s*=", line))
+        keep.append(f"# {line}" if gone and line.strip() and not line.lstrip().startswith("#") else line)
+        if m and section == "run" and move:
+            keep.append(home_line)
     text = "\n".join(keep).rstrip() + "\n"
+    if move and home_line not in keep:   # no [run] table yet
+        text += f"\n[run]\n{home_line}\n"
+    if old is not None:
+        out.append("config: the old top-level `harness` line commented out; "
+                   + (f"[run] home = {json.dumps(old or 'auto')} replaces it" if move else "[run] home was already set, and stays"))
     if legacy:
         out.append("config: [models.*] tables commented out; their models now live in [harness.*] profiles")
     if names:
@@ -4457,15 +4468,32 @@ def migrate_config(loom: Loom) -> list[str]:
             + harness_tables(names, legacy, models_offline(loom))
         out.append(f"config: Harness profiles added for {', '.join(names)}")
     if out:
+        if (why := migration_problem(cfg, text)):   # never leave a config loom can't read, or one that says something else
+            return [f"config: left as it was, since loom couldn't move it to Harness profiles: {why}. "
+                    "Move the old `harness` and [models.*] settings to [run] home and [harness.*] yourself"]
         workspace.put(p, text)
         loom._cfg = None
     return out
 
 
+def migration_problem(old: dict, text: str) -> str:
+    """Why the text migrate_config made can't replace the old config ("" when it can)."""
+    try:
+        new = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        return f"the result isn't valid TOML ({exc})"
+    if H.detect_home(new, {}) != H.detect_home(old, {}):
+        return "the Home Harness would change"
+
+    def rest(c: dict) -> dict:   # everything the migration has no business changing
+        run_ = {k: v for k, v in (c.get("run") or {}).items() if k != "home"}
+        return {**{k: v for k, v in c.items() if k not in {"harness", "models", "run"}}, **({"run": run_} if run_ else {})}
+    return "" if rest(new) == rest(old) else "other settings would change"
+
+
 def unprofiled(loom: Loom) -> list[str]:
     """Installed Harnesses config.toml has no profile for."""
-    tables = loom.cfg.get("harness")
-    have = {H.canon(k) for k in tables} if isinstance(tables, dict) else set()
+    have = {H.canon(k) for k in H.tables(loom.cfg)}
     return [n for n in H.installed(loom.cfg) if n not in have and n in H.KNOWN]
 
 
@@ -8485,7 +8513,7 @@ def status_facts(loom: Loom, state: dict) -> dict:
     facts["runtime"] = {"no_docker": runtime.docker() is None, "isolate": bool(loom.c("runtime", "isolate", True)),
                         "stacks": stacks, "warnings": warnings, "volumes": loom.volumes_left()}
     acp = []
-    for name, prof in (loom.cfg.get("harness") or {}).items():
+    for name, prof in H.tables(loom.cfg).items():
         if isinstance(prof, dict) and prof.get("dispatch") == "acp":
             acp.append(f"{name}: ACP approves every request (logged in .orchestrator/features/<feature>/sessions/*.log)")
     if state.get("machines"):

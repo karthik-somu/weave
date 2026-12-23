@@ -10,6 +10,7 @@ import sys
 import tempfile
 import textwrap
 import time
+import tomllib
 from unittest import mock
 import unittest
 from pathlib import Path
@@ -892,6 +893,118 @@ exit 0''')
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 3)
         self.assertIn("no report after", r.stdout)
+
+
+class OldHarnessLineTests(LoomTestCase):
+    """A config.toml from before v0.13, whose top-level `harness` is one name and not a table of profiles."""
+
+    OLD = textwrap.dedent("""\
+        # settings of ours
+        autonomy = "supervised"
+        harness = "auto"          # auto | claude-code | codex | manual
+
+        [run]
+        concurrency = 2  # two at once
+
+        # models, by Harness
+        [models.claude-code]
+        deep = "opus"
+        standard = "sonnet"
+        fast = "haiku"
+
+        [models.codex]
+        standard = "sol"
+
+        # how we check
+        [verify]
+        suite = ["true"]
+        """)
+
+    def setUp(self):
+        super().setUp()
+        self.bin = Path(self.env["PATH"].split(":")[0])
+        fake_bin(self.bin, "claude")
+        fake_bin(self.bin, "codex")
+        self.env["CLAUDECODE"] = "1"
+        self.path = self.repo / ".orchestrator" / "config.toml"
+        self.path.write_text(self.OLD)
+
+    def cfg(self) -> dict:
+        return tomllib.loads(self.path.read_text())
+
+    def pattern(self) -> str:
+        self.ticket("auth", 1, "Login form")
+        return self.loom("pattern")
+
+    def test_pattern_and_warp_read_the_old_line(self):
+        self.ticket("auth", 1, "Login form")
+        for name in ("auto", "claude-code", "codex", "manual"):
+            with self.subTest(name):
+                self.path.write_text(self.OLD.replace('harness = "auto"', f'harness = "{name}"'))
+                home = "claude-code" if name == "auto" else name
+                self.assertIn(f"weave · {home} (", self.loom("pattern"))
+                self.assertNotIn("Traceback", self.loom("warp"))
+        self.assertIn('harness = "manual"', self.path.read_text())   # neither command rewrites it
+
+    def test_status_is_rebuilt_without_a_warning(self):
+        self.ticket("auth", 1, "Login form")
+        status = self.repo / ".orchestrator" / "STATUS.md"
+        status.unlink(missing_ok=True)
+        self.assertNotIn("not rebuilt", self.loom("warp"))
+        self.assertIn("`loom rethread` adds a profile", self.loom("pattern"))
+        self.assertTrue(status.exists())
+
+    def test_rethread_moves_the_old_line_to_run_home_once(self):
+        for name in ("auto", "codex"):
+            with self.subTest(name):
+                self.path.write_text(self.OLD.replace('harness = "auto"', f'harness = "{name}"'))
+                out = self.loom("rethread")
+                cfg, text = self.cfg(), self.path.read_text()
+                self.assertEqual(cfg["run"], {"home": name, "concurrency": 2})
+                self.assertEqual(cfg["verify"], {"suite": ["true"]})
+                self.assertEqual(cfg["harness"]["claude-code"]["models"]["deep"], "opus")
+                self.assertEqual(cfg["harness"]["codex"]["models"], {"standard": "sol"})
+                self.assertIn("[run] home", out)
+                self.assertIn(f'# harness = "{name}"', text)
+                self.assertNotIn("# #", text)
+                for line in ("# settings of ours", "concurrency = 2  # two at once", "# models, by Harness"):
+                    self.assertIn(f"{line}\n", text)
+                self.assertIn("# how we check\n[verify]\n", text)
+                self.loom("rethread")
+                self.assertEqual(self.path.read_text(), text)
+                self.assertIn(f"weave · {'claude-code' if name == 'auto' else name} (", self.pattern())
+
+    def test_rethread_keeps_a_home_already_set(self):
+        self.path.write_text(self.OLD.replace("[run]\n", '[run]\nhome = "claude-code"  # mine\n')
+                             .replace('harness = "auto"', 'harness = "codex"'))
+        self.loom("rethread")
+        self.assertEqual(self.cfg()["run"]["home"], "claude-code")
+        self.assertIn('home = "claude-code"  # mine\n', self.path.read_text())
+
+    def test_rethread_adds_a_missing_run_table(self):
+        self.path.write_text(self.OLD.replace("[run]\nconcurrency = 2  # two at once\n", "")
+                             .replace('harness = "auto"', 'harness = "codex"'))
+        self.loom("rethread")
+        self.assertEqual(self.cfg()["run"], {"home": "codex"})
+        self.path.write_text(self.OLD.replace("[run]\nconcurrency = 2  # two at once\n", "[run.room]\nXS = 9000\n")
+                             .replace('harness = "auto"', 'harness = "codex"'))
+        self.loom("rethread")
+        self.assertEqual(self.cfg()["run"], {"home": "codex", "room": {"XS": 9000}})
+
+    def test_rethread_leaves_a_config_it_cannot_rewrite(self):
+        old = self.OLD.replace("[run]\nconcurrency = 2  # two at once\n", "") \
+            .replace('harness = "auto"', 'run = { concurrency = 2 }\nharness = "auto"')   # no [run] table can be added to this
+        old = 'token_mode = "low"\n' + old
+        self.path.write_text(old)
+        self.assertIn("left as it was", self.loom("rethread"))
+        self.assertEqual(self.path.read_text(), old)
+        self.assertNotIn("Traceback", self.loom("host"))
+
+    def test_profiles_with_no_run_home_follow_the_session(self):
+        self.path.write_text('autonomy = "supervised"\n\n[run]\nconcurrency = 2\n\n'
+                             '[harness.claude-code]\nmodels = { standard = "sonnet" }\n')
+        self.assertIn("weave · claude-code (", self.pattern())
+        self.assertEqual(H.detect_home(self.cfg(), {}), "manual")
 
 
 class EquivalenceTests(LoomTestCase):

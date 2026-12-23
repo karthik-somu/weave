@@ -124,6 +124,22 @@ class WarpTests(HubCase):
         for c in before:
             self.assertEqual(sh("git status --porcelain", c).replace(" M .orchestrator/events.jsonl\n", ""), "", c)
 
+    def test_a_repo_under_a_hub_with_the_old_harness_line(self):
+        """Before v0.13 `harness` was one name; the Hub's settings reach its repos, that line too."""
+        hub, child = self.hub / ".orchestrator/config.toml", self.infra / ".orchestrator/config.toml"
+        c = self.cfg(self.hub)
+        repos = ", ".join(f'"{k}" = "{v}"' for k, v in c["workspace"]["repos"].items())
+        hub.write_text('harness = "codex"\n\n[models.codex]\nstandard = "sol"\n\n'
+                       f'[workspace]\nrecords = "own"\nrepos = {{ {repos} }}\n')
+        before = child.read_text()
+        self.plan_in(self.infra, "edge", "Edge rules", "`stacks/edge/**`")
+        self.assertIn("weave · codex (", self.loom("pattern", cwd=self.infra))
+        self.assertNotIn("not rebuilt", self.loom("rethread", cwd=self.infra))
+        self.assertEqual(child.read_text(), before)
+        self.loom("rethread")
+        self.assertEqual(self.cfg(self.hub)["run"]["home"], "codex")
+        self.assertIn("weave · codex (", self.loom("pattern", cwd=self.infra))
+
     def test_a_command_in_a_repo_uses_that_repos_record(self):
         self.plan_in(self.infra, "edge", "Edge rules", "`stacks/edge/**`")
         self.assertIn("edge/01", self.child_state(self.infra)["tickets"])

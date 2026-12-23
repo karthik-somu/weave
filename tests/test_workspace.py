@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -227,6 +228,57 @@ class WarpTests(WorkspaceCase):
         out = self.loom("pattern", cwd=self.infra)
         self.assertIn("workspace", out)
         self.assertIn("infra", out)
+
+
+class OldHarnessLineTests(WorkspaceCase):
+    """A Hub whose config.toml is from before v0.13: `harness` is one name, and models are in [models.*]."""
+
+    OLD = """\
+autonomy = "supervised"
+harness = "auto"
+
+[run]
+concurrency = 3
+
+[models.claude-code]
+deep = "opus"
+standard = "sonnet"
+fast = "haiku"
+
+[models.codex]
+standard = "sol"
+
+# this repo is a hub: weave runs here
+[workspace]
+repos = { "plan" = "northwind-plan", "infra" = "northwind-infra" }
+
+[workspace.infra]
+base = "main"
+"""
+
+    def test_a_hub_works_with_the_old_line_and_rethread_moves_it(self):
+        p = self.hub / ".orchestrator" / "config.toml"
+        self.env["CLAUDECODE"] = "1"
+        self.ticket("ops", 1, "Edge stack", "infra", "northwind-infra/stacks/**", "true")
+        for name in ("auto", "codex"):
+            with self.subTest(name):
+                p.write_text(self.OLD.replace('"auto"', f'"{name}"'))
+                home = "claude-code" if name == "auto" else name
+                for args in (("pattern",), ("warp",), ("pattern",)):
+                    out = self.loom(*args)
+                    self.assertNotIn("not rebuilt", out)
+                self.assertIn(f"weave · {home} (", out)
+                before = tomllib.loads(self.config())
+                self.loom("rethread")
+                text = self.config()
+                cfg = tomllib.loads(text)
+                self.assertEqual(cfg["workspace"], before["workspace"])
+                self.assertEqual(cfg["run"]["home"], name)
+                self.assertEqual(cfg["harness"]["claude-code"]["models"]["deep"], "opus")
+                self.assertIn("\n# this repo is a hub: weave runs here\n[workspace]\n", text)
+                self.loom("rethread")
+                self.assertEqual(self.config(), text)
+                self.assertIn(f"weave · {home} (", self.loom("pattern"))
 
 
 class MapTests(WorkspaceCase):
