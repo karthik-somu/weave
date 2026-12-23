@@ -193,12 +193,12 @@ A Split record and snapshot left by a Move that never finished are replaced when
 - **Not an event.** `events.jsonl` gets a `move` event with the Move's id and no computer names, since that file is often pushed. It is written before the Split record, so both copies hold it. It says that a Move began; only `move.json` says that one finished.
 - **While locked,** only these run: `help`, `welcome`, `pattern`, `tapestry`, `unravel glance`, `unravel impact`, `selvage`, `fibre` (which then records nothing), `compare` and `spool`. The other `unravel` actions write guides or events. Every command not named here refuses, including ones added later such as v0.24's `weft`, with "This project moved to mini on 2026-12-23. Work there, or run `loom spool --unlock`."
 - **A new `git clone`** on the old computer isn't locked. loom can't know about it.
-- **Unlocking** compares the new copy's branch tips, uncommitted files and event count with the Split record. If they changed, or the computer can't be reached, loom says so and asks again. It warns that both copies will then accept work, and that weave can't combine them until Rejoin (ADR-0032) is built. It removes the lock only, never the Split record. No agent is given this command to run: the refusal above names it for the user.
+- **Unlocking** compares the new copy's branch tips, uncommitted files and event count with the Split record. If they changed, or the computer can't be reached, loom says so and asks again. It warns that both copies will then accept work, and that a Rejoin (ADR-0032, v0.28) can join them once per Move. It removes the lock only, never the Split record. No agent is given this command to run: the refusal above names it for the user.
 - **Moving back** finds the Locked copy at the destination and recognises the id. It suggests `--in-place` if that copy is unchanged, and the user still chooses. The lock goes when the new files are in place. If that copy was unlocked and worked on, the list of what it has that the incoming copy lacks shows it.
 
 ## The Split record
 
-A later feature, Rejoin (ADR-0032), will combine two copies that both changed after a Move. It needs to know what the project looked like when the two copies parted, and that can't be worked out later, so every Move to a second computer saves it from the first release. (An app switch makes no second copy, so it has nothing to record.)
+Rejoin (ADR-0032, built in v0.28) combines two copies that both changed after a Move. It needs to know what the project looked like when the two copies parted, and that can't be worked out later, so every Move to a second computer saves it from the first release. (An app switch makes no second copy, so it has nothing to record.)
 
 - **File:** `.orchestrator/moves/<Move id>.json`, the same in both copies. Gitignored, the folder mode 0700 and the file 0600.
 - **Holds:**

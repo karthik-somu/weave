@@ -64,7 +64,7 @@ The user asked for the least work for the most result.
 |---|---|---|
 | v0.26 | Windows workers, `SHARED.md` and `SPECIALTY.md`, the file name fix | useful at once, and nothing in it is redone later |
 | v0.27 | first PR: a record and map per repo, the Hub's pointers, moving existing Hubs. Second PR: leads, their limits, the dashboard tree | leads need the separate records |
-| v0.28 | Rejoin | built once, on the final records; it can't be used until there is a second Mac or Linux computer |
+| v0.28 | Rejoin (built) | built once, on the final records; it can't be used until there is a second Mac or Linux computer |
 
 What the order rests on, counted in `loom.py` on 2026-12-23: 61 of 387 functions handle hubs, 39 handle workers, and 6 handle both. Rejoin joins event logs, renumbers Tickets and swaps Hubs, so building it before v0.27 would mean changing its Hub part again. v0.27's first PR also has to keep `/weave-move` and its Split record working with several records, since Rejoin reads that record.
 

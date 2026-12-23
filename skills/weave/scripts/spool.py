@@ -292,6 +292,54 @@ class Ssh:
         return d["ok"]
 
 
+    def pull(self, wanted: list[str], sink, **req) -> list[str]:
+        """Files from there: `sink(name, size, read)` for each. Returns the names that are gone."""
+        code, end, out = FAR_SOURCE.read_bytes(), None, []
+
+        def feed(w):
+            with contextlib.suppress(BrokenPipeError):
+                w.write(b"%d\n" % len(code) + code + json.dumps({"op": "give", **req}).encode() + b"\n")
+                for p in wanted:
+                    w.write(json.dumps({"p": p}).encode() + b"\n")
+                w.write(b'{"end": true}\n')
+                w.close()
+        with tempfile.TemporaryFile("w+") as errs:
+            p = subprocess.Popen(["ssh", *self.opts, self.target, f"{shlex.quote(self.python)} -c {shlex.quote(BOOT)} give"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=errs)
+            try:
+                feed(p.stdin)
+                started = False
+                while line := p.stdout.readline():
+                    text = line.decode("utf-8", "replace").strip()
+                    if text.startswith(F.MARK):
+                        end = json.loads(text[len(F.MARK):])
+                    elif text == F.GIVE:
+                        started = True
+                    elif started and text:
+                        e = json.loads(line)
+                        if e.get("end"):
+                            started = False
+                        else:
+                            sink(e["p"], e["s"], p.stdout.read)
+            except (BaseException) as exc:
+                p.kill()
+                if not isinstance(exc, (EOFError, ValueError)):
+                    raise
+            finally:
+                p.stdout.close()
+                with contextlib.suppress(OSError):
+                    p.stdin.close()
+                p.wait()
+            errs.seek(0)
+            err = errs.read()
+        self._note("give", p.returncode, err)
+        if p.returncode == 255 or end is None:
+            raise SpoolError(self._why(err) if p.returncode == 255 else f"{self.target} stopped during `give` (exit {p.returncode})")
+        if "far" in end:
+            raise SpoolError(f"on {self.target}: {end['far']}")
+        return end["ok"]["gone"]
+
+
 # ---------------------------------------------------------------- what is here
 
 class Here:
@@ -953,6 +1001,9 @@ def plan_far(loom, a, api) -> None:
     if d and d.get("there") is not None and not a.how:
         say(f"choose: `--set-aside` renames the copy there with today's date; `--in-place` updates it and keeps a dated copy of what it "
             f"replaces. Suggested here: `--{how}`")
+        if got := rejoin.offer(loom, here, d):
+            say(f"both copies changed since the Move they came from (here: {names(got[1])}; there: {names(got[2])}). Both choices above leave one side's work out. "
+                f"To join them instead, look at the plan first: {loom_cmd(loom, 'spool', '--to', a.to, '--rejoin')}")
     args = ["spool", "--to", a.to, *(["--volumes"] if a.volumes else []), *[x for p in a.also for x in ("--also", p)], *([f"--{how}"] if how else []), "--go"]
     say("the user runs this in their own terminal, once everything above is settled:")
     say(f"  {loom_cmd(loom, *args)}")
@@ -1296,7 +1347,7 @@ def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried:
 # ---------------------------------------------------------------- in a Locked copy
 
 def show_locked(loom, m: dict) -> None:
-    say(f"This project moved to {m['to']} ({m['folder']}) on {m['at']}. This is the old copy, and it is locked.")
+    say(f"This project {'was joined into the copy on' if m.get('rejoined') else 'moved to'} {m['to']} ({m['folder']}) on {m['at']}. This is the old copy, and it is locked.")
     say("Delete it once the new copy works. It goes stale, and it still holds the project's secrets. You run these yourself:")
     say(f"  1. On {m['to']}: check that /weave-run works and the app starts")
     here = Here(loom)
@@ -1332,7 +1383,11 @@ def unlock(loom, a) -> None:
         except SpoolError as exc:
             why = f"loom couldn't look at the other copy: {exc}"
     say(f"warning: {why}" if why else f"nothing has changed on {m['to']} since the Move")
-    say("After this, both copies accept work, and weave can't combine them yet (that is Rejoin, ADR-0032).")
+    if m.get("rejoined"):
+        say("This copy's work was joined into the other one, and that can be done once per Move. After this, both copies accept work, but weave can't join them again: "
+            "a later Move would have to set one side aside.")
+    else:
+        say("After this, both copies accept work. If both change, `/weave-move` can join them once (a Rejoin, ADR-0032).")
     if not ask("Unlock this copy?", default=not why):
         say("still locked")
         return
@@ -1436,6 +1491,19 @@ def act(loom, a, api, m: dict | None) -> None:
         return unlock(loom, a)
     if a.unpack:
         return unpack(loom)
+    if a.undo_rejoin:
+        with only_one(loom):
+            return rejoin.undo(loom, api)
+    if a.rejoin:
+        if not a.to:
+            raise SpoolError("`--rejoin` needs `--to COMPUTER[:FOLDER]`: the computer that holds the other copy")
+        if a.how or a.volumes or a.also:
+            raise SpoolError("a Rejoin takes no other choices: `loom spool --to COMPUTER --rejoin`. Databases and outside files stay as they are")
+        if not a.go:
+            return rejoin.plan(loom, a, api)
+        need_terminal("loom spool --rejoin --go")
+        with only_one(loom):
+            return rejoin.go(loom, a, api)
     if m:
         if a.go or a.note:
             raise SpoolError(f"this is the old copy: the newer work is on {m['to']}, so moving from here would replace it with older work. "
@@ -1454,3 +1522,6 @@ def act(loom, a, api, m: dict | None) -> None:
     need_terminal("loom spool --go")
     with only_one(loom):
         go(loom, a, api)
+
+
+import rejoin  # noqa: E402  (sibling module, last because it uses this one: joining two copies that both changed, ADR-0032)

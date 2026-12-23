@@ -37,4 +37,4 @@ When `warp` prints `question: <repo>: …`, ask the user in loom's words. Run it
 
 ## Pause and Move
 
-`/weave-pause` in the Hub covers every repo; in a repo, only that repo. Resuming a repo doesn't end the Hub's pause. `/weave-move` runs in the Hub and takes everything.
+`/weave-pause` in the Hub covers every repo; in a repo, only that repo. Resuming a repo doesn't end the Hub's pause. `/weave-move` runs in the Hub and takes everything. So does a Rejoin of two copies: each repo's record is joined with its own other half, and the whole Hub is swapped in at once.

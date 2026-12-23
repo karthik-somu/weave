@@ -70,6 +70,7 @@ How to call weave in each Harness: <!-- harness:nav -->
 - **Another computer:** `{{weave_move}} mini`, where `mini` is anything `ssh` accepts. You see a free plan first, then get one command to run in your own terminal. It copies the whole project over SSH (uncommitted edits, worktrees, stashes and `.env` included), checks every file, and only then locks this copy. Docker volumes and files outside the project, such as `~/.aws`, come along only if you say so.
 - **First:** the other computer needs Remote Login (SSH), git, Python 3.11 or later and the same weave version. Mac to Mac is supported, Linux is untried, Windows isn't supported.
 - **Afterwards:** work in the new copy. `loom spool` in the old one shows how to delete it, and it holds secrets until you do. Moving back works the same way.
+- **Both copies changed?** On the computer whose copy you want to keep, type `{{weave_move}} <the other computer>`. weave offers a Rejoin: it brings the other copy's Tickets into this one, tests the result beside it, then swaps it in. You choose where both changed the same thing. Pause weave in both copies first. `loom spool --undo-rejoin` goes back.
 
 ## 8. The status file {#status}
 

@@ -82,10 +82,10 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.27.2"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.28.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
-           "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json"]
+           "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json"]
 # keys whose values loom itself reads back or matches on (IDs, paths, states); redaction leaves them alone
 PLAIN_KEYS = frozenset("""id agent_id feature features slug state frm to worktree path branch root project ticket tickets deps
     owns commit start skill repo repos prefix base num name components files changed tests_touched deleted_tests out_of_scope
@@ -131,6 +131,8 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   spool [--to COMPUTER[:FOLDER]] [--volumes] [--also PATH]...  plan a move to another app or computer (move)
   spool --note F [--replace]   save the Move note the user approved; the next rethread --resume reads it once
   spool --to C ... --go | --unpack | --unlock   copy, check and lock / put secrets back / unlock (the user, in a terminal)
+  spool --to C[:FOLDER] --rejoin [--go]   both copies changed since a Move: plan / join the one there into this one (the user)
+  spool --undo-rejoin          go back to this copy as it was before the Rejoin (the user, in a terminal)
   bind --remove-volumes <project>  remove one bound Ticket's Compose volumes (after the user said yes)
   workspace plan [<repo>...] [--parent DIR] [--apply]  the one-folder layout for repos that belong together
   workspace records [--apply]  give each repo of an older Hub its own record; shows its plan first (ADR-0035)
@@ -1239,6 +1241,8 @@ class Loom:
                 out.add(e["data"]["feature"])
             elif e.get("ev") == "records-moved":   # they went to another repo's record; the slug may be used again here
                 out -= set((e.get("data") or {}).get("features") or [])
+            elif e.get("ev") == "rejoin":          # plans that mix two copies' work, which nobody has seen as one (ADR-0032)
+                out -= set((e.get("data") or {}).get("unapproved") or [])
         return out
 
     def waits_for_yes(self, tickets: dict[str, Ticket] | None = None) -> dict[str, str]:
@@ -1267,10 +1271,11 @@ class Loom:
                      and t.state not in ("INTEGRATED", "CANCELLED")}):
             self.event("scope-noted", None, scope=now_)
 
-    def _yeses(self) -> tuple[set[str], set[str], set[str], dict[str, dict]]:
+    def _yeses(self, finished: bool = False) -> tuple[set[str], set[str], set[str], dict[str, dict]]:
         """(Tickets approved or started, those a closed Lead left waiting, Features approved only before v0.27.1, what each
         Ticket's scope was at its yes). A Ticket's yes ends with it: another one with the number of a finished, cancelled or
-        deleted Ticket is a new Ticket."""
+        deleted Ticket is a new Ticket. With `finished`, a finished one keeps the yes it was finished under."""
+        ends = {"CANCELLED"} if finished else {"INTEGRATED", "CANCELLED"}
         covered, kept, older, scopes = set(), set(), set(), {}
         for e in self.events()[0]:
             d, ev = e.get("data") or {}, e.get("ev")
@@ -1288,9 +1293,11 @@ class Loom:
                 scopes.update(d.get("scope") or {})
             elif ev == "yes-needed":
                 kept |= set(d.get("tickets") or [])
-            elif ev == "transition" and d.get("to") in ("INTEGRATED", "CANCELLED"):
+            elif ev == "transition" and d.get("to") in ends:
                 covered.discard(e.get("ticket"))
                 scopes.pop(e.get("ticket"), None)
+            elif ev == "rejoin":        # two logs in one: it says what every unfinished Ticket had in the copy it comes from (ADR-0032)
+                covered, kept, older, scopes = set(d.get("covered") or []), set(d.get("waiting") or []), set(), dict(d.get("scope") or {})
             elif ev in ("tickets-gone", "records-moved"):
                 covered -= set(d.get("tickets") or [])
                 scopes = {i: s for i, s in scopes.items() if i not in (d.get("tickets") or [])}
@@ -7875,12 +7882,25 @@ def session_closed(loom: Loom, x: dict) -> None:
             loom.claim_path(t.id).unlink(missing_ok=True)
 
 
+def rejoin_send_back(loom: Loom, t: Ticket, note: str) -> None:
+    """A finished Ticket that doesn't fit into the joined copy goes to REWORK (ADR-0032). INTEGRATED is final everywhere else, so
+    this works only on a copy that a Rejoin is still building."""
+    if not any(p.name.partition(".rejoin-")[2] and spool.F.load(str(p / "state.json")).get("stage") == "building" for p in loom.root.parents):
+        raise LoomError(f"{t.id}: {t.state} → REWORK is not a legal transition")
+    p = unique_path(loom.rec_dir("verification", t.feature, t.num), f"round-{t.attempts + 1:02d}-integration", "-darn.md")
+    p.write_text(f"# Integration notes: {t.id}\n\n_{iso()}_\n\n{loom.clean(note)}\n")
+    frm = t.state
+    t.set_field("State", "REWORK")
+    loom.event("transition", t.id, frm=frm, to="REWORK", reason="didn't fit in the joined copy", notes=str(p.relative_to(loom.root)))
+
+
 def cmd_spool(loom: Loom, a) -> None:
-    """Move work in progress to another app or computer (v0.25, ADR-0031)."""
+    """Move work in progress to another app or computer (v0.25, ADR-0031), or join two copies that both changed (v0.28, ADR-0032)."""
     if loom.hub:
         raise LoomError(f"a Move always takes the whole Hub. Run it there: cd {shlex.quote(str(loom.hub.root))} && loom spool")
     api = argparse.Namespace(open_sessions=open_sessions, all_sessions=all_sessions, collect=collect, session_text=session_text, session_of=session_of,
-                             session_closed=session_closed, pause=start_pause, version=LOOM_VERSION)
+                             session_closed=session_closed, pause=start_pause, version=LOOM_VERSION,
+                             derived=DERIVED, file_tickets=file_tickets, send_back=rejoin_send_back, error=(LoomError, WorkspaceError))
     try:
         spool.run(loom, a, api)
     except spool.Far as exc:
@@ -8627,8 +8647,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--also", action="append", default=[]); p.add_argument("--note"); p.add_argument("--replace", action="store_true")
     g = p.add_mutually_exclusive_group(); g.add_argument("--set-aside", action="store_true"); g.add_argument("--in-place", action="store_true")
     g = p.add_mutually_exclusive_group()
-    for x in ("--go", "--unpack", "--unlock"):
+    for x in ("--go", "--unpack", "--unlock", "--undo-rejoin"):
         g.add_argument(x, action="store_true")
+    p.add_argument("--rejoin", action="store_true", help="join the copy there into this one, when both changed since a Move")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan", "records"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
@@ -8699,6 +8720,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             loom = Loom()
             spool.refuse_if_locked(loom.top, args)
+            spool.rejoin.refuse_if_half(loom.top, args)
             rehome.refuse_if_moving(loom, args)
             leads.guard(loom, args, area_now)
             sit_down(loom, args)

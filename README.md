@@ -119,9 +119,18 @@ Harnesses set up only the worktrees they make themselves, so loom reads the same
 - **The other computer needs** Remote Login (SSH), git, Python 3.11+ and the same weave version. Mac to Mac is supported, Linux is untried, Windows isn't supported. **Not yet tried on two real computers:** try a throwaway project first.
 - **Skipped:** `node_modules`, virtualenvs and caches that git ignores. The command lists what to install again.
 - **Only if you ask:** Docker volumes (`--volumes`, with the stack stopped), and files outside the project such as `~/.aws` (`--also PATH`). Those wait in one private folder on the new computer until you run `loom spool --unpack` there; no Session starts before each has an answer.
-- **If the project is already there:** `--set-aside` renames that copy with today's date, and `--in-place` updates it and keeps a dated copy of everything it replaces. Two copies are never merged.
+- **If the project is already there:** `--set-aside` renames that copy with today's date, and `--in-place` updates it and keeps a dated copy of everything it replaces. If both copies changed since a Move, a Rejoin (below) joins them instead.
 - **The old copy** refuses every command that changes something, and says where the project went. `loom spool` there prints how to delete it: it holds your secrets until you do. `loom spool --unlock`, run by you, makes it usable again. The lock stops loom, not an editor.
-- **Kept in both copies, never printed:** `.orchestrator/moves/` (what the project looked like, with a fingerprint of every file) and a private git ref with your uncommitted edits, for combining two copies in a later release. `git push --mirror` would send that ref, so loom asks first when a repo has a mirror remote.
+- **Kept in both copies, never printed:** `.orchestrator/moves/` (what the project looked like, with a fingerprint of every file) and a private git ref with your uncommitted edits, so that two copies can be joined later. `git push --mirror` would send that ref, so loom asks first when a repo has a mirror remote.
+
+**Two copies that both changed (v0.28, ADR-0032).** If you unlock an old copy and work in both, `/weave-move mini` offers a **Rejoin**. Run it on the computer whose copy you want to keep. It reads the other copy over `ssh`, builds the joined one in a folder beside yours, runs your suite on it, and only then swaps it in. **Not yet tried on two real computers.**
+
+- **By itself:** finished Tickets are replayed one at a time in the order they were finished, along with your own commits and unfinished Tickets with their worktrees. Work that is on GitHub already is taken as it is. Nothing is pushed.
+- **You choose, in your terminal,** where both copies changed the same Ticket, spec, Decision or `.env` setting. Only setting names are shown, never values. Two things that got the same number both stay: the incoming one gets the next free number, after you see the list.
+- **What doesn't fit** goes to `REWORK` with a note, and so do the Tickets that build on it. The rest still arrives.
+- **Before it runs,** type `/weave-pause` in both copies. It needs free disk space for about two more copies of the project.
+- **Afterwards,** your copy as it was stays beside the joined one under a dated name, and `loom spool --undo-rejoin` goes back to it. The other copy is locked, and loom says what exists only there. What wasn't used of its commits and edits is on `weave-saved/…` branches.
+- **Not joined:** databases, submodules, and files git ignores that aren't settings. A Rejoin can be done once per Move.
 
 ### Secrets
 

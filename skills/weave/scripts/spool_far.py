@@ -31,7 +31,7 @@ TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", 
 SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.hermes/skills", "~/.gemini/config/skills")
 # weave's own files that belong to one copy only, relative to the project folder
 OWN = {".orchestrator/claude-settings.json", ".orchestrator/move.json", ".orchestrator/.lock", ".orchestrator/claims",
-       ".orchestrator/carried", ".orchestrator/carried.json", ".orchestrator/moves/pending.json", ".orchestrator/moves/log.txt"}
+       ".orchestrator/carried", ".orchestrator/carried.json", ".orchestrator/rejoin.json", ".orchestrator/moves/pending.json", ".orchestrator/moves/log.txt"}
 JOURNALS = {"journal.json", "volumes.json"}      # in the staging folder: what a swap did, so it can be put back
 SETUP_MARKER = "weave-setup.json"
 
@@ -341,7 +341,7 @@ def existing(tops):
         return None
     if os.path.isdir(tops[0]) and not os.listdir(tops[0]) and not any(os.path.lexists(t) for t in tops[1:]):
         return None
-    out = {"repo": False, "roots": [], "refs": {}, "dirty": {}, "files": {}, "move": {}, "unchanged": False}
+    out = {"repo": False, "roots": [], "refs": {}, "dirty": {}, "files": {}, "move": {}, "unchanged": False, "splits": {}}
     for i, top in enumerate(tops):
         if not os.path.isdir(top):
             continue
@@ -360,10 +360,147 @@ def existing(tops):
         out["repo"] = True
         out["roots"] = (git(tops[0], "rev-list", "--max-parents=0", "--all", check=False) or "").split()
     out["move"] = {k: v for k, v in load(os.path.join(tops[0], ".orchestrator", "move.json")).items() if k in ("id", "role", "locked", "checked")}
+    out["splits"] = splits(tops)
     if out["move"].get("role") == "old" and (rec := record_of(tops[0], out["move"]["id"])):
         with contextlib.suppress(Far, KeyError):
             out["unchanged"] = not changed_since(rec, tops)
     return out
+
+
+def splits(tops):
+    """{id: what changed since} for each Split record this copy holds, so two copies of one Move can find each other."""
+    d, out = os.path.join(tops[0], ".orchestrator", "moves"), {}
+    for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if n.endswith(".json") and n != "pending.json" and (rec := load(os.path.join(d, n))):
+            with contextlib.suppress(Far, KeyError):
+                out[n[:-5]] = changed_since(rec, tops)
+    return out
+
+
+# ---------------------------------------------------------------- a Rejoin reads this copy (ADR-0032); only `lock` writes
+
+GIVE = "WEAVE-FILES"
+
+
+def survey(tops, hashes=True):
+    """Every file and repo of a copy: {"files": {key: [kind, mode, size, mtime_ns, link, sha256]}, "repos": [...]}."""
+    files, repos, keys = {}, [], []
+    for i, top in enumerate(tops):
+        if not os.path.isdir(top):
+            continue
+        w = walk(top, i == 0)
+        if w["unreadable"]:
+            raise Far(f"can't read {len(w['unreadable'])} of the files, such as {w['unreadable'][0]}")
+        for rel, v in w["files"].items():
+            h = ""
+            if hashes and v[0] == "f":
+                try:
+                    h = digest(os.path.join(top, rel))
+                except FileNotFoundError:
+                    continue
+            files[f"{i}/{rel}"] = [*v, h]
+        keys += [f"{i}/{r}" for r in w["repos"]]
+    real = [os.path.realpath(t) for t in tops]
+    for key in keys:
+        path = at(tops, key)
+        raw = git(path, "worktree", "list", "--porcelain", "-z", check=False)
+        if raw is None:
+            continue
+        r = {"at": key, "refs": refs_of(path), "stashes": stashes(path), "main": checkout_facts(path), "worktrees": [], "outside": []}
+        for p in [x[9:] for x in raw.split("\0") if x.startswith("worktree ")][1:]:
+            if not os.path.isdir(p):
+                continue
+            q = os.path.realpath(p)
+            i = next((i for i, t in enumerate(real) if q.startswith(t + os.sep)), None)
+            if i is None:
+                r["outside"].append(os.path.basename(p))
+                continue
+            name = os.path.basename((git(p, "rev-parse", "--absolute-git-dir") or "").strip())
+            r["worktrees"].append({"at": f"{i}/{os.path.relpath(q, real[i])}", "name": name, **checkout_facts(p)})
+        repos.append(r)
+    return {"files": files, "repos": repos}
+
+
+def is_paused(folder):
+    """Whether the last `pause` in a record's log still holds."""
+    on = False
+    with contextlib.suppress(OSError):
+        with open(os.path.join(folder, ".orchestrator", "events.jsonl"), encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                with contextlib.suppress(ValueError, AttributeError):
+                    ev = json.loads(line).get("ev")
+                    on = True if ev == "pause" else False if ev == "resume" else on
+    return on
+
+
+def busy(tops, repos):
+    """Claims and Leads that nobody has ended, in the project's record and each Child repo's."""
+    out = []
+    for key in dict.fromkeys(["0/.", *(r["at"] for r in repos if r["at"].startswith("0/"))]):
+        d = os.path.join(at(tops, key), ".orchestrator", "claims")
+        where = "" if key == "0/." else f" in {key[2:]}"
+        for n in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            if n.endswith(".json") and "__" in n:
+                out.append(f"Ticket {n[:-5].replace('__', '/')}{where}")
+            elif n.endswith(".lead"):
+                out.append(f"the Lead of {n[:-5].replace('.', '/')}")
+    return out
+
+
+def op_survey(q, _):
+    folder = the_folder(q["folder"])
+    tops = the_tops(folder, q["wts"])
+    d = survey(tops, q.get("hashes", True))
+    return {**d, "folder": folder, "tops": tops, "paused": is_paused(folder), "busy": busy(tops, d["repos"])}
+
+
+def op_give(q, src):
+    """Send files: the wanted names come first, one JSON line each; then per file its name and size, then its bytes."""
+    tops, want = the_tops(the_folder(q["folder"]), q["wts"]), []
+    while line := src.readline():
+        e = json.loads(line)
+        if e.get("end"):
+            break
+        parts = e["p"].split("/")
+        if ".." in parts or "" in parts or not parts[0].isdigit() or int(parts[0]) >= len(tops):
+            raise Far("a file name that leaves the folder was refused")
+        want.append(e["p"])
+    else:
+        raise Far("the connection ended early")
+    out, gone = sys.stdout.buffer, []
+    sys.stdout.flush()
+    out.write(b"\n" + GIVE.encode() + b"\n")
+    for p in want:
+        path = at(tops, p)
+        try:
+            if os.path.islink(path):
+                raise FileNotFoundError(path)
+            fh = open(path, "rb")
+        except FileNotFoundError:
+            gone.append(p)
+            continue
+        with fh:
+            n = left = os.fstat(fh.fileno()).st_size
+            out.write(json.dumps({"p": p, "s": n}).encode() + b"\n")
+            while left and (b := fh.read(min(CHUNK, left))):
+                out.write(b)
+                left -= len(b)
+            while left:             # it shrank: keep the count right, and the hash says it differs
+                out.write(b"\0" * min(CHUNK, left))
+                left -= min(CHUNK, left)
+    out.write(b'{"end": true}\n')
+    out.flush()
+    return {"gone": gone}
+
+
+def op_lock(q, _):
+    """The one thing a Rejoin writes in the Incoming copy."""
+    folder = the_folder(q["folder"])
+    if q["id"] not in (load(os.path.join(folder, ".orchestrator", "move.json")).get("id"), record_of(folder, q["id"]).get("id")):
+        raise Far("the copy there isn't the one this Rejoin read")
+    save(os.path.join(folder, ".orchestrator", "move.json"), {"id": q["id"], "role": "old", "locked": True, "rejoined": True, "at": q["at"], "to": q["to"],
+                                                              "folder": q["back"], "wts": q["wts"], "volumes": []})
+    return {}
 
 
 def op_have(q, _):
