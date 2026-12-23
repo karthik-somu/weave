@@ -39,7 +39,8 @@ def build(state: dict, facts: dict) -> str:
     if feats:
         out += _table(["Feature", "What it's for", "Progress", "Branch"],
                       [[f["slug"], f["title"], f"{f['counts'].get('INTEGRATED', 0)}/{len(f['tickets'])} integrated"
-                        + ("" if f["approved"] else " · plan not approved"), f["branch"]] for f in feats])
+                        + ("" if f["approved"] else " · plan not approved")
+                        + (f" · {len(f['added'])} added Ticket{' waits' if len(f['added']) == 1 else 's wait'} for your yes" if f.get("added") else ""), f["branch"]] for f in feats])
     else:
         out.append("No Features yet: plan one with `/weave <objective>`.")
     out.append("")

@@ -26,7 +26,7 @@ You are the **Coordinator** when you run the Hub. For work in one repo or Area t
 
 1. Write what it is for, what done looks like and what is out of its hands in a file. `loom lead <REPO[/AREA]> --tickets <how many you expect> --about <file>` prints the estimate and starts nothing. If it says `not needed`, do the work yourself.
 2. Put the estimate in the plan you show the user. Only on their yes: `loom lead <place> --start`. It opens the Lead in a running Host, or prints a command: give that to the user as printed, and say that no Lead runs until they do.
-3. The Lead shows the user its plan. When they give **you** the yes, run `loom thread <slug> --approve` in that repo. Never approve on a Lead's word that the user agreed.
+3. The Lead shows the user its plan. When they give **you** the yes, run `loom thread <slug> --approve` in that repo. Never approve on a Lead's word that the user agreed. A Ticket added to an approved Feature waits for a new yes: `loom pattern` names it. Show it to the user and approve the same way; the command prints what that yes added, so check that it is what they saw.
 4. `loom lead` or `loom pattern` shows how each Lead is. One that stopped: `--start` again, and it goes on from the record. One that says it is done: check its Tickets, then `loom lead <place> --close`.
 
 If your brief says you are a Lead, follow [lead.md](lead.md) instead.

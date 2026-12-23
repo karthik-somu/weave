@@ -319,8 +319,9 @@ def finished(rec, feature: str) -> tuple[bool, str, dict]:
     if n["integrated"] < n["tickets"]:
         busy = sum(t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION", "VERIFIED") for t in tix.values())
         stuck = sum(t.state == "BLOCKED" for t in tix.values())
+        late = len(rec.waits_for_yes(tix))
         return False, f"{n['integrated']} of {n['tickets']} Tickets integrated" + (f", {busy} under way" if busy else "") + \
-            (f", {stuck} blocked" if stuck else ""), n
+            (f", {stuck} blocked" if stuck else "") + (f", {late} waiting for the user's yes" if late else ""), n
     last, said = "", False
     for e in rec.events()[0]:
         d = e.get("data") or {}

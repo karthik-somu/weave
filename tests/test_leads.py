@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from test_workspace import RUN_LOOM, commit, sh
 import harness as H  # noqa: E402
 import hubs  # noqa: E402
 import leads  # noqa: E402
+import loom as L  # noqa: E402
 
 
 class LeadCase(HubCase):
@@ -244,6 +246,210 @@ class ApproveTests(LeadCase):
         self.put(self.plan, "words", 1, "New words", "`docs/**`")
         self.loom("thread", "words", cwd=self.plan, env=self.NEXT)
         self.loom("shuttle", "words/01", cwd=self.plan, env=self.NEXT)
+
+
+class AddedTests(LeadCase):
+    """v0.27.1: a Ticket added to an approved Feature where a Lead works needs a yes of its own."""
+
+    def setUp(self):
+        super().setUp()
+        self.lead()
+        self.put(self.infra, "edge", 1, "Edge rules", "`stacks/edge/**`")
+        self.yes()
+
+    def yes(self, **kw):
+        return self.loom("thread", "edge", "--approve", cwd=self.infra, **{"env": self.BOSS, **kw})
+
+    def add(self, state=""):
+        p = self.put(self.infra, "edge", 2, "More rules", "`stacks/more/**`")
+        if state:
+            p.write_text(p.read_text().replace("**Status:** ready-for-agent", f"**Status:** ready-for-agent\n\n**State:** {state}"))
+        return p
+
+    def waits(self, env=None):
+        env = env or self.LEAD
+        self.loom("rethread", cwd=self.infra, env=env)
+        self.assertNotIn("edge/02", self.loom("shuttle", "--frontier", cwd=self.infra, env=env))
+        for force in ((), ("--force",)):
+            out = self.loom("shuttle", "edge/02", *force, cwd=self.infra, env=env, ok=False)
+            self.assertIn("edge/02 waits for the user's yes", out)
+            self.assertIn("thread edge --approve", out)
+
+    def test_it_waits_and_the_rest_goes_on(self):
+        self.add()
+        self.assertIn("edge/02", self.loom("thread", "edge", cwd=self.infra, env=self.LEAD))
+        self.waits()
+        self.assertIn("edge/01", self.loom("shuttle", "--frontier", cwd=self.infra, env=self.LEAD))
+        self.loom("shuttle", "edge/01", cwd=self.infra, env=self.LEAD)
+        self.assertIn("never approves", self.yes(env=self.LEAD, ok=False))
+        self.waits()
+        self.assertIn("edge/02 More rules", self.yes())
+        self.loom("shuttle", "edge/02", cwd=self.infra, env=self.LEAD)
+
+    def test_both_see_what_waits(self):
+        self.add()
+        for cwd, env in ((self.infra, self.LEAD), (self.hub, self.BOSS)):
+            out = self.loom("pattern", cwd=cwd, env=env)
+            line = next(x for x in out.splitlines() if "approve" in x and "edge/02" in x)
+            self.assertIn("loom thread edge --approve", line)
+        self.loom("rethread", cwd=self.infra, env=self.LEAD)
+        self.assertIn("1 added Ticket waits for your yes", (self.infra / ".orchestrator/STATUS.md").read_text())
+        self.yes()
+        self.assertNotIn("edge/02 added", self.loom("pattern", env=self.BOSS))
+
+    def test_not_by_writing_its_state_or_the_repos_settings(self):
+        self.add("READY")
+        self.waits()
+        p = self.infra / ".orchestrator/config.toml"
+        p.write_text('autonomy = "autonomous"\n' + p.read_text())
+        self.waits()
+
+    def test_not_by_writing_a_later_state(self):
+        """A State past READY, with no dispatch or pick on record, opens no later step either."""
+        p = self.add("IN_PROGRESS")
+        for state, role, cmd in (("IN_PROGRESS", "implementer", "pick"), ("AWAITING_VERIFICATION", "orchestrator", "inspect"),
+                                 ("VERIFIED", "orchestrator", "bind")):
+            with self.subTest(state):
+                p.write_text(re.sub(r"\*\*State:\*\* \w+", f"**State:** {state}", p.read_text()))
+                self.assertIn("edge/02 waits for the user's yes", self.loom(cmd, "edge/02", cwd=self.infra, env=self.LEAD, role=role, ok=False))
+        self.loom("shuttle", "edge/01", cwd=self.infra, env=self.LEAD)
+        self.loom("pick", "edge/01", cwd=self.infra, env=self.LEAD, role="implementer")          # really started: goes on
+        self.loom("pick", "edge/01", "--beat", cwd=self.infra, env=self.LEAD, role="implementer")
+
+    def test_not_a_new_feature_written_as_ready(self):
+        p = self.put(self.infra, "more", 1, "More rules", "`stacks/more/**`")
+        p.write_text(p.read_text().replace("**Status:** ready-for-agent", "**Status:** ready-for-agent\n\n**State:** READY"))
+        self.assertIn("waits for the user's yes", self.loom("shuttle", "more/01", cwd=self.infra, env=self.LEAD, ok=False))
+
+    def test_not_by_leaving_and_joining_again(self):
+        self.add()
+        self.loom("lead", "infra", "--leave", cwd=self.infra, env=self.LEAD)
+        self.loom("lead", "infra", "--join", cwd=self.infra, env=self.LEAD)
+        self.waits()
+
+    def test_not_by_being_replaced(self):
+        self.add()
+        self.loom("lead", "infra", "--leave", cwd=self.infra, env=self.LEAD)
+        self.loom("lead", "infra", "--start", env=self.BOSS)
+        self.loom("lead", "infra", "--join", cwd=self.infra, env=self.NEXT)
+        self.waits(self.NEXT)
+
+    def test_not_when_another_session_runs_the_commands(self):
+        self.add()
+        self.loom("thread", "edge", cwd=self.infra, env=self.LEAD)
+        self.loom("lead", "infra", "--leave", cwd=self.infra, env=self.LEAD)
+        for env in (self.BOSS, self.NEXT):
+            self.loom("thread", "edge", cwd=self.infra, env=env)
+            self.waits(env)
+            self.loom("seat", "--leave", cwd=self.infra, env=env)
+
+    def test_not_through_the_hubs_settings(self):
+        self.add()
+        p = self.hub / ".orchestrator/config.toml"
+        old = p.read_text()
+        for text in ('autonomy = "autonomous"\n' + old.replace("autonomy =", "# autonomy ="), old.replace("plan_approval = true", "plan_approval = false")):
+            self.assertNotEqual(text, old)
+            p.write_text(text)
+            self.waits()
+
+    def test_not_with_the_number_of_a_cancelled_one(self):
+        self.add()
+        self.yes()
+        self.loom("cut", "edge/02", "--reason", "x", cwd=self.infra, env=self.LEAD)
+        for p in self.infra.glob(".orchestrator/features/edge/issues/02-*.md"):
+            p.unlink()
+        self.add("READY")
+        self.waits()
+
+    def test_not_with_the_number_of_a_deleted_one(self):
+        p = self.add()
+        self.yes()
+        p.unlink()
+        self.loom("rethread", cwd=self.infra, env=self.LEAD)
+        self.add("READY")
+        self.waits()
+        self.yes()
+        self.loom("shuttle", "edge/02", cwd=self.infra, env=self.LEAD)
+
+    def test_not_by_finishing(self):
+        """After the Lead is closed the repo's own settings count again, but what it added still waits where they ask."""
+        self.add()
+        self.loom("lead", "infra", "--done", cwd=self.infra, env=self.LEAD)
+        self.loom("lead", "infra", "--close", env=self.BOSS)
+        self.waits(self.NEXT)
+        self.put(self.infra, "edge", 3, "Third rules", "`stacks/third/**`")
+        self.loom("thread", "edge", cwd=self.infra, env=self.NEXT)
+        self.loom("rethread", cwd=self.infra, env=self.NEXT)
+        self.assertIn("edge/03", self.loom("shuttle", "--frontier", cwd=self.infra, env=self.NEXT))   # added without a Lead: as before
+        self.yes(env=self.NEXT)
+        self.loom("shuttle", "edge/02", cwd=self.infra, env=self.NEXT)
+
+    def test_added_while_the_user_answers_is_not_covered(self):
+        """loom asks about the Tickets there are; one that comes while the question is open isn't in the yes."""
+        with mock.patch.dict(os.environ, {**self.env, "WEAVE_ROLE": "orchestrator"}, clear=True), \
+                mock.patch.object(hubs, "session_var", lambda: None), mock.patch.object(hubs, "harness_pid", lambda: None), \
+                mock.patch.object(leads, "this_is", lambda hub: None), mock.patch.object(L.spool, "terminal", lambda: True):
+            said = []
+
+            def ask(q):
+                said.append(q)
+                self.add()
+                return True
+            with mock.patch.object(L.spool, "ask", ask), self.assertRaisesRegex(L.LoomError, "changed while"):
+                L.cmd_thread(L.Loom(self.infra), L.build_parser().parse_args(["thread", "edge", "--approve"]))
+            with mock.patch.object(L.spool, "ask", lambda q: said.append(q) or False), self.assertRaisesRegex(Exception, "not approved"):
+                L.cmd_thread(L.Loom(self.infra), L.build_parser().parse_args(["thread", "edge", "--approve"]))
+        self.assertIn("edge/02 More rules", said[-1])
+        self.waits()
+
+
+class AddedBeforeTests(LeadCase):
+    def start(self):
+        self.put(self.infra, "edge", 1, "Edge rules", "`stacks/edge/**`")
+        self.loom("thread", "edge", "--approve", cwd=self.infra, env=self.LEAD)
+
+    def add(self):
+        self.put(self.infra, "edge", 2, "More rules", "`stacks/more/**`")
+        self.loom("rethread", cwd=self.infra, env=self.LEAD)
+
+    def test_without_a_lead_nothing_changes(self):
+        self.start()
+        self.add()
+        self.loom("shuttle", "edge/02", cwd=self.infra, env=self.LEAD)
+
+    def test_added_before_it_joins(self):
+        self.start()
+        self.add()
+        self.loom("seat", "--leave", cwd=self.infra, env=self.LEAD)
+        self.lead()
+        self.loom("shuttle", "edge/01", cwd=self.infra, env=self.LEAD)
+        self.assertIn("waits for the user's yes", self.loom("shuttle", "edge/02", cwd=self.infra, env=self.LEAD, ok=False))
+
+    def test_work_that_had_started_goes_on(self):
+        self.start()
+        self.add()
+        self.loom("shuttle", "edge/02", cwd=self.infra, env=self.LEAD)
+        self.loom("seat", "--leave", cwd=self.infra, env=self.LEAD)
+        self.lead()
+        self.loom("shuttle", "edge/02", "--force", cwd=self.infra, env=self.LEAD)
+
+    def test_an_approval_from_before_that_names_no_tickets(self):
+        """It covers what was planned with the loom of then, and nothing planned since."""
+        self.start()
+        t = next(self.infra.glob(".orchestrator/features/edge/issues/01-*.md"))
+        t.write_text(t.read_text().replace(f"loom {L.LOOM_VERSION}", "loom 0.27.0"))
+        p = self.infra / ".orchestrator/events.jsonl"
+        rows = [json.loads(x) for x in p.read_text().splitlines()]
+        for r in rows:
+            if r["ev"] == "approve":
+                r["data"].pop("tickets", None)
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.loom("seat", "--leave", cwd=self.infra, env=self.LEAD)
+        self.lead()
+        self.add()
+        self.loom("thread", "edge", cwd=self.infra, env=self.LEAD)
+        self.assertIn("waits for the user's yes", self.loom("shuttle", "edge/02", cwd=self.infra, env=self.LEAD, ok=False))
+        self.loom("shuttle", "edge/01", cwd=self.infra, env=self.LEAD)
 
 
 class PlaceTests(LeadCase):

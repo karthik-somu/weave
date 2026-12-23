@@ -189,7 +189,7 @@ const TABS = {
       const ts = f.tickets.map(i => S.tickets[i]);
       const blocked = ts.filter(t => t.state === "BLOCKED");
       h += `<div class="card"><b>${esc(f.title)}</b> <span class="muted">${esc(f.slug)} · ${esc(f.branch)}${(f.repos || []).length ? " in " + f.repos.map(esc).join(", ") : ""}</span>
-        ${f.approved ? "" : ' <span class="pill" style="background:var(--s-planned)">plan not approved</span>'}
+        ${f.approved ? "" : ' <span class="pill" style="background:var(--s-planned)">plan not approved</span>'}${(f.added || []).length ? ` <span class="pill" style="background:var(--s-planned)">waits for your yes: ${f.added.map(esc).join(", ")}</span>` : ""}
         ${f.done ? ' <span class="pill" style="background:var(--s-integrated)">ready for PR</span>' : ""}
         ${bar(ts)}
         ${f.proof ? `<p class="${f.proof.pass ? "ok" : "bad"}">${f.proof.pass ? "✓" : "✗"} every Proof re-run on ${esc(f.branch)} @ <code>${esc(f.proof.commit)}</code> ${ago(f.proof.at)}</p>` : ""}
@@ -381,7 +381,7 @@ function hubPanel() {
     <table><tr><th>Repo</th><th>Tickets</th><th>Running</th><th>Managed by</th></tr>${R.map(r => r.missing
       ? `<tr><td><b>${esc(r.name)}</b> <code>${esc(r.path)}</code></td><td colspan="3" class="muted">no record yet</td></tr>`
       : `<tr><td><b>${esc(r.name)}</b> <code>${esc(r.path)}</code>${r.paused ? ' <span class="pill" style="background:var(--s-paused)">paused</span>' : ""}</td>
-        <td>${r.counts.INTEGRATED}/${r.tickets} integrated in ${r.features} Feature${r.features === 1 ? "" : "s"}${r.unapproved.length ? `<br><span class="muted">plan not approved: ${r.unapproved.map(esc).join(", ")}</span>` : ""}</td>
+        <td>${r.counts.INTEGRATED}/${r.tickets} integrated in ${r.features} Feature${r.features === 1 ? "" : "s"}${r.unapproved.length ? `<br><span class="muted">plan not approved: ${r.unapproved.map(esc).join(", ")}</span>` : ""}${(r.added || []).length ? `<br><span class="muted">waits for your yes: ${r.added.map(esc).join(", ")}</span>` : ""}</td>
         <td>${r.running.map(t => `<code>${esc(t.id)}</code> ${esc(t.title)}`).join("<br>") || '<span class="muted">none</span>'}</td>
         <td>${r.seats.map(seatText).join("<br>") || '<span class="muted">nobody now</span>'}</td></tr>`).join("")}</table></div>`;
   h += leadTree();

@@ -82,7 +82,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.27.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.27.1"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json"]
@@ -1235,6 +1235,47 @@ class Loom:
                 out -= set((e.get("data") or {}).get("features") or [])
         return out
 
+    def waits_for_yes(self, tickets: dict[str, Ticket] | None = None) -> set[str]:
+        """Tickets no approval covers, where a Lead works (ADR-0036). An approval covers the Tickets there were then, so one
+        added later waits, whatever State it says. Work that had started goes on. After the Lead is closed, what it left
+        waiting still does, unless the repo's own settings ask for no approval."""
+        governed = leads.governed(self)
+        if not self.name or not self.gate("plan_approval"):
+            return set()
+        covered, kept, older = self._yeses()
+        tix = tickets if tickets is not None else self.tickets()
+        return {i for i, t in tix.items() if (governed or i in kept) and i not in covered and t.state not in ("INTEGRATED", "CANCELLED")
+                and not (t.feature in older and (0,) < t.planned_with < (0, 27, 1))}
+
+    def _yeses(self) -> tuple[set[str], set[str], set[str]]:
+        """(Tickets approved or started, those a closed Lead left waiting, Features approved only before v0.27.1). A Ticket's yes
+        ends with it: another one with the number of a finished, cancelled or deleted Ticket is a new Ticket."""
+        covered, kept, older = set(), set(), set()
+        for e in self.events()[0]:
+            d, ev = e.get("data") or {}, e.get("ev")
+            if ev == "approve":
+                covered |= set(d.get("tickets") or [])
+                (older.discard if "tickets" in d else older.add)(d.get("feature"))
+            elif ev in ("shuttle", "pick"):
+                covered.add(e.get("ticket"))
+            elif ev == "yes-needed":
+                kept |= set(d.get("tickets") or [])
+            elif ev == "transition" and d.get("to") in ("INTEGRATED", "CANCELLED"):
+                covered.discard(e.get("ticket"))
+            elif ev in ("tickets-gone", "records-moved"):
+                covered -= set(d.get("tickets") or [])
+                older -= set(d.get("features") or [])
+        return covered, kept, older
+
+    def how_yes(self, feature: str) -> str:
+        return (f"Show it to the user; they approve it with the Coordinator, or in a terminal of their own: "
+                f"cd {shlex.quote(str(self.root))} && python3 {shlex.quote(str(self.script))} thread {shlex.quote(feature)} --approve")
+
+    def refuse_without_yes(self, t: Ticket) -> None:
+        if t.id in self.waits_for_yes({t.id: t}):
+            why = "no approval of its Feature names it" if t.feature in self.approved_features() else "its Feature isn't approved"
+            raise LoomError(f"{t.id} waits for the user's yes: {why}. {self.how_yes(t.feature)}")
+
     # -- tickets
     def features(self) -> list[str]:
         d = self.orch / "features"
@@ -1752,9 +1793,12 @@ class Loom:
         self.ensure_gitignore()
         tickets = self.tickets()
         approved = self.approved_features()
+        if self.name and leads.governed(self) and (lost := self._yeses()[0] - set(tickets)):
+            self.event("tickets-gone", None, tickets=sorted(lost))    # their numbers may be used again, for something else
         if promote:
+            waits = self.waits_for_yes(tickets)
             for t in tickets.values():
-                if t.state == "PLANNED" and (t.feature in approved or not self.gate("plan_approval")):
+                if t.id not in waits and t.state == "PLANNED" and (t.feature in approved or not self.gate("plan_approval")):
                     if all(d in tickets and tickets[d].state == "INTEGRATED" for d in t.deps):
                         self.move(t, "READY", "dependencies integrated, plan approved")
         state = self.snapshot(tickets, approved)
@@ -1830,6 +1874,7 @@ class Loom:
                 **({"area": t.area} if t.area and self.name else {}),
             }
         feats = []
+        no_yes = self.waits_for_yes(tickets)
         for f in self.features():
             ids = [i for i in tix if tix[i]["feature"] == f]
             spec = self.orch / "features" / f / "spec.md"
@@ -1843,6 +1888,8 @@ class Loom:
                           "branch": self.feature_branch(f),
                           "repos": [r.name for r in self.feature_repos([tix[i] for i in ids])] if self.ws else [],
                           "done": bool(ids) and all(tix[i]["state"] in {"INTEGRATED", "CANCELLED"} for i in ids)})
+            if f in approved and (added := [i for i in ids if i in no_yes]):
+                feats[-1]["added"] = added
             feats[-1]["proof_step"] = self.feature_proof_step(feats[-1], tix)
             feats[-1]["proof"] = self.feature_record(f) or None
         last_seen: dict[str, dict] = {}
@@ -1853,7 +1900,7 @@ class Loom:
         mp = self.map_state(tix, ext, prog)
         if any(t["state"] == "IN_PROGRESS" for t in tix.values()):
             tab = "board"
-        elif any(not f["approved"] and f["tickets"] for f in feats) and self.gate("plan_approval"):
+        elif any((not f["approved"] or f.get("added")) and f["tickets"] for f in feats) and self.gate("plan_approval"):
             tab = "roadmap"
         elif not tix and (ext or prog):
             tab = "roadmap"
@@ -1863,7 +1910,7 @@ class Loom:
         ars, decided = self.area_state()
         wo = lenses.work_order(tix)
         for i, t in tix.items():
-            t["critical"], t["ready_now"] = i in wo["critical"], i in wo["ready"]
+            t["critical"], t["ready_now"] = i in wo["critical"], i in wo["ready"] and i not in no_yes
         facts = hub_facts(self)
         state = self.clean_obj({
             "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
@@ -1918,6 +1965,7 @@ class Loom:
         given: dict[str, int] = {}
         screens: set[str] = set()
         self.waiting, self.held = {}, {}
+        no_yes = self.waits_for_yes()
         order_of = functools.cache(lambda f: hubs.waits(self, f))
 
         def st(t: dict, on: MA.Machine | None = None) -> dict | None:
@@ -1935,7 +1983,7 @@ class Loom:
         out = []
         order = sorted(tix.values(), key=lambda t: ({"REWORK": 0, "PAUSED": 1, "READY": 2}.get(t["state"], 9), t["id"]))
         for t in order:
-            if t["state"] not in DISPATCHABLE or t["claim_live"]:
+            if t["state"] not in DISPATCHABLE or t["claim_live"] or t["id"] in no_yes:
                 continue
             if (why := order_of(t["feature"])):
                 self.held[t["feature"]] = why
@@ -1972,6 +2020,8 @@ class Loom:
         for f in feats:
             if not f["approved"] and self.gate("plan_approval") and f["tickets"]:
                 nxt.append(f"human: approve plan for '{f['slug']}' → loom thread {f['slug']} --approve")
+            if f.get("added"):
+                nxt.append(f"human: approve {', '.join(f['added'])}, added to '{f['slug']}' after its approval → loom thread {f['slug']} --approve")
             if f["done"] and f.get("proof_step"):
                 nxt.append(f["proof_step"])
             elif f["done"] and not self.ws:
@@ -2603,12 +2653,16 @@ def cmd_thread(loom: Loom, a) -> None:
         return proof_offers(loom, feature)
     by = ""
     if a.approve and leads.governed(loom):
-        n = len(loom.tickets(feature))
-        by = leads.approver(loom, lambda: spool.ask(f"Approve '{feature}' in {loom.name} ({hubs.many(n, 'Ticket')})?") if spool.terminal() else None)
+        shown = loom.tickets(feature)
+        new = [f"{i} {t.title}" for i, t in shown.items() if i in loom.waits_for_yes(shown)]
+        what = f"Approve in '{feature}' in {loom.name}: {'; '.join(new)}?" if new else f"Approve '{feature}' in {loom.name} again?"
+        by = leads.approver(loom, lambda: spool.ask(what) if spool.terminal() else None)
     with loom.lock():
         tix = loom.tickets(feature)
         if not tix:
             raise LoomError(f"no Tickets under .orchestrator/features/{feature}/issues/")
+        if by and set(tix) != set(shown):
+            raise LoomError(f"the Tickets of '{feature}' changed while the user was asked, so nothing was approved. Run it again")
         everything = loom.tickets()
         problems, warnings = [], []
         comps = draft.parse(loom.map_path.read_text())["components"] if loom.map_path.exists() else []
@@ -2705,13 +2759,16 @@ def cmd_thread(loom: Loom, a) -> None:
             print("\n".join(["thread: fix these before approval:"] + [f"  - {p}" for p in problems]))
             sys.exit(1)
         if a.approve:
-            loom.event("approve", None, feature=feature, **({"by": by} if by else {}))
+            ids = {"tickets": [i for i, t in tix.items() if t.state != "CANCELLED"]} if loom.name else {}   # only a Hub has Leads
+            loom.event("approve", None, feature=feature, **ids, **({"by": by} if by else {}))
             loom.rebuild()
-            print(f"approved '{feature}' ({len(tix)} Tickets)")
+            print(f"approved '{feature}' ({len(tix)} Tickets)" + (f"; new in this yes: {'; '.join(new)}" if by and new else ""))
         else:
             loom.rebuild(promote=not loom.gate("plan_approval"))
             print(f"'{feature}': {len(tix)} Tickets valid"
                   + ("" if loom.gate("plan_approval") else " (autonomous: no approval needed)"))
+            if feature in loom.approved_features() and (late := loom.waits_for_yes(tix)):
+                print(f"  {', '.join(sorted(late))}: added after the approval, waiting for the user's yes. {loom.how_yes(feature)}")
         if (why := hubs.waits(loom, feature)):
             print(f"  note: it can't start yet: {why}")
         for x, y in overlaps:
@@ -4490,6 +4547,7 @@ def cmd_shuttle(loom: Loom, a) -> None:
         t = loom.ticket(a.id)
         if (why := hubs.waits(loom, t.feature)):   # --force doesn't get past it (ADR-0035)
             raise LoomError(f"{t.id} can't start yet: {why}")
+        loom.refuse_without_yes(t)                 # nor past this (ADR-0036)
         s = loom.snapshot()
         c = loom.claim(t.id)
         again = a.force and t.state == "IN_PROGRESS" and c and c.get("by") == "loom"
@@ -4901,6 +4959,8 @@ def cmd_pick(loom: Loom, a) -> None:
         if t.state != "IN_PROGRESS":
             if (why := hubs.waits(loom, t.feature)):
                 raise LoomError(f"{t.id} can't start yet: {why}")
+        loom.refuse_without_yes(t)                 # whatever State its file says: a Ticket really started is on record
+        if t.state != "IN_PROGRESS":
             loom.move(t, "IN_PROGRESS", f"picked by {loom.agent}")
         p = loom.claim_path(t.id)
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -5509,6 +5569,7 @@ def cmd_inspect(loom: Loom, a) -> None:
     t = loom.ticket(a.id)
     if t.state != "AWAITING_VERIFICATION":
         raise LoomError(f"{t.id} is {t.state}; inspect needs AWAITING_VERIFICATION")
+    loom.refuse_without_yes(t)
     wt = loom.ticket_worktree(t)
     if a.brief:
         loom.refuse_new_session()   # a Reviewer brief starts a Session too
@@ -5742,6 +5803,7 @@ def cmd_bind(loom: Loom, a) -> None:
         t = loom.ticket(a.id)
         if t.state != "VERIFIED":
             raise LoomError(f"{t.id} is {t.state}; only VERIFIED Tickets can be bound")
+        loom.refuse_without_yes(t)
         repo = loom.repo_of(t)
         loom.ensure_feature_branch(t.feature, repo)
         iw = loom.integration_worktree(t.feature, repo)
@@ -7836,13 +7898,16 @@ def hub_facts(loom: Loom) -> dict:
         n = {s: sum(t.state == s for t in tix) for s in STATES}
         feats = [f for f in k.features() if any(t.feature == f for t in tix)]
         waiting_plan = [f for f in feats if f not in ok and k.gate("plan_approval")]
+        no_yes = k.waits_for_yes({t.id: t for t in tix})
+        added = {f: x for f in feats if f in ok and (x := [t.id for t in tix if t.feature == f and t.id in no_yes])}
         p = k.paused()
         recs.append({"name": r.name, "path": r.prefix, "features": len(feats), "tickets": len(tix), "counts": n,
-                     "unapproved": waiting_plan, "paused": pause_line(p) if p else "", "seats": seat_facts(k),
+                     "unapproved": waiting_plan, "added": [i for x in added.values() for i in x], "paused": pause_line(p) if p else "", "seats": seat_facts(k),
                      "running": [{"id": t.id, "title": t.title, "state": t.state} for t in tix if t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION")]})
         there = f"(cd {shlex.quote(str(r.path))})"
         nxt += [f"human: {r.name}: approve plan for '{f}' → loom thread {f} --approve  {there}" for f in waiting_plan]
-        todo = [t.id for t in tix if t.state in DISPATCHABLE | {"VERIFIED", "AWAITING_VERIFICATION"} and not hubs.waits(k, t.feature)]
+        nxt += [f"human: {r.name}: approve {', '.join(x)}, added to '{f}' after its approval → loom thread {f} --approve  {there}" for f, x in added.items()]
+        todo = [t.id for t in tix if t.state in DISPATCHABLE | {"VERIFIED", "AWAITING_VERIFICATION"} and t.id not in no_yes and not hubs.waits(k, t.feature)]
         if todo and not p:
             nxt.append(f"{r.name}: {len(todo)} Ticket{'s' if len(todo) != 1 else ''} can go on → /weave-run {there}")
     tasks = task_facts(loom)
@@ -8074,6 +8139,10 @@ def cmd_lead(loom: Loom, a) -> None:
             if any(y.key == x.key for y, _ in leads.running(hub, ask=True)) and not a.anyway:
                 raise LoomError(f"the Lead of {x.place} is still at work. Ask it to finish and run `loom lead {x.place} --leave`. If the user says its "
                                 f"Session is closed: loom lead {x.place} --close --anyway")
+            if rec and leads.governed(rec):        # what it added still needs a yes when it is gone
+                with rec.lock():
+                    if late := sorted(rec.waits_for_yes()):
+                        rec.event("yes-needed", None, tickets=late)
             with hub.lock():
                 hubs.take(hub, "", False, iso())
                 lead_frees(hub, rec, old)

@@ -16,7 +16,7 @@ One Orchestrator plans, dispatches and checks everything under a Hub. A large pi
 
 **4. How does it start?** As its own visible Session in a running Host, so the user can open it and talk to it. With no Host running, the Coordinator gives the user the command.
 
-**5. Who approves its plan?** The user, once per Feature, from the Coordinator or from the Lead. A Lead never approves its own plan.
+**5. Who approves its plan?** The user, once per Feature. A yes given to a Lead is confirmed with the Coordinator or in the user's own terminal (the user, 2026-12-23). A Lead never approves its own plan. A Ticket added to a Feature after its approval needs a new yes (the user, 2026-12-23; v0.27.1).
 
 **6. What if the user changes the work with a Lead?** The Lead records the change in its repo's record, where the Coordinator reads it.
 
@@ -41,6 +41,7 @@ What the decisions left open, and how it was settled. More detail is in "Built d
 
 - **A yes the user gives to a Lead is confirmed outside it.** loom can't see who typed the yes, so it takes no approval from a Lead's Session. The Lead shows the plan, and the user approves it with the Coordinator or with a command in a terminal of their own.
 - **Where a Lead works, no setting skips the approval:** not `autonomy = "autonomous"` or `[gates]`, in the repo or the Hub, until the Coordinator closes the Lead.
+- **An approval covers the Tickets there were at that moment** (v0.27.1). One added later waits, and the rest go on. loom can't tell who wrote a Ticket file, so this holds for every Ticket added where a Lead works. Work that had started before the Lead goes on without a new yes.
 - **"Several Tickets, likely to outlast one Session"** is at least 3 Tickets, and an estimate above one Session's window. Below that loom starts a Lead only with `--anyway`.
 - **The settings are `[leads] max` and `[leads] enabled`,** read from the Hub's config only.
 - **These are checks against mistakes, not a security boundary.** An agent runs as the user and can write any file. loom recognises a Lead by its session id and its program, so changed variables or folders don't hide it.
