@@ -293,7 +293,7 @@ class AddedTests(LeadCase):
             line = next(x for x in out.splitlines() if "approve" in x and "edge/02" in x)
             self.assertIn("loom thread edge --approve", line)
         self.loom("rethread", cwd=self.infra, env=self.LEAD)
-        self.assertIn("1 added Ticket waits for your yes", (self.infra / ".orchestrator/STATUS.md").read_text())
+        self.assertIn("1 added or changed Ticket waits for your yes", (self.infra / ".orchestrator/STATUS.md").read_text())
         self.yes()
         self.assertNotIn("edge/02 added", self.loom("pattern", env=self.BOSS))
 
@@ -403,6 +403,146 @@ class AddedTests(LeadCase):
         self.waits()
 
 
+class ChangedTests(LeadCase):
+    """v0.27.2: a new title, Owns or criteria on an approved Ticket needs a new yes where a Lead works."""
+
+    def setUp(self):
+        super().setUp()
+        self.lead()
+        self.p = self.put(self.infra, "edge", 1, "Edge rules", "`stacks/edge/**`")
+        self.yes()
+
+    def yes(self, **kw):
+        return self.loom("thread", "edge", "--approve", cwd=self.infra, **{"env": self.BOSS, **kw})
+
+    def change(self, *pairs):
+        text = self.p.read_text()
+        for old, new in pairs or [("`stacks/edge/**`", "`stacks/**`")]:
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        self.p.write_text(text)
+
+    def run_it(self, cmd="shuttle", *args, ok=True, env=None, role="orchestrator"):
+        return self.loom(cmd, "edge/01", *args, cwd=self.infra, env=env or self.LEAD, role=role, ok=ok)
+
+    def criterion(self):
+        return next(x for x in self.p.read_text().splitlines() if x.startswith("- [ ] "))
+
+    def test_each_part_needs_a_new_yes_and_is_named(self):
+        c = self.criterion()
+        for what, old, new in (("title", "# 01: Edge rules", "# 01: Other rules"), ("files", "`stacks/edge/**`", "`stacks/**`"),
+                               ("criteria", c, c + " and more"), ("criteria", c + " and more", c + " and more\n- [ ] Another one")):
+            with self.subTest(what, new=new):
+                self.change((old, new))
+                self.loom("rethread", cwd=self.infra, env=self.LEAD)
+                self.assertNotIn("edge/01", self.loom("shuttle", "--frontier", cwd=self.infra, env=self.LEAD))
+                for force in ((), ("--force",)):
+                    out = self.run_it("shuttle", *force, ok=False)
+                    self.assertIn(f"edge/01 waits for the user's yes: its {what} changed since the last one", out)
+                    self.assertIn("thread edge --approve", out)
+                self.assertIn(f"({what} changed)", self.loom("thread", "edge", cwd=self.infra, env=self.LEAD))
+                self.assertIn("never approves", self.yes(env=self.LEAD, ok=False))
+                self.assertIn(f"({what} changed)", self.yes())
+                self.assertIn("edge/01", self.loom("shuttle", "--frontier", cwd=self.infra, env=self.LEAD))
+        self.run_it()
+
+    def test_notes_ticks_and_spacing_need_none(self):
+        c = self.criterion()
+        self.change((c, c.replace("[ ]", "[x]") + "  "), ("**Status:** ready-for-agent", "**Status:** in work"))
+        self.p.write_text(self.p.read_text() + "\n## Comments\n\nA note.\n")
+        self.run_it()
+
+    def test_put_back_needs_none(self):
+        self.change()
+        self.run_it(ok=False)
+        self.change(("`stacks/**`", "`stacks/edge/**`"))
+        self.run_it()
+
+    def test_changed_while_it_runs(self):
+        """The worker goes on, but nothing is checked or merged against a scope the user hasn't seen."""
+        self.run_it()
+        self.change()
+        self.run_it("pick", role="implementer", ok=False)
+        for state, cmd in (("AWAITING_VERIFICATION", "inspect"), ("VERIFIED", "bind")):
+            self.p.write_text(re.sub(r"\*\*State:\*\* \w+", f"**State:** {state}", self.p.read_text()))
+            self.assertIn("files changed", self.run_it(cmd, ok=False))
+        self.yes()
+        self.assertNotIn("changed after", self.loom("pattern", cwd=self.infra, env=self.LEAD))
+
+    def test_both_see_it(self):
+        self.change()
+        for cwd, env in ((self.infra, self.LEAD), (self.hub, self.BOSS)):
+            line = next(x for x in self.loom("pattern", cwd=cwd, env=env).splitlines() if "approve" in x and "edge/01" in x)
+            self.assertIn("changed", line)
+
+    def test_not_by_leaving_being_replaced_or_finishing(self):
+        self.change()
+        self.loom("lead", "infra", "--leave", cwd=self.infra, env=self.LEAD)
+        self.loom("lead", "infra", "--start", env=self.BOSS)
+        self.loom("lead", "infra", "--join", cwd=self.infra, env=self.NEXT)
+        self.run_it(env=self.NEXT, ok=False)
+        self.loom("lead", "infra", "--leave", cwd=self.infra, env=self.NEXT)
+        self.loom("lead", "infra", "--close", env=self.BOSS)
+        other = {**self.NEXT, "CODEX_THREAD_ID": "someone-else"}
+        self.assertIn("files changed", self.run_it(env=other, ok=False))
+        self.put(self.infra, "more", 1, "More rules", "`stacks/more/**`")
+        self.loom("thread", "more", "--approve", cwd=self.infra, env=other)
+        self.assertIn("files changed", self.run_it(env=other, ok=False))      # a yes to another Feature isn't one to this
+        self.yes(env=other)
+        self.change(("`stacks/**`", "`stacks/edge/**`"))     # no Lead now, and nothing left waiting: as before
+        self.run_it(env=other)
+
+    def test_an_approval_that_recorded_no_scope(self):
+        """From v0.27.1 or before: what the Ticket says when a Lead starts is what counts."""
+        self.loom("lead", "infra", "--leave", cwd=self.infra, env=self.LEAD)
+        p = self.infra / ".orchestrator/events.jsonl"
+        rows = [json.loads(x) for x in p.read_text().splitlines()]
+        for r in rows:
+            (r.get("data") or {}).pop("scope", None)
+        p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        self.loom("lead", "infra", "--start", env=self.BOSS)
+        self.loom("lead", "infra", "--join", cwd=self.infra, env=self.NEXT)
+        self.change()
+        self.assertIn("files changed", self.run_it(env=self.NEXT, ok=False))
+        self.change(("`stacks/**`", "`stacks/edge/**`"))
+        self.run_it(env=self.NEXT)
+
+    def test_changed_while_the_user_answers(self):
+        with mock.patch.dict(os.environ, {**self.env, "WEAVE_ROLE": "orchestrator"}, clear=True), \
+                mock.patch.object(hubs, "session_var", lambda: None), mock.patch.object(hubs, "harness_pid", lambda: None), \
+                mock.patch.object(leads, "this_is", lambda hub: None), mock.patch.object(L.spool, "terminal", lambda: True), \
+                mock.patch.object(L.spool, "ask", lambda q: self.change() or True), self.assertRaisesRegex(L.LoomError, "changed while"):
+            L.cmd_thread(L.Loom(self.infra), L.build_parser().parse_args(["thread", "edge", "--approve"]))
+        self.run_it(ok=False)
+
+
+class ChangedBeforeTests(LeadCase):
+    def setUp(self):
+        super().setUp()
+        self.p = self.put(self.infra, "edge", 1, "Edge rules", "`stacks/edge/**`")
+        self.loom("thread", "edge", "--approve", cwd=self.infra, env=self.LEAD)
+
+    def change(self):
+        self.p.write_text(self.p.read_text().replace("`stacks/edge/**`", "`stacks/**`"))
+
+    def test_without_a_lead_nothing_changes(self):
+        self.change()
+        self.loom("shuttle", "edge/01", cwd=self.infra, env=self.LEAD)
+
+    def test_changed_before_it_joins(self):
+        self.change()
+        self.loom("seat", "--leave", cwd=self.infra, env=self.LEAD)
+        self.lead()
+        self.assertIn("files changed", self.loom("shuttle", "edge/01", cwd=self.infra, env=self.LEAD, ok=False))
+
+    def test_work_that_had_started_goes_on(self):
+        self.change()
+        self.loom("shuttle", "edge/01", cwd=self.infra, env=self.LEAD)
+        self.loom("seat", "--leave", cwd=self.infra, env=self.LEAD)
+        self.lead()
+        self.loom("shuttle", "edge/01", "--force", cwd=self.infra, env=self.LEAD)
+
+
 class AddedBeforeTests(LeadCase):
     def start(self):
         self.put(self.infra, "edge", 1, "Edge rules", "`stacks/edge/**`")
@@ -443,6 +583,7 @@ class AddedBeforeTests(LeadCase):
         for r in rows:
             if r["ev"] == "approve":
                 r["data"].pop("tickets", None)
+                r["data"].pop("scope", None)
         p.write_text("".join(json.dumps(r) + "\n" for r in rows))
         self.loom("seat", "--leave", cwd=self.infra, env=self.LEAD)
         self.lead()

@@ -17,7 +17,7 @@ Plan with `../SKILL.md`, steps 1 to 6. The Lead of an Area gives its Tickets onl
 - You never approve a plan, also under `autonomy = "autonomous"`, and also when the user says yes to you: loom refuses it from your Session.
 - Show the user the plan table. Their yes counts when they give it to the Coordinator, or run the `thread … --approve` command loom prints for you in a terminal of their own.
 - Every Feature needs its own approval, including one you add later. So does every Ticket you add to an approved Feature: run `loom thread <slug>`, show the user the new Tickets, and pass on the command it prints. Go on with the approved ones meanwhile.
-- Never put new work into an approved Ticket, or reuse its number, to save asking. Show the user a change of scope first.
+- A change to an approved Ticket's title, Owns or criteria needs a new yes too, also while it runs: until then loom won't dispatch, inspect or bind it. Gather small corrections and ask once. Never hide new work in its other text.
 
 ## Run
 

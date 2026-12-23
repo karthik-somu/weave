@@ -82,7 +82,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.27.1"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.27.2"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json"]
@@ -386,6 +386,12 @@ class Ticket:
     def evidence(self) -> bool:
         """`**Verify:** evidence`: no criterion asks for a code change, so a DONE note needs no commits."""
         return self.get("verify").strip("`* .").lower() == "evidence"
+
+    @property
+    def scope(self) -> dict[str, str]:
+        """What a yes is for (ADR-0036), as a short mark of each part, so loom can say which one changed since."""
+        parts = {"title": [self.title], "files": sorted(self.owns), "criteria": sorted(c["text"] for c in self.criteria)}
+        return {k: hashlib.sha256("\n".join(" ".join(x.split()) for x in v).encode()).hexdigest()[:12] for k, v in parts.items()}
 
     def set_field(self, key: str, value: str | None) -> None:
         """Set (or with value None, remove) a bold-line field, preserving everything else."""
@@ -1235,45 +1241,69 @@ class Loom:
                 out -= set((e.get("data") or {}).get("features") or [])
         return out
 
-    def waits_for_yes(self, tickets: dict[str, Ticket] | None = None) -> set[str]:
-        """Tickets no approval covers, where a Lead works (ADR-0036). An approval covers the Tickets there were then, so one
-        added later waits, whatever State it says. Work that had started goes on. After the Lead is closed, what it left
-        waiting still does, unless the repo's own settings ask for no approval."""
+    def waits_for_yes(self, tickets: dict[str, Ticket] | None = None) -> dict[str, str]:
+        """Tickets no approval covers, where a Lead works (ADR-0036), each with what changed since its yes ("" for one that had
+        none). An approval covers the Tickets there were then, as they were, so one added or changed later waits, whatever
+        State it says. Work that had started goes on. After the Lead is closed, what it left waiting still does, unless the
+        repo's own settings ask for no approval."""
         governed = leads.governed(self)
         if not self.name or not self.gate("plan_approval"):
-            return set()
-        covered, kept, older = self._yeses()
-        tix = tickets if tickets is not None else self.tickets()
-        return {i for i, t in tix.items() if (governed or i in kept) and i not in covered and t.state not in ("INTEGRATED", "CANCELLED")
-                and not (t.feature in older and (0,) < t.planned_with < (0, 27, 1))}
+            return {}
+        covered, kept, older, scopes = self._yeses()
+        out = {}
+        for i, t in (tickets if tickets is not None else self.tickets()).items():
+            if not (governed or i in kept) or t.state in ("INTEGRATED", "CANCELLED"):
+                continue
+            if i not in covered and not (t.feature in older and (0,) < t.planned_with < (0, 27, 1)):
+                out[i] = ""
+            elif i in scopes and (parts := [k for k, v in t.scope.items() if v != scopes[i].get(k)]):
+                out[i] = " and ".join(filter(None, [", ".join(parts[:-1]), parts[-1]])) + " changed"
+        return out
 
-    def _yeses(self) -> tuple[set[str], set[str], set[str]]:
-        """(Tickets approved or started, those a closed Lead left waiting, Features approved only before v0.27.1). A Ticket's yes
-        ends with it: another one with the number of a finished, cancelled or deleted Ticket is a new Ticket."""
-        covered, kept, older = set(), set(), set()
+    def note_scopes(self) -> None:
+        """When a Lead starts: Tickets under a yes that recorded no scope (before v0.27.2) count as they are now."""
+        covered, _, older, scopes = self._yeses()
+        if (now_ := {i: t.scope for i, t in self.tickets().items() if i not in scopes and (i in covered or t.feature in older)
+                     and t.state not in ("INTEGRATED", "CANCELLED")}):
+            self.event("scope-noted", None, scope=now_)
+
+    def _yeses(self) -> tuple[set[str], set[str], set[str], dict[str, dict]]:
+        """(Tickets approved or started, those a closed Lead left waiting, Features approved only before v0.27.1, what each
+        Ticket's scope was at its yes). A Ticket's yes ends with it: another one with the number of a finished, cancelled or
+        deleted Ticket is a new Ticket."""
+        covered, kept, older, scopes = set(), set(), set(), {}
         for e in self.events()[0]:
             d, ev = e.get("data") or {}, e.get("ev")
             if ev == "approve":
                 covered |= set(d.get("tickets") or [])
+                kept -= set(d.get("tickets") or [])
+                scopes.update(d.get("scope") or {})
                 (older.discard if "tickets" in d else older.add)(d.get("feature"))
             elif ev in ("shuttle", "pick"):
                 covered.add(e.get("ticket"))
+                kept.discard(e.get("ticket"))
+                if d.get("scope"):
+                    scopes[e.get("ticket")] = d["scope"]
+            elif ev == "scope-noted":
+                scopes.update(d.get("scope") or {})
             elif ev == "yes-needed":
                 kept |= set(d.get("tickets") or [])
             elif ev == "transition" and d.get("to") in ("INTEGRATED", "CANCELLED"):
                 covered.discard(e.get("ticket"))
+                scopes.pop(e.get("ticket"), None)
             elif ev in ("tickets-gone", "records-moved"):
                 covered -= set(d.get("tickets") or [])
+                scopes = {i: s for i, s in scopes.items() if i not in (d.get("tickets") or [])}
                 older -= set(d.get("features") or [])
-        return covered, kept, older
+        return covered, kept, older, scopes
 
     def how_yes(self, feature: str) -> str:
         return (f"Show it to the user; they approve it with the Coordinator, or in a terminal of their own: "
                 f"cd {shlex.quote(str(self.root))} && python3 {shlex.quote(str(self.script))} thread {shlex.quote(feature)} --approve")
 
     def refuse_without_yes(self, t: Ticket) -> None:
-        if t.id in self.waits_for_yes({t.id: t}):
-            why = "no approval of its Feature names it" if t.feature in self.approved_features() else "its Feature isn't approved"
+        if (changed := self.waits_for_yes({t.id: t}).get(t.id)) is not None:
+            why = f"its {changed} since the last one" if changed else "no approval of its Feature names it" if t.feature in self.approved_features() else "its Feature isn't approved"
             raise LoomError(f"{t.id} waits for the user's yes: {why}. {self.how_yes(t.feature)}")
 
     # -- tickets
@@ -2021,7 +2051,7 @@ class Loom:
             if not f["approved"] and self.gate("plan_approval") and f["tickets"]:
                 nxt.append(f"human: approve plan for '{f['slug']}' → loom thread {f['slug']} --approve")
             if f.get("added"):
-                nxt.append(f"human: approve {', '.join(f['added'])}, added to '{f['slug']}' after its approval → loom thread {f['slug']} --approve")
+                nxt.append(f"human: approve {', '.join(f['added'])}, added or changed after the approval of '{f['slug']}' → loom thread {f['slug']} --approve")
             if f["done"] and f.get("proof_step"):
                 nxt.append(f["proof_step"])
             elif f["done"] and not self.ws:
@@ -2654,14 +2684,14 @@ def cmd_thread(loom: Loom, a) -> None:
     by = ""
     if a.approve and leads.governed(loom):
         shown = loom.tickets(feature)
-        new = [f"{i} {t.title}" for i, t in shown.items() if i in loom.waits_for_yes(shown)]
+        new = [f"{i} {shown[i].title}" + (f" ({why})" if why else "") for i, why in loom.waits_for_yes(shown).items()]
         what = f"Approve in '{feature}' in {loom.name}: {'; '.join(new)}?" if new else f"Approve '{feature}' in {loom.name} again?"
         by = leads.approver(loom, lambda: spool.ask(what) if spool.terminal() else None)
     with loom.lock():
         tix = loom.tickets(feature)
         if not tix:
             raise LoomError(f"no Tickets under .orchestrator/features/{feature}/issues/")
-        if by and set(tix) != set(shown):
+        if by and {i: t.scope for i, t in tix.items()} != {i: t.scope for i, t in shown.items()}:
             raise LoomError(f"the Tickets of '{feature}' changed while the user was asked, so nothing was approved. Run it again")
         everything = loom.tickets()
         problems, warnings = [], []
@@ -2759,7 +2789,8 @@ def cmd_thread(loom: Loom, a) -> None:
             print("\n".join(["thread: fix these before approval:"] + [f"  - {p}" for p in problems]))
             sys.exit(1)
         if a.approve:
-            ids = {"tickets": [i for i, t in tix.items() if t.state != "CANCELLED"]} if loom.name else {}   # only a Hub has Leads
+            live = {i: t.scope for i, t in tix.items() if t.state != "CANCELLED"}
+            ids = {"tickets": list(live), "scope": live} if loom.name else {}   # only a Hub has Leads
             loom.event("approve", None, feature=feature, **ids, **({"by": by} if by else {}))
             loom.rebuild()
             print(f"approved '{feature}' ({len(tix)} Tickets)" + (f"; new in this yes: {'; '.join(new)}" if by and new else ""))
@@ -2768,7 +2799,7 @@ def cmd_thread(loom: Loom, a) -> None:
             print(f"'{feature}': {len(tix)} Tickets valid"
                   + ("" if loom.gate("plan_approval") else " (autonomous: no approval needed)"))
             if feature in loom.approved_features() and (late := loom.waits_for_yes(tix)):
-                print(f"  {', '.join(sorted(late))}: added after the approval, waiting for the user's yes. {loom.how_yes(feature)}")
+                print(f"  {', '.join(i + (f' ({why})' if why else '') for i, why in sorted(late.items()))}: added or changed after the approval, waiting for the user's yes. {loom.how_yes(feature)}")
         if (why := hubs.waits(loom, feature)):
             print(f"  note: it can't start yet: {why}")
         for x, y in overlaps:
@@ -4580,7 +4611,7 @@ def cmd_shuttle(loom: Loom, a) -> None:
             text = make_ready(loom, t, d, wt, text)
         was = t.state
         loom.event("shuttle", t.id, role=role, agent_id=agent, tier=loom.tier, worktree=str(wt),
-                   harness=d.harness, model=d.model, route=d.route, **d.where())
+                   harness=d.harness, model=d.model, route=d.route, **d.where(), **({"scope": t.scope} if loom.name else {}))
         (wt / NOTE_DIR).mkdir(exist_ok=True)
         old = wt / NOTE_DIR / NOTES[role]
         old.unlink(missing_ok=True)   # a note from an earlier Session was collected or is stale
@@ -4968,7 +4999,7 @@ def cmd_pick(loom: Loom, a) -> None:
                                  "harness": loom.harness, "model": os.environ.get("WEAVE_MODEL", ""),
                                  "started": iso(), "beat": iso(),
                                  "worktree": str(loom.ticket_worktree(t))}))
-        loom.event("pick", t.id)
+        loom.event("pick", t.id, **({"scope": t.scope} if loom.name else {}))
         loom.rebuild(promote=False)
     print(f"claimed {t.id} as {loom.agent}. Heartbeat with `pick {t.id} --beat` at each milestone.")
 
@@ -7906,7 +7937,7 @@ def hub_facts(loom: Loom) -> dict:
                      "running": [{"id": t.id, "title": t.title, "state": t.state} for t in tix if t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION")]})
         there = f"(cd {shlex.quote(str(r.path))})"
         nxt += [f"human: {r.name}: approve plan for '{f}' → loom thread {f} --approve  {there}" for f in waiting_plan]
-        nxt += [f"human: {r.name}: approve {', '.join(x)}, added to '{f}' after its approval → loom thread {f} --approve  {there}" for f, x in added.items()]
+        nxt += [f"human: {r.name}: approve {', '.join(x)}, added or changed after the approval of '{f}' → loom thread {f} --approve  {there}" for f, x in added.items()]
         todo = [t.id for t in tix if t.state in DISPATCHABLE | {"VERIFIED", "AWAITING_VERIFICATION"} and t.id not in no_yes and not hubs.waits(k, t.feature)]
         if todo and not p:
             nxt.append(f"{r.name}: {len(todo)} Ticket{'s' if len(todo) != 1 else ''} can go on → /weave-run {there}")
@@ -8189,6 +8220,7 @@ def lead_starts(hub: Loom, rec: Loom, x, a) -> None:
                     hubs.seat_file(rec, s.get("area", "")).unlink(missing_ok=True)
                 elif not hubs.stopped(rec, s):
                     raise LoomError(f"another Session manages {hubs.place_of(rec, s.get('area', ''))}; it has to stop before a Lead starts there")
+            rec.note_scopes()
         with hub.lock():
             lead_frees(hub, rec, x)
             x.status, x.since = leads.OPEN, iso()
