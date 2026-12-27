@@ -36,6 +36,14 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antig
 
 With no `[machine.*]` table, weave behaves as in v0.20.
 
+**Unattended runs (v0.29, ADR-0037 to ADR-0040).** When you approve a plan of two or more Tickets, `/weave` offers to work it with nobody there: now, or saved for the end of your subscription's week. "I'll run it myself" stays the default, and is `/weave-run` as always.
+- **How it goes on:** a script, not a model, does the Orchestrator's loop. On a Mac a timer (launchd) starts it every 10 minutes and whenever a Session ends. It collects, checks, merges into the Feature branch, and starts a new Session for each build and each review. After a usage limit it goes on by itself. It removes its timer at the end. Keep the computer awake, a laptop with its lid open. Elsewhere your own scheduler runs `loom treadle --step`.
+- **Your reviews come later:** work that passed every check and an independent review but needs you (`Risk: high`, a sign-off, a Decision) is merged as **Provisional**, and the rest goes on. A question only you can answer **Parks** its Ticket. One list in `STATUS.md`, printed first by your next `/weave-run`, says what waits. Reject a Ticket and a fix goes first; or take the whole approach out with `--undo`.
+- **Never beyond your subscription:** `loom skein` shows what each one has left. Work goes to your own order of preference, then to the Allowance that would lapse first. No API key reaches a Session, and a Harness that might charge isn't used, as far as loom can tell: check in each subscription's settings that paid extra usage is off.
+- **Which Harnesses:** Claude Code and Codex have been tried. Antigravity and Grok Build are wired up but **untested**. The others have no automatic mode weave knows, so they aren't used. Sessions run with each Harness's own safety checks on, in a herdr terminal when herdr runs, else in the background with a log.
+- **Pull requests:** in a repo on GitHub, each Ticket gets one into its Feature branch, and the finished Feature one into your base branch, which is yours to merge. Only you can let loom merge that one too, per repo, in your own terminal: `loom bind --base-merge on`.
+- **One project at a time on a computer.** `loom treadle` shows the run and its rules, `loom treadle --stop` ends it, `/weave-pause` holds it.
+
 All six skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
 
 One folder over several git repos? Make it a **hub** with `loom warp --repo NAME=FOLDER` (once per child repo). Weave then plans, maps and runs work across every child while the children keep no weave files. See [Workspace mode](#workspace-mode).
@@ -222,6 +230,7 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | Reading the Weave map and digest | About one line per Component or milestone | Each plan |
 | Dashboard | None: loom writes it and the model never reads it | Always |
 | Can-fail check, Proof re-runs, Feature re-run | None: `loom` runs the commands | Every verification |
+| An Unattended run's own steps | None, except one short question to a small model when a failed check has to become rework notes. Builds and reviews cost what they do in `/weave-run`, without an Orchestrator Session | While a run goes on |
 | A Proof | One Prover Session at `standard`, about 40k tokens for Size S and 80k for M; a Feature journey about 100k | Only for Tickets you said yes to |
 | Formal verification | About 120–200k per Ticket | Only with `proof.formal = "ask"` and your yes |
 
@@ -279,6 +288,13 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `git.worktree_dir` | `"../<repo>.weave"` | Where Ticket worktrees go |
 | `verify.suite` | detected | Full test suite, run after every merge into the feature branch |
 | `verify.test_globs` | common test paths | Files that count as tests (deleting one fails verification) |
+| `queue.builds` | `3` | Unattended runs: build Sessions at once, all repos together. `loom treadle --rule` changes these after showing the change |
+| `queue.reserve` | `0` | Percent of every Allowance kept back for your own chats |
+| `queue.margin_hours` | `3` | Hours before the latest useful start that work saved for the end of the week begins |
+| `queue.min_free_gb` | `10` | GB of free disk space below which nothing new starts |
+| `queue.pull_requests` | `true` | One pull request per Ticket where the repo is on GitHub |
+| `queue.clean_test_data` | `true` | Delete the Docker volumes and images a run's own test stacks made, once a Ticket is merged |
+| `queue.prefer.<kind>` | none | Which subscription takes `code`, `infra`, `data`, `doc` or `review` first, e.g. `["codex", "claude-code"]` |
 | `hygiene.claim_days` | `7` | Days with no commit before a claimed ticket in a tracker counts as stale |
 | `hygiene.statuses` | `[]` | Extra `Status:` words that are fine in this repo |
 | `hygiene.off` | `[]` | Hygiene checks to skip: `duplicate-number`, `map-gap`, `unknown-status`, `stale-claim`, `dead-path` |
@@ -311,9 +327,10 @@ On a repo that has a Weave map but no `config.toml` yet, you choose the detail w
 
 Weave only adds files. It never repoints an existing issue tracker, so Matt Pocock's skills keep working on their own. To remove it from a repo:
 
-1. Delete `.orchestrator/`. Branches named `weave/*` and worktrees in `../<repo>.weave/` can go too, once merged or abandoned.
-2. Remove the `<!-- weave:start -->` … `<!-- weave:end -->` block from `AGENTS.md` (or `CLAUDE.md`).
-3. If `loom warp` created them, delete `docs/agents/issue-tracker.md` (only when it points at `.orchestrator/features/`) and the weave line under "Agent skills".
+1. If an Unattended run goes on, `loom treadle --stop` ends it and removes its timer.
+2. Delete `.orchestrator/`. Branches named `weave/*` and worktrees in `../<repo>.weave/` can go too, once merged or abandoned.
+3. Remove the `<!-- weave:start -->` … `<!-- weave:end -->` block from `AGENTS.md` (or `CLAUDE.md`).
+4. If `loom warp` created them, delete `docs/agents/issue-tracker.md` (only when it points at `.orchestrator/features/`) and the weave line under "Agent skills".
 
 In a hub, those steps apply to the hub alone. The child repos hold nothing of weave's except their `weave/*` branches and their `../<child>.weave/` worktrees.
 

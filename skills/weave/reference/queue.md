@@ -1,0 +1,32 @@
+# A plan that can run with nobody there
+
+A script works the Tickets in the Queue: it checks, merges, and starts a new Session for each build and review, on whichever subscription has room. It goes on by itself after a limit resets (ADR-0037 to ADR-0040). Offer it when the plan has at least two Tickets and `loom skein` shows a subscription. `supervised` stays the default, and "I'll run it myself" is `/weave-run` as always.
+
+## Clear the stops, before approval
+
+Settle all of these with the user in one round, the most blocking first:
+
+1. `loom thread <slug> --stops` lists each review, sign-off, Decision and Hold, with how many Tickets wait behind it, and how many Tickets can finish without the user. A run merges reviewed work as Provisional and goes on, so a review need not be settled now. A question about the work itself does.
+2. What a Ticket needs that a Session can't get: a sign-in, an account, a permission, test data. The user sets it up now, in their own terminal.
+3. Criteria a worker could read two ways. Rewrite them.
+4. Steps with an effect outside the repo: deploying, publishing, sending messages, spending money, changing live data. Take them out of the Ticket, or give the Ticket `**Hold:** <the step>`. Then it, and what builds on it, stays out of the Queue.
+5. Paid extra usage, credits and overage are off in each subscription's own settings. loom can't always see them.
+
+## Start, after approval
+
+1. Ask: **start now**, **save it for the end of the week** (what is left of each weekly Allowance goes to it, from the latest useful start), or **I'll run it myself**.
+2. For the first two, run `loom treadle --start now` or `loom treadle --start week`. It starts nothing yet. Show the user everything it prints: Tickets in and out, Allowances, start and end, and the rules, enforced and told. With more than one subscription, offer once to set which takes which kind of work first: `loom treadle --rule prefer.code=codex,claude-code` (also `infra`, `data`, `doc`, `review`).
+3. On their yes, run the command it prints, with `--yes`. Say that the computer must stay awake, a laptop with its lid open, and that they get one notification, when it ends or needs them.
+
+A rule changes only when the user asks: run `loom treadle --rule <key>=<value>`, show the change it prints, and on their yes run it again with `--yes`. Merging into the base branch is off. Only the user can switch it on, in their own terminal, with `loom bind --base-merge on`: give them the command, never run it.
+
+## Coming back
+
+`loom rethread` prints `waiting for you:` first. Show that list as printed and go through it with the user, from the top:
+
+- **A review of Provisional work** → show the diff summary and the review. Accepted: `loom inspect <ID> --human pass`. Rejected: `loom inspect <ID> --human fail --note -`, which opens a fix Ticket that goes first. The whole approach rejected: add `--undo`, which builds the Feature branch again without that Ticket and those that rest on it. Say which ones before you run it.
+- **A Decision** → `loom weft --accept <ID>…`, only on the user's word.
+- **A Parked Ticket** → put its question to the user, then `loom snag <ID> --answer -` with their answer.
+- **A default chosen for them** → read it out. One they don't want becomes a rejection, with a note.
+
+`loom treadle` shows the run, `loom treadle --stop` ends it, and `/weave-pause` holds it. While it goes on, the Queue script starts the Sessions of its Tickets, and `shuttle` refuses them.

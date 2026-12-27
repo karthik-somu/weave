@@ -251,10 +251,11 @@ def this_is(hub) -> dict | None:
 
 # ---------------------------------------------------------------- what a Lead may do
 
-LOOK = {"pattern", "tapestry", "unravel", "ply"}
+LOOK = {"pattern", "tapestry", "unravel", "ply", "skein"}
 DRAFT_WRITES = ("approve", "new", "progress", "routing", "cite", "node", "declined")
 DRAFT_LOOKS = ("outline", "labels", "cited", "nodes")
-NEVER = {"warp": "changes a repo's setup", "workspace": "changes the Hub's repos", "spool": "moves the whole Hub", "adopt": "changes the Hub's repos"}
+NEVER = {"warp": "changes a repo's setup", "workspace": "changes the Hub's repos", "spool": "moves the whole Hub", "adopt": "changes the Hub's repos",
+         "treadle": "starts or changes an Unattended run of the whole Hub"}
 
 
 def looks(a) -> bool:

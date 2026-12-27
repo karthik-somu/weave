@@ -3,6 +3,16 @@
 
 Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
+## 2026-12-27
+
+- ADR-0040 loom merges into the base branch only where the user switched it on · accepted
+
+## 2026-12-26
+
+- ADR-0037 An unattended run goes on past the user's reviews, provisionally · accepted
+- ADR-0038 A script runs the queue, and a timer starts it · accepted
+- ADR-0039 Work goes to the Allowance most likely to lapse, and never beyond a subscription · accepted
+
 ## 2026-12-23
 
 - ADR-0033 Windows workers get their commits through herdr's connection, and Windows Tickets are checked there · accepted

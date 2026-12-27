@@ -19,7 +19,7 @@ Git worktrees separate files and branches, not running services. weave runs up t
   - bind mounts to paths outside the repo
 
   Tickets whose stacks have any of these run one at a time.
-- **Cleanup keeps data.** `bind` runs `docker compose -p <name> down` without `-v`. Containers stop, and volumes and their data stay. Left-over volumes are listed in `STATUS.md` (ADR-0024). Each is removed only when the user says yes to that one removal.
+- **Cleanup keeps data.** `bind` runs `docker compose -p <name> down` without `-v`. Containers stop, and volumes and their data stay. Left-over volumes are listed in `STATUS.md` (ADR-0024). Each is removed only when the user says yes to that one removal. (Amended 2026-12-27, ADR-0038: in an Unattended run loom also deletes test data it created itself in that run.)
 - **Per Machine.** With Machines (v0.21, ADR-0023), the port rule and the one-at-a-time rule apply only between Tickets on the same Machine, because each Machine runs its own Docker. Project names keep the same format everywhere.
 - **No Docker.** With no `docker` command, loom skips all of this and the resume check for stacks. `STATUS.md` says "Docker not found: runtime checks skipped".
 - **Shown.** `STATUS.md`'s Runtime section shows each worktree's project name, services, published ports and whether the stack is running, plus the warnings and left-over volumes. It never shows environment values.

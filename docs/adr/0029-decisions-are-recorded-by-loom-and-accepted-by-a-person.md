@@ -31,6 +31,8 @@ There's no new verification machinery. A code ticket is verified as before, plus
   - **Who decides.** loom proposes the move list for free, from what already cites each file: summary-doc sections that link it, tickets that name it, and Area tags inside it. A model places only files that nothing cites. The person approves the list before anything moves.
   - **Order.** One move Ticket per repo comes first: `git mv` (history kept), link targets rewritten in files weave may edit (never the prose around them), and a one-line stub, "Moved to `<new path>`", left at the old path of each file an External plan cites, since those links can't be fixed (ADR-0007). The dead-path check (ADR-0027) treats a stub as resolved. A Ticket changes one repo (ADR-0011), so each other child repo that links to a moved path gets its own link-fix Ticket, blocked by the move Ticket, which turns path references to Decisions into tags. Extraction Tickets, one per Area, come last and work from the final paths.
 
+- **2026-12-26 (ADR-0037): in an Unattended run, a Ticket goes on before its Decisions are accepted.** It is merged as Provisional, and its Decisions stay `proposed`. Only a person accepts them, as before.
+
 ## Amendments to earlier ADRs
 
 - **ADR-0004:** Ticket files and `events.jsonl` are still the only canonical state while work runs. A closed Feature's Ticket files move to their Area's `tickets/` folder and are read from there.

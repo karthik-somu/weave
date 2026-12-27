@@ -12,10 +12,14 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 TIERS = ("deep", "standard", "fast")
 ROOM = {"XS": 12_000, "S": 40_000, "M": 100_000}   # tokens of free room each Size needs (editable: [run] room)
@@ -269,9 +273,12 @@ class Choice:
 
 def choose(profs: dict[str, Profile], cfg: dict, home: str, *, tier: str, size: str, role: str, reading: int,
            pinned: str = "", busy: dict[str, int] | None = None, avoid_harness: str = "", avoid_model: str = "",
-           prefer: list[str] | None = None, have: set[str] | None = None, screen: bool = False) -> Choice:
+           prefer: list[str] | None = None, have: set[str] | None = None, screen: bool = False,
+           out: Callable[[str, str], str] | None = None, press: dict[str, float] | None = None) -> Choice:
     """Filter, then rank. Returns the Harness for one dispatch, or None with the reasons nothing fits.
-    `have`: the Harnesses a worker has (else what is installed here). `screen`: computer use is needed."""
+    `have`: the Harnesses a worker has (else what is installed here). `screen`: computer use is needed.
+    In an Unattended run (ADR-0039), `out` says why a Harness and model may not be used now, and `press` how much of
+    each Allowance would lapse, which decides after `prefer`; the Home Harness then has no advantage."""
     busy = busy or {}
     why: list[str] = []
     names = [canon(pinned)] if pinned else list(profs)
@@ -293,6 +300,9 @@ def choose(profs: dict[str, Profile], cfg: dict, home: str, *, tier: str, size: 
         if not p.model(tier):
             why.append(f"{n}: no model for the {tier} tier")
             continue
+        if out and (reason := out(n, p.model(tier))):
+            why.append(f"{n}: {reason}")
+            continue
         if p.roles is not None and role not in p.roles:
             why.append(f"{n}: may not take the {role} role")
             continue
@@ -313,8 +323,9 @@ def choose(profs: dict[str, Profile], cfg: dict, home: str, *, tier: str, size: 
         model = p.model(tier) or ""
         return (bool(avoid_harness) and p.name == avoid_harness,
                 bool(avoid_model) and model == avoid_model,
-                not (p.name == home and p.native),
+                press is None and not (p.name == home and p.native),
                 order.index(p.name) if p.name in order else len(order),
+                -(press or {}).get(p.name, 0.0),
                 p.name)
 
     best = sorted(ok, key=rank)[0]
@@ -466,6 +477,21 @@ def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None,
         if stdin_file:
             inp.close()
     return proc.pid
+
+
+def t3_environments() -> list[str]:
+    """Computers linked in T3 Code, by name. Only listed: `t3 thread start` has no option that picks one (v0.1.15), so weave has
+    no way to give one work. Tried only with none linked, so the names of the fields are a guess."""
+    exe = host_bin("t3")
+    if not exe:
+        return []
+    try:
+        r = subprocess.run([exe, "environment", "list", "--json"], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        rows = json.loads(r.stdout) if r.returncode == 0 else []
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return []
+    rows = rows if isinstance(rows, list) else []
+    return [str(next((x[k] for k in ("name", "label", "title", "id") if x.get(k)), "one without a name")) for x in rows if isinstance(x, dict)]
 
 
 def launch_t3(p: Profile, model: str, wt: Path, brief: str, title: str = "") -> dict:
@@ -713,9 +739,121 @@ def herdr_state(d: dict) -> tuple[str, str]:
     return "working", st or ""
 
 
+# ---------------------------------------------------------------- Sessions with nobody there (v0.29, ADR-0038)
+
+# How each Harness runs one prompt to its end in its automatic mode, with its own safety checks on. One that isn't here isn't
+# used unattended. Grok Build is from its documentation (docs.grok.com, 2026-12-27) and has never been run by weave.
+UNATTENDED = ("claude-code", "codex", "antigravity", "grok")
+UNTRIED = ("antigravity", "grok")
+
+
+def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, common: str, allow: list[str]) -> tuple[list[str], bool]:
+    """(command, does it read the brief on stdin). `common`: the repo's git folder, outside the worktree. `allow`: the Ticket's
+    own commands, for a Harness that denies whatever isn't listed."""
+    follow = f"Follow the brief in {brief_file} from start to end."
+    if name == "claude-code":     # no MCP servers: a Session nobody watches doesn't reach mail, chat or trackers
+        return [exe, "-p", *(["--model", model] if model else []), "--permission-mode", "auto", "--permission-prompts", "none",
+                "--strict-mcp-config", "--output-format", "stream-json", "--verbose"], True
+    if name == "codex":
+        return [exe, "exec", *(["-m", model] if model else []), "-C", str(wt), "--approve-for-me", *(["--add-dir", common] if common else []), "-"], True
+    if name == "antigravity":
+        return [exe, "-p", follow, "--mode", "auto", *(["--model", model] if model else []), *(["--add-dir", common] if common else [])], False
+    if name == "grok":
+        rules = [x for r in ("Read", "Edit", "Write", "Bash(git *)", *(f"Bash({c})" for c in allow)) for x in ("--allow", r)]
+        return [exe, "-p", follow, *(["-m", model] if model else []), "--cwd", str(wt), "--no-auto-update", "--permission-mode", "dontAsk", *rules], False
+    raise HarnessError(f"weave knows no automatic mode for {name}")
+
+
+def born(pid: int) -> str:
+    try:
+        return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
+                                       env={**os.environ, "LC_ALL": "C"}).stdout.split())      # the timer and a terminal may differ in language
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def launch_headless(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None, minutes: int,
+                    common: str = "", allow: list[str] | None = None, terminal: str = "") -> dict:
+    """Run one Session to its end with nobody there: in a herdr terminal when `terminal` names one, else detached with a log.
+    Its helper (`run_headless`) leaves API keys out, writes the log, and an exit file when it has ended."""
+    argv, stdin = headless_argv(p.name, p.bin, model, wt, brief_file, common, allow or [])
+    done = log.with_suffix(".exit")
+    for f in (done, log.with_suffix(".pid")):
+        f.unlink(missing_ok=True)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("")
+    cmd = [sys.executable, str(Path(__file__).resolve()), "headless", "--wt", str(wt), "--log", str(log), "--minutes", str(minutes),
+           *(["--brief", str(brief_file)] if stdin else []), *(x for k, v in (env or {}).items() for x in ("--set", f"{k}={v}"))]
+    if terminal and (exe := host_bin("herdr")):
+        r = _run([exe, "run", "--bg", "--json", "--name", terminal, "--cwd", str(wt), "--outlive-parent", *cmd, "--echo", "--", *argv])
+        if r.returncode == 0:
+            return {"ok": True, "ref": str(done), "terminal": terminal}
+    return {"ok": True, "pid": detach([*cmd, "--", *argv], wt, log.with_suffix(".helper")), "ref": str(done)}
+
+
+def run_headless(a, argv: list[str]) -> int:
+    """The helper beside one Session. It outlives loom; its pid file tells a later loom that the Session still runs."""
+    import allowance
+    log = Path(a.log)
+    env = {**allowance.clean_env(), **dict(x.split("=", 1) for x in a.set)}
+    log.with_suffix(".pid").write_text(json.dumps({"pid": os.getpid(), "born": born(os.getpid())}))
+    code, late = 127, []
+    with open(log, "ab") as out, open(a.brief, "rb") if a.brief else open(os.devnull, "rb") as inp:
+        try:
+            q = subprocess.Popen(argv, cwd=a.wt, stdin=inp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+
+            def end(sig=signal.SIGTERM) -> None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(q.pid, sig)
+
+            def stop() -> None:
+                late.append(1)
+                end()
+                time.sleep(20)
+                end(signal.SIGKILL)
+            timer = threading.Timer(60 * a.minutes, stop)
+            timer.daemon = True
+            timer.start()
+            reader = threading.Thread(target=_copy, args=(q.stdout, out, a.echo), daemon=True)
+            reader.start()
+            code = q.wait()
+            timer.cancel()
+            end()                      # what the Session left running ends with it
+            reader.join(10)
+        except OSError as exc:
+            out.write(f"could not start {argv[0]}: {exc}\n".encode())
+    log.with_suffix(".exit").write_text(f"{124 if late else code}\n")
+    log.with_suffix(".pid").unlink(missing_ok=True)
+    import treadle
+    treadle.kick()                     # the next step needn't wait for the timer
+    return code
+
+
+def _copy(src, out, echo: bool) -> None:
+    while data := os.read(src.fileno(), 65536):
+        out.write(data)
+        out.flush()
+        if echo:
+            sys.stdout.buffer.write(data)
+            sys.stdout.flush()
+
+
 def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
     """(state, detail) of one Session from its Host, read-only. state: working | stopped (its turn ended; it may
     be waiting for someone) | ended (gone) | unknown (no Host, no handle, or the Host didn't answer)."""
+    if route == "background":
+        p = Path(ref) if ref else None
+        if p and p.exists():
+            return "ended", f"exit {p.read_text().strip()}"
+        try:
+            d = json.loads(p.with_suffix(".pid").read_text())
+            os.kill(d["pid"], 0)       # raises when it is gone, also where there is no `ps`
+            return ("working", "") if born(d["pid"]) == d["born"] else ("ended", "its process is gone")
+        except ProcessLookupError:
+            return "ended", "its process is gone"
+        except (OSError, ValueError, KeyError, AttributeError):
+            # a moment between the launch and the helper's first line, or the computer went down in it
+            return ("working", "") if p and p.with_suffix(".log").exists() and time.time() - p.with_suffix(".log").stat().st_mtime < 60 else ("ended", "it never started")
     if route == "acp":
         p = Path(ref) if ref else None
         if p and p.exists():
@@ -847,6 +985,13 @@ def send_checkpoint(route: str, ref: str, via: str = "", line: str = CHECKPOINT_
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["headless"]:
+        import argparse
+        ap = argparse.ArgumentParser()
+        ap.add_argument("cmd"); ap.add_argument("--wt"); ap.add_argument("--log"); ap.add_argument("--brief"); ap.add_argument("--minutes", type=float)
+        ap.add_argument("--set", action="append", default=[]); ap.add_argument("--echo", action="store_true")
+        cut = argv.index("--")
+        return run_headless(ap.parse_args(argv[:cut]), argv[cut + 1:])
     if argv[:1] == ["herdr-launch"]:
         import argparse
         ap = argparse.ArgumentParser()

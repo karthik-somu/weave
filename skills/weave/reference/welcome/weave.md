@@ -25,6 +25,8 @@ weave turns an objective into a plan of small, checkable Tickets kept in your re
 
 The dashboard shows it all as it happens: the Roadmap, the Board, the Weave map and this tab.
 
+**With nobody there.** When you approve a plan of two or more Tickets, `{{weave}}` offers to run it unattended: now, or saved for the end of your subscription's week. A script on this computer then builds, reviews and merges into the Feature branch, waits out each usage limit, and never uses paid credits or API keys. Work that needs your review is merged as Provisional, and nothing reaches your base branch before you have seen it. `loom treadle` shows the run, and your next `{{weave_run}}` starts with the list of what waits for you.
+
 ## 3. Your Harness {#harness}
 
 <!-- harness:yours -->

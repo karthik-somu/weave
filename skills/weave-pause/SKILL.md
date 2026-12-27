@@ -12,4 +12,4 @@ disable-model-invocation: true
 1. Run `loom tie --reason "<the reason the user gave>"`, leaving out `--reason` when they gave none. Pass on loom's lines as written. Don't read Ticket files, notes or logs: loom has listed everything that matters.
 2. If loom printed a `question:` line, ask the user that question in loom's words. On a yes, run `loom tie --checkpoint` and pass on its lines. On anything else, do nothing more.
 
-Never stop, kill or interrupt a Session, and never commit, stash, reset or clean the user's changes. Pausing only stops new Sessions starting: in a Hub, for every repo under it; in one of its repos, for that repo. `/weave-run` resumes.
+Never stop, kill or interrupt a Session, and never commit, stash, reset or clean the user's changes. Pausing only stops new Sessions starting: in a Hub, for every repo under it; in one of its repos, for that repo. An Unattended run waits too, and goes on by itself after the resume. `/weave-run` resumes.

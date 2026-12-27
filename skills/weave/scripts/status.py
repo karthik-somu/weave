@@ -35,6 +35,9 @@ def build(state: dict, facts: dict) -> str:
         out += ["## Paused", "", f"Paused since {p['since']}: {p['reason'] or 'no reason given'}. "
                 "Running Sessions keep going; no new ones start. `/weave-run` resumes.", ""]
 
+    if facts.get("returns"):     # only for a project that ran unattended (ADR-0037)
+        out += ["## Waiting for you", "", *(x if x.startswith("- ") else f"\n{x}\n" for x in facts["returns"]), ""]
+
     out += ["## Features", ""]
     if feats:
         out += _table(["Feature", "What it's for", "Progress", "Branch"],

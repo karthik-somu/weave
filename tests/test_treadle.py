@@ -1,0 +1,699 @@
+"""v0.29: the Queue script, its timer, and which subscription takes the work (ADR-0038, ADR-0039).
+No model runs here: `claude`, `codex`, `launchctl`, `osascript`, `hc` and `gh` are small scripts.
+Run: python3 -m unittest discover -s tests"""
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import re
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest import mock
+from pathlib import Path
+
+from test_harness import fake_bin
+from test_hubs import HubCase
+from test_loom import sh
+from test_pause_runtime import Case
+
+import harness as H  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import treadle as Q  # noqa: E402
+
+USAGE = "Current session: {short}% used · resets Dec 27 at 11:59pm\nCurrent week (all models): {week}% used · resets Jan 2 at 2pm\n"
+
+# Stands for a Harness: answers /usage, a judgement, or works one brief as its role would. `ctl` holds what it should do.
+AGENT = r'''
+import json, os, re, subprocess, sys, time
+from pathlib import Path
+ctl, name, argv = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+if argv[:2] == ["-p", "/usage"]:
+    sys.exit(print((ctl / "usage").read_text()))
+if name == "codex" and argv[:1] != ["exec"]:
+    sys.exit(1)
+text = sys.stdin.read()
+for p in re.findall(r"(/\S+/issues/\S+\.md)", text)[:1]:
+    text += Path(p).read_text()
+judge = "--tools" in argv or "--skip-git-repo-check" in argv
+role = "judge" if judge else "reviewer" if "VERDICT: pass  or" in text else "prover" if "PROOF: pass  or" in text else "implementer"
+tid = "" if judge else re.search(r"\b[a-z][a-z-]*/\d\d\b", text)[0]
+with open(ctl / "calls", "a") as f:
+    f.write(json.dumps({"name": name, "role": role, "id": tid, "argv": argv, "env": sorted(os.environ), "cwd": os.getcwd(), "text": text}) + "\n")
+def end(said, bad=False, denied=()):
+    if name == "claude":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": bad, "result": said, "permission_denials": list(denied)}))
+    else:
+        print(said)
+    sys.exit(1 if bad else 0)
+if judge:
+    sys.exit(print("JUDGED: the file is missing"))
+does = json.loads((ctl / "does").read_text()) if (ctl / "does").exists() else {}
+now = (does.get(f"{name} {role}") or does.get(f"{tid} {role}") or does.get(name) or [""])
+now = now.pop(0) if isinstance(now, list) and now else now if isinstance(now, str) else ""
+(ctl / "does").write_text(json.dumps(does))
+if now == "limit":
+    end("You've hit your session limit \u00b7 resets 11:58pm", bad=True)
+if now == "silent":
+    end("I stopped")
+if now == "denied":
+    end("I could not", denied=[{"tool_name": "Bash", "tool_input": {"command": "npm publish"}}])
+while now == "wait" and not (ctl / "go").exists():
+    time.sleep(0.05)
+n = Path(".weave"); n.mkdir(exist_ok=True)
+if role == "reviewer":
+    (n / "review.md").write_text("It is wrong: src/x.py:1\n\nVERDICT: fail\n" if now == "fail" else "Looks right\n\nVERDICT: pass\n")
+    end("reviewed")
+if now != "wrong":
+    for p in re.findall(r"test -f ([\w/.-]+)", text):
+        Path(p).parent.mkdir(parents=True, exist_ok=True)
+        Path(p).write_text(f"x = {len(open(ctl / 'calls').readlines())}\n")
+else:
+    p = Path(re.search(r"src/\w+\.py", text)[0]); q = Path("tests/test_" + p.name); q.parent.mkdir(exist_ok=True); q.write_text("y = 1\n")
+subprocess.run("git add -A && git commit -qm work", shell=True)
+(n / "handover.md").write_text("DONE\n\n## Summary\nok\n")
+end("built")
+'''
+
+
+class Fakes:
+    """The programs a run needs, and one step at a time in place of the timer. `root` is the project or Hub."""
+
+    def fakes(self, root):
+        self.root = root
+        self.bin = Path(self.env["PATH"].split(":")[0])
+        self.home = self.base / "home"
+        self.ctl = self.base / "ctl"
+        self.home.mkdir()
+        self.ctl.mkdir()
+        self.env.update(HOME=str(self.home), WEAVE_HARNESS="claude-code", ANTHROPIC_API_KEY="paid", CLAUDECODE="1", WEAVE_SESSION="s")
+        (self.ctl / "agent.py").write_text(AGENT)
+        for n in ("claude", "codex"):
+            fake_bin(self.bin, n, f'exec "{sys.executable}" "{self.ctl}/agent.py" "{self.ctl}" {n} "$@"')
+        fake_bin(self.bin, "launchctl", f'echo "$@" >> "{self.ctl}/launchctl"')
+        fake_bin(self.bin, "osascript", f'for x; do last="$prev"; prev="$x"; done; echo "$last" >> "{self.ctl}/said"')
+        fake_bin(self.bin, "hc", "exit 1")
+        for x in ("sleep", "ps"):
+            if not (self.bin / x).exists():
+                (self.bin / x).symlink_to(next(p for d in ("/bin", "/usr/bin") if (p := Path(d) / x).exists()))
+        self.usage()
+        p = root / ".orchestrator/config.toml"
+        p.write_text(p.read_text().replace("suite = []", 'suite = ["true"]') + '\n[harness.claude-code]\ncontext = 200000\nmodels = { deep = "big", standard = "mid", fast = "small" }\n'
+                     '\n[harness.codex]\ncontext = 200000\nmodels = { deep = "gpt-big", standard = "gpt-mid", fast = "gpt-small" }\n\n[queue]\nmin_free_gb = 0\n')
+
+    def usage(self, short=10, week=20):
+        (self.ctl / "usage").write_text(USAGE.format(short=short, week=week))
+        (self.home / ".weave/allowances.json").unlink(missing_ok=True)
+
+    def does(self, **k):
+        (self.ctl / "does").write_text(json.dumps(k))
+
+    def calls(self, role=None):
+        p = self.ctl / "calls"
+        rows = [json.loads(x) for x in p.read_text().splitlines()] if p.exists() else []
+        return [c for c in rows if role in (None, c["role"])]
+
+    def sessions_over(self):
+        end = time.time() + 30
+        while time.time() < end:
+            logs = [f for f in self.base.rglob("sessions/*.log") if not f.with_suffix(".exit").exists()]
+            if not logs:
+                return
+            time.sleep(0.1)
+        self.fail(f"still running: {logs}")
+
+    def step(self):
+        out = self.loom("treadle", "--step")
+        self.sessions_over()
+        return out
+
+    def steps(self, most=12):
+        out = []
+        for _ in range(most):
+            out.append(self.step())
+            if "the run is over" in out[-1] or "nothing is left" in out[-1]:
+                break
+        return "\n".join(out)
+
+    def start(self, *more):
+        return self.loom("treadle", "--start", "now", *more, "--yes")
+
+    def plist(self):
+        return self.home / "Library/LaunchAgents/com.weave.queue.plist"
+
+
+class QueueCase(Fakes, Case):
+    def setUp(self):
+        super().setUp()
+        self.fakes(self.repo)
+
+    def plan(self, *titles, blocked=None, risk="low", feature="auth"):
+        for n, x in enumerate(titles, 1):
+            self.ticket(feature, n, x, risk=risk, **({"blocked": blocked[n]} if blocked and n in blocked else {}))
+        self.loom("thread", feature, "--approve")
+
+
+class RunTests(QueueCase):
+    def test_a_queue_runs_from_build_to_merge_with_nobody_there(self):
+        self.plan("Login form", "Session cookie", blocked={2: "01"})
+        self.assertIn("Nothing has started", self.loom("treadle", "--start", "now"))
+        self.assertFalse(self.plist().exists())
+        self.assertIn("The run has begun", self.start())
+        p = plistlib.loads(self.plist().read_bytes())
+        self.assertEqual((p["StartInterval"], p["AbandonProcessGroup"], p["ProgramArguments"][-2:]), (600, True, ["treadle", "--step"]))
+        self.assertNotIn("ANTHROPIC_API_KEY", p["EnvironmentVariables"])
+        out = self.steps()
+        self.assertIn("the run is over: every Ticket in the Queue is done", out)
+        self.assertEqual([self.state(f"auth/0{n}")["state"] for n in (1, 2)], ["INTEGRATED"] * 2)
+        self.assertEqual([c["role"] for c in self.calls()], ["implementer", "reviewer"] * 2, out)
+        for c in self.calls():
+            self.assertFalse({"ANTHROPIC_API_KEY", "CLAUDECODE"} & set(c["env"]))
+            self.assertNotRegex(" ".join(c["argv"]), "dangerously|bypass|--yolo")
+        build, review = self.calls()[:2]
+        self.assertNotEqual(build["name"], review["name"])       # another Harness reviews
+        self.assertIn("Unattended run: nobody can answer you", build["text"])
+        self.assertFalse(self.plist().exists())                 # it removed its own timer
+        self.assertIn("bootout", (self.ctl / "launchctl").read_text())
+        self.assertIn("Nothing waits for you", (self.ctl / "said").read_text())
+        self.assertEqual(sh("git log --oneline main", self.repo).count("\n"), 1)     # nothing reached the base branch
+
+    def test_a_risky_ticket_goes_on_as_provisional(self):
+        self.plan("Login form", "Session cookie", blocked={2: "01"}, risk="high")
+        for n in (1, 2):
+            self.lm().ticket(f"auth/0{n}").set_field("Tests by", "implementer")
+        self.start()
+        out = self.steps()
+        self.assertEqual([self.state(f"auth/0{n}")["state"] for n in (1, 2)], ["INTEGRATED"] * 2, out)
+        self.assertIn("your review (Risk: high)", out)
+
+    def test_a_limit_moves_the_work_to_another_harness_and_is_no_crash(self):
+        self.plan("Login form")
+        self.does(claude=["limit"] * 9)
+        self.start()
+        out = self.steps()
+        self.assertIn("claude-code reached a limit", out)
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+        self.assertEqual([c["name"] for c in self.calls() if c["name"] == "claude"], ["claude"])       # asked once, then left alone
+
+    def test_with_every_limit_reached_it_waits_and_goes_on_by_itself(self):
+        self.plan("Login form")
+        self.does(claude=["limit"], codex=["limit"])
+        self.start()
+        for _ in range(3):
+            out = self.step()
+        self.assertRegex(out, r"waiting for (claude-code|codex)'s limit until")
+        self.assertEqual(len(self.calls()), 2)
+        self.assertEqual(self.state("auth/01")["state"], "PAUSED")
+        self.assertFalse((self.ctl / "said").exists())          # nothing for the user to do yet
+        ev = self.repo / ".orchestrator/events.jsonl"           # the reset passes
+        ev.write_text("\n".join(re.sub(r'("until": )[\d.]+', r"\g<1>1", x) if '"limit"' in x else x for x in ev.read_text().splitlines()) + "\n")
+        self.assertIn("the run is over", self.steps())
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+
+    def test_a_spent_allowance_is_not_used(self):
+        self.usage(short=97)
+        self.plan("Login form")
+        self.start()
+        self.steps()
+        self.assertEqual({c["name"] for c in self.calls()}, {"codex"})
+        build, review = self.calls()
+        self.assertNotEqual(build["argv"][2], review["argv"][2])    # the same Harness, so another model
+
+    def test_a_failed_check_is_judged_and_a_failed_review_goes_straight_back(self):
+        self.plan("Login form")
+        self.does(**{"auth/01 implementer": ["wrong", ""], "auth/01 reviewer": ["fail", ""]})
+        self.start()
+        self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+        self.assertEqual([c["role"] for c in self.calls()], ["implementer", "judge", "implementer", "reviewer", "implementer", "reviewer"])
+        notes = "\n".join(p.read_text() for p in (self.repo / ".orchestrator/features").rglob("*.md"))
+        self.assertIn("JUDGED: the file is missing", notes)
+        self.assertIn("It is wrong: src/x.py:1", notes)
+
+    def test_after_a_session_that_did_not_finish_another_harness_tries(self):
+        self.plan("Login form")
+        self.does(**{"auth/01 reviewer": ["silent"]})
+        self.start()
+        self.assertIn("the run is over", self.steps())
+        first, second = self.calls("reviewer")
+        self.assertNotEqual((first["name"], first["argv"][2]), (second["name"], second["argv"][2]))      # another Harness, or another model
+
+    def test_three_silent_sessions_park_a_ticket_and_the_rest_goes_on(self):
+        self.plan("Login form", "Footer")
+        self.does(**{"auth/01 implementer": ["silent"] * 5})
+        self.start()
+        out = self.steps()
+        self.assertIn("nothing is left that the Queue script can do without you", out)
+        self.assertEqual((self.state("auth/01")["state"], self.state("auth/02")["state"]), ("BLOCKED", "INTEGRATED"))
+        self.assertIn("Parked (crash): 3 Sessions in a row ended without finishing", self.lm().ticket("auth/01").text)
+        self.step()
+        self.assertEqual((self.ctl / "said").read_text().count("\n"), 1)     # told once
+        self.assertTrue(self.plist().exists())                              # an answer lets it go on
+        self.loom("snag", "auth/01", "--answer", "-", stdin="try again")
+        self.does()
+        self.assertIn("the run is over", self.steps())
+
+    def test_work_a_failed_merge_sent_back_is_reviewed_again_and_parked_the_third_time(self):
+        self.plan("Login form")
+        p = self.repo / ".orchestrator/config.toml"
+        p.write_text(p.read_text().replace('suite = ["true"]', 'suite = ["false"]'))
+        self.start()
+        out = self.steps(20)
+        self.assertEqual([c["role"] for c in self.calls()], ["implementer", "reviewer"] * 3, out)
+        self.assertIn("Parked (merge): merging it failed 3 times", self.lm().ticket("auth/01").text)
+        self.assertIn("nothing is left", out)
+
+    def test_a_denied_permission_parks_the_ticket(self):
+        self.plan("Login form")
+        self.does(**{"auth/01 implementer": ["denied"]})
+        self.start()
+        self.steps()
+        self.assertIn("Parked (permission): Bash", self.lm().ticket("auth/01").text)
+        self.assertIn("npm publish", self.lm().ticket("auth/01").text)
+
+
+class GuardTests(QueueCase):
+    def test_one_project_at_a_time(self):
+        self.plan("Login form")
+        self.start()
+        self.assertIn("already goes on here", self.loom("treadle", "--start", "now", ok=False))
+        other = self.base / "other"
+        other.mkdir()
+        self.first_repo(other)
+        self.assertIn("has this computer's queue", self.loom("treadle", cwd=other))
+        self.assertIn("its timer is gone", self.loom("treadle", "--stop"))
+        self.assertNotIn("has this computer's queue", self.loom("treadle", cwd=other))
+        self.assertFalse(self.plist().exists())
+
+    def test_a_pause_a_second_start_and_an_orchestrator_at_work_hold_it(self):
+        self.plan("Login form")
+        self.start()
+        self.loom("tie", "--reason", "lunch")
+        self.assertIn("only the user ends a pause", self.loom("treadle", "--step"))
+        self.loom("rethread", "--resume")
+        with open(self.home / ".weave/queue.lock", "a+") as f:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertIn("still at work", self.loom("treadle", "--step"))
+        self.lm().event("dispatch", "auth/01")
+        self.assertIn("another Session worked on", self.loom("treadle", "--step"))
+        self.assertEqual(self.calls(), [])
+
+    def test_stopping_ends_the_run_and_what_runs_finishes(self):
+        self.plan("Login form", "Footer")
+        self.start()
+        self.does(claude=["wait"])
+        self.loom("treadle", "--step")
+        self.assertIn("The run is over", self.loom("treadle", "--stop"))
+        (self.ctl / "go").touch()
+        self.sessions_over()
+        self.assertIn("no Unattended run", self.loom("treadle", "--step"))
+        self.assertEqual({c["role"] for c in self.calls()}, {"implementer"})
+        self.loom("collect")
+        self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")
+
+    def test_one_build_at_a_time_in_a_repo_without_a_map(self):
+        self.plan("Login form", "Footer")
+        self.start()
+        self.does(claude=["wait"])
+        self.assertIn("without a Weave map", self.loom("treadle", "--step"))
+        (self.ctl / "go").touch()
+        self.sessions_over()
+        self.assertEqual(len(self.calls("implementer")), 1)
+
+    def test_a_session_an_orchestrator_started_is_left_to_finish(self):
+        self.plan("Login form")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
+        self.loom("inspect", "auth/01")
+        self.loom("inspect", "auth/01", "--brief", "--no-launch")
+        self.start()
+        self.step()
+        self.assertEqual(self.calls(), [])
+        (self.wt("auth/01") / ".weave").mkdir(exist_ok=True)
+        (self.wt("auth/01") / ".weave/review.md").write_text("ok\n\nVERDICT: pass\n")
+        self.assertIn("the run is over", self.steps())
+        self.assertEqual(self.calls(), [])
+
+    def test_low_disk_starts_nothing(self):
+        self.plan("Login form")
+        self.start()
+        self.loom("treadle", "--rule", "min_free_gb=99999999", "--yes")
+        self.assertIn("for you: nothing new starts", self.loom("treadle", "--step"))
+        self.assertIn("GB of disk space is left", (self.ctl / "said").read_text())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_rule_is_shown_before_it_changes(self):
+        self.plan("Login form")
+        self.start()
+        self.assertIn("builds: 3 → 2", self.loom("treadle", "--rule", "builds=2"))
+        self.assertIn("builds = 3", self.loom("treadle"))
+        self.loom("treadle", "--rule", "builds=2", "--yes")
+        self.assertIn("builds = 2", self.loom("treadle"))
+        self.assertIn("builds = 2", (self.repo / ".orchestrator/config.toml").read_text())
+        self.loom("treadle", "--rule", "prefer.code=codex,claude-code", "--yes")
+        self.assertIn("prefer.code = codex then claude-code", self.loom("treadle"))
+        self.assertIn("no Harness profile for nope", self.loom("treadle", "--rule", "prefer.code=nope", ok=False))
+        self.step()
+        self.assertEqual(self.calls()[0]["name"], "codex")
+
+    def test_held_and_unapproved_tickets_stay_out(self):
+        self.plan("Login form", "Footer", "Header", blocked={2: "01"})
+        self.lm().ticket("auth/01").set_field("Hold", "it sends mail")
+        self.ticket("later", 1, "Search")
+        out = self.loom("treadle", "--start", "now")
+        self.assertIn("1 Ticket for the Queue: auth/03", out)
+        self.assertIn("auth/01: it sends mail", out)
+        self.assertIn("auth/02: it builds on one that is kept out", out)
+        self.assertIn("later/01: its plan isn't approved", out)
+
+    def test_the_end_of_the_week_waits_for_the_latest_useful_start(self):
+        self.plan("Login form")
+        self.assertIn("starts", self.loom("treadle", "--start", "week", "--yes"))
+        lm = self.lm()
+        run = Q.U.active(lm)
+        self.assertEqual(run["mode"], "week")
+        self.assertGreater(run["until"], time.time())
+        import allowance as A
+        now = time.time()
+        reading = lambda days: A.Reading("claude-code", [A.Window(300, 0, now + 9000), A.Window(10080, 0, now + days * 86400)], at=now)  # noqa: E731
+        with mock.patch.dict(os.environ, self.env):
+            for days, want in ((6, "saved until"), (1, "")):
+                turn = Q.Turn(lm, sys.modules["loom"], run)
+                turn.readings = {"claude-code": reading(days)}
+                self.assertIn(want, turn.out("claude-code", "mid"))
+                self.assertEqual(bool(turn.out("claude-code", "mid")), bool(want))
+            turn = Q.Turn(lm, sys.modules["loom"], run)       # nothing can be read now, and nothing was before
+            turn.readings = {n: A.Reading(n, error="no answer") for n in ("claude-code", "codex")}
+            self.assertIn("saved until", turn.out("claude-code", "mid"))
+            A.note(reading(1))
+            A.note(A.Reading("codex", charges="credits", at=now - 9999))
+            turn.readings = {}
+            with mock.patch.object(A, "read", side_effect=lambda n, *_: A.Reading(n, error="no answer")):
+                self.assertIn("not used unattended: credits", turn.out("codex", "mid"))     # what it said before still counts
+        self.assertIn("weave knows no automatic mode", turn.out("cursor", "x"))
+
+
+# Stands for `gh`, with the bare repo as GitHub: a pull request is merged when its head is in its base, as there.
+GH = r'''
+import json, subprocess, sys
+from pathlib import Path
+ctl, bare, a = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+db = ctl / "prs"
+prs = json.loads(db.read_text()) if db.exists() else []
+git = lambda *x: subprocess.run(["git", "-C", bare, *x], capture_output=True, text=True)
+opt = lambda n: a[a.index(n) + 1]
+with open(ctl / "gh-calls", "a") as f:
+    f.write(" ".join(a[:3]) + (" --admin" if "--admin" in a else "") + "\\n")
+if a[:2] == ["pr", "list"]:
+    print(json.dumps([{"url": p["url"], "baseRefName": p["base"]} for p in prs if p["head"] == opt("--head")]))
+elif a[:2] == ["pr", "create"]:
+    for r in ("--head", "--base"):
+        assert git("rev-parse", "--verify", opt(r)).returncode == 0, opt(r)
+    p = {"url": f"https://github.com/acme/app/pull/{len(prs) + 1}", "head": opt("--head"), "base": opt("--base"), "title": opt("--title"), "body": Path(opt("--body-file")).read_text()}
+    db.write_text(json.dumps(prs + [p]))
+    print(p["url"])
+elif a[:2] == ["repo", "view"]:
+    print(json.dumps({"mergeCommitAllowed": True, "squashMergeAllowed": True}))
+else:
+    p = next(p for p in prs if p["url"] == a[2])
+    head = git("rev-parse", p["head"]).stdout.strip()
+    if a[1] == "view":
+        merged = git("merge-base", "--is-ancestor", head, p["base"]).returncode == 0
+        more = json.loads((ctl / "pr-state").read_text()) if (ctl / "pr-state").exists() else {}
+        print(json.dumps({"state": "MERGED" if merged else "OPEN", "headRefOid": head, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": "", "statusCheckRollup": [], **more}))
+    else:
+        assert opt("--match-head-commit") == head
+        tree = git("merge-tree", "--write-tree", p["base"], head).stdout.split()[0]
+        c = git("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-p", p["base"], "-p", head, "-m", "merge").stdout.strip()
+        git("update-ref", "refs/heads/" + p["base"], c)
+'''
+
+
+class PullTests(QueueCase):
+    def setUp(self):
+        super().setUp()
+        self.bare = self.base / "gh/acme/app.git"
+        self.bare.parent.mkdir(parents=True)
+        sh(f"git clone -q --bare . {self.bare}", self.repo)
+        ssh = fake_bin(self.bin, "fake-ssh", f'for x; do last="$x"; done; cd "{self.base}/gh" && eval "$last"')     # GitHub over ssh is a folder here
+        self.env["GIT_SSH_COMMAND"] = str(ssh)
+        sh("git remote add origin git@github.com:acme/app.git", self.repo)
+        (self.ctl / "gh.py").write_text(GH)
+        fake_bin(self.bin, "gh", f'exec "{sys.executable}" "{self.ctl}/gh.py" "{self.ctl}" "{self.bare}" "$@"')
+
+    def prs(self):
+        return json.loads((self.ctl / "prs").read_text()) if (self.ctl / "prs").exists() else []
+
+    def merged(self, n):
+        p = self.prs()[n]
+        return Q.subprocess.run(["git", "-C", str(self.bare), "merge-base", "--is-ancestor", p["head"], p["base"]]).returncode == 0
+
+    def switch_on(self):
+        """What `bind --base-merge on` writes after the user's yes in a terminal."""
+        (self.home / ".weave").mkdir(exist_ok=True)
+        (self.home / ".weave/base-merge.json").write_text(json.dumps({str(self.repo.resolve()): {"origin": "git@github.com:acme/app.git"}}))
+
+    def minutes_pass(self, ev):
+        p = self.repo / ".orchestrator/events.jsonl"
+        rows = [json.loads(x) for x in p.read_text().splitlines()]
+        p.write_text("\n".join(json.dumps(dict(e, ts="2026-01-01T00:00:00Z") if e["ev"] == ev else e, sort_keys=True) for e in rows) + "\n")
+
+    def test_one_pull_request_per_ticket_and_a_last_one_that_waits_for_the_user(self):
+        self.plan("Login form", "Session cookie", blocked={2: "01"})
+        self.start()
+        out = self.steps()
+        self.assertIn("the run is over", out)
+        self.assertEqual([(p["head"], p["base"]) for p in self.prs()], [("weave/auth-01", "weave/auth"), ("weave/auth-02", "weave/auth"), ("weave/auth", "main")])
+        self.assertIn("- [ ] Login form works", self.prs()[0]["body"])
+        self.assertIn("`test -f src/login_form.py`", self.prs()[0]["body"])
+        self.assertEqual([self.merged(n) for n in range(3)], [True, True, False])
+        self.assertNotIn("pr merge", (self.ctl / "gh-calls").read_text())
+        self.assertIn("Finished Features to merge:", out)
+        self.assertIn("- https://github.com/acme/app/pull/3", out)
+
+    def test_a_single_ticket_has_one_pull_request(self):
+        self.plan("Login form")
+        self.start()
+        self.steps()
+        self.assertEqual([(p["head"], p["base"], p["title"]) for p in self.prs()], [("weave/auth", "main", "Login form")])
+
+    def test_switched_on_it_merges_with_the_newest_base(self):
+        self.plan("Login form")
+        self.switch_on()
+        other = self.base / "someone"
+        sh(f"git clone -q {self.bare} {other} && cd {other} && git config user.name o && git config user.email o@o && echo x > new.txt && git add . && git commit -qm new && git push -q", self.base)
+        self.start()
+        for _ in range(4):
+            out = self.step()
+        self.assertIn("waiting for the checks on GitHub", out)       # none listed yet, but it was pushed a moment ago
+        self.assertFalse(self.merged(0))
+        self.minutes_pass("pushed")
+        out = self.steps()
+        self.assertIn("merged https://github.com/acme/app/pull/1 into main", out)
+        self.assertTrue(self.merged(0))
+        self.assertIn("new.txt", sh("git ls-tree --name-only weave/auth", self.repo))       # tested together
+        self.assertNotIn("--admin", (self.ctl / "gh-calls").read_text())
+
+    def test_it_waits_for_ci_and_never_merges_a_failed_one(self):
+        self.plan("Login form")
+        self.switch_on()
+        (self.ctl / "pr-state").write_text(json.dumps({"statusCheckRollup": [{"status": "IN_PROGRESS"}]}))
+        self.start()
+        for _ in range(4):
+            out = self.step()
+        self.assertIn("waiting for the checks on GitHub", out)
+        (self.ctl / "pr-state").write_text(json.dumps({"statusCheckRollup": [{"conclusion": "FAILURE"}]}))
+        self.assertIn("1 of its checks on GitHub failed", self.step())
+        self.assertFalse(self.merged(0))
+
+    def test_a_conflict_with_the_base_stays_the_users(self):
+        self.plan("Login form")
+        self.switch_on()
+        other = self.base / "someone"
+        sh(f"git clone -q {self.bare} {other} && cd {other} && git config user.name o && git config user.email o@o && mkdir src && echo other > src/login_form.py && git add . && git commit -qm new && git push -q", self.base)
+        self.start()
+        self.assertIn("it conflicts with main", self.steps())
+        self.assertFalse(self.merged(0))
+        self.assertEqual(sh("git status --porcelain", self.base / "proj.weave/auth--integration").strip(), "")
+
+    def test_provisional_work_never_reaches_the_base(self):
+        self.plan("Login form", risk="high")
+        self.lm().ticket("auth/01").set_field("Tests by", "implementer")
+        self.switch_on()
+        self.start()
+        self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+        self.assertEqual(self.prs(), [])
+
+    def test_only_a_person_in_a_terminal_switches_it_on(self):
+        self.assertIn("for you to run in your own terminal", self.loom("bind", "--base-merge", "on", ok=False))
+        self.assertFalse((self.home / ".weave/base-merge.json").exists())
+        self.switch_on()
+        self.assertIn("is off", self.loom("bind", "--base-merge", "off"))
+        self.assertEqual(json.loads((self.home / ".weave/base-merge.json").read_text()), {})
+
+    def test_commits_someone_else_pushed_are_never_overwritten(self):
+        self.plan("Login form")
+        other = self.base / "someone"
+        sh(f"git clone -q {self.bare} {other} && cd {other} && git config user.name o && git config user.email o@o && git checkout -qb weave/auth && echo x > new.txt && git add . "
+           "&& git commit -qm new && git push -q origin weave/auth", self.base)
+        theirs = sh("git rev-parse weave/auth", self.bare)
+        self.start()
+        out = self.steps(5)
+        self.assertIn("has commits that loom didn't push", out)
+        self.assertEqual(sh("git rev-parse weave/auth", self.bare), theirs)
+
+
+class HubRunTests(Fakes, HubCase):
+    def setUp(self):
+        super().setUp()
+        self.fakes(self.hub)
+
+    def in_state(self, repo, tid):
+        return self.child_state(repo)["tickets"][tid]["state"]
+
+    def test_a_queue_over_two_repos_builds_both_at_once_and_merges_each(self):
+        self.plan_in(self.plan, "words", "Strategy", "docs/a.md", verify="test -f docs/a.md")
+        self.plan_in(self.infra, "edge", "Proxy", "stacks/edge/b.yml", verify="test -f stacks/edge/b.yml")
+        out = self.loom("treadle", "--start", "now", "--yes", cwd=self.plan)       # from a repo it is still the whole Hub
+        self.assertIn("2 Tickets for the Queue", out)
+        self.does(claude=["wait"] * 9, codex=["wait"] * 9)
+        self.assertIn("at work: ", out := self.loom("treadle", "--step"))
+        self.assertRegex(out, r"(?s)implementer of (plan|infra):.*implementer of (plan|infra):")       # neither has ended yet
+        self.does()
+        (self.ctl / "go").touch()
+        self.sessions_over()
+        self.assertIn("the run is over", self.steps())
+        self.assertEqual((self.in_state(self.plan, "words/01"), self.in_state(self.infra, "edge/01")), ("INTEGRATED", "INTEGRATED"))
+        self.assertIn("docs/a.md", sh("git ls-tree -r --name-only weave/words", self.plan))
+        self.assertIn("stacks/edge/b.yml", sh("git ls-tree -r --name-only weave/edge", self.infra))
+
+    def test_the_switch_does_not_make_a_terminal_the_managing_session(self):
+        self.loom("bind", "--base-merge", "off", cwd=self.infra)
+        self.assertEqual(list((self.infra / ".orchestrator/claims").glob("*.seat")), [])     # the script would wait 15 minutes for it
+
+    def test_pausing_one_repo_does_not_end_the_run(self):
+        self.plan_in(self.plan, "words", "Strategy", "docs/a.md", verify="test -f docs/a.md")
+        self.plan_in(self.infra, "edge", "Proxy", "stacks/edge/b.yml", verify="test -f stacks/edge/b.yml")
+        self.loom("treadle", "--start", "now", "--yes")
+        self.loom("tie", cwd=self.infra)
+        for _ in range(4):
+            out = self.step()
+        self.assertIn("waiting for the pause of infra to end", out)
+        self.assertEqual((self.in_state(self.plan, "words/01"), len(self.calls("implementer"))), ("INTEGRATED", 1))
+        self.loom("rethread", "--resume", cwd=self.infra)
+        self.assertIn("another Session manages infra", self.step())       # the one that just ended the pause
+        self.loom("seat", "--leave", cwd=self.infra)
+        self.assertIn("the run is over", self.steps())
+        self.assertEqual(self.in_state(self.infra, "edge/01"), "INTEGRATED")
+
+    def test_the_second_part_of_a_hub_task_waits_for_the_first_ones_merge(self):
+        self.plan_in(self.plan, "words", "Strategy", "docs/a.md", verify="test -f docs/a.md")
+        self.plan_in(self.infra, "edge", "Proxy", "stacks/edge/b.yml", verify="test -f stacks/edge/b.yml")
+        self.loom("braid", "launch", "--title", "Launch", "--part", "plan=words", "--part", "infra=edge", "--after", "infra=plan")
+        self.loom("treadle", "--start", "now", "--yes")
+        out = self.steps()
+        self.assertIn("nothing is left that the Queue script can do without you", out)
+        self.assertEqual((self.in_state(self.plan, "words/01"), len(self.calls("implementer"))), ("INTEGRATED", 1))
+        sh("git merge -q --no-edit weave/words", self.plan)          # the user merges the first part
+        self.assertIn("the run is over", self.steps())
+        self.assertEqual(self.in_state(self.infra, "edge/01"), "INTEGRATED")
+
+
+class EnvironmentTests(QueueCase):
+    def test_linked_t3_environments_are_listed_and_nothing_more(self):
+        self.env["WEAVE_HOSTS"] = "t3"
+        fake_bin(self.bin, "t3", f"""echo "$*" >> {self.ctl}/t3
+case "$*" in "environment list --json") echo '[{{"id": "e1", "name": "studio"}}]';; *) exit 1;; esac""")
+        self.assertIn("linked in T3 Code: studio. T3 has no command that starts work in one", self.loom("host"))
+        self.assertNotRegex((self.ctl / "t3").read_text(), "thread start|link|add")
+
+
+class CleanTests(QueueCase):
+    def test_only_what_this_run_made_is_removed(self):
+        body = f'''echo "$*" >> {self.ctl}/docker
+case "$*" in
+  "volume ls"*proj-auth-01) echo old; echo new;;
+  "images"*proj-auth-01) echo img;;
+  "volume inspect old"*) echo 2020-01-01T00:00:00Z;;
+  *inspect*) echo 2099-01-01T00:00:00.123456789Z;;
+esac'''
+        fake_bin(self.bin, "docker", body)
+        with mock.patch.dict(os.environ, self.env):
+            out = Q.clean(self.lm(), ["proj-auth-01"], "2026-12-27T00:00:00Z")
+        self.assertEqual(out, ["removed 1 test volume of proj-auth-01", "removed 1 test image of proj-auth-01"])
+        gone = [x for x in (self.ctl / "docker").read_text().splitlines() if " rm " in x]
+        self.assertEqual(gone, ["volume rm new", "image rm img"])
+
+
+class BesideTests(QueueCase):
+    def test_a_second_build_needs_a_map_that_shows_no_shared_service(self):
+        self.plan("Login form", "Footer")
+        lm = self.lm()
+        lm.ticket("auth/01").set_field("State", "IN_PROGRESS")
+        t = lm.ticket("auth/02")
+        comps = {"components": [{"name": "Login", "paths": ["src/login_form.py"]}, {"name": "Foot", "paths": ["src/footer.py"]}]}
+        uses = lambda *names: {"services": [{"name": "Stripe", "uses": [{"component": n} for n in names]}]}  # noqa: E731
+        for data, want in ((None, "without a Weave map"), (uses("Login", "Foot"), "also uses Stripe"), (uses("Login"), "")):
+            with mock.patch.object(type(lm), "lens_data", return_value=data), mock.patch.object(type(lm), "map_state", return_value=comps):
+                why = Q.beside(lm, t)
+            self.assertEqual(bool(why), bool(want), why)
+            self.assertIn(want, why)
+
+
+class LaunchTests(unittest.TestCase):
+    def test_a_limit_is_read_from_when_it_was_said(self):
+        with tempfile.TemporaryDirectory() as d:
+            log, at = Path(d) / "s.log", time.time() - 86400
+            log.write_text(json.dumps({"type": "result", "is_error": True, "result": "You've hit your session limit \u00b7 resets "
+                                       + time.strftime("%I:%M%p", time.localtime(at + 600)).lower().lstrip("0")}) + "\n")
+            os.utime(log, (at, at))
+            hit, _, _ = Q.ended({"ref": str(log.with_suffix(".exit"))})
+        self.assertLess(hit[1], time.time())
+
+    def test_a_session_that_ends_during_a_step_starts_the_next_one_after_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            home, held, freed = Path(d), threading.Event(), []
+            exe = home / "launchctl"
+            exe.write_text(f"#!/bin/sh\ndate +%s >> '{home}/kicks'\n")
+            exe.chmod(0o755)
+            (home / "timer.plist").write_text("")
+
+            def a_step():
+                with Q.alone() as mine:
+                    self.assertTrue(mine)
+                    held.set()
+                    time.sleep(1)
+                    freed.append((home / "kicks").exists())
+
+            with mock.patch.object(Q, "home", lambda: home), mock.patch.object(Q, "plist_path", lambda: home / "timer.plist"), \
+                    mock.patch.object(Q, "launchctl", lambda: str(exe)), mock.patch.object(Q, "SETTLE", 0):
+                t = threading.Thread(target=a_step)
+                t.start()
+                held.wait(5)
+                Q.kick()
+                t.join()
+            self.assertEqual(freed, [False])         # not while the step was at work: launchd would have ignored it
+            self.assertEqual(len((home / "kicks").read_text().split()), 1)
+
+    def test_a_process_is_known_again_from_a_shell_in_another_language(self):
+        seen = set()
+        for lang in ("C", "de_DE.UTF-8", "en_GB.UTF-8"):
+            with mock.patch.dict(os.environ, {"LC_ALL": lang, "LANG": lang}):
+                seen.add(H.born(os.getpid()))
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen.pop())
+
+    def test_every_known_harness_keeps_its_safety_checks(self):
+        for n in H.UNATTENDED:
+            argv, _ = H.headless_argv(n, n, "m", Path("/wt"), Path("/b.md"), "/r/.git", ["npm test"])
+            self.assertNotRegex(" ".join(argv), r"dangerous|bypass|yolo|always-approve")
+        with self.assertRaises(H.HarnessError):
+            H.headless_argv("cursor", "cursor", "m", Path("/wt"), Path("/b.md"), "", [])
+
+
+if __name__ == "__main__":
+    unittest.main()

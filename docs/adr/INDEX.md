@@ -45,6 +45,10 @@ generated: weave
 | 0034-shared-context-reaches-workers-through-briefs.md | Shared context and Specialties reach workers through loom's briefs, not through a Harness's own files | human | accepted |
 | 0035-each-repo-keeps-its-own-record-and-the-hub-points-to-it.md | Each repo keeps its own record, and the Hub points to it | human | accepted |
 | 0036-a-coordinator-runs-the-hub-and-leads-run-larger-work.md | A Coordinator runs the Hub, and Leads run larger work in one repo or Area | human | accepted |
+| 0037-an-unattended-run-goes-on-past-reviews-provisionally.md | An unattended run goes on past the user's reviews, provisionally | human | accepted |
+| 0038-a-script-runs-the-queue-and-a-timer-starts-it.md | A script runs the queue, and a timer starts it | human | accepted |
+| 0039-work-goes-to-the-allowance-most-likely-to-lapse.md | Work goes to the Allowance most likely to lapse, and never beyond a subscription | human | accepted |
+| 0040-loom-merges-into-main-only-where-the-user-switched-it-on.md | loom merges into the base branch only where the user switched it on | human | accepted |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -83,3 +87,7 @@ generated: weave
 - ADR-0034 Shared context and Specialties reach workers through loom's briefs, not through a Harness's own files
 - ADR-0035 Each repo keeps its own record, and the Hub points to it
 - ADR-0036 A Coordinator runs the Hub, and Leads run larger work in one repo or Area
+- ADR-0037 An unattended run goes on past the user's reviews, provisionally
+- ADR-0038 A script runs the queue, and a timer starts it
+- ADR-0039 Work goes to the Allowance most likely to lapse, and never beyond a subscription
+- ADR-0040 loom merges into the base branch only where the user switched it on

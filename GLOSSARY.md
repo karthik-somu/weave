@@ -132,6 +132,30 @@ _Avoid_: lock, owner
 A deliberate stopping point (`/weave-pause`, `loom tie`): a `pause` event after which no new Session starts until `/weave-run` resumes. Running Sessions are never stopped, and the user's own changes are never touched. Not a Ticket's `PAUSED` state, which means its Session ended without finishing.
 _Avoid_: stop, suspend, freeze
 
+**Unattended run**:
+Work on an approved plan that goes on without the user, within limits they agreed beforehand, across as many Sessions and resets as it needs.
+_Avoid_: autonomous mode (that is a setting), overnight run, batch
+
+**Queue**:
+The approved Tickets an Unattended run may work on. What can start next follows from their order, what blocks them and what would overlap.
+_Avoid_: backlog, task list
+
+**Queue script**:
+The script that does the Orchestrator's loop in an Unattended run, without a model. It keeps nothing between starts.
+_Avoid_: runner (Matt Pocock's word for the machine a run executes on), daemon, taskmaster, scheduler (that is the computer's own)
+
+**Provisional**:
+Said of a Ticket that is merged into its Feature branch while the user's review of it is still waiting. It passed every check and an independent review. It is not accepted, and its Feature can't be called ready.
+_Avoid_: tentative, unverified, draft
+
+**Parked**:
+Said of a Ticket set aside with a question only the user can answer, while other Tickets go on. Not a Pause, which stops every new Session.
+_Avoid_: paused, stuck, on hold
+
+**Allowance**:
+What a subscription lets the user use before it resets. One subscription can have several at once, such as a 5-hour and a weekly one.
+_Avoid_: budget, quota, tokens, Token mode (that is how much detail weave pays for)
+
 **Move**:
 Taking a project's work in progress to another Harness on the same computer, or to a second computer (`/weave-move`, `loom spool`). To a second computer it copies the whole project and locks the old copy. Moving an Area to another hub is a different thing, and so are a decisions migration's Move Ticket and Move stub.
 _Avoid_: migrate, transfer, sync, handoff

@@ -1,6 +1,6 @@
 # Ticket format
 
-A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**Blocked by:**`, `**Status:**`, `- [ ]` criteria) plus these bold-line fields and one section. `loom thread` enforces all of them. `**State:**` and `**Attempts:**` belong to loom; leave them out.
+A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**Blocked by:**`, `**Status:**`, `- [ ]` criteria) plus these bold-line fields and one section. `loom thread` enforces all of them. `**State:**` and `**Attempts:**` belong to loom; leave them out, and the same goes for `**Provisional:**`, `**Rejected:**`, `**Fixes:**` and `**Last try:**`.
 
 ```markdown
 **Type:** code
@@ -37,6 +37,8 @@ A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**
 - **Repo** (only in a workspace from before v0.27, then required; elsewhere leave it out, since a Ticket changes the repo its record is in): the one repo this Ticket changes: a child's name from `[workspace] repos`, or `hub` for the hub's own files. Every Owns path then starts with that repo's folder (`northwind-infra/stacks/edge/**`), and Verify runs from that repo's worktree root, so Verify paths drop the folder (`docker compose -f stacks/edge/compose.yml config -q`). Work that touches two repos is two Tickets, the second `Blocked by` the first when it needs the first's result. A Feature may span repos.
 - **Harness** (optional): pin the Implementer to one Harness profile from `config.toml` (`codex`, `opencode`, …) instead of loom's choice. `loom thread` refuses a pin that doesn't fit, and shows where every other Ticket goes.
 - **Needs** (only when `loom pattern` prints `machine` lines): what the work needs of the computer it runs on, a comma list. `computer-use` when a criterion can only be checked through a GUI; `you-look` when a criterion says the user confirms something by sight; `windows` when it can only be built or tested on Windows (it then runs on a Windows Machine, and loom runs its Verify and Proof commands there with Git for Windows' `sh`, so write them for that: `python`, not `python3`, and no `$WEAVE_LOOM`); any other word (`gpu`) must be a Machine's label or have a `needs.<word>` rule.
+- **Hold** (optional): why the Ticket needs the user there, such as `it sends the newsletter`. It, and every Ticket that builds on it, stays out of an Unattended run ([queue.md](queue.md)). `/weave-run` ignores the line.
+- **Pictures** (optional): image files in this repo, comma-separated, that show how the result should look. The Implementer and the Reviewer both get them.
 - **Machine** (optional): pin the Ticket to one Machine, `main` or `workers`, only when the user asks for it.
 - **Verify: evidence**: write `**Verify:** evidence` in place of commands on a `computer-use` Ticket none of whose criteria ask for a file change, and leave Owns out. Its Test contract lines say what must be seen. A `DONE` note with evidence then needs no commits, and the Reviewer judges the evidence.
 - **Migrates** (written by `loom migrate --tickets`): `move` or `links`. The brief then gives the worker the one loom command that does the mechanical part.

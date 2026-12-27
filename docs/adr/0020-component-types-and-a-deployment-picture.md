@@ -39,6 +39,8 @@ weave plans infra, data and document work as well as code, but the Weave map dra
 - **Outside services** sit at the edge, outside every environment, as closed boxes. They show only what our repo cites: the endpoint or region, and how we sign in (an API key's name or an OAuth scope, never a value). Arrows to them follow the Stage A rule.
 - **Renderer.** The stage starts with a spike that draws a sample Deployment picture with Graphviz clusters and with D2. Readability and nesting decide, helped by what the repo frame showed in Stage A. The result amends ADR-0012. Whichever wins must draw with the network off. (Decided in v0.18: Graphviz clusters, the renderer the Lenses already use; see ADR-0012's amendment.)
 
+**Amended 2026-12-26 (ADR-0037):** in an Unattended run, a Ticket waiting only for a sign-off is merged as Provisional, and the sign-off comes later.
+
 ## Not decided here
 
 Business and process work is not a Type. Its plan items stay in the map's "not tied to code" list. The sources favour a linked view of its own (ArchiMate's business layer, value streams), but the BPMN and ArchiMate specs couldn't be read this time. It gets its own grilling session later.
