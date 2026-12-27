@@ -6,6 +6,8 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 ## 2026-12-27
 
 - ADR-0040 loom merges into the base branch only where the user switched it on · accepted
+- ADR-0041 weave runs on Mac, Windows and Linux, and projects move between them · accepted
+- ADR-0042 weave is installed from a release made for each system, and updated only by the user · accepted
 
 ## 2026-12-26
 

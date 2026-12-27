@@ -21,7 +21,7 @@ ADR-0023 assumes that a worker has a Unix shell, a home folder starting with `/`
 ## Out of scope
 
 - computer use on Windows
-- `/weave-move` to Windows, which needs loom itself to run there (ADR-0031 still refuses it)
+- `/weave-move` to Windows, which needs loom itself to run there (ADR-0031 still refuses it); ADR-0041 adds it in v0.30
 
 ## Off switch
 

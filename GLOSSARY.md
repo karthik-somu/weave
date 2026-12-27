@@ -156,6 +156,14 @@ _Avoid_: paused, stuck, on hold
 What a subscription lets the user use before it resets. One subscription can have several at once, such as a 5-hour and a weekly one.
 _Avoid_: budget, quota, tokens, Token mode (that is how much detail weave pays for)
 
+**Breaking review**:
+The part of a high-risk Ticket's review that tries to make the work fail. A problem it reports counts only with a failing test, or exact steps that reproduce it.
+_Avoid_: adversarial agent, red team, attack
+
+**Plan attack**:
+One agent's search, before the user approves an Unattended run, for what would make its plan fail: missing cases, a wrong order, a criterion that reads two ways.
+_Avoid_: plan review (that is the user's), breaking review
+
 **Move**:
 Taking a project's work in progress to another Harness on the same computer, or to a second computer (`/weave-move`, `loom spool`). To a second computer it copies the whole project and locks the old copy. Moving an Area to another hub is a different thing, and so are a decisions migration's Move Ticket and Move stub.
 _Avoid_: migrate, transfer, sync, handoff

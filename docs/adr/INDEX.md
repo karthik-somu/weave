@@ -49,6 +49,8 @@ generated: weave
 | 0038-a-script-runs-the-queue-and-a-timer-starts-it.md | A script runs the queue, and a timer starts it | human | accepted |
 | 0039-work-goes-to-the-allowance-most-likely-to-lapse.md | Work goes to the Allowance most likely to lapse, and never beyond a subscription | human | accepted |
 | 0040-loom-merges-into-main-only-where-the-user-switched-it-on.md | loom merges into the base branch only where the user switched it on | human | accepted |
+| 0041-weave-runs-on-mac-windows-and-linux-and-projects-move-between-them.md | weave runs on Mac, Windows and Linux, and projects move between them | human | accepted |
+| 0042-weave-is-installed-from-a-release-made-for-each-system.md | weave is installed from a release made for each system, and updated only by the user | human | accepted |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -91,3 +93,5 @@ generated: weave
 - ADR-0038 A script runs the queue, and a timer starts it
 - ADR-0039 Work goes to the Allowance most likely to lapse, and never beyond a subscription
 - ADR-0040 loom merges into the base branch only where the user switched it on
+- ADR-0041 weave runs on Mac, Windows and Linux, and projects move between them
+- ADR-0042 weave is installed from a release made for each system, and updated only by the user
