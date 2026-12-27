@@ -398,7 +398,7 @@ python3 tests/parallel.py                       # every test, one worker process
 python3 -m unittest discover -s tests -v        # the same tests, one after another
 ```
 
-CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs the first on every PR and push to `main`, on Python 3.11 and 3.15, with outbound network blocked (`unshare -rn`).
+CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs the first on Python 3.11 for a PR and on 3.15 for a push to `main`, with outbound network blocked (`unshare -rn`). It splits the tests over three runners (`--part 1/3`) and skips a part that already passed with the same code in the last 30 days ([`tests/passed.py`](tests/passed.py)); a change to the docs alone doesn't count as other code. **Re-run all jobs** on GitHub runs them all again.
 
 ## License
 
