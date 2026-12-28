@@ -20,7 +20,6 @@ import json
 import math
 import os
 import re
-import shlex
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +27,8 @@ from pathlib import Path
 import areas
 import harness as H
 import hubs
+import system
+import textio as T
 import workspace
 from workspace import HUB, WorkspaceError
 
@@ -118,7 +119,7 @@ def path_of(hub, x: Lead) -> Path:
 
 
 def read(p: Path) -> Lead:
-    text = p.read_text()
+    text = T.read(p)
     repo, _, area = p.stem.partition(".")
     f = lambda k: (m[1].strip() if (m := re.search(rf"^\*\*{k}:\*\*[ \t]*(.*)$", text, re.M)) else "")  # noqa: E731
     head, _, about = text.partition("\n## What it is for\n")
@@ -155,7 +156,7 @@ def live_file(hub, x: Lead) -> Path:
 
 def live(hub, x: Lead) -> dict:
     with contextlib.suppress(OSError, ValueError):
-        return json.loads(live_file(hub, x).read_text())
+        return T.load_json(live_file(hub, x))
     return {}
 
 
@@ -240,7 +241,7 @@ def this_is(hub) -> dict | None:
     m, above = hubs.me(hub), {(p.pid, p.born) for p in hubs.above()}
     for f in files:
         with contextlib.suppress(OSError, ValueError, KeyError):
-            d = json.loads(f.read_text())
+            d = T.load_json(f)
             if d["host"] != hubs.platform.node():
                 continue
             if m and m["id"] == d["id"] or d.get("pid") and (d["pid"], d.get("born")) in above or \
@@ -311,7 +312,7 @@ def guard(loom, a, area_of) -> None:
     if a.cmd == "thread" and a.approve:
         raise WorkspaceError(f"{who}, and a Lead never approves its own plan. Show the user the plan and give them this command for a terminal "
                              f"of their own, or let them approve it with the Coordinator: "
-                             f"cd {shlex.quote(str(loom.root))} && python3 {shlex.quote(str(loom.script))} thread {shlex.quote(a.feature)} --approve")
+                             + system.there(loom.root, system.loom(loom.script, "thread", a.feature, "--approve")))
     if a.cmd != "tie" and not holds(loom.top, x):
         raise WorkspaceError(f"this Session was the Lead of {x.where} and no longer is, so it can look but not work there. {back(loom.top, x)}")
     if a.cmd in ("shuttle", "pick") and not settings(loom.top)[0]:
@@ -398,7 +399,7 @@ def brief(hub, x: Lead, reference: Path, script: Path) -> str:
         f"You are the Lead of {x.where}, under the Hub {hub.root.name}. You have no other context: everything you need is in these files.", "",
         f"- Instructions: {reference / 'lead.md'}  (read first, follow exactly)",
         f"- Work only in: {rec.root}",
-        f"- `loom` means: python3 {shlex.quote(str(script))}",
+        f"- `loom` means: {system.loom(script)}",
         f"- Your first command, in that folder: loom lead {x.place} --join",
         f"- What the last Lead here left: {note if note.exists() else 'nothing, you are the first'}",
         *([f"- Your Area: {x.area}. Every Ticket's Owns stays inside its folder"] if x.area else []), *parts, "",
@@ -407,20 +408,20 @@ def brief(hub, x: Lead, reference: Path, script: Path) -> str:
 
 def command(hub, x: Lead, p: H.Profile | None, bf: Path) -> list[str]:
     """What the user runs to open the Lead themself."""
-    root = shlex.quote(str(rec_of(hub, x.repo).root))
+    root = rec_of(hub, x.repo).root
     say = f"Read {bf} and follow it."
     if not p or not (exe := H.KNOWN.get(p.name, {}).get("bin")):
         return [f"open your coding agent in {root}, then send it: {say}"]
     argv = H.agent_argv(p, exe, H.flag_model(p.model("deep") or ""))
     if p.name in FIRST_WORDS:
-        return [f"cd {root} && {shlex.join([*argv, *FIRST_WORDS[p.name], say])}"]
-    return [f"cd {root} && {shlex.join(argv)}", f"then send it: {say}"]
+        return [system.there(root, system.join([*argv, *FIRST_WORDS[p.name], say]))]
+    return [system.there(root, system.join(argv)), f"then send it: {say}"]
 
 
 def launch(hub, x: Lead, p: H.Profile, host: str, bf: Path) -> dict:
     """A Session of its own in a running Host, where the user can open it."""
     root = rec_of(hub, x.repo).root
-    model, text = H.flag_model(p.model("deep") or ""), bf.read_text()
+    model, text = H.flag_model(p.model("deep") or ""), T.read(bf)
     title = f"{hub.root.name} — {x.place} — Lead"
     if host == "t3":
         return H.launch_t3(p, model, root, text, title)

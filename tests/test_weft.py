@@ -311,7 +311,7 @@ class HubTests(WorkspaceCase):
         self.assertIn("**Blocked by:** 01", text)
         self.loom("thread", "decisions", "--approve")
         wt = self.base / "wt"
-        sh(f"git worktree add -q -b t {wt}", self.infra)
+        sh(f"git worktree add -q -b t '{wt}'", self.infra)
         self.loom("migrate", "--links", cwd=wt, env={"WEAVE_ROOT": str(self.hub)})
         self.assertEqual((wt / "README.md").read_text(), "[a](../northwind-plan/pricing/strategy.md) "
                          "[b](https://github.com/acme/northwind-plan/blob/main/pricing/strategy.md#x)\n")
@@ -322,7 +322,7 @@ class HubTests(WorkspaceCase):
         sh("mv .git ../hubgit && echo 'gitdir: ../hubgit' > .git", self.hub)
         self.assertTrue(ws.is_workspace(self.hub))
         wt = self.base / "hub-wt"
-        sh(f"git add -f .orchestrator/config.toml && git commit -qm c && git worktree add -q -b w {wt}", self.hub)
+        sh(f"git add -f .orchestrator/config.toml && git commit -qm c && git worktree add -q -b w '{wt}'", self.hub)
         self.assertFalse(ws.is_workspace(wt))
 
 

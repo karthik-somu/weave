@@ -14,11 +14,12 @@ import subprocess
 from pathlib import Path, PurePosixPath
 
 import nodes
+import textio as T
 import workspace
 
 DOCKER_TIMEOUT = 5          # seconds for a read-only docker question
 DOWN_TIMEOUT = 120          # seconds for `docker compose down`
-SUFFIXES = (("--can-fail", "-canfail"), ("--integration", "-integration"))
+SUFFIXES = (("--can-fail", "-canfail"), ("--break", "-break"), ("--integration", "-integration"))
 
 
 def project_name(repo: str, worktree: str) -> str:
@@ -40,7 +41,7 @@ def _docker(*args: str, cwd: Path | None = None, timeout: float = DOCKER_TIMEOUT
     if not exe:
         return None
     try:
-        return subprocess.run([exe, *args], cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run([exe, *args], cwd=cwd, capture_output=True, **T.TEXT, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -87,7 +88,7 @@ def files_of(checkout: Path) -> list[str]:
     """Compose files in a checkout (tracked or new, not ignored), repo-relative."""
     try:
         r = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=checkout,
-                           capture_output=True, text=True, timeout=30)
+                           capture_output=True, **T.TEXT, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return []
     return [f for f in r.stdout.split("\0") if f and nodes.COMPOSE_RE.match(PurePosixPath(f).name)]
@@ -185,7 +186,7 @@ def free_slot(path: Path, name: str, machine: str = "") -> None:
 
 def _load(path: Path) -> dict:
     try:
-        d = json.loads(path.read_text())
+        d = T.load_json(path)
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}

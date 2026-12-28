@@ -26,6 +26,8 @@ import hashlib
 import re
 from pathlib import Path, PurePosixPath
 
+import textio as T
+
 KINDS = ("environment", "cluster", "host", "container", "function", "store")
 DEPLOY = "Deployment"
 RUNS = "Runs on"
@@ -48,7 +50,7 @@ def _lines(root: Path, f: str) -> list[str] | None:
     try:
         if p.stat().st_size > MAX_BYTES:
             return None
-        return p.read_text(errors="ignore").splitlines()
+        return T.read(p, "ignore").splitlines()
     except OSError:
         return None
 

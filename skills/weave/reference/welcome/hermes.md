@@ -1,4 +1,4 @@
-- **Call the skills:** every installed skill is a slash command: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. Hermes reads `~/.hermes/skills`; `install.sh` links the skills there when that folder exists.
+- **Call the skills:** every installed skill is a slash command: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. Hermes reads `~/.hermes/skills`; the installer links the skills there when that folder exists.
 - **Kept out of context:** Hermes's docs name no switch like `disable-model-invocation`, so the skill descriptions may cost a little context.
 - **Dispatch from here:** native sub-agents; Hermes kanban, a Host for the Hermes Harness only, when its gateway runs; other running Hosts (Orca, herdr); ACP with `hermes acp`; or a pasted brief.
 - **Best for in weave:** a worker that runs one model; Tickets routed to it can go to its kanban board.

@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
 import draft
+import textio as T
 import workspace
 
 DEFAULT_AI_PATTERNS = [
@@ -74,7 +75,7 @@ def symbols(root: Path, f: str) -> list[tuple[str, str, int]]:
         if p.stat().st_size > 400_000:
             return []
     try:
-        src = p.read_text(errors="ignore")
+        src = T.read(p, "ignore")
     except OSError:
         return []
     ext = PurePosixPath(f).suffix
@@ -107,7 +108,7 @@ def git_history(root: Path, limit: int = 5000) -> list[dict]:
     roots = workspace.git_roots(root)
     for cwd, prefix in roots:  # each child's history too, its paths prefixed, in a workspace
         out = subprocess.run(["git", "log", f"-n{limit}", "--numstat", "--format=%x1e%H%x1f%an%x1f%aI%x1f%s%x1f%b%x1d"],
-                             cwd=cwd, capture_output=True, text=True).stdout
+                             cwd=cwd, capture_output=True, **T.TEXT).stdout
         for chunk in out.split("\x1e")[1:]:
             head, _, stat = chunk.partition("\x1d")
             parts = head.split("\x1f")
@@ -165,7 +166,7 @@ def component_facts(root: Path, comp: dict, files: list[str], all_files: list[st
             continue
         if PurePosixPath(f).suffix in {".py", ".kt", ".go", ".java", ".rs", ".swift"}:
             with contextlib.suppress(OSError):
-                src = (root / f).read_text(errors="ignore")[:200_000]
+                src = T.read(root / f, "ignore")[:200_000]
                 if any(rx.search(src) for rx in ENTRY_MARKERS):
                     entries.append(f)
     # tests: inside the Component, or elsewhere and named after one of its files
@@ -180,7 +181,7 @@ def component_facts(root: Path, comp: dict, files: list[str], all_files: list[st
     for f, _ in fl[: cap["files"]]:
         ext = PurePosixPath(f).suffix
         with contextlib.suppress(OSError):
-            src = (root / f).read_text(errors="ignore")[:100_000]
+            src = T.read(root / f, "ignore")[:100_000]
             if ext == ".py":
                 for m in re.finditer(r"^\s*(?:from\s+([\w]+)[\w.]*\s+import|import\s+([\w]+))", src, re.M):
                     name = m.group(1) or m.group(2)

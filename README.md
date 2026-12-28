@@ -19,7 +19,7 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antig
 
 **Token mode (v0.19, ADR-0021).** Each repo has a `token_mode`: `low` (the default, weave as before) or `high`, which spends more tokens for more detail. It is asked on the repo's first `loom warp`. High sets other defaults: the Weave map is drawn at `full` detail (2–3× the mapping tokens), `/unravel` with no level gives a `guide`, the Cited links and Nodes passes run (printing their estimate), Proofs are proposed on every Size M Ticket, and `unravel.confirm_above` is 5× higher. Gates never change. `loom warp --token-mode low|high` switches it; a hub's mode covers its child repos; every row has its own key, and a key you set wins (see [Configuration](#configuration)).
 
-`/weave-status` was retired in v0.5.0. Viewing moved to `/unravel` and acting to `/weave-run` (ADR-0008); `./install.sh` removes its old link.
+`/weave-status` was retired in v0.5.0. Viewing moved to `/unravel` and acting to `/weave-run` (ADR-0008); the installer removes its old link.
 
 **Pause, status and resume (v0.20, ADR-0024).** `/weave-pause` runs `loom tie`, which records a `pause` event (committed, so other computers see it). While paused, `loom shuttle` and every brief that would start a Session refuse; `wait`, `collect`, `inspect`, `bind` and `/unravel` still work, and no Session is ever stopped. `/weave-run` starts with `loom rethread --resume`: it ends the pause and prints one line per finding, for free: branches moved by someone other than loom, Sessions alive, stopped or gone, new uncommitted changes, Compose stacks that aren't running, and sign-in setting names the Deployment picture cites that aren't set (names only). `.orchestrator/STATUS.md`, rewritten whenever loom changes its state and gitignored, says what's paused, done, running, next and waiting, with the worktrees, their stacks and the gates.
 
@@ -31,18 +31,25 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antig
 - **Where a Ticket runs:** its `**Machine:**` pin, then your `[placement]` rules, then the defaults. Implementers, Test authors and Reviewers go to a free worker, else here at once. Provers and `**Needs:** you-look` Tickets stay here.
 - **Computer use:** a `**Needs:** computer-use` Ticket goes only to a Machine you labelled `computer-use`, with a Harness you gave `computer_use = true`, one Session per screen. Codex gets its computer-use tools only for such Tickets. Evidence is text first, with a few screenshots.
 - **What leaves this computer:** the Ticket's, Feature's and base branches, and redacted copies of the weave files its brief names (the Ticket, spec, guides, skills). No untracked project file goes unless you list it in that Machine's `copy`.
-- **A Windows PC (v0.26, ADR-0033)** needs herdr, [Git for Windows](https://git-scm.com/download/win) and a Harness; `loom frame` says what is missing and installs nothing. Commits travel through herdr's own connection, so it needs no SSH key. It gets only Tickets chosen for it: by its name, by a `[placement]` rule that names it (`"workers"` means Macs and Linux), or by `**Needs:** windows`. A Ticket that needs Windows also has its Verify and Proof commands run there, started by loom in a fresh worktree, with Git's `sh`; a repo's own `[verify] suite` still runs here at `bind`. No computer use there, and `/weave-move` doesn't support Windows. Not yet tried with an agent on a real PC.
+- **A Windows PC (v0.26, ADR-0033)** needs herdr, [Git for Windows](https://git-scm.com/download/win) and a Harness; `loom frame` says what is missing and installs nothing. Commits travel through herdr's own connection, so it needs no SSH key. It gets only Tickets chosen for it: by its name, by a `[placement]` rule that names it (`"workers"` means Macs and Linux), or by `**Needs:** windows`. A Ticket that needs Windows also has its Verify and Proof commands run there, started by loom in a fresh worktree, with Git's `sh`; a repo's own `[verify] suite` still runs here at `bind`. No computer use there. Not yet tried with an agent on a real PC. (A PC can also be the main computer: see [Which systems](#which-systems).)
 - **A worker that drops off** shows as *unreachable*: its Session keeps running there, and only `run.session_timeout` pauses the Ticket.
 
 With no `[machine.*]` table, weave behaves as in v0.20.
 
 **Unattended runs (v0.29, ADR-0037 to ADR-0040).** When you approve a plan of two or more Tickets, `/weave` offers to work it with nobody there: now, or saved for the end of your subscription's week. "I'll run it myself" stays the default, and is `/weave-run` as always.
-- **How it goes on:** a script, not a model, does the Orchestrator's loop. On a Mac a timer (launchd) starts it every 10 minutes and whenever a Session ends. It collects, checks, merges into the Feature branch, and starts a new Session for each build and each review. After a usage limit it goes on by itself. It removes its timer at the end. Keep the computer awake, a laptop with its lid open. Elsewhere your own scheduler runs `loom treadle --step`.
+- **How it goes on:** a script, not a model, does the Orchestrator's loop. A timer of your system (launchd, Task Scheduler or systemd) starts it every 10 minutes while you are signed in, and whenever a Session ends. It collects, checks, merges into the Feature branch, and starts a new Session for each build and each review. After a usage limit it goes on by itself. It removes its timer at the end. Keep the computer awake, a laptop with its lid open. Where there is no such timer, your own scheduler runs `loom treadle --step`.
+- **The plan is attacked first (v0.30):** before you say yes, one Session of another agent, from another Harness where one can take it, looks for what would make the run fail. You see what it found and that it cost one Session.
 - **Your reviews come later:** work that passed every check and an independent review but needs you (`Risk: high`, a sign-off, a Decision) is merged as **Provisional**, and the rest goes on. A question only you can answer **Parks** its Ticket. One list in `STATUS.md`, printed first by your next `/weave-run`, says what waits. Reject a Ticket and a fix goes first; or take the whole approach out with `--undo`.
 - **Never beyond your subscription:** `loom skein` shows what each one has left. Work goes to your own order of preference, then to the Allowance that would lapse first. No API key reaches a Session, and a Harness that might charge isn't used, as far as loom can tell: check in each subscription's settings that paid extra usage is off.
 - **Which Harnesses:** Claude Code and Codex have been tried. Antigravity and Grok Build are wired up but **untested**. The others have no automatic mode weave knows, so they aren't used. Sessions run with each Harness's own safety checks on, in a herdr terminal when herdr runs, else in the background with a log.
 - **Pull requests:** in a repo on GitHub, each Ticket gets one into its Feature branch, and the finished Feature one into your base branch, which is yours to merge. Only you can let loom merge that one too, per repo, in your own terminal: `loom bind --base-merge on`.
 - **One project at a time on a computer.** `loom treadle` shows the run and its rules, `loom treadle --stop` ends it, `/weave-pause` holds it.
+
+**Breaking reviews (v0.30).** For a `Risk: high` Ticket, the Reviewer also tries to break the work, aiming at its acceptance criteria. Low and medium Tickets keep the usual review.
+- **Shown, not claimed:** a problem counts only with a test that fails on the work, which loom runs on a separate copy with one of the commands you approved, or with exact steps. The builder adds that test before the fix, and loom checks that it did.
+- **A pass that tried nothing isn't accepted.**
+- **A fault outside the Ticket** doesn't block it. It becomes a suggested Ticket (`loom thread --suggested`), and nothing is built until you say yes.
+- **Your own review of high-risk work stays.** `gates.breaking_review = false` switches breaking reviews and plan attacks off.
 
 All six skills are user-invoked (`disable-model-invocation: true`). They cost no context until you type them.
 
@@ -50,15 +57,49 @@ One folder over several git repos? Make it a **hub** with `loom warp --repo NAME
 
 ## Install
 
+One command downloads only what your system needs (about 3 MB, no tests, docs or history) from the newest release.
+
+**Mac, Linux or WSL**
+
 ```bash
-./install.sh                    # symlinks into ~/.claude/skills and ~/.agents/skills (+ ~/.hermes/skills, ~/.gemini/config/skills if present)
-./install.sh DIR [DIR...]       # only these skills folders
-./install.sh --only unravel     # just /unravel: understand a repo you've been handed, without running weave
+curl -fsSL https://github.com/karthik-somu/weave/releases/latest/download/install.sh | bash
 ```
+
+**Windows**, in PowerShell
+
+```powershell
+irm https://github.com/karthik-somu/weave/releases/latest/download/install.ps1 | iex
+```
+
+- **There is one copy,** in `~/.weave/app`. The skills folder of each Harness links to it: `~/.claude/skills` and `~/.agents/skills`, and `~/.hermes/skills` and `~/.gemini/config/skills` if they exist.
+- **It installs nothing else.** It says if Python or Git is missing.
+- **Update** when you want to: run the same command again, or `loom update`. weave never looks for a new version by itself, and never changes while an Unattended run goes on.
+- **Remove:** `loom uninstall` says what it would take away, the timer included, and `loom uninstall --go` does it. Your projects keep their `.orchestrator/` folders. (The installer prints both commands in full.)
+- **Just `/unravel`,** to understand a repo you've been handed: add `-s -- --only unravel` after `bash`. On Windows, see the top of [`install.ps1`](install.ps1).
+
+**To work on weave itself,** clone this repo and run `./install.sh` in it (Windows: `powershell -ExecutionPolicy Bypass -File install.ps1`). It links the skills to the clone, as before v0.30, and `git pull` updates it. To move from a clone to an installed copy, run the command above; the clone stays until you delete it.
 
 `~/.agents/skills` is read by Codex, OpenCode, Gemini, Cursor, Grok Build and Pi, and by Antigravity in a workspace. Each skill ships `agents/openai.yaml` so Codex, which ignores `disable-model-invocation`, also keeps it out of context until you type it. Antigravity (and probably Gemini) has no such switch, so there the skill descriptions may cost a little context.
 
 Requires git and Python 3.11+.
+
+### Which systems
+
+| | Mac | Windows 11 | Linux |
+|---|---|---|---|
+| Plan, build, review, merge, `/unravel`, dashboard | yes | yes | yes |
+| Unattended runs, started by | launchd | Task Scheduler | a systemd user timer; without systemd, a command you schedule yourself |
+| Notifications | yes | yes | no: `loom treadle` says how a run stands |
+| `/weave-move` and Rejoin, to any of the three | yes | yes | yes |
+| Computer use | yes | no: the Ticket waits for a Mac or you | no: the same |
+| Docker test stacks | yes | untested | yes |
+| It also needs | git, Python 3.11+ | [Git for Windows](https://git-scm.com/download/win), Python 3.11+ | git, Python 3.11+ |
+
+- **Windows means Windows itself.** WSL counts as Linux, and it can stop when no terminal is open, which also stops an Unattended run.
+- **Timers run only while you are signed in.** A locked screen is fine. The computer must stay awake.
+- **Your project's commands run in `sh` on every system,** on Windows the one in Git for Windows, so a Verify command means the same everywhere.
+- **Tried how far:** Real agents on a Mac only. On one Windows 11 PC and on Ubuntu inside WSL on that PC: loom itself, the installer, the timers with a small Unattended run, and Moves and a Rejoin between the two, all with stand-in agents. Untested: Linux on a computer of its own, other systems with systemd, and Codex, Antigravity and Grok on Windows and Linux. Nor were these tried anywhere: Moves, Rejoin and worker computers between two Macs, computer use on a worker computer, Antigravity and Grok Build in an Unattended run, Codex on a paid ChatGPT plan, and starting T3 Code threads on another computer.
+- **One project folder belongs to one system.** `.orchestrator/` keeps full paths, so don't open a synced folder on another one; use `/weave-move`.
 
 ## How it works
 
@@ -124,8 +165,9 @@ Harnesses set up only the worktrees they make themselves, so loom reads the same
 
 **Another computer (v0.25, ADR-0031).** `/weave-move mini` shows a free plan and gives you one command to run in your own terminal, so no model reads a secret on the way. The command pauses weave, copies the project folder and its worktrees over your own `ssh`, checks every file by hash and every repo with git, and only then locks this copy. If it breaks off, this copy stays usable and running it again carries on.
 
-- **The other computer needs** Remote Login (SSH), git, Python 3.11+ and the same weave version. Mac to Mac is supported, Linux is untried, Windows isn't supported. **Not yet tried on two real computers:** try a throwaway project first.
+- **The other computer needs** Remote Login (SSH), git, Python 3.11+ and the same weave version. Any two of Mac, Windows and Linux work (ADR-0041); Windows needs its OpenSSH server. Tried between Windows and Ubuntu on one PC, **not yet over ssh between two real computers:** try a throwaway project first.
 - **Skipped:** `node_modules`, virtualenvs and caches that git ignores. The command lists what to install again.
+- **Between two different systems** (a Mac and a PC, say), installed packages, Docker volumes and links that Windows can't hold stay behind too. The command lists them, and runs the project's setup steps on the new computer as it ends.
 - **Only if you ask:** Docker volumes (`--volumes`, with the stack stopped), and files outside the project such as `~/.aws` (`--also PATH`). Those wait in one private folder on the new computer until you run `loom spool --unpack` there; no Session starts before each has an answer.
 - **If the project is already there:** `--set-aside` renames that copy with today's date, and `--in-place` updates it and keeps a dated copy of everything it replaces. If both copies changed since a Move, a Rejoin (below) joins them instead.
 - **The old copy** refuses every command that changes something, and says where the project went. `loom spool` there prints how to delete it: it holds your secrets until you do. `loom spool --unlock`, run by you, makes it usable again. The lock stops loom, not an editor.
@@ -259,6 +301,7 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `gates.plan_approval` | `true` | You approve the Tickets before any work starts |
 | `gates.scope_change` | `true` | You approve changes to a Ticket's Owns or criteria mid-flight |
 | `gates.human_review_high_risk` | `true` | `Risk: high` Tickets need your review before they count as verified |
+| `gates.breaking_review` | `true` | The Reviewer of a `Risk: high` Ticket also tries to break the work, and one Session attacks the plan before an Unattended run. `false`: neither, as before v0.30 |
 | `gates.max_rework` | `2` | Failed verification rounds before a Ticket is escalated to you |
 | `run.concurrency` | `3` | Tickets in progress at once. In a Hub, across all its repos; only the Hub's value counts |
 | `leads.max` | `2` | Leads at work at once across a Hub. Only the Hub's value counts |
@@ -325,7 +368,7 @@ On a repo that has a Weave map but no `config.toml` yet, you choose the detail w
 
 ## Stop using weave
 
-Weave only adds files. It never repoints an existing issue tracker, so Matt Pocock's skills keep working on their own. To remove it from a repo:
+Weave only adds files. It never repoints an existing issue tracker, so Matt Pocock's skills keep working on their own. To remove weave from the computer, see [Install](#install). To remove it from a repo:
 
 1. If an Unattended run goes on, `loom treadle --stop` ends it and removes its timer.
 2. Delete `.orchestrator/`. Branches named `weave/*` and worktrees in `../<repo>.weave/` can go too, once merged or abandoned.
@@ -415,7 +458,7 @@ python3 tests/parallel.py                       # every test, one worker process
 python3 -m unittest discover -s tests -v        # the same tests, one after another
 ```
 
-CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs the first on Python 3.11 for a PR and on 3.15 for a push to `main`, with outbound network blocked (`unshare -rn`). It splits the tests over three runners (`--part 1/3`) and skips a part that already passed with the same code in the last 30 days ([`tests/passed.py`](tests/passed.py)); a change to the docs alone doesn't count as other code. **Re-run all jobs** on GitHub runs them all again.
+CI ([`.github/workflows/tests.yml`](.github/workflows/tests.yml)) runs the first on Python 3.11 for a PR and on 3.15 for a push to `main`, with outbound network blocked (`unshare -rn`). Windows runs too once a PR is ready to merge (not a draft) and again after merging. It splits the tests over three runners (`--part 1/3`) and skips a part that already passed with the same code in the last 30 days ([`tests/passed.py`](tests/passed.py)); a change to the docs alone doesn't count as other code. **Re-run all jobs** on GitHub runs them all again.
 
 ## License
 

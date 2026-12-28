@@ -110,7 +110,7 @@ REPO = {
 
 def scan_repo(root: Path, text: str = MAP) -> tuple[dict, dict]:
     m = draft.parse(text)
-    files = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+    files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
     owned, _, _ = draft.assign(files, m["components"], root)
     return nodes.scan(root, files, m["components"], owned, lenses.SOURCE_EXT, repo="shop"), m
 

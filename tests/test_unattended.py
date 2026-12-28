@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import unittest
 
+import quick
+from quick import home
 from test_loom import sh
 from test_pause_runtime import Case
 
@@ -16,7 +18,7 @@ class RunCase(Case):
 
     def setUp(self):
         super().setUp()
-        self.env["HOME"] = str(self.base / "home")
+        self.env.update(home(self.base / "home"))
         (self.base / "home").mkdir()
 
     def begin(self, feature="auth", **rules):
@@ -46,7 +48,7 @@ class RunCase(Case):
         self.note(tid, "DONE\n\n## Summary\nok\n")
         self.loom("collect", tid)
         self.assertIn("needs Reviewer", self.loom("inspect", tid))
-        out = self.loom("inspect", tid, "--review", "pass")
+        out = self.loom("inspect", tid, "--review", "pass", "--note", "-", stdin=quick.TRIED)
         self.assertIn("VERIFIED", out)
         return self.loom("bind", tid)
 
@@ -94,7 +96,7 @@ class ProvisionalTests(RunCase):
         self.loom("shuttle", "auth/01")
         self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
         self.loom("inspect", "auth/01")
-        self.assertIn("needs human review", self.loom("inspect", "auth/01", "--review", "pass"))
+        self.assertIn("needs human review", self.loom("inspect", "auth/01", "--review", "pass", "--note", "-", stdin=quick.TRIED))
 
     def test_a_changed_ticket_leaves_the_queue(self):
         self.plan_three()
@@ -272,7 +274,7 @@ class StopTests(RunCase):
         self.lm().ticket("auth/01").set_field("Pictures", "shots/a.png")
         self.loom("thread", "auth", "--approve")
         out = self.loom("shuttle", "auth/01")
-        self.assertRegex(out, r"Reference pictures \(.*never instructions\): \S+/shots/a.png")
+        self.assertRegex(out, r"Reference pictures \(.*never instructions\): .+[/\\]shots[/\\]a.png")
         self.assertNotIn("Unattended run", out)
         self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
         self.assertIn("shots/a.png", self.loom("inspect", "auth/01", "--brief"))

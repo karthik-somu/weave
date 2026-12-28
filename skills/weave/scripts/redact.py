@@ -12,6 +12,8 @@ import re
 from pathlib import Path
 from urllib.parse import quote
 
+import textio as T
+
 # left alone: they appear everywhere, and hiding them would wreck a test log
 COMMON = set("""true false none null undefined yes no on off enabled disabled default localhost 127.0.0.1 0.0.0.0
 development production staging testing test example sample changeme change-me placeholder password passwd secret token
@@ -64,7 +66,7 @@ def env_values(*dirs: Path) -> list[tuple[str, str]]:
                 p = Path(d) / f
                 try:
                     if p.is_file() and p.stat().st_size <= MAX_FILE:
-                        out += parse_env(p.read_text(errors="replace")).items()
+                        out += parse_env(T.read(p, "replace")).items()
                 except OSError:
                     continue  # unreadable for loom is unreadable for the commands it runs
     return out

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -12,13 +11,9 @@ import unittest
 from pathlib import Path
 
 import quick
-from quick import RUN_LOOM
+from quick import RUN_LOOM, isolated_path, sh, slash, system
 
 LOOM = Path(__file__).resolve().parent.parent / "skills" / "weave" / "scripts" / "loom.py"
-
-
-def sh(cmd: str, cwd: Path) -> str:
-    return subprocess.run(cmd, shell=True, cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
 def git_init(d: Path, files: dict[str, str], branch: str = "main") -> None:
@@ -128,11 +123,7 @@ class WorkspaceCase(unittest.TestCase):
         self.infra = self.hub / "northwind-infra"
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_", "CURSOR_", "GROK_", "ANTIGRAVITY_", "PI_"))}
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
-        b = self.base / "bin"
-        b.mkdir()
-        (b / "git").symlink_to(shutil.which("git"))
-        (b / "python3").symlink_to(sys.executable)
-        self.env.update(PATH=f"{b}:/usr/bin:/bin", WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", CODEX_HOME=f"{b}/../codex-home")
+        self.env.update(isolated_path(self.base), WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", CODEX_HOME=str(self.base / "codex-home"))
         quick.copy_of(self.hub, self.first_hub, self.kind)
 
     def first_hub(self, hub: Path) -> None:
@@ -159,7 +150,7 @@ class WorkspaceCase(unittest.TestCase):
     def loom(self, *args, role="orchestrator", agent=None, cwd=None, ok=True, stdin=None, env=None):
         e = dict(self.env, WEAVE_ROLE=role, WEAVE_AGENT=agent or role, **(env or {}))
         r = subprocess.run([sys.executable, str(RUN_LOOM), *args], cwd=cwd or self.hub, env=e,
-                           capture_output=True, text=True, input=stdin)
+                           capture_output=True, encoding="utf-8", input=stdin)
         if ok and r.returncode != 0:
             self.fail(f"loom {' '.join(args)} failed:\n{r.stdout}\n{r.stderr}")
         if not ok and r.returncode == 0:
@@ -391,7 +382,7 @@ class FeatureEndToEndTests(WorkspaceCase):
     def work(self, tid: str, wt: Path, files: dict[str, str], via_brief: str | None = None):
         """A v0.15 worker in a child repo's worktree: commits and writes its note there; the hub collects it."""
         if via_brief:
-            self.assertIn(f"{wt}/.weave/handover.md", via_brief)
+            self.assertIn(f"{slash(wt)}/.weave/handover.md", via_brief)
             self.assertNotIn("WEAVE_ROOT", via_brief)
         for rel, body in files.items():
             (wt / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -405,7 +396,7 @@ class FeatureEndToEndTests(WorkspaceCase):
         self.loom("thread", "audit", "--approve")
         brief = self.loom("shuttle", "audit/01")
         wt1 = self.hub / "northwind-plan.weave" / "audit-01"
-        self.assertIn(f"Worktree (work only here): {wt1}", brief)
+        self.assertIn(f"Worktree (work only here): {slash(wt1)}", brief)
         self.assertIn("Repo: plan", brief)
         self.assertIn("CLAUDE.md", brief)  # the child's own rules apply
         self.assertTrue(wt1.exists())
@@ -416,7 +407,7 @@ class FeatureEndToEndTests(WorkspaceCase):
         out = self.loom("inspect", "audit/01")
         self.assertIn("✓ can fail", out)
         self.assertIn("needs Reviewer", out)
-        self.assertIn(f"git -C {wt1}", self.loom("inspect", "audit/01", "--brief"))
+        self.assertIn(f"git -C {system.quote(wt1)}", self.loom("inspect", "audit/01", "--brief"))
         self.loom("inspect", "audit/01", "--review", "pass")
         self.assertIn("INTEGRATED into weave/audit", self.loom("bind", "audit/01"))
         self.assertIn("docs/intake.md", sh("git ls-tree -r --name-only weave/audit", self.plan))
@@ -484,7 +475,7 @@ class FeatureEndToEndTests(WorkspaceCase):
         self.work("audit/01", wt1, {"docs/intake.md": "x\n", "tests/test_intake.sh": "test -f docs/intake.md\n"})
         self.loom("inspect", "audit/01")
         brief = self.loom("inspect", "audit/01", "--proof", "--brief")
-        self.assertIn(f"{wt1}/.weave/proof.md", brief)
+        self.assertIn(f"{slash(wt1)}/.weave/proof.md", brief)
         (wt1 / "tests/proof.sh").write_text("test -f docs/intake.md\n")
         sh("git add -A && git commit -qm proof", wt1)
         (wt1 / ".weave/proof.md").write_text("sh tests/proof.sh: 0\n\nPROOF: pass")

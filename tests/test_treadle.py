@@ -1,12 +1,14 @@
 """v0.29: the Queue script, its timer, and which subscription takes the work (ADR-0038, ADR-0039).
-No model runs here: `claude`, `codex`, `launchctl`, `osascript`, `hc` and `gh` are small scripts.
+No model runs here: `claude`, `codex`, `hc`, `gh` and this computer's scheduler are small scripts.
 Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import plistlib
 import re
+import shlex
 import sys
 import tempfile
 import threading
@@ -15,28 +17,35 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
+from quick import bin_of, home
 from test_harness import fake_bin
 from test_hubs import HubCase
 from test_loom import sh
 from test_pause_runtime import Case
 
 import harness as H  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import system  # noqa: E402
 import treadle as Q  # noqa: E402
 
-USAGE = "Current session: {short}% used · resets Dec 27 at 11:59pm\nCurrent week (all models): {week}% used · resets Jan 2 at 2pm\n"
+WEEK = dt.datetime.now() + dt.timedelta(days=5)      # from today, or these tests would stop working on a date
+USAGE = ("Current session: {short}% used · resets in 3h 0m\nCurrent week (all models): {week}% used · resets "
+         + f"{'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[WEEK.month - 1]} {WEEK.day}, {WEEK.year} at 2pm\n")
 
 # Stands for a Harness: answers /usage, a judgement, or works one brief as its role would. `ctl` holds what it should do.
 AGENT = r'''
 import json, os, re, subprocess, sys, time
 from pathlib import Path
+for f in (sys.stdin, sys.stdout):
+    f.reconfigure(encoding="utf-8")
 ctl, name, argv = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
 if argv[:2] == ["-p", "/usage"]:
     sys.exit(print((ctl / "usage").read_text()))
 if name == "codex" and argv[:1] != ["exec"]:
     sys.exit(1)
 text = sys.stdin.read()
-for p in re.findall(r"(/\S+/issues/\S+\.md)", text)[:1]:
-    text += Path(p).read_text()
+p = next((x for x in re.findall(r"((?:\b[A-Za-z]:)?[/\\].*?[/\\]issues[/\\][^/\\\s]+\.md)", text) if Path(x).exists()), None)
+if p:
+    text += Path(p).read_text(encoding="utf-8")
 judge = "--tools" in argv or "--skip-git-repo-check" in argv
 role = "judge" if judge else "reviewer" if "VERDICT: pass  or" in text else "prover" if "PROOF: pass  or" in text else "implementer"
 tid = "" if judge else re.search(r"\b[a-z][a-z-]*/\d\d\b", text)[0]
@@ -55,6 +64,14 @@ now = (does.get(f"{name} {role}") or does.get(f"{tid} {role}") or does.get(name)
 now = now.pop(0) if isinstance(now, list) and now else now if isinstance(now, str) else ""
 (ctl / "does").write_text(json.dumps(does))
 if now == "limit":
+    if name == "claude":
+        (ctl / "usage").write_text(re.sub(r"session: \d+%", "session: 100%", (ctl / "usage").read_text()))
+    else:
+        end("ERROR: You\u2019ve hit your usage limit. Try again at 11:58 PM.", bad=True)
+    end("You've hit your session limit \u00b7 resets 11:58pm", bad=True)
+if now == "talk":
+    end("I could not finish: the server says rate limit exceeded, and the usage limit test fails", bad=True)
+if now == "claims":
     end("You've hit your session limit \u00b7 resets 11:58pm", bad=True)
 if now == "silent":
     end("I stopped")
@@ -63,6 +80,9 @@ if now == "denied":
 while now == "wait" and not (ctl / "go").exists():
     time.sleep(0.05)
 n = Path(".weave"); n.mkdir(exist_ok=True)
+if now == "badnote":
+    (n / "handover.md").unlink(missing_ok=True); (n / "handover.md").mkdir(exist_ok=True)
+    end("built")
 if role == "reviewer":
     (n / "review.md").write_text("It is wrong: src/x.py:1\n\nVERDICT: fail\n" if now == "fail" else "Looks right\n\nVERDICT: pass\n")
     end("reviewed")
@@ -78,29 +98,45 @@ end("built")
 '''
 
 
+def timer_runs() -> tuple[list[str], dict]:
+    if system.NAME == "mac":
+        d = plistlib.loads(Path(system.timer_name()).read_bytes())
+        return d["ProgramArguments"], d["EnvironmentVariables"]
+    if system.WINDOWS:
+        d = json.loads((Path.home() / ".weave/queue-timer.json").read_text(encoding="utf-8"))
+        return d["argv"], d["env"]
+    unit = Path(system.timer_name()).with_suffix(".service").read_text(encoding="utf-8")
+    said = {k: [shlex.split(v.replace("$$", "$").replace("%%", "%")) for v in re.findall(rf"^{k}=(.*)$", unit, re.M)] for k in ("ExecStart", "Environment")}
+    return said["ExecStart"][0], dict(x[0].split("=", 1) for x in said["Environment"])
+
+
 class Fakes:
     """The programs a run needs, and one step at a time in place of the timer. `root` is the project or Hub."""
 
     def fakes(self, root):
         self.root = root
-        self.bin = Path(self.env["PATH"].split(":")[0])
+        self.bin = bin_of(self.env)
         self.home = self.base / "home"
         self.ctl = self.base / "ctl"
         self.home.mkdir()
         self.ctl.mkdir()
-        self.env.update(HOME=str(self.home), WEAVE_HARNESS="claude-code", ANTHROPIC_API_KEY="paid", CLAUDECODE="1", WEAVE_SESSION="s")
+        self.env.update(**home(self.home), WEAVE_HARNESS="claude-code", ANTHROPIC_API_KEY="paid", CLAUDECODE="1", WEAVE_SESSION="s")
         (self.ctl / "agent.py").write_text(AGENT)
         for n in ("claude", "codex"):
             fake_bin(self.bin, n, f'exec "{sys.executable}" "{self.ctl}/agent.py" "{self.ctl}" {n} "$@"')
-        fake_bin(self.bin, "launchctl", f'echo "$@" >> "{self.ctl}/launchctl"')
-        fake_bin(self.bin, "osascript", f'for x; do last="$prev"; prev="$x"; done; echo "$last" >> "{self.ctl}/said"')
+        self.env.pop("XDG_CONFIG_HOME", None)
+        fake_bin(self.bin, {"mac": "launchctl", "linux": "systemctl", "windows": "schtasks"}[system.NAME], f'echo "$@" >> "{self.ctl}/timer"')
+        if system.NAME == "mac":
+            fake_bin(self.bin, "osascript", f'for x; do last="$prev"; prev="$x"; done; echo "$last" >> "{self.ctl}/said"')
+        if system.WINDOWS:
+            fake_bin(self.bin, "powershell", f'echo "$WEAVE_TEXT" >> "{self.ctl}/said"')
         fake_bin(self.bin, "hc", "exit 1")
-        for x in ("sleep", "ps"):
+        for x in ("sleep", "ps") if not system.WINDOWS else ():
             if not (self.bin / x).exists():
                 (self.bin / x).symlink_to(next(p for d in ("/bin", "/usr/bin") if (p := Path(d) / x).exists()))
         self.usage()
         p = root / ".orchestrator/config.toml"
-        p.write_text(p.read_text().replace("suite = []", 'suite = ["true"]') + '\n[harness.claude-code]\ncontext = 200000\nmodels = { deep = "big", standard = "mid", fast = "small" }\n'
+        p.write_text(p.read_text().replace("suite = []", 'suite = ["true"]').replace("breaking_review = true", "breaking_review = false") + '\n[harness.claude-code]\ncontext = 200000\nmodels = { deep = "big", standard = "mid", fast = "small" }\n'
                      '\n[harness.codex]\ncontext = 200000\nmodels = { deep = "gpt-big", standard = "gpt-mid", fast = "gpt-small" }\n\n[queue]\nmin_free_gb = 0\n')
 
     def usage(self, short=10, week=20):
@@ -140,8 +176,20 @@ class Fakes:
     def start(self, *more):
         return self.loom("treadle", "--start", "now", *more, "--yes")
 
-    def plist(self):
-        return self.home / "Library/LaunchAgents/com.weave.queue.plist"
+    def timer(self) -> bool:
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            return system.timer_there()
+
+    def timer_runs(self) -> tuple[list[str], dict]:
+        """(command, environment) of the timer, read from what its system was given."""
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            return timer_runs()
+
+    def told(self, *words):
+        """The user got a notification with these words; Linux has none."""
+        if system.NAME != "linux":
+            for w in words:
+                self.assertIn(w, (self.ctl / "said").read_text(encoding="utf-8"))
 
 
 class QueueCase(Fakes, Case):
@@ -159,11 +207,11 @@ class RunTests(QueueCase):
     def test_a_queue_runs_from_build_to_merge_with_nobody_there(self):
         self.plan("Login form", "Session cookie", blocked={2: "01"})
         self.assertIn("Nothing has started", self.loom("treadle", "--start", "now"))
-        self.assertFalse(self.plist().exists())
+        self.assertFalse(self.timer())
         self.assertIn("The run has begun", self.start())
-        p = plistlib.loads(self.plist().read_bytes())
-        self.assertEqual((p["StartInterval"], p["AbandonProcessGroup"], p["ProgramArguments"][-2:]), (600, True, ["treadle", "--step"]))
-        self.assertNotIn("ANTHROPIC_API_KEY", p["EnvironmentVariables"])
+        argv, env = self.timer_runs()
+        self.assertEqual(argv[2:], ["treadle", "--step", "--root", str(self.repo.resolve())])
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
         out = self.steps()
         self.assertIn("the run is over: every Ticket in the Queue is done", out)
         self.assertEqual([self.state(f"auth/0{n}")["state"] for n in (1, 2)], ["INTEGRATED"] * 2)
@@ -174,10 +222,20 @@ class RunTests(QueueCase):
         build, review = self.calls()[:2]
         self.assertNotEqual(build["name"], review["name"])       # another Harness reviews
         self.assertIn("Unattended run: nobody can answer you", build["text"])
-        self.assertFalse(self.plist().exists())                 # it removed its own timer
-        self.assertIn("bootout", (self.ctl / "launchctl").read_text())
-        self.assertIn("Nothing waits for you", (self.ctl / "said").read_text())
+        self.assertFalse(self.timer())                 # it removed its own timer
+        self.assertIn({"mac": "bootout", "linux": "disable --now", "windows": "/Delete"}[system.NAME], (self.ctl / "timer").read_text())
+        self.told("Nothing waits for you")
         self.assertEqual(sh("git log --oneline main", self.repo).count("\n"), 1)     # nothing reached the base branch
+
+    def test_computer_use_waits_for_a_person(self):
+        """No Harness controls a screen in a run without one (ADR-0041), so loom says so and starts nothing for it."""
+        for n, x in enumerate(("Login form", "Session cookie"), 1):
+            self.ticket("auth", n, x)
+        self.lm().ticket("auth/01").set_field("Needs", "computer-use")
+        self.loom("thread", "auth", "--approve")
+        self.assertIn("kept out: auth/01: it needs computer-use", self.start())
+        out = self.steps()
+        self.assertEqual([self.state(f"auth/0{n}")["state"] for n in (1, 2)], ["READY", "INTEGRATED"], out)
 
     def test_a_risky_ticket_goes_on_as_provisional(self):
         self.plan("Login form", "Session cookie", blocked={2: "01"}, risk="high")
@@ -209,6 +267,7 @@ class RunTests(QueueCase):
         self.assertFalse((self.ctl / "said").exists())          # nothing for the user to do yet
         ev = self.repo / ".orchestrator/events.jsonl"           # the reset passes
         ev.write_text("\n".join(re.sub(r'("until": )[\d.]+', r"\g<1>1", x) if '"limit"' in x else x for x in ev.read_text().splitlines()) + "\n")
+        self.usage()
         self.assertIn("the run is over", self.steps())
         self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
 
@@ -249,8 +308,9 @@ class RunTests(QueueCase):
         self.assertEqual((self.state("auth/01")["state"], self.state("auth/02")["state"]), ("BLOCKED", "INTEGRATED"))
         self.assertIn("Parked (crash): 3 Sessions in a row ended without finishing", self.lm().ticket("auth/01").text)
         self.step()
-        self.assertEqual((self.ctl / "said").read_text().count("\n"), 1)     # told once
-        self.assertTrue(self.plist().exists())                              # an answer lets it go on
+        if system.NAME != "linux":
+            self.assertEqual((self.ctl / "said").read_text().count("\n"), 1)     # told once
+        self.assertTrue(self.timer())                              # an answer lets it go on
         self.loom("snag", "auth/01", "--answer", "-", stdin="try again")
         self.does()
         self.assertIn("the run is over", self.steps())
@@ -285,7 +345,7 @@ class GuardTests(QueueCase):
         self.assertIn("has this computer's queue", self.loom("treadle", cwd=other))
         self.assertIn("its timer is gone", self.loom("treadle", "--stop"))
         self.assertNotIn("has this computer's queue", self.loom("treadle", cwd=other))
-        self.assertFalse(self.plist().exists())
+        self.assertFalse(self.timer())
 
     def test_a_pause_a_second_start_and_an_orchestrator_at_work_hold_it(self):
         self.plan("Login form")
@@ -294,8 +354,7 @@ class GuardTests(QueueCase):
         self.assertIn("only the user ends a pause", self.loom("treadle", "--step"))
         self.loom("rethread", "--resume")
         with open(self.home / ".weave/queue.lock", "a+") as f:
-            import fcntl
-            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertTrue(system.lock(f))
             self.assertIn("still at work", self.loom("treadle", "--step"))
         self.lm().event("dispatch", "auth/01")
         self.assertIn("another Session worked on", self.loom("treadle", "--step"))
@@ -342,7 +401,7 @@ class GuardTests(QueueCase):
         self.start()
         self.loom("treadle", "--rule", "min_free_gb=99999999", "--yes")
         self.assertIn("for you: nothing new starts", self.loom("treadle", "--step"))
-        self.assertIn("GB of disk space is left", (self.ctl / "said").read_text())
+        self.told("GB of disk space is left")
         self.assertEqual(self.calls(), [])
 
     def test_a_rule_is_shown_before_it_changes(self):
@@ -403,7 +462,7 @@ from pathlib import Path
 ctl, bare, a = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
 db = ctl / "prs"
 prs = json.loads(db.read_text()) if db.exists() else []
-git = lambda *x: subprocess.run(["git", "-C", bare, *x], capture_output=True, text=True)
+git = lambda *x: subprocess.run(["git", "-C", bare, *x], capture_output=True, encoding="utf-8")
 opt = lambda n: a[a.index(n) + 1]
 with open(ctl / "gh-calls", "a") as f:
     f.write(" ".join(a[:3]) + (" --admin" if "--admin" in a else "") + "\\n")
@@ -437,9 +496,9 @@ class PullTests(QueueCase):
         super().setUp()
         self.bare = self.base / "gh/acme/app.git"
         self.bare.parent.mkdir(parents=True)
-        sh(f"git clone -q --bare . {self.bare}", self.repo)
+        sh(f"git clone -q --bare . '{self.bare}'", self.repo)
         ssh = fake_bin(self.bin, "fake-ssh", f'for x; do last="$x"; done; cd "{self.base}/gh" && eval "$last"')     # GitHub over ssh is a folder here
-        self.env["GIT_SSH_COMMAND"] = str(ssh)
+        self.env["GIT_SSH_COMMAND"] = system.quote(ssh)
         sh("git remote add origin git@github.com:acme/app.git", self.repo)
         (self.ctl / "gh.py").write_text(GH)
         fake_bin(self.bin, "gh", f'exec "{sys.executable}" "{self.ctl}/gh.py" "{self.ctl}" "{self.bare}" "$@"')
@@ -484,7 +543,7 @@ class PullTests(QueueCase):
         self.plan("Login form")
         self.switch_on()
         other = self.base / "someone"
-        sh(f"git clone -q {self.bare} {other} && cd {other} && git config user.name o && git config user.email o@o && echo x > new.txt && git add . && git commit -qm new && git push -q", self.base)
+        sh(f"git clone -q '{self.bare}' '{other}' && cd '{other}' && git config user.name o && git config user.email o@o && echo x > new.txt && git add . && git commit -qm new && git push -q", self.base)
         self.start()
         for _ in range(4):
             out = self.step()
@@ -513,7 +572,7 @@ class PullTests(QueueCase):
         self.plan("Login form")
         self.switch_on()
         other = self.base / "someone"
-        sh(f"git clone -q {self.bare} {other} && cd {other} && git config user.name o && git config user.email o@o && mkdir src && echo other > src/login_form.py && git add . && git commit -qm new && git push -q", self.base)
+        sh(f"git clone -q '{self.bare}' '{other}' && cd '{other}' && git config user.name o && git config user.email o@o && mkdir src && echo other > src/login_form.py && git add . && git commit -qm new && git push -q", self.base)
         self.start()
         self.assertIn("it conflicts with main", self.steps())
         self.assertFalse(self.merged(0))
@@ -538,7 +597,7 @@ class PullTests(QueueCase):
     def test_commits_someone_else_pushed_are_never_overwritten(self):
         self.plan("Login form")
         other = self.base / "someone"
-        sh(f"git clone -q {self.bare} {other} && cd {other} && git config user.name o && git config user.email o@o && git checkout -qb weave/auth && echo x > new.txt && git add . "
+        sh(f"git clone -q '{self.bare}' '{other}' && cd '{other}' && git config user.name o && git config user.email o@o && git checkout -qb weave/auth && echo x > new.txt && git add . "
            "&& git commit -qm new && git push -q origin weave/auth", self.base)
         theirs = sh("git rev-parse weave/auth", self.bare)
         self.start()
@@ -576,6 +635,7 @@ class HubRunTests(Fakes, HubCase):
         self.assertEqual(list((self.infra / ".orchestrator/claims").glob("*.seat")), [])     # the script would wait 15 minutes for it
 
     def test_pausing_one_repo_does_not_end_the_run(self):
+        self.env["CODEX_THREAD_ID"] = "t1"        # a Session of its own, whatever these tests were started from
         self.plan_in(self.plan, "words", "Strategy", "docs/a.md", verify="test -f docs/a.md")
         self.plan_in(self.infra, "edge", "Proxy", "stacks/edge/b.yml", verify="test -f stacks/edge/b.yml")
         self.loom("treadle", "--start", "now", "--yes")
@@ -606,7 +666,7 @@ class HubRunTests(Fakes, HubCase):
 class EnvironmentTests(QueueCase):
     def test_linked_t3_environments_are_listed_and_nothing_more(self):
         self.env["WEAVE_HOSTS"] = "t3"
-        fake_bin(self.bin, "t3", f"""echo "$*" >> {self.ctl}/t3
+        fake_bin(self.bin, "t3", f"""echo "$*" >> '{self.ctl}/t3'
 case "$*" in "environment list --json") echo '[{{"id": "e1", "name": "studio"}}]';; *) exit 1;; esac""")
         self.assertIn("linked in T3 Code: studio. T3 has no command that starts work in one", self.loom("host"))
         self.assertNotRegex((self.ctl / "t3").read_text(), "thread start|link|add")
@@ -614,7 +674,7 @@ case "$*" in "environment list --json") echo '[{{"id": "e1", "name": "studio"}}]
 
 class CleanTests(QueueCase):
     def test_only_what_this_run_made_is_removed(self):
-        body = f'''echo "$*" >> {self.ctl}/docker
+        body = f'''echo "$*" >> '{self.ctl}/docker'
 case "$*" in
   "volume ls"*proj-auth-01) echo old; echo new;;
   "images"*proj-auth-01) echo img;;
@@ -656,34 +716,30 @@ class LaunchTests(unittest.TestCase):
 
     def test_a_session_that_ends_during_a_step_starts_the_next_one_after_it(self):
         with tempfile.TemporaryDirectory() as d:
-            home, held, freed = Path(d), threading.Event(), []
-            exe = home / "launchctl"
-            exe.write_text(f"#!/bin/sh\ndate +%s >> '{home}/kicks'\n")
-            exe.chmod(0o755)
-            (home / "timer.plist").write_text("")
+            home, held, freed, kicks = Path(d), threading.Event(), [], []
 
             def a_step():
                 with Q.alone() as mine:
                     self.assertTrue(mine)
                     held.set()
                     time.sleep(1)
-                    freed.append((home / "kicks").exists())
+                    freed.append(bool(kicks))
 
-            with mock.patch.object(Q, "home", lambda: home), mock.patch.object(Q, "plist_path", lambda: home / "timer.plist"), \
-                    mock.patch.object(Q, "launchctl", lambda: str(exe)), mock.patch.object(Q, "SETTLE", 0):
+            with mock.patch.object(Q, "home", lambda: home), mock.patch.object(system, "timer_there", lambda: True), \
+                    mock.patch.object(system, "timer_start", lambda: kicks.append(1)):
                 t = threading.Thread(target=a_step)
                 t.start()
                 held.wait(5)
                 Q.kick()
                 t.join()
-            self.assertEqual(freed, [False])         # not while the step was at work: launchd would have ignored it
-            self.assertEqual(len((home / "kicks").read_text().split()), 1)
+            self.assertEqual(freed, [False])         # not while the step was at work: the scheduler would have ignored it
+            self.assertEqual(len(kicks), 1)
 
     def test_a_process_is_known_again_from_a_shell_in_another_language(self):
         seen = set()
         for lang in ("C", "de_DE.UTF-8", "en_GB.UTF-8"):
             with mock.patch.dict(os.environ, {"LC_ALL": lang, "LANG": lang}):
-                seen.add(H.born(os.getpid()))
+                seen.add(system.born(os.getpid()))
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen.pop())
 

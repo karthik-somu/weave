@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from quick import SYSTEM_DIRS, bin_of, home, path_of
 from test_harness import fake_bin
 from test_loom import LoomTestCase
 
@@ -38,7 +39,7 @@ class ReadTests(unittest.TestCase):
         self.assertEqual([(w.minutes, w.used) for w in r.windows], [(300, 53), (10080, 7)])
         self.assertEqual((r.error, r.charges), ("", ""))
         self.assertEqual(r.quick().resets - NOW, 25 * 60)
-        self.assertEqual(A.dt.datetime.fromtimestamp(r.long().resets, dt.timezone.utc).isoformat(), "2027-01-03T06:00:00+00:00")
+        self.assertEqual(dt.datetime.fromtimestamp(r.long().resets, dt.timezone.utc).isoformat(), "2027-01-03T06:00:00+00:00")
 
     def test_a_model_window_of_its_own_only_counts_for_that_model(self):
         r = A.parse_claude(CLAUDE + "Current week (Opus): 100% used · resets Jan 3, 2027 at 2pm (Asia/Singapore)\n", NOW)
@@ -63,6 +64,12 @@ class ReadTests(unittest.TestCase):
         a = A.parse_antigravity(AGY, NOW)
         self.assertEqual((a.long().name, a.long().used), ("weekly", 20))
 
+    def test_a_reset_in_another_time_zone_and_across_a_clock_change(self):
+        utc = lambda *x: dt.datetime(*x, tzinfo=dt.timezone.utc).timestamp()  # noqa: E731
+        self.assertEqual(A.when("resets 2pm (America/New_York)", utc(2026, 7, 1, 12)), utc(2026, 7, 1, 18))
+        self.assertEqual(A.when("resets 3am (America/New_York)", utc(2027, 3, 14, 6, 30)), utc(2027, 3, 14, 7))      # an hour is left out at 2am
+        self.assertEqual(A.when("resets 1am (Asia/Singapore)", utc(2026, 12, 27, 16, 30)), utc(2026, 12, 27, 17))   # already tomorrow there
+
     def test_reset_times(self):
         self.assertEqual(A.when("resets in 2h 5m", NOW) - NOW, 7500)
         at = dt.datetime(2026, 12, 27, 18, 55).timestamp()   # local time: a message with no zone means this computer's
@@ -72,11 +79,11 @@ class ReadTests(unittest.TestCase):
 
     def test_a_refused_session_is_recognised(self):
         at = dt.datetime(2026, 12, 27, 14, 0).timestamp()
-        said, reset = A.limit_hit('{"result":"You\'ve hit your session limit · resets 3:45pm"}', at)
+        said, reset = A.limit_hit("You've hit your session limit · resets 3:45pm", at, "claude-code")
         self.assertIn("session limit", said)
         self.assertEqual(reset, dt.datetime(2026, 12, 27, 15, 45).timestamp())
-        self.assertEqual(A.limit_hit("Usage limit reached", at)[1], 0)
-        self.assertIsNone(A.limit_hit("all tests pass", at))
+        self.assertEqual(A.limit_hit("Usage limit reached", at, "grok")[1], 0)
+        self.assertIsNone(A.limit_hit("all tests pass", at, "grok"))
 
     def test_keys_that_bill_an_account_are_left_out(self):
         env = {"PATH": "/bin", "HOME": "/h", "ANTHROPIC_API_KEY": "x", "OPENAI_API_KEY": "x", "XAI_API_KEY": "x", "GEMINI_API_KEY": "x", "CLAUDECODE": "1"}
@@ -86,14 +93,14 @@ class ReadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "usage.txt"
             out.write_text(CLAUDE)
-            fake_bin(Path(d), "claude", f'test -z "$ANTHROPIC_API_KEY" && cat {out}')
+            fake_bin(Path(d), "claude", f'test -z "$ANTHROPIC_API_KEY" && cat "{out}"')
             srv = Path(d) / "srv.py"
             srv.write_text("import sys, json\nfor l in sys.stdin:\n    m = json.loads(l)\n    if 'id' in m:\n"
                            f"        r = {CODEX!r} if 'rateLimits' in m['method'] else {{}}\n"
                            "        print(json.dumps({'method': 'note'}), flush=True)\n        print(json.dumps({'id': m['id'], 'result': r}), flush=True)\n")
-            fake_bin(Path(d), "codex", f"exec {sys.executable} {srv}")
+            fake_bin(Path(d), "codex", f"exec '{sys.executable}' '{srv}'")
             fake_bin(Path(d), "agy", "echo not json")
-            with mock.patch.dict(os.environ, {"PATH": f"{d}:/usr/bin:/bin", "ANTHROPIC_API_KEY": "x"}):
+            with mock.patch.dict(os.environ, {"PATH": path_of(d, *SYSTEM_DIRS), "ANTHROPIC_API_KEY": "x"}):
                 self.assertEqual(A.read("claude-code", now=NOW).quick().used, 53)
                 self.assertEqual(A.read("codex", now=NOW).long().used, 1)
                 self.assertIn("couldn't be read", A.read("antigravity", now=NOW).error)
@@ -150,10 +157,10 @@ class PlanTests(unittest.TestCase):
 
 class SkeinTests(LoomTestCase):
     def test_skein_lists_each_harness_with_a_profile(self):
-        b = Path(self.env["PATH"].split(":")[0])
+        b = bin_of(self.env)
         (self.base / "usage.txt").write_text(CLAUDE)
-        fake_bin(b, "claude", f"cat {self.base / 'usage.txt'}")
-        self.env["HOME"] = str(self.base)
+        fake_bin(b, "claude", f"cat '{self.base / 'usage.txt'}'")
+        self.env.update(home(self.base))
         cfg = self.repo / ".orchestrator/config.toml"
         cfg.write_text(cfg.read_text() + '\n[harness.claude-code]\nmodels = { standard = "m" }\n[harness.grok]\nmodels = { standard = "g" }\n')
         out = self.loom("skein")

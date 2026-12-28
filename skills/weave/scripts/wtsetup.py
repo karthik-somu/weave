@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+import textio as T
+
 INCLUDE, T3 = ".worktreeinclude", "t3.json"
 MARKER = "weave-setup.json"
 SECRET_GLOBS = (".env*", "*.env", "*.pem", "*.key")  # worth a warning when they are about to be copied
@@ -36,7 +38,7 @@ class Plan:
 
 
 def _git(cwd: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, input=stdin)
+    return T.ask(["git", *args], cwd, stdin)
 
 
 def _out(cwd: Path, *args: str, stdin: str | None = None, ok: tuple[int, ...] = (0,)) -> str:
@@ -96,7 +98,7 @@ def included(repo: Path, plan: Plan) -> list[str]:
         return []
     with tempfile.TemporaryDirectory() as d:
         patterns = Path(d) / "include"
-        patterns.write_text(plan.include)
+        T.write(patterns, plan.include)
         listed = _out(repo, "ls-files", "-z", "--others", "--ignored", f"--exclude-from={patterns}").split("\0")
     # a trailing slash is another git repo (a child repo, a worktree); weave's own state never travels
     return _ignored(repo, [f for f in listed if f and not f.endswith("/") and not f.startswith(".orchestrator/")])
@@ -126,7 +128,7 @@ def _marker(wt: Path) -> Path:
 
 def _record(wt: Path) -> dict:
     try:
-        return json.loads(_marker(wt).read_text())
+        return T.load_json(_marker(wt))
     except (OSError, json.JSONDecodeError):
         return {}
 
@@ -147,7 +149,7 @@ def apply(plan: Plan, files: list[str], repo: Path, base: str, wt: Path,
     before = _record(wt).get("before")
     if before is None:
         before = _status(wt)
-        marker.write_text(json.dumps({"state": "pending", "before": before}))
+        T.write(marker, json.dumps({"state": "pending", "before": before}))
     _copy(files, repo, wt, marker.with_suffix(".tmp"), say)
     for name, cmd in plan.scripts:
         say(f"setup: {name}: {cmd}")
@@ -160,7 +162,7 @@ def apply(plan: Plan, files: list[str], repo: Path, base: str, wt: Path,
         raise SetupError("setup left changes that git would commit with a Ticket:\n  " + "\n  ".join(new[:20])
                          + f"\nAdd generated files to .gitignore, or make the {T3} script leave tracked files alone "
                            "(for example `pnpm install --frozen-lockfile`)")
-    marker.write_text(json.dumps({"state": "ready"}))
+    T.write(marker, json.dumps({"state": "ready"}))
 
 
 def _copy(files: list[str], repo: Path, wt: Path, tmp: Path, say: Callable[[str], None]) -> None:

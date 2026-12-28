@@ -14,6 +14,7 @@ from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
 
 import nodes as nd
+import textio as T
 import workspace as ws
 
 DETAIL = {
@@ -499,7 +500,7 @@ def import_pairs(root: Path, files: list[str], scan: int) -> list[tuple[str, str
             p = root / f
             if p.stat().st_size > 200_000:
                 continue
-            src = p.read_text(errors="ignore")
+            src = T.read(p, "ignore")
         except OSError:
             continue
         scanned += 1

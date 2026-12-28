@@ -12,7 +12,6 @@ import os
 import re
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -20,6 +19,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+
+import system
+import textio as T
 
 TIERS = ("deep", "standard", "fast")
 ROOM = {"XS": 12_000, "S": 40_000, "M": 100_000}   # tokens of free room each Size needs (editable: [run] room)
@@ -151,7 +153,7 @@ class Profile:
     def acp_command(self) -> str:
         """The profile's ACP command if its program is installed, else ''."""
         if self.acp:
-            exe = shlex.split(self.acp)[0] if self.acp.strip() else ""
+            exe = system.split(self.acp)[0] if self.acp.strip() else ""
             return self.acp if exe and shutil.which(exe) else ""
         return ""
 
@@ -185,7 +187,7 @@ def profiles(cfg: dict) -> dict[str, Profile]:
         k = KNOWN.get(name, {})
         acp = t.get("acp")
         if acp is None:
-            acp = next((c for c in k.get("acp", []) if shutil.which(shlex.split(c)[0])), (k.get("acp") or [""])[0])
+            acp = next((c for c in k.get("acp", []) if shutil.which(system.split(c)[0])), (k.get("acp") or [""])[0])
         roles = t.get("roles")
         out[name] = Profile(
             name=name, models={x: str(v) for x, v in (t.get("models") or {}).items() if x in TIERS and v},
@@ -342,13 +344,13 @@ def host_bin(name: str) -> str | None:
     h = HOSTS[name]
     if name == "orca":
         if (cmd := os.environ.get("ORCA_CLI_COMMAND", "").strip()):
-            with_args = shlex.split(cmd)
+            with_args = system.split(cmd)
             if with_args and (exe := shutil.which(with_args[0])):
                 return exe
-        if sys.platform.startswith("linux"):   # bare `orca` there is the GNOME screen reader
+        if system.NAME == "linux":   # bare `orca` there is the GNOME screen reader
             return shutil.which(h["alt_bin"])
         found = shutil.which(h["bin"]) or shutil.which(h["alt_bin"])
-        if found or sys.platform != "darwin":
+        if found or system.NAME != "mac":
             return found
         # Orca's CLI ships inside the app; it is on PATH only after "Install CLI" or in Orca's own terminals
         return next((str(b) for b in (Path(x).expanduser() for x in h["bundle"]) if os.access(b, os.X_OK)), None)
@@ -368,7 +370,7 @@ def host_running(name: str) -> bool:
     if not exe:
         return False
     try:
-        r = subprocess.run([exe, *HOSTS[name]["probe"]], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        r = subprocess.run([exe, *HOSTS[name]["probe"]], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired):
         return False
     if r.returncode == 0:
@@ -414,7 +416,7 @@ def orca_agents() -> set[str] | None:
         _ORCA_AGENTS["ids"] = None
         exe = host_bin("orca")
         with contextlib.suppress(OSError, subprocess.TimeoutExpired, ValueError, AttributeError, TypeError):
-            r = subprocess.run([exe, "agent", "installed", "--json"], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+            r = subprocess.run([exe, "agent", "installed", "--json"], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
             if r.returncode == 0:
                 _ORCA_AGENTS["ids"] = {a["id"] for a in json.loads(r.stdout)["result"]["agents"] if a.get("id")}
     return _ORCA_AGENTS["ids"]
@@ -459,7 +461,7 @@ def route(cfg: dict, p: Profile | None, home: str, home_tier: str, environ: dict
 
 def _run(cmd: list[str], cwd: Path | None = None, stdin: str | None = None) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(cmd, cwd=cwd, input=stdin, capture_output=True, text=True, timeout=LAUNCH_TIMEOUT)
+        return subprocess.run(system.program(cmd), cwd=cwd, input=stdin, capture_output=True, **T.TEXT, timeout=LAUNCH_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise HarnessError(f"`{shlex.join(cmd)}` failed: {exc}") from exc
 
@@ -470,8 +472,8 @@ def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None,
     out = open(log, "ab")
     inp = open(stdin_file, "rb") if stdin_file else subprocess.DEVNULL
     try:
-        proc = subprocess.Popen(cmd, cwd=cwd, stdin=inp, stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
-                                env=dict(os.environ, **env) if env else None)
+        proc = system.start(cmd, apart=True, cwd=cwd, stdin=inp, stdout=out, stderr=subprocess.STDOUT,
+                            env=dict(os.environ, **env) if env else None)
     finally:
         out.close()
         if stdin_file:
@@ -486,7 +488,7 @@ def t3_environments() -> list[str]:
     if not exe:
         return []
     try:
-        r = subprocess.run([exe, "environment", "list", "--json"], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        r = subprocess.run([exe, "environment", "list", "--json"], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
         rows = json.loads(r.stdout) if r.returncode == 0 else []
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return []
@@ -553,7 +555,7 @@ def orca_sees(exe: str, wt: Path, wait: float = ORCA_SEE_WORKTREE) -> bool:
     end = time.time() + wait
     while True:
         with contextlib.suppress(OSError, subprocess.TimeoutExpired, ValueError, AttributeError, TypeError, KeyError):
-            r = subprocess.run([exe, "worktree", "ps", "--json"], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+            r = subprocess.run([exe, "worktree", "ps", "--json"], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
             if any(os.path.realpath(w.get("path") or "") == want for w in json.loads(r.stdout)["result"]["worktrees"]):
                 return True
         if time.time() >= end:
@@ -764,14 +766,6 @@ def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, c
     raise HarnessError(f"weave knows no automatic mode for {name}")
 
 
-def born(pid: int) -> str:
-    try:
-        return " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10,
-                                       env={**os.environ, "LC_ALL": "C"}).stdout.split())      # the timer and a terminal may differ in language
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-
-
 def launch_headless(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None, minutes: int,
                     common: str = "", allow: list[str] | None = None, terminal: str = "") -> dict:
     """Run one Session to its end with nobody there: in a herdr terminal when `terminal` names one, else detached with a log.
@@ -781,7 +775,7 @@ def launch_headless(p: Profile, model: str, wt: Path, brief_file: Path, log: Pat
     for f in (done, log.with_suffix(".pid")):
         f.unlink(missing_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
-    log.write_text("")
+    T.write(log, "")
     cmd = [sys.executable, str(Path(__file__).resolve()), "headless", "--wt", str(wt), "--log", str(log), "--minutes", str(minutes),
            *(["--brief", str(brief_file)] if stdin else []), *(x for k, v in (env or {}).items() for x in ("--set", f"{k}={v}"))]
     if terminal and (exe := host_bin("herdr")):
@@ -795,22 +789,18 @@ def run_headless(a, argv: list[str]) -> int:
     """The helper beside one Session. It outlives loom; its pid file tells a later loom that the Session still runs."""
     import allowance
     log = Path(a.log)
-    env = {**allowance.clean_env(), **dict(x.split("=", 1) for x in a.set)}
-    log.with_suffix(".pid").write_text(json.dumps({"pid": os.getpid(), "born": born(os.getpid())}))
+    env = {**system.tools(allowance.clean_env()), **dict(x.split("=", 1) for x in a.set)}
+    T.write(log.with_suffix(".pid"), json.dumps({"pid": os.getpid(), "born": system.born(os.getpid())}))
     code, late = 127, []
     with open(log, "ab") as out, open(a.brief, "rb") if a.brief else open(os.devnull, "rb") as inp:
         try:
-            q = subprocess.Popen(argv, cwd=a.wt, stdin=inp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True)
-
-            def end(sig=signal.SIGTERM) -> None:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(q.pid, sig)
+            q = system.start(argv, cwd=a.wt, stdin=inp, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
 
             def stop() -> None:
                 late.append(1)
-                end()
+                system.end_tree(q)
                 time.sleep(20)
-                end(signal.SIGKILL)
+                system.end_tree(q, hard=True)
             timer = threading.Timer(60 * a.minutes, stop)
             timer.daemon = True
             timer.start()
@@ -818,11 +808,11 @@ def run_headless(a, argv: list[str]) -> int:
             reader.start()
             code = q.wait()
             timer.cancel()
-            end()                      # what the Session left running ends with it
+            system.end_tree(q)         # what the Session left running ends with it
             reader.join(10)
         except OSError as exc:
             out.write(f"could not start {argv[0]}: {exc}\n".encode())
-    log.with_suffix(".exit").write_text(f"{124 if late else code}\n")
+    T.write(log.with_suffix(".exit"), f"{124 if late else code}\n")
     log.with_suffix(".pid").unlink(missing_ok=True)
     import treadle
     treadle.kick()                     # the next step needn't wait for the timer
@@ -844,20 +834,17 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
     if route == "background":
         p = Path(ref) if ref else None
         if p and p.exists():
-            return "ended", f"exit {p.read_text().strip()}"
+            return "ended", f"exit {T.read(p).strip()}"
         try:
-            d = json.loads(p.with_suffix(".pid").read_text())
-            os.kill(d["pid"], 0)       # raises when it is gone, also where there is no `ps`
-            return ("working", "") if born(d["pid"]) == d["born"] else ("ended", "its process is gone")
-        except ProcessLookupError:
-            return "ended", "its process is gone"
+            d = T.load_json(p.with_suffix(".pid"))
+            return ("working", "") if system.same(d["pid"], d["born"]) else ("ended", "its process is gone")
         except (OSError, ValueError, KeyError, AttributeError):
             # a moment between the launch and the helper's first line, or the computer went down in it
             return ("working", "") if p and p.with_suffix(".log").exists() and time.time() - p.with_suffix(".log").stat().st_mtime < 60 else ("ended", "it never started")
     if route == "acp":
         p = Path(ref) if ref else None
         if p and p.exists():
-            return "ended", f"exit {p.read_text().strip()}"
+            return "ended", f"exit {T.read(p).strip()}"
         return "unknown", ""
     if not ref or route not in HOSTS or not (exe := host_bin(route)):
         return "unknown", ""
@@ -867,7 +854,7 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
     if route == "orca" and via != "worker":
         return "unknown", ""   # `agent launch` gives no handle Orca can report on
     try:
-        r = subprocess.run([exe, *cmd], capture_output=True, text=True, timeout=PROBE_TIMEOUT)
+        r = subprocess.run([exe, *cmd], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
         d = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return "unknown", ""
@@ -999,10 +986,11 @@ def main(argv: list[str]) -> int:
         ap.add_argument("--brief")
         cut = argv.index("--") if "--" in argv else len(argv)   # model args after `--` (argparse differs by version)
         a = ap.parse_args(argv[:cut])
-        return herdr_sequence(a.wt, a.agent, Path(a.brief).read_text(), argv[cut + 1:])   # the agent's command
+        return herdr_sequence(a.wt, a.agent, T.read(Path(a.brief)), argv[cut + 1:])   # the agent's command
     print("usage: harness.py herdr-launch --wt W --agent A --brief F -- <agent command…>", file=sys.stderr)
     return 2
 
 
 if __name__ == "__main__":
+    T.std()             # its output is a Session's log, which loom reads as UTF-8
     sys.exit(main(sys.argv[1:]))

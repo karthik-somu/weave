@@ -71,6 +71,7 @@ def main() -> int:
     ap.add_argument("--part", type=part_arg, default=(1, 1), metavar="M/N", help="only part M of N")
     ap.add_argument("--slowest", type=int, default=0, help="also list the N slowest tests")
     a = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")       # Windows writes to a file or a CI log in a code page without `→`
     jobs = a.j or max(2, os.cpu_count() or 2)
     pycache = tempfile.mkdtemp(prefix="weave-pycache-")   # before anything imports loom: every worker shares it
     os.environ["PYTHONPYCACHEPREFIX"] = pycache

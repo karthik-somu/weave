@@ -1,4 +1,4 @@
-- **Call the skills:** OpenCode has no slash command for a skill. Mention it by name in your prompt: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`, or ask in words ("use the weave skill to plan …"). OpenCode reads user skills from `~/.agents/skills` and `~/.claude/skills`, where `install.sh` links them.
+- **Call the skills:** OpenCode has no slash command for a skill. Mention it by name in your prompt: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`, or ask in words ("use the weave skill to plan …"). OpenCode reads user skills from `~/.agents/skills` and `~/.claude/skills`, where the installer links them.
 - **Kept out of context:** `disable-model-invocation: true` is honoured: it hides the skill from the model until you name it.
 - **Dispatch from here:** native sub-agents; a running Host (T3 Code, Orca, herdr); ACP with `opencode acp`; or a pasted brief.
 - **Best for in weave:** a worker on a local or small model; Size XS Tickets are meant for small context windows.

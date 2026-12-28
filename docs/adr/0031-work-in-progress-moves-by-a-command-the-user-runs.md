@@ -37,7 +37,7 @@ People start a project in one Harness or on one computer and want to carry on in
 
 **12. What is kept for combining two copies later?** Every Move to a second computer saves a Split record in both copies: the Move id, every repo's branch tips, the Ticket and other plan files as they were, the event count, and a fingerprint of every file. A private ref in git, the Split snapshot, keeps the uncommitted edits themselves and stops git deleting the commits both copies started from. Neither holds the contents of `.env`, other ignored files or outside files, except weave's own plan files where a project ignores `.orchestrator/`. The record is gitignored, readable only by the user's account and never printed, because a short secret can be guessed from its hash. It survives unlocking, and stays until a later Move between the same two folders has finished. Rejoin (ADR-0032) needs both, and they can't be made after the fact.
 
-**13. Which computers?** Mac to Mac is supported. Linux is allowed, with an "untried" warning. *(Changed by ADR-0041, to be built in v0.30: any two of Mac, Windows and Linux.)*
+**13. Which computers?** Any two of Mac, Windows and Linux *(ADR-0041, v0.30; before that, Mac to Mac, and Linux with an "untried" warning)*.
 
 ## Why copying `.env` is right here and wrong in ADR-0023
 
@@ -52,7 +52,6 @@ None. A release needs one when it adds token cost or changes what passes verific
 - merging two copies that both changed (Rejoin, ADR-0032)
 - moving live Sessions
 - app sign-ins and the macOS Keychain
-- Windows (until v0.30, ADR-0041)
 - moving Areas to another hub (ADR-0028 covers it), and renaming Components
 
 ## Considered options

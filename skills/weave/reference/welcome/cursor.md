@@ -1,4 +1,4 @@
-- **Call the skills:** type the skill as a slash command: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. Cursor reads user skills from `~/.agents/skills` and `~/.claude/skills`, where `install.sh` links them.
+- **Call the skills:** type the skill as a slash command: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. Cursor reads user skills from `~/.agents/skills` and `~/.claude/skills`, where the installer links them.
 - **Kept out of context:** `disable-model-invocation: true` is honoured: the skill loads only when you type it.
 - **Dispatch from here:** native sub-agents, on the model you're using until you list `models` in its profile; a running Host (T3 Code, Orca, herdr); ACP with `cursor-agent acp`; or a pasted brief.
 - **Best for in weave:** an Orchestrator when you want the editor beside the work, or a worker on another Harness's plan.

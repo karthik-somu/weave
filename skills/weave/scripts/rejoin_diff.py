@@ -18,6 +18,7 @@ import external
 import hubs
 import redact
 import spool_far as F
+import textio as T
 import workspace
 import wtsetup
 
@@ -42,8 +43,7 @@ def many(n: int, one: str) -> str:
 
 def read(path: Path) -> str:
     try:
-        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
-            return fh.read()
+        return F.decode(F.content(path))
     except (FileNotFoundError, NotADirectoryError):
         return ""
 
@@ -427,7 +427,7 @@ class Diff:
         rounds = [r for r in side.records[p].records("verification", t) if re.fullmatch(r"round-\d+\.json", r.name)]
         if rounds:
             try:
-                d = json.loads(rounds[-1].read_text())
+                d = T.load_json(rounds[-1])
                 ok = [c.get("rc") == 0 for c in (d.get("machine") or {}).get("checks", [])]
                 out.append(f"{sum(ok)} of {len(ok)} checks passed" if ok else "checks run")
                 if d.get("review"):

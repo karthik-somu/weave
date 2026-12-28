@@ -20,12 +20,14 @@ import contextlib
 import fnmatch
 import json
 import re
+import shutil
 import subprocess
 from collections import Counter, defaultdict, deque
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 
 import draft
+import textio as T
 import unravel
 
 HERE = Path(__file__).resolve().parent
@@ -87,7 +89,7 @@ def _read(root: Path, f: str) -> str | None:
     try:
         if p.stat().st_size > MAX_BYTES:
             return None
-        return p.read_text(errors="ignore")
+        return T.read(p, "ignore")
     except OSError:
         return None
 
@@ -530,7 +532,7 @@ def _py_resolve(f: str, level: int, name: str, fileset: set[str], py_mods: dict[
 
 def _go_module(root: Path) -> str | None:
     with contextlib.suppress(OSError):
-        m = re.search(r"^module\s+(\S+)", (root / "go.mod").read_text(), re.M)
+        m = re.search(r"^module\s+(\S+)", T.read(root / "go.mod"), re.M)
         return m.group(1) if m else None
     return None
 
@@ -543,8 +545,8 @@ def _depcruise(root: Path, fileset: set[str], pairs: set) -> tuple[bool, str]:
 
     Returns (used, note). The repo's own config is used when it has one; otherwise a temporary config that only
     points at tsconfig.json (so path aliases resolve) and stops at node_modules. An empty result is not trusted."""
-    exe = root / "node_modules" / ".bin" / "depcruise"
-    if not exe.exists():
+    exe = shutil.which("depcruise", path=str(root / "node_modules" / ".bin"))     # npm makes a .cmd beside it on Windows
+    if not exe:
         return False, ""
     js = sorted(f for f in fileset if PurePosixPath(f).suffix in JS_EXT and not f.startswith("node_modules/"))
     if not js:
@@ -558,10 +560,10 @@ def _depcruise(root: Path, fileset: set[str], pairs: set) -> tuple[bool, str]:
             opts = {"doNotFollow": {"path": "node_modules"}, "tsPreCompilationDeps": True}
             if (root / "tsconfig.json").exists():
                 opts["tsConfig"] = {"fileName": "tsconfig.json"}
-            cfg.write_text("module.exports = " + json.dumps({"options": opts}) + ";\n")
+            T.write(cfg, "module.exports = " + json.dumps({"options": opts}) + ";\n")
         try:
-            out = subprocess.run([str(exe), "--config", str(cfg), "--output-type", "json", *targets], cwd=root,
-                                 capture_output=True, text=True, timeout=180)
+            out = subprocess.run([exe, "--config", str(cfg), "--output-type", "json", *targets], cwd=root,
+                                 capture_output=True, **T.TEXT, timeout=180)
             data = json.loads(out.stdout)
         except (OSError, subprocess.SubprocessError, ValueError):
             return False, "dependency-cruiser is installed but didn't run; built-in scan used"
@@ -582,10 +584,10 @@ def _depcruise(root: Path, fileset: set[str], pairs: set) -> tuple[bool, str]:
 # ---------------------------------------------------------------- Outside services
 
 def load_services(extra: Path | None = None) -> list[dict]:
-    data = json.loads((HERE / "services.json").read_text())["services"]
+    data = T.load_json(HERE / "services.json")["services"]
     if extra and extra.exists():
         with contextlib.suppress(OSError, ValueError):
-            data = json.loads(extra.read_text()).get("services", []) + data
+            data = T.load_json(extra).get("services", []) + data
     return data
 
 

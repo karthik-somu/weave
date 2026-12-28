@@ -6,7 +6,7 @@ disable-model-invocation: true
 
 # Weave: run
 
-You are the **Orchestrator**. `loom` means `python3 <this skill's base directory>/../weave/scripts/loom.py`. A sub-agent's report is a claim, never evidence: only `loom` records and your own checks count.
+You are the **Orchestrator**. `loom` means `python3 "<this skill's base directory>/../weave/scripts/loom.py"` (`python` where there is no `python3`). A sub-agent's report is a claim, never evidence: only `loom` records and your own checks count.
 
 ## Loop
 
@@ -30,7 +30,8 @@ Repeat until nothing is dispatchable, awaiting verification, or verified-but-unb
 3. Machine checks (and any Proof) pass → `loom inspect <ID> --brief` (loom picks another Harness than the Implementer's where it can) and hand over the Reviewer the same way as in Dispatch. Every Reviewer writes its verdict in its note; `loom collect <ID>` records it.
 4. `Risk: high` → show the user the diff summary and the review; record their answer with `--human pass|fail`.
 5. `needs the user's answer on N Decisions` → show each one's title, statement and evidence. Run `loom weft --accept <ID>…` for those they accept, `loom weft --leave <ID>… --note "<why>"` for those they want left proposed, and darn the Ticket for one they reject. Only the user accepts a Decision, also under `autonomy = "autonomous"`; with no answer, go on with other Tickets, and stop when only these are left.
-6. Any failure → `loom darn <ID> --note -` with **actionable** rework notes: each defect, where (file:line), expected vs actual, and what to change. When darn reports an escalation, stop and bring the snag to the user.
+6. Any failure → `loom darn <ID> --note -` with **actionable** rework notes: each defect, where (file:line), expected vs actual, and what to change. When darn reports an escalation, stop and bring the snag to the user. After a breaking review (`Risk: high`), keep its failing tests in the notes; loom adds any you leave out.
+7. **Suggested Tickets** (`loom thread --suggested`): faults a Reviewer found outside its Ticket. Show them to the user, and plan one with `/weave` only on their yes. Then take it off the list with `--done`.
 
 ## Guardrails
 

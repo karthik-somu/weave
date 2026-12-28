@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Unravel
 
-`loom` means `python3 <this skill's base directory>/scripts/loom.py`.
+`loom` means `python3 "<this skill's base directory>/scripts/loom.py"` (`python` where there is no `python3`).
 
 Describe how the repo is built, in the code's own terms: what exists, how it connects, where it came from. Write only inside `.orchestrator/`; leave code and commits to the user. When something is out of date, name the files that changed.
 

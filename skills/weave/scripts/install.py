@@ -1,0 +1,379 @@
+#!/usr/bin/env python3
+"""install: put weave on this computer, update it and take it away again (v0.30, ADR-0042). Standard library only.
+
+    python install.py [--clone] [--only SKILL] [SKILLS-FOLDER...]      what install.sh and install.ps1 run
+
+A release for one system unpacks to a folder with `skills/` in it. Its one copy goes to `~/.weave/app`, and each Harness's
+skills folder gets a link to every skill there (a junction on Windows, which needs no special right). `--clone` links to
+the checkout this file is in and copies nothing: for working on weave itself. It asks nothing, installs nothing else and
+never looks for a newer version by itself. `loom update` and `loom uninstall` are at the end."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+
+try:
+    import system
+except ModuleNotFoundError as exc:
+    sys.exit(f"install: this release is for another system than this one ({exc.name}.py isn't in it)")
+import textio as T
+
+REPO = "karthik-somu/weave"
+SKILLS = ("weave", "weave-run", "weave-pause", "weave-move", "unravel", "weave-help")
+GONE = ("weave-status",)       # replaced by /unravel and /weave-run in v0.5.0
+RECORD = "install.json"        # in the copy: its version, and where its links are
+PARTS = {"mac": ("on_unix.py", "on_mac.py"), "linux": ("on_unix.py", "on_linux.py"), "windows": ("on_windows.py",)}
+# What weave keeps in ~/.weave beside the copy. Anything else there is another computer's work (ADR-0023) and stays.
+STATE = ("allowances.json", "base-merge.json", "bin", "computer-id", "locks", "queue-timer.json", "queue.json", "queue.lock",
+         "queue.log", "welcome.html", "welcomed")
+CALLS = """First command, in the Harness you use (open a repo there first):
+  Claude Code    /weave <objective>     (reads ~/.claude/skills)
+  Codex          $weave <objective>     (type $ to mention a skill; reads ~/.agents/skills)
+  OpenCode       @weave <objective>     (mention the skill by name; reads ~/.agents/skills)
+  Hermes         /weave <objective>     (reads ~/.hermes/skills)
+  Antigravity    /weave <objective>     (reads ~/.gemini/config/skills and ~/.agents/skills)
+  Cursor         /weave <objective>     (reads ~/.agents/skills and ~/.claude/skills)
+  Grok Build     /weave <objective>     (reads ~/.agents/skills)
+  Pi             /skill:weave <objective>  (reads ~/.agents/skills)
+The first /weave or /unravel on this computer opens the welcome page in your browser; /weave-help opens it again."""
+
+
+class InstallError(Exception):
+    pass
+
+
+def base() -> Path:
+    return Path.home() / ".weave"
+
+
+def app() -> Path:
+    return base() / "app"
+
+
+def here() -> Path:
+    """The folder that holds `skills/` with this file in it: a release that was unpacked, a clone, or the copy."""
+    return Path(__file__).resolve().parents[3]
+
+
+def version(top: Path) -> str:
+    m = re.search(r'^LOOM_VERSION = "([^"]+)"', T.read(top / "skills" / "weave" / "scripts" / "loom.py"), re.M)
+    return m[1] if m else "?"
+
+
+def newer(a: str, b: str) -> bool:
+    def key(v: str) -> list[int]:
+        return [int(x) for x in re.findall(r"\d+", v)]
+    return key(a) > key(b)
+
+
+def record() -> dict:
+    with contextlib.suppress(OSError, ValueError):
+        d = T.load_json(app() / RECORD)
+        if isinstance(d, dict) and isinstance(d.get("links"), dict):
+            return d
+    return {}
+
+
+def size(top: Path) -> str:
+    return f"{sum(p.stat().st_size for p in top.rglob('*') if p.is_file()) / 1e6:.1f} MB"
+
+
+# ---------------------------------------------------------------- links
+
+def target(p: Path) -> Path | None:
+    """Where a link or a junction leads, there or not; None for anything else."""
+    try:
+        t = os.readlink(p)
+    except (OSError, ValueError):
+        return None
+    t = t.removeprefix("\\\\?\\")
+    return Path(os.path.normpath(p.parent / t))
+
+
+def unlink(p: Path) -> None:
+    os.rmdir(p) if system.WINDOWS and not os.path.islink(p) else os.unlink(p)
+
+
+def link(p: Path, to: Path) -> None:
+    if system.WINDOWS:
+        import _winapi
+        _winapi.CreateJunction(str(to), str(p))
+    else:
+        p.symlink_to(to)
+
+
+def default_dests() -> list[Path]:
+    home = Path.home()
+    return [home / ".claude/skills", home / ".agents/skills"] + [d for d in (home / ".hermes/skills", home / ".gemini/config/skills") if d.is_dir()]
+
+
+def is_weave(t: Path) -> bool:
+    """Does a skill's link lead to weave, in a clone or the copy, or nowhere any more? Any other link is the user's own."""
+    return not t.exists() or (t.parent / "weave" / "scripts" / "loom.py").is_file()
+
+
+def place_links(top: Path, links: dict[str, list[str]], again: bool = False) -> list[str]:
+    """`again`: an update, which brings back no folder and takes over no link that leads to a clone by now."""
+    said = []
+    for dest, skills in links.items():
+        d = Path(dest)
+        if again and not d.is_dir():
+            said.append(f"skipped {d}: the folder is gone")
+            continue
+        d.mkdir(parents=True, exist_ok=True)
+        done = []
+        for s in skills:
+            p, to = d / s, top / "skills" / s
+            if target(p) is None and os.path.lexists(p):
+                said.append(f"skipped {p}: it exists and is not a link")
+                continue
+            if (t := target(p)) != to:
+                if t is not None and (not is_weave(t) or again and t.exists() and not system.inside(t, app())):
+                    said.append(f"skipped {p}: it links to {t}")
+                    continue
+                if t is not None:
+                    unlink(p)
+                link(p, to)
+            done.append(s)
+        said.append(f"{d}: " + (", ".join(done) or "nothing"))
+        for s in GONE:
+            t = target(d / s)
+            if t and t.name == s and t.parent.name == "skills" and not t.exists():
+                unlink(d / s)
+                said.append(f"removed {d / s}: /unravel and /weave-run replaced it")
+    return said
+
+
+def take_links(links, keep: dict[str, list[str]] = {}) -> list[Path]:
+    """Remove the links into the copy that `keep` doesn't name. Any other link or folder stays."""
+    out = []
+    for d in {Path(x) for x in links}:
+        for p in sorted(d.iterdir()) if d.is_dir() else []:
+            t = target(p)
+            if t and system.inside(t, app()) and p.name not in keep.get(str(d), []):
+                unlink(p)
+                out.append(p)
+    return out
+
+
+# ---------------------------------------------------------------- this computer
+
+def busy() -> str:
+    """The project whose Unattended run is going on: weave doesn't change under it."""
+    import loom as L
+    root = L.treadle.claimed().get("root") or ""
+    if not root or not (Path(root) / ".orchestrator" / "config.toml").exists():
+        return ""
+    try:
+        return root if L.U.active(L.Loom(root=Path(root))) else ""
+    except Exception:             # it can't be read, so it can't be said to be over
+        return root
+
+
+def refuse_if_busy(what: str) -> None:
+    if root := busy():
+        raise InstallError(f"an Unattended run goes on in {root}, so weave isn't {what} now. Wait until it is done, or end it there with `loom treadle --stop`")
+
+
+def missing() -> list[str]:
+    out = []
+    try:
+        system.shell("true")
+    except FileNotFoundError:
+        out.append("Git for Windows (https://git-scm.com/download/win), whose sh runs your project's commands")
+    else:
+        if not system.WINDOWS and not shutil.which("git"):
+            out.append("git")
+    return out
+
+
+def loom_line(*args: str) -> str:
+    return system.join([system.python(), str(app() / "skills" / "weave" / "scripts" / "loom.py"), *args])
+
+
+def swap(new: Path) -> None:
+    """Put the finished copy in place. At any moment, a whole one is there or beside it."""
+    old = base() / "app.old"
+    if os.path.lexists(old):
+        system.rmtree(old)
+    try:
+        if app().exists():
+            os.rename(app(), old)
+        try:
+            os.rename(new, app())
+        except OSError:
+            if old.exists():
+                os.rename(old, app())
+            raise
+    except OSError as exc:
+        raise InstallError(f"{app()} can't be replaced now: {exc}. Close what has it open (a terminal in that folder, a running loom) and "
+                           "run this again. The version that was there still works") from exc
+    if old.exists():
+        with contextlib.suppress(OSError):
+            system.rmtree(old)
+
+
+def install(source: Path, only: list[str], dests: list[Path], again: bool = False) -> list[str]:
+    """Copy `source` to ~/.weave/app and link to it. `again`: an update, so the links stay where they are."""
+    refuse_if_busy("replaced")
+    if wrong := [s for s in only if not (source / "skills" / s).is_dir()]:
+        raise InstallError(f"no skill '{wrong[0]}'; there are {', '.join(SKILLS)}")
+    was, there = record(), [s for s in SKILLS if (source / "skills" / s).is_dir()]
+    links: dict[str, list[str]] = dict(was.get("links", {}))
+    all_in = set(was.get("all", []))
+    if not again:
+        for d in map(str, dests or default_dests()):
+            if only and d not in all_in:
+                links[d] = sorted({*links.get(d, []), *only})
+            elif not only:
+                all_in.add(d)
+    links |= {d: there for d in all_in}
+    new = base() / "app.new"
+    if os.path.lexists(new):
+        system.rmtree(new)
+    base().mkdir(parents=True, exist_ok=True)
+    others = {x for name, parts in PARTS.items() for x in parts} - set(PARTS[system.NAME])
+    shutil.copytree(source / "skills", new / "skills", ignore=lambda d, names: [n for n in names if n == "__pycache__" or n in others])
+    if (source / "LICENSE").is_file():
+        shutil.copy(source / "LICENSE", new / "LICENSE")
+    clones = sorted({str(t.parents[1]) for d, names in links.items() for s in names if not again and (t := target(Path(d) / s)) and is_weave(t) and not system.inside(t, app())})
+    T.write(new / RECORD, json.dumps({"version": version(source), "system": system.NAME, "all": sorted(all_in), "links": links}, indent=1) + "\n")
+    swap(new)
+    said = place_links(app(), links, again)
+    said += [f"removed {p}" for p in take_links(links, links)]
+    before = f" (was {was['version']})" if was.get("version") not in (None, version(app())) else ""
+    said.insert(0, f"weave {version(app())}{before} for {'Linux (WSL)' if system.is_wsl() else system.TITLE}, {size(app())}, in {app()}")
+    said += [f"The skills no longer link to {c}. Delete that folder yourself if you don't work on weave there" for c in clones]
+    return said
+
+
+# ---------------------------------------------------------------- loom update, loom uninstall
+
+def asset() -> str:
+    return f"weave-{system.NAME}.zip"
+
+
+def download(to: Path) -> Path:
+    """The newest release for this system, with the user's own GitHub sign-in, or without one once the repo is public."""
+    out, why = to / asset(), ""
+    if gh := shutil.which("gh"):
+        r = subprocess.run([gh, "release", "download", "--repo", REPO, "--pattern", asset(), "--dir", str(to)], capture_output=True, **T.TEXT,
+                           stdin=subprocess.DEVNULL, timeout=600)
+        if r.returncode == 0 and out.is_file():
+            return out
+        why = (r.stderr or r.stdout).strip().splitlines()[-1:] or [""]
+        why = f"gh says: {why[0]}"
+    try:
+        with urllib.request.urlopen(f"https://github.com/{REPO}/releases/latest/download/{asset()}", timeout=60) as r:
+            out.write_bytes(r.read())
+        return out
+    except (OSError, urllib.error.URLError) as exc:
+        raise InstallError("the newest release can't be downloaded: " + (why or f"{exc}. While weave's repo is private this needs GitHub's CLI, "
+                           "signed in with `gh auth login` (https://cli.github.com)")) from exc
+
+
+def unpack(file: Path, to: Path) -> Path:
+    try:
+        with zipfile.ZipFile(file) as z:
+            z.extractall(to)
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise InstallError(f"{file} isn't a weave release: {exc}") from exc
+    if not (to / "skills/weave/scripts/install.py").is_file():
+        raise InstallError(f"{file} isn't a weave release: it has no skills/weave/scripts/install.py")
+    return to
+
+
+def update(file: str) -> None:
+    """`loom update`: only when the user runs it. The new version puts itself in place."""
+    if not record():
+        at = here()
+        raise InstallError(f"this weave runs from a clone, {at}: `git pull` there updates it. To move to an installed copy, run the install command in weave's README")
+    refuse_if_busy("updated")
+    if not system.inside(here(), app()):
+        raise InstallError(f"this weave runs from a clone, {here()}: `git pull` there updates it. There is an installed copy too; to update that one: {loom_line('update')}")
+    with tempfile.TemporaryDirectory(prefix="weave-") as d:
+        top = unpack(Path(file).expanduser() if file else download(Path(d)), Path(d) / "new")
+        now, new = record()["version"], version(top)
+        if not file and not newer(new, now):
+            return print(f"weave {now} is the newest release" + (f" ({new} is the newest one published)" if new != now else ""))
+        r = subprocess.run([sys.executable, "-B", str(top / "skills/weave/scripts/install.py"), "--again"], cwd=Path.home())
+        if r.returncode:
+            raise InstallError("the update didn't go through; the reason is above")
+
+
+def uninstall(go: bool) -> None:
+    """`loom uninstall`: what it would remove, or with --go remove it."""
+    was = record()
+    if not was:
+        raise InstallError(f"there is no installed copy of weave here: this one runs from a clone, {here()}. Delete the links in your skills folders, then the clone")
+    dests = [*was["links"], *map(str, default_dests())]
+    links = sorted({str(p) for x in dests if Path(x).is_dir() for p in Path(x).iterdir() if (t := target(p)) and system.inside(t, app())})
+    state = [base() / x for x in STATE if os.path.lexists(base() / x)]
+    rest = sorted(p.name for p in base().iterdir() if p.name not in {*STATE, "app", "app.new", "app.old"})
+    stays = f"{base()} stays, with work other computers sent here: {', '.join(rest)}" if rest else ""
+    if not go:
+        print("\n".join(["this removes weave from this computer:", f"  {app()} (weave {was['version']})", *(f"  {x}" for x in links),
+                         *(f"  {p}" for p in state), *([f"  the timer {system.timer_name()}"] if system.timer_there() else []),
+                         "Your projects keep their .orchestrator/ folders.", *([stays] if stays else []),
+                         f"To do it, run it yourself: {loom_line('uninstall', '--go')}"]))
+        return
+    refuse_if_busy("removed")
+    if system.timer_there():
+        system.timer_remove()
+        if system.timer_there():
+            raise InstallError(f"the timer {system.timer_name()} can't be removed, so nothing was")
+    os.chdir(Path.home())          # no folder that anything is in can be removed on Windows
+    take_links(dests)
+    for p in [base() / "app.new", base() / "app.old", app(), *state]:
+        if p.is_dir():
+            system.rmtree(p)
+        elif os.path.lexists(p):
+            p.unlink()
+    if not rest:
+        base().rmdir()
+    print("weave is removed from this computer. Your projects keep their .orchestrator/ folders." + (f"\n{stays}" if stays else ""))
+
+
+def main(argv: list[str] | None = None) -> int:
+    T.std()
+    ap = argparse.ArgumentParser(prog="install", description="Install weave for this computer.")
+    ap.add_argument("dests", nargs="*", metavar="SKILLS-FOLDER", help="only these folders (default: every Harness's that is here)")
+    ap.add_argument("--only", action="append", default=[], metavar="SKILL", help="only this skill, such as unravel")
+    ap.add_argument("--clone", action="store_true", help="link to this checkout instead of copying it")
+    ap.add_argument("--again", action="store_true", help=argparse.SUPPRESS)
+    a = ap.parse_args(argv)
+    dests = [Path(os.path.abspath(os.path.expanduser(d))) for d in a.dests]
+    try:
+        if a.clone:
+            if wrong := [s for s in a.only if not (here() / "skills" / s).is_dir()]:
+                raise InstallError(f"no skill '{wrong[0]}' in {here() / 'skills'}")
+            said = [f"weave {version(here())} for {system.TITLE}, linked to {here()}",
+                    *place_links(here(), {str(d): a.only or list(SKILLS) for d in dests or default_dests()})]
+        else:
+            said = install(here(), a.only, dests, a.again)
+    except (InstallError, *T.BAD_FILE) as exc:
+        print(f"install: {T.explain(exc) if isinstance(exc, T.BAD_FILE) else exc}", file=sys.stderr)
+        return 1
+    print("\n".join(said))
+    for x in missing():
+        print(f"missing: {x}. weave needs it and doesn't install it")
+    if not a.again:
+        print(f"\n{CALLS}")
+        if not a.clone:
+            print(f"\nTo update:  {loom_line('update')}\nTo remove:  {loom_line('uninstall')}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

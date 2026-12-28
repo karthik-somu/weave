@@ -13,13 +13,17 @@ import fnmatch
 import json
 import math
 import os
+import queue
 import re
-import select
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+import system
+import textio as T
 
 HOUR = 3600
 READ_TIMEOUT = 60
@@ -88,22 +92,21 @@ class Reading:
 
 MONTHS = {m: i for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
 DAYS = {d: i for i, d in enumerate("mon tue wed thu fri sat sun".split())}
-WHEN = re.compile(r"resets\s+(?:in\s+(?P<in>[\dhm ]+)|(?:(?P<mon>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2})(?:,?\s+(?P<year>\d{4}))?(?:,?\s+at)?\s+|(?P<wday>[A-Za-z]{3})[a-z]*\s+)?"
-                  r"(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m))(?:\s*\((?P<tz>[A-Za-z_/+\-0-9]+)\))?", re.I)
+WHEN = re.compile(r"(?:\bresets?|\btry again)\s+(?:in\s+(?P<in>(?:\d+\s*[dhm][a-z]*[ ,]*)+)|(?:at\s+)?(?:(?P<mon>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(?P<year>\d{4}))?(?:,?\s+at)?\s+"
+                  r"|(?P<wday>[A-Za-z]{3})[a-z]*\s+(?:at\s+)?)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m))(?:\s*\((?P<tz>[A-Za-z_/+\-0-9]+)\))?", re.I)
 
 
 def when(text: str, now: float) -> float:
-    """The moment in `resets Jan 3, 2027 at 2pm (Asia/Singapore)`, `resets 3:45pm` or `resets Mon 12:00am`; 0 when there is none."""
+    """The moment in `resets Jan 3, 2027 at 2pm (Asia/Singapore)`, `resets Mon 12:00am`, `will reset at 3pm`, `try again at 3:14 PM`
+    or `try again at Dec 28th, 2026 3:14 PM`; 0 when there is none."""
+    if m := re.search(r"limit reached\|(\d{10})\b", text):     # older Claude Code: seconds since 1970
+        return float(m[1])
     m = WHEN.search(text)
     if not m:
         return 0.0
     if m["in"]:
-        return now + sum(int(n) * (HOUR if u == "h" else 60) for n, u in re.findall(r"(\d+)\s*([hm])", m["in"]))
-    zone = None
-    if m["tz"]:
-        with contextlib.suppress(Exception):   # no time zone data on this computer: read it as local time
-            from zoneinfo import ZoneInfo
-            zone = ZoneInfo(m["tz"])
+        return now + sum(int(n) * {"d": 24 * HOUR, "h": HOUR, "m": 60}[u.lower()] for n, u in re.findall(r"(\d+)\s*([dhm])", m["in"], re.I))
+    zone = system.zone(m["tz"]) if m["tz"] else None      # one this computer doesn't know is read as local time
     here = dt.datetime.fromtimestamp(now, zone) if zone else dt.datetime.fromtimestamp(now)
     at = here.replace(hour=int(m["h"]) % 12 + (12 if m["ap"].lower() == "pm" else 0), minute=int(m["m"] or 0), second=0, microsecond=0)
     try:
@@ -173,35 +176,33 @@ def parse_antigravity(d: dict, now: float) -> Reading:
 
 
 def _ask(cmd: list[str]) -> str:
-    q = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=READ_TIMEOUT, env=clean_env(), cwd=Path.home())
+    q = subprocess.run(system.program(cmd), stdin=subprocess.DEVNULL, capture_output=True, **T.TEXT, timeout=READ_TIMEOUT, env=clean_env(), cwd=Path.home())
     return q.stdout
 
 
 def _codex(exe: str) -> tuple[dict, dict]:
     """(limits, account) from `codex app-server`: one JSON message per line."""
-    p = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=clean_env(), cwd=Path.home())
-    buf, end = b"", time.time() + READ_TIMEOUT
+    p = system.start([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=clean_env(), cwd=Path.home())
+    end, lines = time.time() + READ_TIMEOUT, queue.Queue()
+
+    def listen() -> None:         # a pipe can't be waited on with a time limit on Windows
+        for line in p.stdout:
+            lines.put(line)
+        lines.put(None)
+    ear = threading.Thread(target=listen, daemon=True)
+    ear.start()
 
     def send(**m) -> None:
         p.stdin.write(json.dumps(m).encode() + b"\n")
         p.stdin.flush()
 
     def answer(i: int) -> dict:
-        nonlocal buf
-        while time.time() < end:
-            line, nl, rest = buf.partition(b"\n")
-            if nl:
-                buf = rest
+        with contextlib.suppress(queue.Empty):
+            while (line := lines.get(timeout=max(0.0, end - time.time()))) is not None:
                 with contextlib.suppress(ValueError):
                     m = json.loads(line)
                     if isinstance(m, dict) and m.get("id") == i and "method" not in m:
                         return m
-                continue
-            if select.select([p.stdout], [], [], 1)[0]:
-                got = os.read(p.stdout.fileno(), 65536)
-                if not got:
-                    break
-                buf += got
         return {}
     try:
         send(id=1, method="initialize", params={"clientInfo": {"name": "weave", "title": None, "version": "0"}})
@@ -213,9 +214,10 @@ def _codex(exe: str) -> tuple[dict, dict]:
         send(id=3, method="account/read", params={})
         return limits, answer(3).get("result") or {}
     finally:
-        p.kill()
+        system.end_tree(p, hard=True)
         p.wait()
-        for f in (p.stdin, p.stdout):
+        ear.join(5)
+        for f in (p.stdin, *([] if ear.is_alive() else [p.stdout])):
             with contextlib.suppress(OSError):
                 f.close()
 
@@ -243,14 +245,41 @@ def read(harness: str, program: str = "", now: float | None = None) -> Reading:
 
 # ---------------------------------------------------------------- a Session that was refused
 
-LIMIT = re.compile(r"[^\n\"]{0,80}(?:hit your (?:[\w-]+ )?limit|usage limit|rate limit(?:ed| reached| exceeded)|quota (?:exceeded|exhausted|reached)|limit reached"
-                   r"|out of usage credits)[^\n\"]{0,160}", re.I)
+# Each Harness's own words, at the start of its message: a Session that only writes about limits isn't stopped by one.
+OWN = {
+    # Claude Code's docs, "Error reference", and the older "Claude AI usage limit reached"
+    "claude-code": re.compile(r"(?:You.ve hit your (?:[\w.-]+ ){0,3}limit(?=\s*(?:$|[.,|\u00b7\u2219\u2022(]))|(?:Claude (?:AI )?)?usage limit reached\b|You.re out of (?:usage credits|extra usage)\b)", re.I),
+    # codex-rs/protocol/src/error.rs, read on 2026-12-28; `codex exec` prints it after "ERROR:"
+    "codex": re.compile(r"(?:You.ve hit your usage limit(?=\s*(?:$|[.,]|for\b|or\b))|Quota exceeded\.|Your workspace is out of credits\.|You hit your spend cap)", re.I),
+}
+# one whose words weave hasn't seen: a short last line that is about a limit and nothing else
+ANY = re.compile(r"(?:You.ve (?:hit|reached) your (?:[\w.-]+ ){0,3}(?:limit|quota)|(?:[\w.-]+ ){0,3}(?:usage|rate|session|weekly|daily) limit (?:reached|exceeded)|(?:[\w.-]+ ){0,2}quota (?:exceeded|exhausted|reached))\b", re.I)
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+FULL = 90                # percent used from which a refusal is believed: readings are whole numbers and a little late
 
 
-def limit_hit(text: str, now: float) -> tuple[str, float] | None:
-    """(what it said, when it resets or 0) when the end of a Session's log shows that a limit stopped it."""
-    hits = LIMIT.findall(text[-6000:])
-    return (hits[-1].strip(), when(hits[-1], now)) if hits else None
+def limit_hit(text: str, now: float, harness: str) -> tuple[str, float] | None:
+    """(what it said, when it resets or 0) when the last thing a stopped Session's Harness said is that a limit is reached.
+    `text`: Claude Code's own result message, or the end of another Harness's log."""
+    text = ANSI.sub("", text).strip()
+    if harness == "claude-code":
+        said = [text] if len(text) <= 400 else []
+    else:
+        lines = [x.strip() for x in text[-6000:].splitlines() if x.strip()]
+        if harness == "codex":
+            said = [m[1] for x in lines if (m := re.match(r"(?:\[[^\]]*\]\s*)?ERROR:\s*(.+)", x))][-1:]
+        else:
+            said = [x for x in (re.sub(r"^(?:\[[^\]]*\]\s*)?(?:error:\s*)?", "", y, flags=re.I) for y in lines[-3:]) if len(x) <= 200]
+    for x in said:
+        if OWN.get(harness, ANY).match(x):
+            return " ".join(x.split())[:240], when(x, now)
+    return None
+
+
+def agrees(r: Reading, now: float) -> float | None:
+    """What the Allowance says of a refusal: None when nothing of it is used up, else when what is used up resets (0: not said)."""
+    full = [w.resets for w in r.windows if w.used >= FULL and (not w.resets or w.resets > now)]
+    return max(full) if full else 0.0 if r.refused else None
 
 
 # ---------------------------------------------------------------- may it be used, and which one first
@@ -300,7 +329,7 @@ def store_path() -> Path:
 
 def _load() -> dict:
     with contextlib.suppress(OSError, ValueError):
-        d = json.loads(store_path().read_text())
+        d = T.load_json(store_path())
         return d if isinstance(d, dict) else {}
     return {}
 
@@ -309,7 +338,7 @@ def _save(d: dict) -> None:
     p = store_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(d, indent=1))
+    T.write(tmp, json.dumps(d, indent=1))
     tmp.replace(p)
 
 

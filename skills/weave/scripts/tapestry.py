@@ -11,6 +11,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import textio as T
+
 PAGE = r"""<!doctype html>
 <html lang="en">
 <head>
@@ -1043,7 +1045,7 @@ def render_shell(viz: bool = True) -> str:
     """The fixed page. The vendored Graphviz is inlined, so it draws offline from file:// with no fetch (ADR-0012)."""
     if not (viz and VENDOR.exists()):
         return PAGE
-    js = VENDOR.read_text().replace("</script", "<\\/script")
+    js = T.read(VENDOR).replace("</script", "<\\/script")
     return PAGE.replace("<script>\nlet S = null", f"<script>{js}</script>\n<script>\nlet S = null", 1)
 
 

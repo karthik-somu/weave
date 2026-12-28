@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import quick
+from quick import bin_of, git_ssh, shell_path, slash, system, told_by_sh
 from test_loom import L, LOOM, LoomTestCase, sh
 from test_harness import fake_bin, wait_for
 
@@ -34,6 +35,9 @@ class PlaceTests(unittest.TestCase):
     """The placement rule alone: pin, then [placement], then each default row."""
 
     def setUp(self):
+        patch = mock.patch.object(system, "WINDOWS", False)     # a main computer that isn't a PC
+        patch.start()
+        self.addCleanup(patch.stop)
         self.ms = MA.load({"machine": {"mini": {"labels": ["computer-use"]}, "tower": {"labels": ["gpu"]}}})
         self.no: dict[str, str] = {}
         self.harness = {"main": "claude-code", "mini": "codex", "tower": "codex"}
@@ -94,7 +98,9 @@ class PlaceTests(unittest.TestCase):
         self.assertIsNone(self.at(needs=["computer-use"]))
         self.assertIsNone(self.at(needs=["computer-use"], pin="main"))   # not even a pin takes your screen
         self.ms["main"].labels.add("computer-use")
-        self.assertEqual(self.at(needs=["computer-use"]), "main")
+        for name, want in (("mac", "main"), ("windows", None), ("linux", None)):       # ADR-0041: no Harness has it there
+            with mock.patch.object(system, "NAME", name):
+                self.assertEqual(self.at(needs=["computer-use"]), want, name)
 
     def test_a_need_nobody_is_labelled_for_waits(self):
         self.assertEqual(self.at(needs=["gpu"]), "tower")
@@ -171,14 +177,15 @@ class Case(LoomTestCase):
         super().setUp()
         self.repo = Path(os.path.realpath(self.repo))
         self.base = Path(os.path.realpath(self.base))
-        self.bin = Path(self.env["PATH"].split(":")[0])
+        self.bin = bin_of(self.env)
         self.hc = self.base / "hc"
         self.home = self.hc / "homes" / "mini"
         self.home.mkdir(parents=True)
-        (self.home / ".profile").write_text(f'export PATH="{self.bin}:$PATH"\n')
+        (self.home / ".profile").write_text(f'export PATH="{shell_path(self.bin)}:$PATH"\n')
         self.env.update(FAKE_HC=str(self.hc), CLAUDECODE="1", WEAVE_WAIT_POLL="0.2")
         for name in ("hc", "ssh"):
-            fake_bin(self.bin, name, f'exec "{sys.executable}" "{FAKE}" {name} "$@"')
+            fake_bin(self.bin, name, f'exec "{sys.executable}" -X utf8 "{FAKE}" {name} "$@"')
+        self.env.update(git_ssh(self.bin))
         for name in ("claude", "codex"):
             fake_bin(self.bin, name, f"echo {name} 1.0")
         self.line("connected")
@@ -262,12 +269,12 @@ class DispatchTests(Case):
         self.assertTrue(wait_for(lambda: (self.hc / "sent-mini-t1.txt").exists()))
         brief = (self.hc / "sent-mini-t1.txt").read_text()
         # every path in the brief exists there; none points at this machine
-        self.assertNotIn(str(self.repo), brief)
-        self.assertNotIn(str(LOOM.parent.parent), brief)
-        named = re.findall(rf"{re.escape(str(rwt))}/\.weave/brief/[^\s,;)]+", brief)
+        self.assertNotIn(slash(self.repo), brief)
+        self.assertNotIn(slash(LOOM.parent.parent), brief)
+        named = re.findall(rf"{re.escape(told_by_sh(rwt))}/\.weave/brief/([^\s,;)]+)", brief)
         self.assertGreaterEqual(len(named), 3)
         for p in named:
-            self.assertTrue(Path(p).exists(), p)
+            self.assertTrue((rwt / ".weave/brief" / p).exists(), p)
         self.assertIn("You are on mini, another computer", brief)
         self.assertEqual(sh("git status --porcelain", rwt), "")
         s = self.state("auth/01")
@@ -514,7 +521,7 @@ class UnreachableTests(Case):
         (self.bin / "ssh").write_text("#!/bin/sh\nexit 255\n")
         self.assertIn("finished on mini, and nothing is recorded yet", self.loom("collect", "auth/01"))
         self.assertEqual(self.state("auth/01")["state"], "IN_PROGRESS")
-        fake_bin(self.bin, "ssh", f'exec "{sys.executable}" "{FAKE}" ssh "$@"')
+        fake_bin(self.bin, "ssh", f'exec "{sys.executable}" -X utf8 "{FAKE}" ssh "$@"')
         self.assertIn("is done", self.loom("collect", "auth/01"))
 
     def test_a_prompt_waiting_there_and_a_terminal_that_is_gone(self):
@@ -623,7 +630,7 @@ class ScreenTests(Case):
         there = next((self.hc / "homes/tower/.weave/worktrees").glob("*/auth-01"))
         self.assertEqual((there / ".weave/evidence/a.png").read_bytes(), b"\xff\x00")
         self.assertTrue(wait_for(lambda: (self.hc / "sent-tower-t2.txt").exists()))
-        self.assertIn(f"{there}/.weave/evidence", (self.hc / "sent-tower-t2.txt").read_text())
+        self.assertIn(f"{told_by_sh(there)}/.weave/evidence", (self.hc / "sent-tower-t2.txt").read_text())
         self.loom("inspect", "auth/01", "--review", "pass")
         out = self.loom("bind", "auth/01")
         self.assertIn("tower: closed 1 terminal(s)", out)
@@ -732,6 +739,7 @@ class SameAsV020Tests(LoomTestCase):
     """v0.20's own code and this code, through the same lifecycle with no Machines: the same words, events and state."""
     OLD = "e8ef2d6"
 
+    @unittest.skipIf(system.WINDOWS, "v0.20 doesn't start on Windows")
     def test_a_whole_lifecycle_is_identical(self):
         root = LOOM.parent.parent.parent.parent
         if subprocess.run(["git", "cat-file", "-e", f"{self.OLD}^{{commit}}"], cwd=root, capture_output=True).returncode:
@@ -742,7 +750,7 @@ class SameAsV020Tests(LoomTestCase):
             (base / "proj").mkdir(parents=True)
             if which == "old":
                 (base / "code").mkdir()
-                sh(f"git -C {root} archive {self.OLD} skills README.md | tar -x -C {base}/code", base)
+                sh(f"git -C '{root}' archive {self.OLD} skills README.md | tar -x -C '{base}/code'", base)
             loom_py = base / "code/skills/weave/scripts/loom.py" if which == "old" else LOOM
             keep, self.repo = self.repo, base / "proj"
             sh("git init -q -b main && git config user.email t@t && git config user.name t && echo hi > README.md && git add . "
@@ -751,7 +759,7 @@ class SameAsV020Tests(LoomTestCase):
 
             def run(*args, stdin=None):
                 env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", CLAUDECODE="1")
-                r = subprocess.run([sys.executable, str(loom_py), *args], cwd=self.repo, env=env, capture_output=True, text=True,
+                r = subprocess.run([sys.executable, str(loom_py), *args], cwd=self.repo, env=env, capture_output=True, encoding="utf-8",
                                    input=stdin)
                 out.append(f"$ {args}\n{r.stdout}{r.stderr}")
             run("warp")
@@ -792,7 +800,9 @@ class SameAsV020Tests(LoomTestCase):
                                       for _ in (0,)))
             self.repo = keep
             for path, name in ((base / "code/skills", "SKILLS"), (root / "skills", "SKILLS"), (base, "BASE")):
-                text = text.replace(str(path.resolve()), name).replace(str(path), name)
+                for p in (str(path.resolve()), str(path)):
+                    text = text.replace(p, name).replace(json.dumps(p)[1:-1], name)
+            text = text.replace("SKILLS/unravel/reference/mapper.md", "SKILLS/weave/reference/mapper.md")     # where it was before v0.30
             text = re.sub(r"\d{4}-\d\d-\d\dT?[ \d:.+Z-]*(UTC)?", "TIME", text)
             text = re.sub(r"\d{8}T\d{6}Z(-\d+)?", "STAMP", text)
             text = re.sub(r"\b[0-9a-f]{7,40}\b", "SHA", text)

@@ -1,8 +1,8 @@
 """For CI: which parts of the tests still have to run for the code that is checked out.
 
-    python3 tests/passed.py --python 3.11 --parts 3        # prints jobs=[{"python": "3.11", "part": "1/3", "record": ...}, ...]
+    python3 tests/passed.py --python 3.11 --parts 3 [--windows]    # prints jobs=[{"on": "ubuntu-latest", "python": "3.11", "part": "1/3", "record": ...}, ...]
 
-A part that passes leaves an artifact named after the code, the Python version and the part (`record`). A part whose
+A part that passes leaves an artifact named after the code, the system, the Python version and the part (`record`). A part whose
 record is there already is left out. Artifacts, not actions/cache: a cache made on a pull request can't be read on main.
 Whenever something can't be told, the part runs."""
 from __future__ import annotations
@@ -46,18 +46,19 @@ def recorded(name: str) -> bool:
                and a["workflow_run"]["head_repository_id"] == a["workflow_run"]["repository_id"] for a in found)
 
 
-def to_run(python: str, n: int) -> list[dict]:
+def to_run(python: str, n: int, on: str = "ubuntu-latest") -> list[dict]:
     """The parts without a record. "Re-run all jobs" runs every part: whoever presses it wants the tests run."""
+    system = "-windows" if on.startswith("windows") else ""
     code, again = code_hash(), os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1"
     out = []
     for m in range(1, n + 1):
-        job = {"python": python, "part": f"{m}/{n}", "record": f"passed-{code}-py{python}-part{m}of{n}"}
+        job = {"on": on, "python": python, "part": f"{m}/{n}", "record": f"passed-{code}{system}-py{python}-part{m}of{n}"}
         try:
             done = not again and recorded(job["record"])
         except Exception as e:   # whatever went wrong, the answer is to run the tests
             print(f"couldn't look up {job['record']}, so it runs: {e!r}", file=sys.stderr)
             done = False
-        print(f"Python {python}, part {job['part']}: {'passed before with this code' if done else 'to run'}", file=sys.stderr)
+        print(f"{on}, Python {python}, part {job['part']}: {'passed before with this code' if done else 'to run'}", file=sys.stderr)
         if not done:
             out.append(job)
     return out
@@ -67,5 +68,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--python", required=True)
     ap.add_argument("--parts", type=int, required=True)
+    ap.add_argument("--windows", action="store_true", help="on Windows too, whose minutes cost twice as much")
     a = ap.parse_args()
-    print("jobs=" + json.dumps(to_run(a.python, a.parts)))
+    print("jobs=" + json.dumps(to_run(a.python, a.parts) + (to_run(a.python, a.parts, "windows-latest") if a.windows else [])))

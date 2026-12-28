@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 
 import draft
 import external
+import textio as T
 import unravel
 import workspace
 
@@ -41,7 +42,7 @@ def old_lines(root: Path, commit: str | None, path: str) -> list[str] | None:
 
 def new_lines(root: Path, path: str) -> list[str] | None:
     try:
-        return (root / path).read_text(errors="ignore").splitlines()
+        return T.read(root / path, "ignore").splitlines()
     except OSError:
         return None
 
@@ -63,7 +64,7 @@ def readme_purpose(root: Path, folder: str) -> str:
     for name in ("README.md", "README", "readme.md", "Readme.md"):
         p = root / folder / name
         if p.is_file():
-            for line in p.read_text(errors="ignore").splitlines():
+            for line in T.read(p, "ignore").splitlines():
                 s = line.strip().lstrip("#").strip()
                 if s and not s.startswith(("<!--", "![", "[!")):
                     return s[:120]

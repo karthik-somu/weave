@@ -7,9 +7,12 @@ import os
 import re
 import tempfile
 import unittest
+import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
+from quick import bin_of, slash, system
 from test_loom import L, LoomTestCase, sh
 from test_harness import fake_bin
 
@@ -23,7 +26,7 @@ import workspace  # noqa: E402
 class Case(LoomTestCase):
     def setUp(self):
         super().setUp()
-        self.bin = Path(self.env["PATH"].split(":")[0])
+        self.bin = bin_of(self.env)
 
     def lm(self) -> L.Loom:
         with mock.patch.dict(os.environ, dict(self.env, WEAVE_ROLE="orchestrator")):
@@ -42,9 +45,9 @@ class Case(LoomTestCase):
     def fake_docker(self, ls: str = "[]") -> Path:
         calls = self.base / "docker-calls"
         (self.base / "compose-ls.json").write_text(ls)
-        fake_bin(self.bin, "docker", f'''printf "%s\\n" "$*" >> {calls}
+        fake_bin(self.bin, "docker", f'''printf "%s\\n" "$*" >> '{calls}'
 case "$1 $2" in
-  "compose ls") cat {self.base / "compose-ls.json"} ;;
+  "compose ls") cat '{self.base / "compose-ls.json"}' ;;
   "volume ls") case "$*" in *project=proj-auth-01\\ *|*project=proj-auth-01) echo proj-auth-01_data ;; esac ;;
 esac
 exit 0''')
@@ -93,7 +96,7 @@ class PauseTests(Case):
         sf = self.session_file("auth/01")   # as if herdr had started it
         s = json.loads(sf.read_text()); s.update(route="herdr", ref="proj-auth-01-imp"); sf.write_text(json.dumps(s))
         calls = self.base / "hc-calls"
-        fake_bin(self.bin, "hc", f'''printf "%s\\n" "$*" >> {calls}
+        fake_bin(self.bin, "hc", f'''printf "%s\\n" "$*" >> '{calls}'
 [ "$1" = get ] && echo '{{"state":"live","status":{{"state":"working"}}}}'
 exit 0''')
         out = self.loom("tie")
@@ -281,7 +284,9 @@ class ComposeTests(Case):
             e1, e2 = lm.cmd_env(hub, self.wt("auth/01")), lm.cmd_env(hub, self.wt("auth/02"))
         self.assertEqual((e1["WEAVE_PORT_5432"], e2["WEAVE_PORT_5432"]), ("5432", "5532"))   # P + 100 × slot
         self.assertNotIn("WEAVE_PORT_OFFSET", e2)
-        self.assertIn("WEAVE_PORT_5432=5532", "\n".join(L.stack_line(lm, self.wt("auth/02"), hub)))
+        with mock.patch.dict(os.environ, self.env):
+            line = "\n".join(L.stack_line(lm, self.wt("auth/02"), hub))
+        self.assertIn("WEAVE_PORT_5432=5532", line)
 
     def test_a_port_that_would_pass_65535_waits_under_the_port_rule(self):
         self.fake_docker()
@@ -418,7 +423,7 @@ class LayoutTests(Case):
         out = self.loom("workspace", "plan")
         self.assertIn("Name a new parent folder", out)
         out = self.plan()
-        for want in (f"mv {self.here} {self.acme / 'proj'}", "git init", "/proj/", "/api/", "/proj.weave/",
+        for want in (f"mv {system.quote(self.here)} {system.quote(self.acme / 'proj')}", "git init", "/proj/", "/api/", "/proj.weave/",
                      "loom warp --repo api=api --repo proj=proj", "--apply"):
             self.assertIn(want, out)
         self.assertFalse(self.acme.exists())   # printing never moves anything
@@ -433,13 +438,18 @@ class LayoutTests(Case):
         (self.repo / "dirty.txt").write_text("x\n")
         self.assertIn("uncommitted", self.plan("--apply", ok=False))
         (self.repo / "dirty.txt").unlink()
+        if system.WINDOWS:           # the folder can't move while something works in it, as this loom does
+            with subprocess.Popen([sys.executable, "-c", "input()"], cwd=self.repo, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+                self.assertIn("not moving anything: a program or a terminal has", self.plan("--apply", ok=False))
+                p.stdin.write(b"\n")
+            self.assertTrue(self.api.exists())
         out = self.plan("--apply")
         self.assertIn("moved", out)
         self.assertFalse(self.repo.exists())
         new_wt = self.acme / "proj.weave" / "auth-01"
         self.assertTrue(new_wt.exists())
         self.assertEqual(sh("git rev-parse --abbrev-ref HEAD", new_wt).strip(), "weave/auth-01")   # repaired
-        self.assertIn(str(new_wt.resolve()), sh("git worktree list", self.acme / "proj"))
+        self.assertIn(slash(new_wt.resolve()), sh("git worktree list --porcelain -z", self.acme / "proj"))
         self.assertFalse((self.acme / ".git").exists())   # loom never runs git init
         self.assertIn("isn't a git repo yet", out)
 
@@ -453,7 +463,7 @@ class LayoutTests(Case):
     def test_warp_repo_outside_the_hub_recommends_the_layout(self):
         out = self.loom("warp", "--repo", f"api={self.api}", ok=False)
         self.assertIn("must be a folder inside the hub", out)
-        self.assertIn(f"mv {self.api} {self.here / 'api'}", out)
+        self.assertIn(f"mv {system.quote(self.api)} {system.quote(self.here / 'api')}", out)
 
 
 class SessionNameTests(unittest.TestCase):

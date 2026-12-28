@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
 import external
+import textio as T
 import workspace as ws
 
 STATUSES = ("proposed", "accepted", "superseded", "retired")
@@ -126,7 +127,7 @@ def _join(folder: str, name: str) -> str:
 
 
 def _git(cwd: Path, *args: str) -> str:
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="replace")
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, encoding="utf-8", errors="replace")
     return r.stdout if r.returncode == 0 else ""
 
 
@@ -167,7 +168,7 @@ def wrote(root: Path, f: str) -> bool:
     if PurePosixPath(f).name not in ("INDEX.md", "CHANGELOG.md"):
         return False
     with contextlib.suppress(OSError):
-        return is_generated((root / f).read_text(errors="ignore"))
+        return is_generated(T.read(root / f, "ignore"))
     return False
 
 
@@ -209,7 +210,7 @@ def summary_of(name: str, text: str, titled: bool = True) -> str:
 def _reader(root: Path):
     def read(f: str) -> str:
         with contextlib.suppress(OSError):
-            return (root / f).read_text(errors="replace")
+            return T.read(root / f, "replace")
         return ""
     return read
 
@@ -341,7 +342,7 @@ def has_any(root: Path) -> bool:
                       ":(glob)**/INDEX.md").split("\0"):
             if f and not f.startswith(".orchestrator/"):
                 with contextlib.suppress(OSError):
-                    if CODE_RE.fullmatch(frontmatter((r.path / f).read_text(errors="replace"))[0].get("code", "")):
+                    if CODE_RE.fullmatch(frontmatter(T.read(r.path / f, "replace"))[0].get("code", "")):
                         return True
     return False
 
@@ -481,7 +482,7 @@ def check(st: State | None, bases: dict[str, str] | None = None) -> list[dict]:
         if not any(x["text"] == text for x in out):
             out.append({"check": check, "file": file, "line": line, "what": what, "text": text})
 
-    trackers = [str(d.relative_to(st.root)) + "/" for d in external.tracker_dirs(st.root)]
+    trackers = [d.relative_to(st.root).as_posix() + "/" for d in external.tracker_dirs(st.root)]
     history: dict[str, bool] = {}
     blocks: dict[str, set[int]] = {}
     entries = [e for a in st.areas for e in a.entries]
@@ -493,7 +494,7 @@ def check(st: State | None, bases: dict[str, str] | None = None) -> list[dict]:
             add("unknown id", f, n, written, True)
         elif e.status in ("superseded", "retired") and not _is_history(st, f, trackers, history):
             if f not in blocks:
-                blocks[f] = _block_lines((st.root / f).read_text(errors="ignore"))
+                blocks[f] = _block_lines(T.read(st.root / f, "ignore"))
             if n in blocks[f]:
                 continue   # a decisions block says what it replaces
             now = _latest(st, e)
@@ -757,7 +758,7 @@ def outputs(st: State) -> dict[str, str]:
                f"`loom mend` writes this file.\n\n{changelog_md(st, prefix) or 'None yet.'}\n")
         if new != old:
             out[path] = new
-    trackers = [str(d.relative_to(st.root)) + "/" for d in external.tracker_dirs(st.root)]
+    trackers = [d.relative_to(st.root).as_posix() + "/" for d in external.tracker_dirs(st.root)]
     for f in sorted({f for f, _, _ in grep(st.root, "<!-- weave:start (areas|changelog|decisions)", set(st.files))}):
         old = read(f)
         if not f.endswith(".md") or is_generated(old) or any(f.startswith(t) for t in trackers):
@@ -793,7 +794,7 @@ def write(root: Path, more: State | None = None) -> list[str]:
         if not todo:
             break
         for path, text in todo.items():
-            (root / path).write_text(text)
+            T.write(root / path, text)
             done.append(path)
     return list(dict.fromkeys(done))
 
@@ -859,7 +860,7 @@ def propose(root: Path, wanted: list[str] | None = None) -> tuple[list[dict], li
     files = ws.ls_files(root)
     have = parse(files, _reader(root), [r.prefix for r in ws.repos(root)], bodies=False)
     taken = {a.code for a in have}
-    skip = {str(d.relative_to(root)) for d in external.tracker_dirs(root)}
+    skip = {d.relative_to(root).as_posix() for d in external.tracker_dirs(root)}
     kids = ws.children(root)
     out, notes = [], []
 
@@ -975,12 +976,12 @@ def create(root: Path, proposed: list[dict]) -> None:
                 for name, text in (("DECISIONS.md", "# Decisions\n"), ("README.md", f"# {p['name']}\n"
                                    + "".join(f"\n## {h}\n" for h in HEADS.get(p["kind"], HEADS["feature"])))):
                     if not (d / name).exists():
-                        (d / name).write_text(text)
+                        T.write(d / name, text)
         if p.get("root"):
             root_layout(d, p["name"])
         s = p["summary"]
         s = '"' + s.replace('"', "'") + '"' if re.search(r": |\s#|^[^\w(]", s) else s   # still YAML for other readers
-        (root / p["path"] / "INDEX.md").write_text(
+        T.write(root / p["path"] / "INDEX.md", 
             f"---\ncode: {p['code']}\nkind: {p['kind']}\nsummary: {s}\ngenerated: weave\n---\n# {p['name']}\n")
 
 
@@ -992,13 +993,13 @@ REGION = "<!-- weave:start areas -->\n<!-- weave:end areas -->"
 def root_layout(d: Path, name: str) -> None:
     """A decisions repo's root files (ADR-0030). A file that exists keeps every line; README gains the map of Areas."""
     readme = next((x for x in d.iterdir() if x.name.lower() == "readme.md"), d / "README.md")
-    text = readme.read_text() if readme.exists() else f"# {name}\n"
+    text = T.read(readme) if readme.exists() else f"# {name}\n"
     if not any(r[0] == "areas" for r in regions(text)):
-        readme.write_text(text.rstrip() + f"\n\n## Areas\n\n{REGION}\n")
+        T.write(readme, text.rstrip() + f"\n\n## Areas\n\n{REGION}\n")
     if not (d / "DECISIONS.md").exists():
-        (d / "DECISIONS.md").write_text("# Decisions\n")
+        T.write(d / "DECISIONS.md", "# Decisions\n")
     if not any(x.name.lower() == "changelog.md" for x in d.iterdir()):
-        (d / "CHANGELOG.md").write_text(f"{MARK}\n")
+        T.write(d / "CHANGELOG.md", f"{MARK}\n")
 
 
 # ---------------------------------------------------------------- `loom unravel impact <id>`

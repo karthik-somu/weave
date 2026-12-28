@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import fnmatch
 import json
 import os
 import re
@@ -23,10 +22,14 @@ from pathlib import Path
 
 import external
 import areas
+import base64
 import harness as H
+import io
 import leads
 import runtime
 import spool_far as F
+import system
+import textio as T
 import workspace
 import wtsetup
 from spool_far import Far
@@ -53,6 +56,23 @@ for p in /opt/homebrew/bin/python3 /usr/local/bin/python3 "$HOME/.local/bin/pyth
 try "$p" && exit 0
 done
 try "$("$SHELL" -lc "command -v python3" 2>/dev/null </dev/null | tail -1)"'''
+# the same for Windows, in the PowerShell every Windows has. The Store's stand-in for Python answers nothing, so it is passed over
+FIND_WINDOWS = r'''$ErrorActionPreference = "SilentlyContinue"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+"Windows"
+$all = @(Get-Command python3, python, py -All -CommandType Application | ForEach-Object { $_.Source })
+$all += @(Get-ChildItem "$env:LOCALAPPDATA\Programs\Python\Python3*\python.exe", "$env:LOCALAPPDATA\Python\*\python.exe", "$env:ProgramFiles\Python3*\python.exe" | ForEach-Object { $_.FullName })
+foreach ($p in $all) {
+  $o = & $p -c "import sys; print(sys.executable if sys.version_info >= (3, 11) else '')" 2>$null
+  if ($LASTEXITCODE -eq 0 -and $o) {
+    if ("$o".Contains(" ")) { $o = (New-Object -ComObject Scripting.FileSystemObject).GetFile("$o").ShortPath }
+    if ("$o".Contains(" ") -and -not "$p".Contains(" ")) { $o = $p }
+    if ("$o".Contains(" ")) { continue }
+    "$o"
+    break
+  }
+}'''
+TITLES = {"Darwin": "a Mac", "Linux": "Linux", "Windows": "Windows"}
 
 
 class SpoolError(Exception):
@@ -120,7 +140,16 @@ def lock_of(loom) -> dict | None:
 
 def loom_cmd(loom, *args: str) -> str:
     """A command the user can paste into any terminal."""
-    return f"cd {shlex.quote(str(loom.root))} && " + shlex.join([sys.executable, str(loom.script), *args])
+    if system.WINDOWS:
+        return system.there(loom.root, system.loom(loom.script, *args))
+    return system.there(loom.root, system.join([sys.executable, loom.script, *args]))
+
+
+def outside_cmd(loom, *args: str) -> str:
+    """The same for a command that renames the project folder: Windows does that only while no terminal has the folder open."""
+    if not system.WINDOWS:
+        return loom_cmd(loom, *args)
+    return system.from_elsewhere(loom.root, system.loom(loom.script, *args))
 
 
 def refuse_if_locked(loom, a) -> None:
@@ -157,7 +186,7 @@ def note_path(loom) -> Path:
 
 
 def save_note(loom, a) -> None:
-    text = sys.stdin.read() if a.note == "-" else Path(a.note).read_text()
+    text = sys.stdin.read() if a.note == "-" else T.read(Path(a.note))
     text = loom.clean(text.strip())
     if not text:
         raise SpoolError("the Move note is empty; leave it out instead")
@@ -168,11 +197,11 @@ def save_note(loom, a) -> None:
         raise SpoolError(f"the Move note needs a heading for: {', '.join(missing)} (write \"none\" under one with nothing)")
     p = note_path(loom)
     if p.exists() and not a.replace:
-        say(p.read_text().rstrip())
+        say(T.read(p).rstrip())
         raise SpoolError("a Move note nobody has read yet is waiting (above). Carry over what still holds, then save with "
                          "`--note - --replace`")
     loom.ensure_gitignore()
-    p.write_text(text + "\n")
+    T.write(p, text + "\n")
     os.chmod(p, 0o600)
     say(f"saved the Move note ({many(len(text.splitlines()), 'line')}). The next /weave-run reads it once; git ignores it")
 
@@ -182,7 +211,7 @@ def read_note(loom) -> list[str]:
     p = note_path(loom)
     if not p.exists():
         return []
-    text = p.read_text().rstrip()
+    text = T.read(p).rstrip()
     p.replace(p.with_name("move-note.read.md"))
     return ["Move note (written before this project changed app or computer; read once):",
             *[f"  {x}" for x in text.splitlines()], "end of the Move note"]
@@ -193,30 +222,35 @@ def read_note(loom) -> list[str]:
 def split_target(to: str) -> tuple[str, str]:
     target, _, folder = to.partition(":")
     if not target or target.startswith("-") or re.search(r"[\s;&|<>$`'\"\\]", target):
-        raise SpoolError(f"`--to` takes what ssh accepts, such as `mini` or `me@mini`, then `:FOLDER` if you want another folder")
+        raise SpoolError("`--to` takes what ssh accepts, such as `mini` or `me@mini`, then `:FOLDER` if you want another folder")
     return target, folder
 
 
 class Ssh:
-    """One computer over the user's own ssh. In `--go` every call shares one connection, so they sign in once."""
+    """One computer over the user's own ssh. In `--go` every call shares one connection, so they sign in once. The ssh of Windows
+    can't share one, so from there each call signs in by itself: a key saves typing the password every time."""
 
     def __init__(self, target: str, batch: bool, log: Path | None = None):
-        self.target, self.log, self.python, self.dir = target, log, "", ""
+        self.target, self.log, self.python, self.dir, self.system = target, log, "", "", ""
         self.opts = ["-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8"]
         if batch:
             self.opts += ["-o", "BatchMode=yes"]
+        if system.WINDOWS:
+            return
         self.dir = tempfile.mkdtemp(prefix="wsp.", dir="/tmp")     # short: a socket's path has a length limit
         self.opts += ["-o", "ControlMaster=auto", "-o", f"ControlPath={self.dir}/%C", "-o", "ControlPersist=120"]
 
     def close(self) -> None:
+        if not self.dir:
+            return
         with contextlib.suppress(OSError):
             subprocess.run(["ssh", *self.opts, "-O", "exit", self.target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-        shutil.rmtree(self.dir, ignore_errors=True)
+        system.rmtree(self.dir, ignore_errors=True)
 
     def _note(self, what: str, rc: int, err: str) -> None:
         if self.log and err.strip():
             fd = os.open(self.log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-            with os.fdopen(fd, "a", errors="replace") as fh:
+            with os.fdopen(fd, "a", encoding="utf-8", errors="replace") as fh:
                 fh.write(f"--- {what}: exit {rc}\n{err}\n")
 
     def _why(self, err: str) -> str:
@@ -227,14 +261,15 @@ class Ssh:
                  f"once yourself with `ssh {self.target}` and check it"),
                 (("could not resolve",), f"ssh can't find a computer called {self.target}"),
                 (("timed out", "no route", "unreachable", "is down"), f"{self.target} didn't answer. Is it on, awake and on the same network?"),
-                (("refused",), f"{self.target} refused the connection. On a Mac, turn on System Settings → General → Sharing → Remote Login"),
+                (("refused",), f"{self.target} refused the connection. On a Mac, turn on System Settings → General → Sharing → "
+             "Remote Login. On Windows, add the optional feature OpenSSH Server and start it. On Linux, install and start sshd"),
         ):
             if any(w in err.lower() for w in words):
                 return text
         return f"the connection to {self.target} was lost"
 
     def _run(self, what: str, command: str, feed=None) -> tuple[int, str]:
-        with tempfile.TemporaryFile("w+") as errs:
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errs:
             try:
                 p = subprocess.Popen(["ssh", *self.opts, self.target, command], stdin=subprocess.PIPE if feed else subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=errs)
@@ -266,13 +301,29 @@ class Ssh:
             return self.system
         _, out = self._run("look", "sh -c " + shlex.quote(FIND))
         lines = [x.strip() for x in out.splitlines() if x.strip()]
-        self.system = system = next((x for x in lines if x in ("Darwin", "Linux")), "")
-        if not system:
-            raise SpoolError(f"{self.target} isn't a Mac or a Linux computer. Moving to Windows isn't supported")
-        self.python = next((x for x in lines if x.startswith("/")), "")
+        self.system = next((x for x in lines if x in ("Darwin", "Linux")), "")
+        if not self.system:
+            script = base64.b64encode(FIND_WINDOWS.encode("utf-16-le")).decode()
+            _, out = self._run("look", f"powershell -NoProfile -NonInteractive -EncodedCommand {script}")
+            lines = [x.strip() for x in out.splitlines() if x.strip()]
+            self.system = "Windows" if "Windows" in lines else ""
+        if not self.system:
+            raise SpoolError(f"{self.target} isn't a Mac, a Windows PC or a Linux computer, or it runs no commands over ssh")
+        self.python = next((x for x in lines if x.startswith("/") or re.match(r"[A-Za-z]:\\", x)), "")
         if not self.python:
             raise SpoolError(f"{self.target} has no Python 3.11 or later (loom looked beyond the system's own, too). Install it there first")
-        return system
+        return self.system
+
+    @property
+    def windows(self) -> bool:
+        return self.system == "Windows"
+
+    def far(self, op: str) -> str:
+        """The command that runs one operation there. Windows gets one that cmd and PowerShell both read the same way: whichever
+        its sshd starts, there is no quote, `$` or `%` in it to read differently."""
+        if self.windows:
+            return f"{self.python} -c \"exec(bytes.fromhex('{BOOT.encode().hex()}'))\" {op}"
+        return f"{shlex.quote(self.python)} -c {shlex.quote(BOOT)} {op}"
 
     def call(self, op: str, feed=None, **req) -> dict:
         code = FAR_SOURCE.read_bytes()
@@ -282,7 +333,7 @@ class Ssh:
             if feed:
                 feed(w)
             w.flush()
-        rc, out = self._run(op, f"{shlex.quote(self.python)} -c {shlex.quote(BOOT)} {op}", send)
+        rc, out = self._run(op, self.far(op), send)
         line = next((x for x in out.splitlines() if x.startswith(F.MARK)), None)
         if line is None:
             raise SpoolError(f"{self.target} stopped during `{op}` (exit {rc})")
@@ -290,7 +341,6 @@ class Ssh:
         if "far" in d:
             raise SpoolError(f"on {self.target}: {d['far']}")
         return d["ok"]
-
 
     def pull(self, wanted: list[str], sink, **req) -> list[str]:
         """Files from there: `sink(name, size, read)` for each. Returns the names that are gone."""
@@ -303,8 +353,8 @@ class Ssh:
                     w.write(json.dumps({"p": p}).encode() + b"\n")
                 w.write(b'{"end": true}\n')
                 w.close()
-        with tempfile.TemporaryFile("w+") as errs:
-            p = subprocess.Popen(["ssh", *self.opts, self.target, f"{shlex.quote(self.python)} -c {shlex.quote(BOOT)} give"], stdin=subprocess.PIPE,
+        with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errs:
+            p = subprocess.Popen(["ssh", *self.opts, self.target, self.far("give")], stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=errs)
             try:
                 feed(p.stdin)
@@ -350,7 +400,7 @@ class Here:
         self.tops, self.specs = [str(self.root)], []
         for r in loom.repos():
             raw = loom.c("git", "worktree_dir", None) if r.is_hub else r.settings.get("worktree_dir")
-            if raw and Path(raw).is_absolute():
+            if raw and (Path(raw).is_absolute() or raw.startswith("/")):
                 raise SpoolError(f"`worktree_dir` is an absolute path, which won't exist on another computer. Make it relative "
                                  f"in .orchestrator/config.toml ({r.name if not r.is_hub else '[git]'})")
             wt = loom.wt_root(r)
@@ -361,8 +411,9 @@ class Here:
                 continue
             default = r.is_hub and wt == (self.root / f"../{self.root.name}.weave").resolve()
             self.tops.append(str(wt))
-            self.specs.append("../{name}.weave" if default else os.path.relpath(wt, self.root))
+            self.specs.append("../{name}.weave" if default else F.under(wt, self.root))
         self._hash: dict[str, tuple] = {}
+        self.system, self.far = F.platform.system(), ""         # `far`: the system of the computer it goes to, once known
 
     def look(self) -> None:
         self.walks = [F.walk(t, i == 0) if os.path.isdir(t) else None for i, t in enumerate(self.tops)]
@@ -391,14 +442,15 @@ class Here:
     def key(self, path: str) -> str | None:
         p = os.path.realpath(path)
         for i, t in enumerate(self.tops):
-            rel = os.path.relpath(p, os.path.realpath(t))
-            if os.path.isdir(p) and not rel.startswith(".."):
-                return f"{i}/{rel}"
+            with contextlib.suppress(ValueError):           # on Windows, another drive
+                rel = F.under(p, os.path.realpath(t))
+                if os.path.isdir(p) and rel.split("/")[0] != "..":
+                    return f"{i}/{rel}"
         return None
 
     def _submodule(self, key: str) -> bool:
         with contextlib.suppress(OSError):
-            text = Path(F.at(self.tops, key), ".git").read_text(errors="replace")
+            text = T.read(Path(F.at(self.tops, key), ".git"), "replace")
             return "/modules/" in text or not os.path.isabs(text.partition(":")[2].strip())
         return False
 
@@ -412,8 +464,43 @@ class Here:
             for rel, v in (w or {"files": {}})["files"].items():
                 if v[0] == "l" and not F.in_git(rel):
                     to = os.path.realpath(os.path.join(self.tops[i], rel))
-                    if not any(to == t or to.startswith(t + "/") for t in map(os.path.realpath, self.tops)):
+                    if not any(to == t or to.startswith(t + os.sep) for t in map(os.path.realpath, self.tops)):
                         out.append(f"{i}/{rel}")
+        return out
+
+    @property
+    def other(self) -> bool:
+        """It goes to another kind of system, so what is built for this one stays behind."""
+        return bool(self.far) and self.far != self.system
+
+    def loose_links(self) -> list[str]:
+        """Links git doesn't track. A tracked one becomes the small file git makes of it on Windows; these can't be made there."""
+        if self.far != "Windows":
+            return []
+        out = []
+        for i, w in enumerate(self.walks):
+            links = [r for r, v in (w or {"files": {}})["files"].items() if v[0] == "l"]
+            tracked = set()
+            for c in [*w["repos"], *w["linked"]] if links else []:
+                rows = (F.git(F.at(self.tops, f"{i}/{c}"), "ls-files", "-s", "-z", check=False) or "").split("\0")
+                tracked |= {("" if c == "." else c + "/") + x.partition("\t")[2] for x in rows if x.startswith("120000 ")}
+            out += [f"{i}/{r}" for r in links if r not in tracked]
+        return out
+
+    def stops_for(self, d: dict) -> list[str]:
+        """Names and paths the other system can't hold."""
+        out, rels = [], [f"{i}/{r}" for i, w in enumerate(self.walks) for r in (w or {"files": {}})["files"]]
+        if self.system == "Linux" and self.far in ("Darwin", "Windows"):
+            low: dict[str, str] = {}
+            if clash := [far_label(r) for r in rels if low.setdefault(r.lower(), r) != r]:
+                out.append(f"{'a Mac' if self.far == 'Darwin' else 'Windows'} can't hold two names that differ only in upper and lower case: {names(clash)}")
+        if self.far == "Windows" and self.other:
+            if bad := [far_label(r) for r in rels if any(BAD_NAME.search(x) for x in r.split("/"))]:
+                out.append(f"Windows can't hold these names; rename them first: {names(bad)}")
+            room = 259 - len(".incoming-123456789012/0") if not d["long"] else 32000
+            if long := [far_label(r) for r in rels if len(d["folder"]) + len(r) > room]:
+                out.append(f"Windows holds paths of up to 259 characters, and these would be longer: {names(long, 4)}. Name a shorter folder with `--to COMPUTER:FOLDER`, "
+                           "or turn on long paths there (LongPathsEnabled)")
         return out
 
     def stops(self) -> list[str]:
@@ -464,23 +551,23 @@ class Here:
         again = set()             # Ticket worktrees whose dependencies stay behind run their setup again (ADR-0016)
         for wts in self.repos.values():
             for k in wts:
-                if any(s.startswith(k + "/") for s in self.skipped):
+                if self.other or any(s.startswith(k + "/") for s in self.skipped):
                     gd = (F.git(F.at(self.tops, k), "rev-parse", "--absolute-git-dir", check=False) or "").strip()
                     if gd and (g := self.key(gd)):
                         again.add(f"{g}/{F.SETUP_MARKER}")
-        out = {}
+        out, again = {}, again | set(self.loose_links())
         for i, w in enumerate(self.walks):
             if not w:
                 continue
             st = os.stat(self.tops[i])
-            out[str(i)] = {"p": str(i), "k": "d", "m": st.st_mode & 0o777, "s": 0, "t": st.st_mtime_ns, "l": "", "h": ""}
+            out[str(i)] = {"p": str(i), "k": "d", "m": 0o755 if system.WINDOWS else st.st_mode & 0o777, "s": 0, "t": st.st_mtime_ns, "l": "", "h": ""}
             for rel, v in w["files"].items():
                 p = f"{i}/{rel}"
                 if p in again:
                     continue
                 try:
                     h = self.hash_of(os.path.join(self.tops[i], rel), v) if v[0] == "f" else ""
-                    s = os.path.getsize(os.path.join(self.tops[i], rel)) if v[0] == "f" else 0
+                    s = F.size_of(os.path.join(self.tops[i], rel)) if v[0] == "f" else 0
                 except OSError:
                     continue      # gone since it was listed; the next round settles it
                 out[p] = {"p": p, "k": v[0], "m": v[1], "s": s, "t": v[3], "l": v[4], "h": h}
@@ -490,9 +577,12 @@ class Here:
         out = []
         for key, wts in self.repos.items():
             path = F.at(self.tops, key)
-            out.append({"at": key, "refs": F.refs_of(path), "stashes": F.stashes(path), "main": F.checkout_facts(path),
+            out.append({"at": key, "autocrlf": (F.git(path, "config", "core.autocrlf", check=False) or "").strip(), "refs": F.refs_of(path), "stashes": F.stashes(path), "main": F.checkout_facts(path),
                         "worktrees": [{"at": k, "name": os.path.basename(F.git(F.at(self.tops, k), "rev-parse", "--absolute-git-dir").strip()), **F.checkout_facts(F.at(self.tops, k))} for k in wts]})
         return out
+
+
+BAD_NAME = re.compile(r'[<>:"|?*\\\x00-\x1f]|[. ]$|^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)', re.I)      # what Windows refuses in a name
 
 
 # ---------------------------------------------------------------- outside files (option C)
@@ -510,9 +600,9 @@ TOOLS = (  # a sign in tracked files that a tool is used, and where its settings
 
 def short(path: Path | str) -> str:
     for h in (os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~"))):
-        if str(path).startswith(h + "/"):
-            return "~" + str(path)[len(h):]
-    return str(path)
+        if str(path).startswith(h + os.sep):
+            return "~" + F.slash(str(path)[len(h):])
+    return F.slash(str(path))
 
 
 def outside_signs(loom) -> tuple[list[tuple[str, str]], list[str]]:
@@ -522,12 +612,12 @@ def outside_signs(loom) -> tuple[list[tuple[str, str]], list[str]]:
     for root in roots:
         for f in runtime.files_of(root):
             with contextlib.suppress(OSError):
-                for n, line in enumerate((root / f).read_text(errors="replace").splitlines(), 1):
+                for n, line in enumerate(T.read(root / f, "replace").splitlines(), 1):
                     if not (m := re.match(r"\s*(?:-\s*|env_file:\s*|source:\s*|file:\s*)[\"']?((?:~|\$HOME|\$\{HOME\}|\.\.|/)[^:\"'\s]*)", line)):
                         continue
-                    p = re.sub(r"^(\$HOME|\$\{HOME\}|~)", os.path.expanduser("~"), m[1])
+                    p = re.sub(r"^(\$HOME|\$\{HOME\}|~)", lambda _: os.path.expanduser("~"), m[1])
                     p = os.path.realpath(os.path.join(root / Path(f).parent, p))
-                    if p == str(loom.root) or p.startswith(str(loom.root) + "/") or p.endswith("docker.sock"):
+                    if p == str(loom.root) or p.startswith(str(loom.root) + os.sep) or p.endswith("docker.sock"):
                         continue
                     if short(p).startswith("~/") and os.path.exists(p):
                         found.setdefault(short(p), f"{f}:{n} mounts or reads it")
@@ -554,20 +644,20 @@ def gather(loom, also: list[str]) -> tuple[list[dict], list[str]]:
         real = os.path.realpath(top)
         if not os.path.lexists(top):
             raise SpoolError(f"{raw} doesn't exist")
-        if real == str(loom.root) or real.startswith(str(loom.root) + "/") or str(loom.root).startswith(real + "/"):
+        if real == str(loom.root) or real.startswith(str(loom.root) + os.sep) or str(loom.root).startswith(real + os.sep):
             raise SpoolError(f"{raw} is part of the project folder, or holds it")
-        if not real.startswith(home + "/"):
+        if not real.startswith(home + os.sep):
             raise SpoolError(f"{raw} isn't under your home folder; copy it yourself")
         got = [real] if os.path.isfile(real) else [os.path.join(b, f) for b, _, fs in os.walk(real) for f in fs]
         if len(got) > MAX_ALSO:
             raise SpoolError(f"{raw} holds {len(got)} files; name the ones the project needs (at most {MAX_ALSO})")
         for p in got:
-            name = "~/" + os.path.relpath(p, home)
+            name = "~/" + F.under(p, home)
             if os.path.islink(p) or not os.path.isfile(p) or not os.access(p, os.R_OK):
                 left.append(name)
                 continue
             st = os.stat(p)
-            out[name] = {"path": name, "src": p, "mode": st.st_mode & 0o777, "size": st.st_size, "t": st.st_mtime_ns}
+            out[name] = {"path": name, "src": p, "mode": 0o600 if system.WINDOWS else st.st_mode & 0o777, "size": st.st_size, "t": st.st_mtime_ns}
     return [out[k] for k in sorted(out)], left
 
 
@@ -576,7 +666,7 @@ def gather(loom, also: list[str]) -> tuple[list[dict], list[str]]:
 def volumes_here(loom) -> dict:
     """The named volumes of the project's Compose stacks, and what can't travel. Only names are read from compose."""
     out = {"take": [], "external": [], "unnamed": 0, "other": [], "running": {}, "projects": []}
-    if not shutil.which("docker"):
+    if not (docker := shutil.which("docker")):
         return out
     seen, projects = set(), set()
     for r in loom.repos():
@@ -585,7 +675,7 @@ def volumes_here(loom) -> dict:
             for f in runtime.files_of(path):
                 env = dict(os.environ, **({"COMPOSE_PROJECT_NAME": project} if project and loom.isolate else {}))
                 try:
-                    q = subprocess.run(["docker", "compose", "-f", str(path / f), "--profile", "*", "config", "--format", "json"], cwd=path / Path(f).parent,
+                    q = subprocess.run([docker, "compose", "-f", str(path / f), "--profile", "*", "config", "--format", "json"], cwd=path / Path(f).parent,
                                        env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
                     d = json.loads(q.stdout) if q.returncode == 0 else {}
                 except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -611,7 +701,7 @@ def volumes_here(loom) -> dict:
             out["running"][v["name"]] = c
     for p in projects:
         r = F.docker("volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={p}")
-        out["unnamed"] += sum(1 for x in os.fsdecode(r.stdout).split() if re.fullmatch(r"[0-9a-f]{64}", x))
+        out["unnamed"] += sum(1 for x in F.decode(r.stdout).split() if re.fullmatch(r"[0-9a-f]{64}", x))
     out["projects"] = sorted(projects)
     return out
 
@@ -670,11 +760,11 @@ def plan_files(loom) -> list[str]:
     for rec in loom.every_record()[1:]:      # each Child repo's own record (ADR-0035), by its path in the project
         out |= {(rec.root / f).relative_to(root).as_posix() for f in plan_files(rec)}
     for g in ("weave-map.md", "PROGRESS.md", "features/*/spec.md", "features/*/issues/*.md", "lead-note*.md", *(["tasks/*.md", "leads/*.md"] if loom.split else [])):
-        out |= {str(p.relative_to(root)) for p in loom.orch.glob(g)}
+        out |= {p.relative_to(root).as_posix() for p in loom.orch.glob(g)}
     for p in external.tracker_plans(root):
         out |= {t["path"] for t in p["tickets"]} | {f"{p['path']}/map.md"}
     for p in loom.filed().values():
-        out.add(str(p.relative_to(root)))
+        out.add(p.relative_to(root).as_posix())
     if st := areas.load(root):
         out |= {e.file for a in st.areas for e in a.entries} | {a.index for a in st.areas}
     return sorted(f for f in out if (root / f).is_file() and not (root / f).is_symlink())
@@ -687,14 +777,14 @@ def secretish(rel: str) -> bool:
 def ignored(repo: Path | str, rels: list[str]) -> set[str]:
     if not rels:
         return set()
-    out = F.git(repo, "check-ignore", "-z", "--stdin", stdin=os.fsencode("\0".join(rels) + "\0"), check=False) or ""
+    out = F.git(repo, "check-ignore", "-z", "--stdin", stdin=F.encode("\0".join(rels) + "\0"), check=False) or ""
     return {x for x in out.split("\0") if x}
 
 
 def snapshot(checkout: str, ref: str, mid: str, parents: list[str], force: list[str]) -> list[str]:
     """One checkout as a commit no branch shows, made with an index of its own. Returns what it leaves out."""
     index = (F.git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "index") or "").strip()
-    quiet = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-c", "core.safecrlf=false")
+    quiet = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.safecrlf=false")
     with tempfile.TemporaryDirectory() as d:
         env = {"GIT_INDEX_FILE": os.path.join(d, "index"), "GIT_LITERAL_PATHSPECS": "1"}
         if os.path.exists(index):
@@ -710,7 +800,7 @@ def snapshot(checkout: str, ref: str, mid: str, parents: list[str], force: list[
                 left.append(f)
             else:
                 new.append(f)
-        feed = lambda xs: os.fsencode("\0".join(xs) + "\0")  # noqa: E731
+        feed = lambda xs: F.encode("\0".join(xs) + "\0")  # noqa: E731
         if secret:                    # out of the index first, so their text never becomes a git object
             F.git(checkout, *quiet, "update-index", "-z", "--force-remove", "--stdin", stdin=feed(secret), env=env)
         F.git(checkout, *quiet, "add", "-u", env=env)
@@ -770,7 +860,7 @@ def make_split(loom, here: Here, mid: str, ends: list[str], extras: list[dict], 
         rec["repos"][key]["refs"] = {a: b for a, b in F.refs_of(path).items() if not a.startswith(F.SPLIT_REFS)}
     for f in plans:
         if f not in hidden and not secretish(f):
-            rec["plans"][f] = (loom.root / f).read_text(errors="surrogateescape")
+            rec["plans"][f] = T.read(loom.root / f, "surrogateescape")
     for p, e in here.listing().items():
         rel = p.partition("/")[2]
         if e["k"] == "d" or not rel or F.in_git(rel) or p.startswith("0/.orchestrator/moves/"):
@@ -778,6 +868,7 @@ def make_split(loom, here: Here, mid: str, ends: list[str], extras: list[dict], 
         rec["files"][p] = [e["s"], e["h"] if e["k"] == "f" else "link:" + e["l"]]
     for x in extras:
         rec["outside"][x["path"]] = [x["size"], F.digest(x["src"])]
+    rec["links_left"] = here.loose_links()
     d = loom.orch / "moves"
     d.mkdir(mode=0o700, exist_ok=True)
     os.chmod(d, 0o700)
@@ -795,17 +886,17 @@ def forget(loom, here: Here, mid: str) -> None:
 
 def far_plan(loom, here: Here, ssh: Ssh, folder: str, vols: dict | None, api) -> tuple[dict, list[str], list[str]]:
     """(facts, stops, lines) about the other computer."""
-    system = ssh.find()
+    here.far = ssh.find()
+    if here.other:
+        vols = None
     d = ssh.call("probe", folder=folder, wts=here.specs, docker=vols is not None)
-    stops, lines = [], []
-    here_sys = "Darwin" if sys.platform == "darwin" else "Linux"
-    if system != "Darwin" or here_sys != "Darwin":
-        lines.append(f"untried: moving {'from' if here_sys != 'Darwin' else 'to'} Linux hasn't been tried much. Mac to Mac is the supported case")
+    lines, stops = [], here.stops_for(d)
     if not d["git"]:
-        stops.append(f"install git on {ssh.target} first (on a Mac: `xcode-select --install`)")
+        how = {"Darwin": "`xcode-select --install`", "Windows": "https://git-scm.com"}.get(here.far, "with its package manager")
+        stops.append(f"install git on {ssh.target} first ({how})")
     ver = api.version
     if not d["weave"]:
-        stops.append(f"install weave {ver} on {ssh.target} first (clone it and run ./install.sh there)")
+        stops.append(f"install weave {ver} on {ssh.target} first, as weave's README says")
     elif ver not in d["weave"]:
         stops.append(f"{ssh.target} has weave {', '.join(sorted(d['weave']))} and this computer has {ver}; make them the same")
     need = here.total()[1]
@@ -831,16 +922,6 @@ def far_plan(loom, here: Here, ssh: Ssh, folder: str, vols: dict | None, api) ->
                 lines.append(f"volume {n} exists on {ssh.target}; it is copied to a dated name first")
                 if held:
                     stops.append(f"volume {n} on {ssh.target} is held by {names(held)}; remove those containers there first (their volumes stay)")
-    if here_sys == "Linux" and system == "Darwin":
-        low: dict[str, str] = {}
-        clash = []
-        for i, w in enumerate(here.walks):
-            for r in (w or {"files": {}})["files"]:
-                k = f"{i}/{r}".lower()
-                if low.setdefault(k, r) != r:
-                    clash.append(r)
-        if clash:
-            stops.append(f"a Mac can't hold two names that differ only in upper and lower case: {names(clash)}")
     if d["there"] is not None:
         more, other = there_lines(here, d, ssh.target)
         lines += more
@@ -848,8 +929,21 @@ def far_plan(loom, here: Here, ssh: Ssh, folder: str, vols: dict | None, api) ->
     mine = F.load(str(loom.orch / "moves" / "pending.json"))
     lines += [f"left from an earlier Move on {ssh.target}: {n} (it holds secrets; delete it when you're sure)" for n in d["leftovers"]
               if not (mine.get("stage") == "copying" and n.endswith(f".incoming-{mine['id']}"))]
-    d["system"] = system
     return d, stops, lines
+
+
+def left_behind(here: Here, vols: dict | None) -> list[str]:
+    """What stays here because the other computer runs another system, in words."""
+    if not here.other:
+        return []
+    out = []
+    if here.skipped:
+        out.append(f"installed packages, which the project's setup steps bring back: {names(map(far_label, here.skipped))}")
+    if held := [v["name"] for v in (vols or {}).get("take", [])]:
+        out.append(f"Docker volumes: {names(held)}. Their data may not open on another system; export it with the database's own tool if you need it")
+    if links := here.loose_links():
+        out.append(f"links Windows can't hold: {names(map(far_label, links))}")
+    return out
 
 
 def there_lines(here: Here, d: dict, target: str) -> tuple[list[str], list[str]]:
@@ -958,11 +1052,6 @@ def plan_far(loom, a, api) -> None:
     signs, elsewhere = outside_signs(loom)
     asked = {short(os.path.abspath(os.path.expanduser(p))) for p in a.also}
     vols = volumes_here(loom)
-    if vols["take"]:
-        have = names(v["name"] for v in vols["take"])
-        say(f"  Docker volumes: {have}" + (" (included)" if a.volumes else " · not included; add `--volumes` to bring them"))
-        for x in stop_lines(vols):
-            say(f"    stop this stack before the Move: {x}")
     if vols["external"]:
         say(f"  Docker volumes shared with other projects, never copied: {names(vols['external'])}")
     if vols["other"]:
@@ -985,7 +1074,7 @@ def plan_far(loom, a, api) -> None:
     with contextlib.closing(Ssh(target, batch=True)) as ssh:
         try:
             d, more, far = far_plan(loom, here, ssh, folder, vols if a.volumes else None, api)
-            say(f"on {target}: {d['folder']}, {size(d['free'])} free")
+            say(f"on {target}: {d['folder']}, {size(d['free'])} free, {TITLES[here.far]}")
             for x in far:
                 say(f"  {x}")
             stops += more
@@ -993,6 +1082,13 @@ def plan_far(loom, a, api) -> None:
             if "couldn't sign in" not in str(exc):
                 raise
             say(f"on {target}: not checked. {exc} without a password, and an agent can't type one. The command below checks it all again after you sign in")
+    for x in left_behind(here, vols):
+        say(f"  left out, since {target} runs another system: {x}")
+    if vols["take"] and not here.other:
+        have = names(v["name"] for v in vols["take"])
+        say(f"  Docker volumes: {have}" + (" (included)" if a.volumes else " · not included; add `--volumes` to bring them"))
+        for x in stop_lines(vols):
+            say(f"    stop this stack before the Move: {x}")
     if stops:
         say("before this Move can run:")
         for x in stops:
@@ -1004,7 +1100,7 @@ def plan_far(loom, a, api) -> None:
         if got := rejoin.offer(loom, here, d):
             say(f"both copies changed since the Move they came from (here: {names(got[1])}; there: {names(got[2])}). Both choices above leave one side's work out. "
                 f"To join them instead, look at the plan first: {loom_cmd(loom, 'spool', '--to', a.to, '--rejoin')}")
-    args = ["spool", "--to", a.to, *(["--volumes"] if a.volumes else []), *[x for p in a.also for x in ("--also", p)], *([f"--{how}"] if how else []), "--go"]
+    args = ["spool", "--to", a.to, *(["--volumes"] if a.volumes and not here.other else []), *[x for p in a.also for x in ("--also", p)], *([f"--{how}"] if how else []), "--go"]
     say("the user runs this in their own terminal, once everything above is settled:")
     say(f"  {loom_cmd(loom, *args)}")
 
@@ -1034,7 +1130,7 @@ def send(ssh: Ssh, here: Here, staging: str, want: dict, sent: dict, dirs: set, 
                 continue
             left = e["s"]
             with contextlib.suppress(OSError):
-                with open(extra.get(e["p"]) or F.at(here.tops, e["p"]), "rb") as fh:
+                with (open(extra[e["p"]], "rb") if e["p"] in extra else F.reader(F.at(here.tops, e["p"]))) as fh:
                     while left and (b := fh.read(min(F.CHUNK, left))):
                         w.write(b)
                         left -= len(b)
@@ -1073,13 +1169,13 @@ def with_extras(man: dict, extras: list[dict], mid: str) -> tuple[dict, dict[str
     rows = []
     for i, x in enumerate(extras):
         p = f"{base}/files/{i}"
-        man[p] = {"p": p, "k": "f", "m": 0o600, "s": x["size"], "t": x["t"], "l": "", "h": F.digest(x["src"])}
+        man[p] = {"p": p, "k": "f", "m": 0o600, "s": x["size"], "t": x["t"], "l": "", "h": F.digest(x["src"], raw=True)}
         where[p] = x["src"]
         rows.append({"n": i, "path": x["path"], "mode": x["mode"], "answer": None})
     for p in (base, f"{base}/files"):
         man[p] = {"p": p, "k": "d", "m": 0o700, "s": 0, "t": now, "l": "", "h": ""}
     fd, tmp = tempfile.mkstemp()       # names only
-    with os.fdopen(fd, "w") as fh:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
         json.dump({"id": mid, "files": rows}, fh)
     p = f"{base}.json"
     man[p] = {"p": p, "k": "f", "m": 0o600, "s": os.path.getsize(tmp), "t": now, "l": "", "h": F.digest(tmp)}
@@ -1090,15 +1186,13 @@ def with_extras(man: dict, extras: list[dict], mid: str) -> tuple[dict, dict[str
 @contextlib.contextmanager
 def only_one(loom):
     """Two `--go` at once would write into the same folder there. The lock goes with the process."""
-    import fcntl        # macOS and Linux only, as a Move is
-    fd = os.open(loom.orch, os.O_RDONLY)
+    held = open(system.lock_file(loom.orch), "ab") if system.WINDOWS else os.open(loom.orch, os.O_RDONLY)      # Windows opens no folder
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not system.lock(held, wait=False):
+            raise SpoolError("another `loom spool --go` is running for this project")
         yield
-    except BlockingIOError:
-        raise SpoolError("another `loom spool --go` is running for this project") from None
     finally:
-        os.close(fd)
+        held.close() if system.WINDOWS else os.close(held)
 
 
 def go(loom, a, api) -> None:
@@ -1116,14 +1210,17 @@ def go(loom, a, api) -> None:
     old = F.load(str(pending))
     with contextlib.closing(Ssh(target, batch=False, log=log)) as ssh:
         say(f"connecting to {target} (ssh may ask you to sign in) …")
-        vols = volumes_here(loom) if a.volumes else None
+        here.far = ssh.find()
+        vols = volumes_here(loom) if a.volumes or here.other else None
+        behind = left_behind(here, vols)
+        if here.other:
+            vols = None
         if old.get("id") and old.get("stage") == "placed" and old.get("to") == a.to and finish_only(loom, here, ssh, folder, old, pending):
             return
         if old.get("stage") == "copying" and old.get("to") == a.to:     # it may have broken off in the middle of a swap
-            ssh.find()
             take_back(ssh, old["folder"], old["id"], old.get("volumes", []))
         d, stops, lines = far_plan(loom, here, ssh, folder, vols, api)
-        for x in lines:
+        for x in lines + [f"left out, since {target} runs another system: {x}" for x in behind]:
             say(f"  {x}")
         if vols:
             stops += [f"stop this stack first: {x}" for x in stop_lines(vols)]
@@ -1157,7 +1254,7 @@ def go(loom, a, api) -> None:
                               "volumes": [v["name"] for v in (vols or {}).get("take", [])]})
         staging = F.staging_of(d["folder"], mid)
         try:
-            carry(loom, here, ssh, d, mid, how or "", extras, no_snap, vols, a.to, pending, api)
+            carry(loom, here, ssh, d, mid, how or "", extras, no_snap, vols, a.to, pending, api, behind)
         except (SpoolError, Far, KeyboardInterrupt, OSError) as exc:
             stage = F.load(str(pending)).get("stage")
             why = "you stopped it" if isinstance(exc, KeyboardInterrupt) else (f"{exc.strerror}" if isinstance(exc, OSError) else str(exc))
@@ -1168,7 +1265,7 @@ def go(loom, a, api) -> None:
                    "  - running the same command again carries on from here\n" + (
                    "" if "don't delete" in why else
                    f"  - {target} may hold part of the project, secrets included, in {staging}. If you give up on this Move, delete it: "
-                   f"ssh {target} {shlex.quote('rm -rf ' + shlex.quote(staging))}\n"
+                   f"{deleting_there(ssh, [staging])}\n"
                    + (f"  - and delete any Docker volume there whose name ends in -incoming-{mid}\n" if vols and vols["take"] else "")))
                 + f"  - what ssh, git and docker said is in {log} (only you can read it)") from None
 
@@ -1180,9 +1277,14 @@ def take_back(ssh: Ssh, folder: str, mid: str, volumes: list[str]) -> None:
     ssh.call("undo", staging=staging)
 
 
+def deleting_there(ssh: Ssh, folders: list[str]) -> str:
+    """The command that deletes folders on the other computer, over ssh."""
+    return f"ssh {ssh.target} {system.quote(('powershell -Command ' if ssh.windows else '') + system.deleting(folders, windows=ssh.windows).replace(chr(34), chr(39)))}"
+
+
 def finish_only(loom, here: Here, ssh: Ssh, folder: str, old: dict, pending: Path) -> bool:
     """An earlier run was cut off after the new copy was in place: lock this one if nothing has changed here."""
-    ssh.find()
+    here.far = ssh.find()
     st = ssh.call("state", id=old["id"], folder=folder, wts=here.specs)
     done = st["id"] == old["id"] and st["checked"]
     if not done and not st["swapped"]:
@@ -1195,7 +1297,7 @@ def finish_only(loom, here: Here, ssh: Ssh, folder: str, old: dict, pending: Pat
     lock(loom, here, old["id"], old["to"], old["folder"], old.get("volumes", []), old["ends"])
     pending.unlink(missing_ok=True)
     say(f"the copy on {ssh.target} was already checked, so this one is now locked")
-    closing(loom, here, ssh, old["folder"], old.get("before", []), old.get("carried", 0), old.get("weave", ""), old.get("python", "python3"))
+    closing(loom, here, ssh, old["folder"], old.get("before", []), old.get("carried", 0), old.get("weave", ""), old.get("python", "python3"), old.get("behind", []))
     return True
 
 
@@ -1221,10 +1323,10 @@ def send_volume(ssh: Ssh, name: str, mid: str) -> None:
 
 
 def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[dict], no_snap: set[str], vols: dict | None, to: str,
-          pending: Path, api) -> None:
+          pending: Path, api, behind: list[str]) -> None:
     folder, tops = d["folder"], d["tops"]
     staging = F.staging_of(folder, mid)
-    ends = [f"{F.computer_id()}:{loom.root}", f"{ssh.call('id')['id']}:{folder}"]
+    ends = [f"{F.computer_id()}:{F.slash(str(loom.root))}", f"{ssh.call('id')['id']}:{F.slash(folder)}"]
     # 1. the files, then whatever changed while they were on their way
     say("listing this copy …")
     man = here.listing()
@@ -1288,7 +1390,7 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
     volumes_done = {}
     try:
         placed = ssh.call("place", staging=staging, tops=tops, mode=how)
-        if bad := ssh.call("gitcheck", tops=tops, repos=facts)["bad"]:
+        if bad := ssh.call("gitcheck", tops=tops, repos=facts, source=here.system)["bad"]:
             raise SpoolError("the new copy isn't right, so it was taken out again:\n" + "\n".join(f"    {x}" for x in bad))
         if take:
             volumes_done = ssh.call("volplace", volumes=take, id=mid, staging=staging)["before"]
@@ -1302,7 +1404,7 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
     weave = d["weave"][api.version]
     finish = {"staging": staging, "tops": tops, "id": mid, "mode": how, "date": today(), "repos": list(here.repos), "ends": ends, "from": F.platform.node()}
     F.save(str(pending), {"id": mid, "to": to, "folder": folder, "stage": "placed", "at": today(), "ends": ends, "before": placed["before"], "finish": finish,
-                          "volumes": names_, "carried": len(extras), "weave": weave, "python": ssh.python})
+                          "volumes": names_, "carried": len(extras), "weave": weave, "python": ssh.python, "behind": behind})
     fin = ssh.call("finish", **finish)
     # 6. only now is this the old copy
     lock(loom, here, mid, to, folder, names_, ends)
@@ -1312,7 +1414,7 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
         say(f"  kept there: {many(placed['kept'], 'folder')} of installed dependencies")
     for name, keep in volumes_done.items():
         say(f"  Docker volume {name} was there already; what it held is now in {keep}")
-    closing(loom, here, ssh, folder, fin["before"], len(extras), weave, ssh.python)
+    closing(loom, here, ssh, folder, fin["before"], len(extras), weave, ssh.python, behind)
 
 
 def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], ends: list[str]) -> None:
@@ -1323,15 +1425,33 @@ def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], e
         loom.rebuild(promote=False)
 
 
-def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried: int, weave: str, python: str) -> None:
+def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried: int, weave: str, python: str, behind: list[str]) -> None:
     t = ssh.target
+    there = lambda *args: system.there(folder, system.join([python, weave, *args], ssh.windows), windows=ssh.windows)  # noqa: E731
+    ready = not here.other
+    if here.other:
+        say(f"setting the project up on {t}, by its own steps …")
+        try:
+            got = ssh.call("setup", folder=folder, weave=weave)
+            ready = got["code"] == 0
+            rows = got["rows"] or ["it failed before the first step"]
+        except SpoolError as exc:
+            rows = [f"not done: {exc}"]
+        for x in rows:
+            say(f"  {x}")
+        for x in behind:
+            say(f"  left out: {x}")
     say(f"\nNext, on {t}:")
     n = 1
     if carried:
         say(f"  {n}. In a terminal there, put your {many(carried, 'secret file')} back:")
-        say(f"     cd {shlex.quote(folder)} && {shlex.join([python, weave, 'spool', '--unpack'])}")
+        say(f"     {there('spool', '--unpack')}")
         n += 1
-    if here.skipped:
+    if not ready:
+        say(f"  {n}. Finish the setup, whose output is in {folder}/.orchestrator/moves/set-up.txt there. This runs its steps again:")
+        say(f"     {there('spool', '--set-up')}")
+        n += 1
+    if here.skipped and not here.other:
         say(f"  {n}. Install what was skipped: {names(map(far_label, here.skipped))}")
         n += 1
     say(f"  {n}. Sign in to the apps this project uses (gh, cloud tools, your coding app)")
@@ -1351,10 +1471,10 @@ def show_locked(loom, m: dict) -> None:
     say("Delete it once the new copy works. It goes stale, and it still holds the project's secrets. You run these yourself:")
     say(f"  1. On {m['to']}: check that /weave-run works and the app starts")
     here = Here(loom)
-    say("  2. Here: rm -rf " + " ".join(shlex.quote(t) for t in here.tops if os.path.isdir(t)))
+    say("  2. Here: " + system.deleting([t for t in here.tops if os.path.isdir(t)]))
     n = 3
     if m.get("volumes"):
-        say(f"  {n}. Here: docker volume rm " + " ".join(map(shlex.quote, m["volumes"])))
+        say(f"  {n}. Here: docker volume rm " + system.join(m["volumes"]))
         n += 1
     say(f"  {n}. On {m['to']}: delete any folder named {os.path.basename(m['folder'])}.before-… or {os.path.basename(m['folder'])}.incoming-… "
         "beside the project; they hold secrets too")
@@ -1396,6 +1516,53 @@ def unlock(loom, a) -> None:
     with contextlib.suppress(Exception):
         loom.rebuild(promote=False)
     say("unlocked. weave is still paused here; /weave-run ends that")
+
+
+# ---------------------------------------------------------------- the project's setup steps, after a Move to another system
+
+def set_up(loom, api) -> None:
+    """Run what the project itself names for a new checkout (t3.json, ADR-0016), in every repo and Ticket worktree. Prints names and
+    exit codes; what the steps say goes to a file only the user can read, since it may hold anything."""
+    rows, log, bad = [], [], 0
+    for r in loom.repos():
+        name = "the project" if r.is_hub else r.name
+        if not loom.rset(r, "worktree", "setup", True):
+            rows.append(f"{name}: setup is switched off in its config")
+            continue
+        try:
+            plan = wtsetup.load(r.path, loom.base_of(r), log.append)
+        except wtsetup.SetupError as exc:
+            log.append(str(exc))
+            rows.append(f"{name}: its setup can't be read")
+            bad += 1
+            continue
+        if not plan or not plan.scripts:
+            rows.append(f"{name}: it names no setup steps (t3.json), so install its packages yourself")
+        for step, cmd in plan.scripts if plan else []:
+            code, out = loom.sh(cmd, r.path, r, setup=True)[:2]
+            log.append(f"--- {name}: {step}: {cmd}: exit {code}\n{out}")
+            rows.append(f"{name}: {step}: " + ("done" if code == 0 else "it took too long" if code == -1 else f"failed (exit {code})"))
+            bad += code != 0
+        for w in workspace.worktrees(r.path):
+            if plan and w.is_dir() and loom.worktree_of(w, r):
+                try:
+                    with contextlib.redirect_stderr(io.StringIO()) as said:
+                        loom.setup_worktree(w, r)
+                    rows.append(f"worktree {w.name}: done")
+                except api.error as exc:
+                    said.write(str(exc))
+                    rows.append(f"worktree {w.name}: failed")
+                    bad += 1
+                log.append(said.getvalue())
+    d = loom.orch / "moves"
+    d.mkdir(mode=0o700, exist_ok=True)
+    fd = os.open(d / "set-up.txt", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8", errors="replace") as fh:
+        fh.write(loom.clean("\n".join(log)) + "\n")
+    for x in rows:
+        say(f"setup: {x}")
+    if bad:
+        raise SpoolError(f"{many(bad, 'setup step')} failed. What they said is in {d / 'set-up.txt'}")
 
 
 # ---------------------------------------------------------------- Carried secrets
@@ -1468,7 +1635,7 @@ def unpack(loom) -> None:
     if declined and not ask(f"Delete the {many(len(declined), 'copy', 'copies')} you left out ({names(e['path'] for e, _ in declined)})?", True):
         say(f"kept in {d}. Agents may be able to read them there; run this again to delete them")
         return
-    shutil.rmtree(d, ignore_errors=True)
+    system.rmtree(d, ignore_errors=True)
     carried_list(loom).unlink(missing_ok=True)
     say("done: the copies in the project folder are deleted, and Sessions can start")
 
@@ -1511,6 +1678,8 @@ def act(loom, a, api, m: dict | None) -> None:
         return show_locked(loom, m)
     if a.note:
         return save_note(loom, a)
+    if a.set_up:
+        return set_up(loom, api)
     if carried_waiting(loom) and a.to:
         refuse_if_carried(loom)
     if a.go and not a.to:

@@ -30,6 +30,8 @@ from pathlib import Path, PurePosixPath
 from typing import Callable
 
 import harness as H
+import system
+import textio as T
 
 MAIN = "main"
 WORKERS = "workers"
@@ -426,7 +428,7 @@ def git_env(repo: Path) -> dict[str, str]:
     """git must never stop to ask for a password; your own SSH command, if you set one, is kept."""
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
     own = env.get("GIT_SSH_COMMAND") or env.get("GIT_SSH") or subprocess.run(
-        ["git", "config", "core.sshCommand"], cwd=repo, capture_output=True, text=True).stdout.strip()
+        ["git", "config", "core.sshCommand"], cwd=repo, capture_output=True, **T.TEXT).stdout.strip()
     if not own:
         env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes"
     return env
@@ -435,7 +437,7 @@ def git_env(repo: Path) -> dict[str, str]:
 def git_remote(repo: Path, m: Machine, *args: str) -> None:
     try:
         r = subprocess.run(["git", *args], cwd=repo, env=git_env(repo), stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, timeout=GIT_TIMEOUT)
+                           **T.TEXT, timeout=GIT_TIMEOUT)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise MachineError(f"git {args[0]} with {m.name} didn't finish", lost=True) from exc
     if r.returncode != 0:
@@ -445,7 +447,7 @@ def git_remote(repo: Path, m: Machine, *args: str) -> None:
 # ---------------------------------------------------------------- git without SSH: bundles through hc (Windows, ADR-0033)
 
 def git_here(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    return subprocess.run(["git", *args], cwd=repo, stdin=subprocess.DEVNULL, capture_output=True, **T.TEXT)
 
 
 def refs_there(m: Machine, clone: str) -> dict[str, str]:
@@ -632,6 +634,7 @@ def place(ms: dict[str, Machine], rules: dict, role: str, needs: list[str], pin:
     pc = WINDOWS in needs and role != "reviewer"
     workers = [m for m in ms.values() if not m.main and (pc or not m.windows)]   # a PC only takes work chosen for it (ADR-0033)
     main = ms[MAIN]
+    pcs = [m for m in ms.values() if m.windows or (m.main and system.WINDOWS)]
     ok, skipped = [], []
     where, key = rule_for(rules, role, needs)
     why = f"your rule: {key}"
@@ -647,22 +650,22 @@ def place(ms: dict[str, Machine], rules: dict, role: str, needs: list[str], pin:
         cands = [ms[where]]
     elif screen:
         cands, why = workers + ([main] if SCREEN in main.labels else []), "computer-use"
-    elif pc and any(m.windows for m in workers):   # Provers and `you-look` too: here it can't run at all
-        cands, why = [m for m in workers if m.windows], "needs windows"
+    elif pc and pcs:   # Provers and `you-look` too: elsewhere it can't run at all
+        cands, why = [main] if looks and main in pcs else pcs, "needs windows"
     elif role == "prover" or looks:
         cands, why = [main], LOOK if looks else "Prover, default"
     else:
         cands, why = workers + [main], "headless, default"
-    labels = [n for n in needs if n not in (LOOK, SCREEN) and key != f"needs.{n}"] if role != "reviewer" else []
+    labels = [n for n in needs if n not in (LOOK, SCREEN) and not (n == WINDOWS and main in pcs) and key != f"needs.{n}"] if role != "reviewer" else []
     labels += [SCREEN] if screen else []   # a pin or a rule never puts GUI work on a screen you didn't label
-    only = pc and any(m.windows for m in ms.values())   # no rule or label makes another Machine run Windows
+    only = pc and bool(pcs)   # no rule or label makes another Machine run Windows
     order = list(ms.values())
     cands = sorted(cands, key=lambda m: (m.name != last, m.main, load(m), order.index(m)))
     for m in cands:
-        if screen and m.windows:
-            skipped.append(f"{m.name} runs Windows, where weave doesn't do computer use")
+        if screen and (m.windows or (m.main and system.NAME != "mac")):
+            skipped.append(f"{m.name} runs {'Windows' if m.windows else system.TITLE}, where no Harness has computer use that weave can start")
             continue
-        if only and not m.windows:
+        if only and m not in pcs:
             skipped.append(f"{m.name} doesn't run Windows")
             continue
         missing = [x for x in labels if x not in m.labels]

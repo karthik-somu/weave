@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import time
@@ -9,6 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from quick import link, system, told_by_sh  # noqa: E402
 from test_loom import LoomTestCase, sh  # noqa: E402
 import test_workspace  # noqa: E402  (as a module: importing its classes by name would run its tests twice)
 
@@ -24,6 +26,11 @@ def t3(*scripts) -> str:
 
 def on_create(command, **extra) -> dict:
     return {"name": "Setup", "command": command, "runOnWorktreeCreate": True, **extra}
+
+
+def rule(d) -> str:
+    """Claude Code's rule for the .env files under `d`."""
+    return f"Read(/{re.sub('^([A-Za-z]):', lambda m: '/' + m[1].lower(), Path(d).as_posix())}/**/.env*)"
 
 
 class SetupCase(LoomTestCase):
@@ -45,7 +52,7 @@ class SetupCase(LoomTestCase):
 
     def orch_text(self) -> dict[str, str]:
         o = self.repo / ".orchestrator"
-        return {str(p.relative_to(o)): p.read_text(errors="replace") for p in o.rglob("*") if p.is_file()}
+        return {p.relative_to(o).as_posix(): p.read_text(errors="replace") for p in o.rglob("*") if p.is_file()}
 
     def assert_nowhere(self, secret: str):
         for name, text in self.orch_text().items():
@@ -72,7 +79,7 @@ class CopyTests(SetupCase):
         (outside / "key").write_text("outside\n")
         self.commit({".gitignore": ".env*\nlinked\n", ".worktreeinclude": ".env*\nlinked\n"})
         self.local(".env", "main\n")
-        (self.repo / "linked").symlink_to(outside / "key")
+        link(self.repo / "linked", outside / "key")
         self.ready()
         out = self.loom("shuttle", "auth/01")
         wt = self.wt("auth/01")
@@ -89,9 +96,12 @@ class CopyTests(SetupCase):
         outside.mkdir()
         self.commit({".gitignore": "cfg/local.json\n", ".worktreeinclude": "cfg/local.json\n"})
         self.local("cfg/local.json", "{}\n")
+        sh("git config core.symlinks true", self.repo)       # Git for Windows checks a link out as a small text file otherwise
         sh("git branch weave/auth", self.repo)
-        sh(f"git worktree add -q {self.base}/x weave/auth && cd {self.base}/x && ln -s {outside} cfg && "
-           "git add cfg && git commit -qm link && cd / && git -C " + f"{self.repo} worktree remove {self.base}/x", self.repo)
+        sh(f"git worktree add -q '{self.base}/x' weave/auth", self.repo)
+        link(self.base / "x/cfg", outside)
+        sh(f"cd '{self.base}/x' && "
+           "git add cfg && git commit -qm link && cd / && git -C " + f"'{self.repo}' worktree remove '{self.base}/x'", self.repo)
         self.ready()
         self.assertIn("symlink", self.loom("shuttle", "auth/01", ok=False))
         self.assertEqual(list(outside.iterdir()), [])
@@ -114,7 +124,7 @@ class CopyTests(SetupCase):
         self.assertIn("warning", out)
         self.assertIn(".env", out)
         self.assertNotIn(DB, out)
-        sh("git worktree remove --force " + str(self.wt("auth/01")), self.repo)
+        sh(f"git worktree remove --force '{self.wt('auth/01')}'", self.repo)
         out = self.loom("shuttle", "auth/01", "--force")
         self.assertTrue((self.wt("auth/01") / ".env").exists())
         self.assertNotIn("warning", out)
@@ -130,16 +140,16 @@ class ScriptTests(SetupCase):
         self.ready()
         self.loom("shuttle", "auth/01")
         wt = self.wt("auth/01")
-        self.assertEqual((wt / "log").read_text().split("\n"), [str(wt.resolve()), "one", "three", ""])
+        self.assertEqual((wt / "log").read_text().split("\n"), [told_by_sh(wt.resolve()), "one", "three", ""])
         self.assertEqual(sh("git status --porcelain", wt), "")
 
     def test_failing_setup_stops_dispatch_then_retries(self):
         flag = self.base / "fixed"
-        self.commit({"t3.json": t3(on_create(f"echo boom; test -f {flag}"))})
+        self.commit({"t3.json": t3(on_create(f"echo boom; test -f '{flag}'"))})
         self.ready()
         out = self.loom("shuttle", "auth/01", ok=False)
         self.assertIn("setup failed", out)
-        self.assertIn(f"test -f {flag}", out)
+        self.assertIn(f"test -f '{flag}'", out)
         self.assertIn("boom", out)
         self.assertNotIn("You are the implementer", out)
         self.assertEqual(self.state("auth/01")["state"], "READY")
@@ -149,9 +159,9 @@ class ScriptTests(SetupCase):
 
     def test_a_worktree_left_half_set_up_is_not_ready(self):
         runs = self.base / "runs"
-        self.commit({"t3.json": t3(on_create(f"echo x >> {runs}"))})
+        self.commit({"t3.json": t3(on_create(f"echo x >> '{runs}'"))})
         self.ready()
-        sh(f"git branch weave/auth && git worktree add -q -b weave/auth-01 {self.wt('auth/01')} weave/auth", self.repo)
+        sh(f"git branch weave/auth && git worktree add -q -b weave/auth-01 '{self.wt('auth/01')}' weave/auth", self.repo)
         self.loom("shuttle", "auth/01")  # the folder was there, but setup had never finished in it
         self.assertEqual(runs.read_text(), "x\n")
         self.loom("shuttle", "auth/01", "--force")
@@ -167,11 +177,11 @@ class ScriptTests(SetupCase):
 
     def test_only_the_base_branch_decides_what_runs(self):
         good, evil = self.base / "good", self.base / "evil"
-        self.commit({"t3.json": t3(on_create(f"echo x >> {good}"))})
+        self.commit({"t3.json": t3(on_create(f"echo x >> '{good}'"))})
         self.ready(owns="t3.json, src/login_form.py")
         self.loom("shuttle", "auth/01")
-        self.implement("auth/01", {"src/login_form.py": "x\n", "t3.json": t3(on_create(f"touch {evil}"))})
-        self.local("t3.json", t3(on_create(f"touch {evil}")))  # an uncommitted edit in the main checkout, too
+        self.implement("auth/01", {"src/login_form.py": "x\n", "t3.json": t3(on_create(f"touch '{evil}'"))})
+        self.local("t3.json", t3(on_create(f"touch '{evil}'")))  # an uncommitted edit in the main checkout, too
         self.loom("inspect", "auth/01")
         self.loom("inspect", "auth/01", "--review", "pass")
         self.loom("bind", "auth/01")
@@ -179,7 +189,7 @@ class ScriptTests(SetupCase):
         self.assertEqual(good.read_text(), "x\nx\nx\n")  # Ticket, can-fail and integration worktrees
 
     def test_an_uncommitted_t3_json_is_mentioned_not_run(self):
-        self.local("t3.json", t3(on_create(f"touch {self.base}/ran")))
+        self.local("t3.json", t3(on_create(f"touch '{self.base}/ran'")))
         self.ready()
         self.assertIn("not committed on main", self.loom("shuttle", "auth/01"))
         self.assertFalse((self.base / "ran").exists())
@@ -212,7 +222,7 @@ class ScriptTests(SetupCase):
         self.loom("shuttle", "auth/01")  # no setup files: nothing recorded, nothing said
         gitdir = Path(sh("git rev-parse --absolute-git-dir", self.wt("auth/01")).strip())
         self.assertFalse((gitdir / wtsetup.MARKER).exists())
-        sh("git worktree remove --force " + str(self.wt("auth/01")), self.repo)
+        sh(f"git worktree remove --force '{self.wt('auth/01')}'", self.repo)
         self.commit({"t3.json": t3(on_create("exit 1"))})
         self.set_config("setup = true", "setup = false")
         self.assertIn("You are the implementer", self.loom("shuttle", "auth/01", "--force"))
@@ -450,11 +460,14 @@ class SelvageTests(SetupCase):
     def test_prints_claude_code_rules_and_changes_nothing(self):
         before = sh("git status --porcelain", self.repo)
         s = json.loads(subprocess.run([sys.executable, str(Path(wtsetup.__file__).parent / "loom.py"), "selvage"],
-                                      cwd=self.repo, env=self.env, capture_output=True, text=True, check=True).stdout)
+                                      cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8", check=True).stdout)
         deny = s["permissions"]["deny"]
         for d in (self.repo.resolve(), (self.base / "proj.weave").resolve()):
-            self.assertIn(f"Read(/{d}/**/.env*)", deny)
-            self.assertIn(f"{d}/**/.env*", s["sandbox"]["filesystem"]["denyRead"])
+            self.assertIn(rule(d), deny)
+            if not system.WINDOWS:
+                self.assertIn(f"{d}/**/.env*", s["sandbox"]["filesystem"]["denyRead"])
+        if system.WINDOWS:        # Claude Code has no Bash sandbox there, and wouldn't start with one asked for
+            return self.assertNotIn("sandbox", s)
         self.assertIs(s["sandbox"]["enabled"], True)
         self.assertIs(s["sandbox"]["failIfUnavailable"], True)
         self.assertIs(s["sandbox"]["allowUnsandboxedCommands"], False)
@@ -473,7 +486,7 @@ class WorkspaceSelvageTests(test_workspace.WorkspaceCase):
     def test_covers_every_childs_worktrees(self):
         out = self.loom("selvage")
         for d in (self.hub, self.hub / "northwind-infra.weave", self.hub / "northwind-plan.weave"):
-            self.assertIn(f"Read(/{d}/**/.env*)", out)
+            self.assertIn(json.dumps(rule(d))[1:-1], out)
         self.assert_child_clean(self.infra)
 
 

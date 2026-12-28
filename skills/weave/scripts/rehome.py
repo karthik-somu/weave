@@ -24,6 +24,8 @@ import hubs
 import mend
 import nodes
 import spool
+import system
+import textio as T
 import unravel
 import workspace
 
@@ -86,7 +88,7 @@ class Plan:
         rs = self.features[f]
         if not cmds or not rs:
             return None
-        spec = (self.loom.orch / "features" / f / "spec.md").read_text()
+        spec = T.read(self.loom.orch / "features" / f / "spec.md")
         m = re.search(r"^\*\*Journey repo:\*\*[ \t]*(.*)$", spec, re.M | re.I)
         named = m[1].strip().strip("`") if m else ""
         return {"cmds": cmds, "named": named, "home": named if named in rs else rs[0] if len(rs) == 1 and not named else ""}
@@ -124,7 +126,7 @@ class Plan:
 
     def title(self, feature: str) -> str:
         spec = self.loom.orch / "features" / feature / "spec.md"
-        m = re.search(r"^#\s+(.+)$", spec.read_text(), re.M) if spec.exists() else None
+        m = re.search(r"^#\s+(.+)$", T.read(spec), re.M) if spec.exists() else None
         return m[1].strip() if m else feature
 
 
@@ -185,7 +187,7 @@ def lines(p: Plan, answers: dict[str, str]) -> list[str]:
 
 def _events(loom) -> list[tuple[str, dict]]:
     p, out = loom.orch / "events.jsonl", []
-    for line in p.read_text().splitlines() if p.exists() else []:
+    for line in T.read(p).splitlines() if p.exists() else []:
         try:
             e = json.loads(line)
         except json.JSONDecodeError:
@@ -225,7 +227,7 @@ def copy_feature(p: Plan, f: str, repo: str, src: Path, dest: Path) -> None:
 def fix_ticket(p: Plan, path: Path, feature: str, pre: str, here: str, Ticket) -> None:
     t = Ticket(path, feature)
     if pre:
-        path.write_text(strip(t.text, pre))
+        T.write(path, strip(t.text, pre))
         t.reload()
         t.set_field("Owns", ", ".join(draft.strip_dot_slash(g).removeprefix(pre) for g in t.owns))
     t.set_field("Repo", None)
@@ -242,7 +244,7 @@ def fix_spec(p: Plan, path: Path, feature: str, pre: str, here: str) -> None:
     j = p.journeys.get(feature)
     keep = bool(j and j["home"] == here)
     out, inside = [], False
-    for line in (strip(path.read_text(), pre) if pre else path.read_text()).splitlines():
+    for line in (strip(T.read(path), pre) if pre else T.read(path)).splitlines():
         m = re.match(r"^\*\*(Journey(?: owns| repo)?):\*\*[ \t]*(.*)$", line, re.I)
         key = m[1].lower() if m else ""
         inside = key == "journey" or (inside and not m and (not line.strip() or bool(re.match(r"\s*[-*]\s+`.+`\s*(?:\(existing\))?\s*$", line))))
@@ -251,7 +253,7 @@ def fix_spec(p: Plan, path: Path, feature: str, pre: str, here: str) -> None:
         if key == "journey owns":
             line = f"**{m[1]}:** " + ", ".join(draft.strip_dot_slash(g.strip().strip("`")).removeprefix(pre) for g in m[2].split(",") if g.strip())
         out.append(line)
-    path.write_text("\n".join(out) + "\n")
+    T.write(path, "\n".join(out) + "\n")
 
 
 def split_map(p: Plan, boxes: dict[str, str]) -> dict[str, str]:
@@ -259,7 +261,7 @@ def split_map(p: Plan, boxes: dict[str, str]) -> dict[str, str]:
     loom = p.loom
     if not loom.map_path.exists():
         return {}
-    text = loom.map_path.read_text()
+    text = T.read(loom.map_path)
     m = draft.parse(text)
     parts: dict[str, list[dict]] = {r.name: [] for r in p.kids}
     mine, at = [], {}
@@ -341,7 +343,7 @@ def split_progress(p: Plan) -> dict[str, str]:
     path = p.loom.progress_path
     if not path.exists():
         return {}
-    text, out = path.read_text(), {}
+    text, out = T.read(path), {}
     ms = external.progress_parse(text)["milestones"]
     row = lambda x, cut: f"| {x['name']} | {x['status']} | `{x['source'][cut:]}` | {x['note']} |"  # noqa: E731
     left = list(ms)
@@ -360,11 +362,11 @@ def split_progress(p: Plan) -> dict[str, str]:
 def guides_for(p: Plan) -> dict[str, dict[str, str]]:
     """{repo: {path in unravel/: text}}: a guide goes with its Component, a Flow with the files it cites."""
     loom, out = p.loom, {}
-    comps = draft.parse(loom.map_path.read_text())["components"] if loom.map_path.exists() else []
+    comps = draft.parse(T.read(loom.map_path))["components"] if loom.map_path.exists() else []
     at = {unravel.slug(c["name"]): r for c in comps for r in p.kids if paths_under(c["paths"], r.prefix)}
     d = loom.unravel_dir
     for f in (sorted(d.glob("*.md")) + sorted((d / "flows").glob("*.md"))) if d.is_dir() else []:
-        text, flow = f.read_text(), f.parent.name == "flows"
+        text, flow = T.read(f), f.parent.name == "flows"
         st = unravel.stamp_of(text)
         cites = [c for c in str(st.get("cites", "none")).split(",") if c and c != "none"]
         r = next((r for r in p.kids if paths_under(cites, r.prefix)), None) if flow else at.get(f.stem)
@@ -416,7 +418,7 @@ def build(p: Plan, answers: dict[str, str], api) -> list[Path]:
     folders = [r.path for r in p.kids] + [loom.root]
     for f in folders:                            # before the first write, so a break leaves nothing for `git add -A` to take
         hubs.hide_while_moving(workspace.hub(f), HIDE)
-        shutil.rmtree(f / NEW, ignore_errors=True)
+        system.rmtree(f / NEW, ignore_errors=True)
     for r in p.kids:
         if answers.get(r.name) == "private":
             hubs.keep_out_of_git(r)
@@ -429,7 +431,7 @@ def build(p: Plan, answers: dict[str, str], api) -> list[Path]:
         for d in ("features", "claims"):
             (new / d).mkdir(parents=True, exist_ok=True)
         if not (new / "config.toml").exists():
-            (new / "config.toml").write_text(hubs.child_config(child_settings(r)))
+            T.write(new / "config.toml", hubs.child_config(child_settings(r)))
         for f in p.going(r.name):
             dest = new / "features" / f
             copy_feature(p, f, r.name, src / "features" / f, dest)
@@ -440,27 +442,26 @@ def build(p: Plan, answers: dict[str, str], api) -> list[Path]:
                 if re.match(r"\d+-", t.name):
                     fix_ticket(p, t, f, r.prefix, r.name, Ticket)
             fix_spec(p, dest / "spec.md", f, r.prefix, r.name)
-        with open(new / "events.jsonl", "a") as fh:
-            fh.write("".join(x + "\n" for x in events_for(p, r, evs)))
+        T.append(new / "events.jsonl", *events_for(p, r, evs))
         for name, text in (("weave-map.md", maps.get(r.name)), ("PROGRESS.md", progress.get(r.name)),
                            *((f"unravel/{k}", v) for k, v in guides.get(r.name, {}).items())):
             if text and not (new / name).exists():
                 (new / name).parent.mkdir(parents=True, exist_ok=True)
-                (new / name).write_text(text)
+                T.write(new / name, text)
     new = loom.root / NEW
     shutil.copytree(src, new, symlinks=True, ignore=lambda d, ns: [n for n in ns if n in (".lock", KEPT, *ONCE) and Path(d) == src])
     (new / "claims").mkdir(exist_ok=True)
     for f, rs in p.features.items():
         if workspace.HUB not in rs and rs:
-            shutil.rmtree(new / "features" / f)
+            system.rmtree(new / "features" / f)
             for kind in ("checkpoints", "handovers", "verification"):
-                shutil.rmtree(new / kind / f, ignore_errors=True)
+                system.rmtree(new / kind / f, ignore_errors=True)
         elif len(rs) > 1:
-            shutil.rmtree(new / "features" / f)
+            system.rmtree(new / "features" / f)
             copy_feature(p, f, workspace.HUB, src / "features" / f, new / "features" / f)
             for kind in ("checkpoints", "handovers", "verification"):
                 if (src / kind / f).is_dir():
-                    shutil.rmtree(new / kind / f)
+                    system.rmtree(new / kind / f)
                     copy_feature(p, f, workspace.HUB, src / kind / f, new / kind / f)
         if workspace.HUB in rs:
             fix_spec(p, new / "features" / f / "spec.md", f, "", workspace.HUB)
@@ -468,13 +469,13 @@ def build(p: Plan, answers: dict[str, str], api) -> list[Path]:
             if re.match(r"\d+-", t.name):
                 fix_ticket(p, t, f, "", workspace.HUB, Ticket)
     if maps:
-        (new / "weave-map.md").write_text(maps[workspace.HUB])
+        T.write(new / "weave-map.md", maps[workspace.HUB])
     if workspace.HUB in progress:
-        (new / "PROGRESS.md").write_text(progress[workspace.HUB]) if progress[workspace.HUB] else (new / "PROGRESS.md").unlink(missing_ok=True)
+        T.write(new / "PROGRESS.md", progress[workspace.HUB]) if progress[workspace.HUB] else (new / "PROGRESS.md").unlink(missing_ok=True)
     for name, files in guides.items():
         for k in files:
             (new / "unravel" / k).unlink(missing_ok=True)
-    (new / "config.toml").write_text(hub_config((src / "config.toml").read_text(), p.kids, answers))
+    T.write(new / "config.toml", hub_config(T.read(src / "config.toml"), p.kids, answers))
     (new / "tasks").mkdir(exist_ok=True)
     for t in p.tasks.values():
         path = hubs.write_task(loom, t)          # written with the Hub's folder names, then moved into the new record
@@ -482,11 +483,11 @@ def build(p: Plan, answers: dict[str, str], api) -> list[Path]:
     if (src / "tasks").is_dir() and not any((src / "tasks").iterdir()):
         (src / "tasks").rmdir()
     away = {i: h for i, h in p.home.items() if h != workspace.HUB}
-    with open(new / "events.jsonl", "a") as fh:
-        fh.write(json.dumps({"ts": api.iso(), "ev": "records-moved", "ticket": None, "role": loom.role, "agent": loom.agent,
-                             "session": loom.session, "harness": loom.harness, "data": {
-                                 "tickets": away, "features": [f for f, rs in p.features.items() if rs and workspace.HUB not in rs],
-                                 "tasks": sorted(p.tasks)}}, sort_keys=True) + "\n")
+    T.append(new / "events.jsonl", json.dumps({
+        "ts": api.iso(), "ev": "records-moved", "ticket": None, "role": loom.role, "agent": loom.agent,
+        "session": loom.session, "harness": loom.harness, "data": {
+            "tickets": away, "features": [f for f, rs in p.features.items() if rs and workspace.HUB not in rs],
+            "tasks": sorted(p.tasks)}}, sort_keys=True))
     return folders
 
 
@@ -507,7 +508,7 @@ def swap(folder: Path) -> None:
                 if (now / d).exists():
                     raise Problem(f"{now / d} is in the way of the switch; move it out of the folder, then run this again")
                 (old / d).rename(now / d)
-        (old / ".gitignore").write_text("*\n")   # before it gets a place git can see
+        T.write(old / ".gitignore", "*\n")   # before it gets a place git can see
         kept = now / KEPT
         n = 2
         while kept.exists():
@@ -530,16 +531,16 @@ def finish(root: Path, st: dict, api) -> list[str]:
         elif rec is hub:
             for name in ("AGENTS.md", "CLAUDE.md"):
                 f = root / name
-                if f.exists() and "<!-- weave:start -->" in f.read_text():
+                if f.exists() and "<!-- weave:start -->" in T.read(f):
                     api.upsert_block(f, api.agents_block(rec))
                     break
         if rec.map_path.exists():
-            text = rec.map_path.read_text()
+            text = T.read(rec.map_path)
             m = draft.parse(text)
-            rec.map_path.write_text(draft.with_diagram(text, m, api.context_index(rec, m, text), root=rec.root))
+            T.write(rec.map_path, draft.with_diagram(text, m, api.context_index(rec, m, text), root=rec.root))
         rec.rebuild(promote=False)
         if rec is not hub:
-            out.append(f"{rec.name}: {hubs.many(len(rec.tickets()), 'Ticket')} in {rec.orch.relative_to(root)}/"
+            out.append(f"{rec.name}: {hubs.many(len(rec.tickets()), 'Ticket')} in {rec.orch.relative_to(root).as_posix()}/"
                        + (" (kept out of git)" if rec.private else " (not committed: review and commit it there)"))
     return out
 
@@ -551,7 +552,7 @@ def run(loom, a, api) -> None:
     if stage.exists():
         if not a.apply:
             return print("a move of this Hub's records broke off part-way. `loom workspace records --apply` finishes it")
-        return switch(root, json.loads(stage.read_text()), api)
+        return switch(root, T.load_json(stage), api)
     loom.require_warped()
     if loom.hub:
         raise Problem(f"run this in the Hub: {loom.hub.root}")
@@ -569,9 +570,9 @@ def run(loom, a, api) -> None:
         if p.stops or asks:
             raise Problem("nothing was moved yet:\n" + "\n".join(f"  {x}" for x in [*p.stops, *asks]))
         folders = build(p, answers, api)
-        st = {"answers": answers, "folders": [str(f.relative_to(root)) for f in folders]}
+        st = {"answers": answers, "folders": [f.relative_to(root).as_posix() for f in folders]}
         tmp = stage.with_suffix(".tmp")
-        tmp.write_text(json.dumps(st))
+        T.write(tmp, json.dumps(st))
         tmp.replace(stage)
         switch(root, st, api)
 
