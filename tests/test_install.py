@@ -1,0 +1,317 @@
+"""v0.30: weave installed from a release made for one system, updated and removed (ADR-0042). Every release here is built
+from this checkout as it is now; nothing is published or downloaded. Run: python3 -m unittest discover -s tests"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import quick
+from quick import SYSTEM_DIRS, fake_bin, folder_link, home, path_of, scratch, system
+from test_treadle import QueueCase
+
+import install as I  # noqa: E402
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+import release  # noqa: E402
+
+BASH = shutil.which("bash") if not system.WINDOWS else None
+SHELL = shutil.which("powershell") or shutil.which("pwsh")
+
+
+def built() -> Path:
+    """The release files of this checkout, uncommitted changes included. Made once per test process."""
+    out = scratch() / "release"
+    if not out.exists():
+        env = {**os.environ, "GIT_INDEX_FILE": str(scratch() / "index")}
+        for cmd in (["read-tree", "HEAD"], ["add", "-A"]):
+            subprocess.run(["git", *cmd], cwd=REPO, env=env, check=True, capture_output=True)
+        tree = subprocess.run(["git", "write-tree"], cwd=REPO, env=env, check=True, capture_output=True, text=True).stdout.strip()
+        release.build(REPO, out, tree)
+    return out
+
+
+def names(file: Path) -> set[str]:
+    with zipfile.ZipFile(file) as z:
+        return set(z.namelist())
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_each_system_gets_its_own_parts_and_only_what_runs(self):
+        every = {n: names(built() / f"weave-{n}.zip") for n in I.PARTS}
+        parts = {x for own in I.PARTS.values() for x in own}
+        on_disk = {p.name for p in (REPO / "skills/weave/scripts").glob("on_*.py")}
+        self.assertEqual(on_disk, parts)          # a new part has to be given to a system
+        for n, files in every.items():
+            self.assertEqual({Path(f).name for f in files} & parts, set(I.PARTS[n]), n)
+            self.assertFalse([f for f in files if not f.startswith("skills/") and f != "LICENSE"], n)
+            self.assertFalse([f for f in files if "__pycache__" in f or f.endswith(".pyc")], n)
+        shared = [f - {f"skills/weave/scripts/{x}" for x in parts} for f in every.values()]
+        self.assertTrue(shared[0] == shared[1] == shared[2])
+
+    def test_an_install_is_at_most_three_and_a_half_megabytes(self):
+        for n in I.PARTS:
+            with zipfile.ZipFile(built() / f"weave-{n}.zip") as z:
+                self.assertLessEqual(sum(i.file_size for i in z.infolist()), 3_500_000, n)
+
+    def test_the_two_skills_that_are_always_read_stay_small(self):
+        """What starts with every /weave and /weave-run is paid for each time (`docs/proposals/v0-30.md`, 3)."""
+        for s in ("weave", "weave-run"):
+            self.assertLessEqual(len((REPO / "skills" / s / "SKILL.md").read_bytes()), 10_000, s)
+
+    def test_the_windows_starter_is_ascii(self):
+        (REPO / "install.ps1").read_bytes().decode("ascii")      # Windows PowerShell 5.1 would garble anything else
+
+
+class InstallCase(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory(prefix="weave install \u00e9 ", ignore_cleanup_errors=True)
+        self.addCleanup(d.cleanup)
+        self.top = Path(d.name).resolve()
+        self.home, self.bin = self.top / "home", self.top / "bin"
+        self.home.mkdir()
+        self.bin.mkdir()
+        fake_bin(self.bin, "gh", 'echo "no network in tests" >&2; exit 1')
+        if not system.WINDOWS:
+            fake_bin(self.bin, "curl", "exit 6")
+        git = str(Path(shutil.which("git")).parent)
+        self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDE"))}, **home(self.home),
+                    "PATH": path_of(self.bin, Path(sys.executable).parent, git, *SYSTEM_DIRS), "WEAVE_NO_BROWSER": "1"}
+        self.app = self.home / ".weave" / "app"
+        self.zip = built() / f"weave-{system.NAME}.zip"
+
+    def run_(self, argv, code=0, cwd=None, **kw):
+        r = subprocess.run([str(x) for x in argv], cwd=cwd or self.top, env=self.env, capture_output=True, encoding="utf-8", errors="replace", timeout=120, **kw)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r.stdout + r.stderr
+
+    def starter(self, *args, code=0, folder=None):
+        """install.sh or install.ps1, on its own as after a download (`folder`: where it is)."""
+        at = folder or built()
+        if system.WINDOWS:
+            return self.run_([SHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", at / "install.ps1", *args])
+        return self.run_([BASH, at / "install.sh", *args], code)
+
+    def install(self, *args):
+        return self.starter("--from", self.zip, *args)
+
+    def loom(self, *args, code=0, cwd=None):
+        return self.run_([sys.executable, self.app / "skills/weave/scripts/loom.py", *args], code, cwd)
+
+    def skills(self, folder=".claude/skills"):
+        d = self.home / folder
+        return {p.name: I.target(p) for p in d.iterdir()} if d.is_dir() else {}
+
+    def version(self, v):
+        """A release that differs only in its version."""
+        out = self.top / f"weave-{v}.zip"
+        with zipfile.ZipFile(self.zip) as a, zipfile.ZipFile(out, "w") as b:
+            for i in a.infolist():
+                data = a.read(i)
+                if i.filename.endswith("scripts/loom.py"):
+                    data = re.sub(rb'^LOOM_VERSION = "[^"]+"', f'LOOM_VERSION = "{v}"'.encode(), data, flags=re.M)
+                if i.filename == "skills/weave/reference/lead.md" and v != "0.1":
+                    continue                    # and in one file that is gone
+                b.writestr(i, data)
+        return out
+
+
+@unittest.skipUnless(BASH or (system.WINDOWS and SHELL), "neither bash nor PowerShell is here")
+class InstallTests(InstallCase):
+    def test_one_copy_and_a_link_to_it_from_each_harness(self):
+        (self.home / ".hermes/skills").mkdir(parents=True)
+        out = self.install()
+        v = I.version(REPO)
+        self.assertRegex(out, rf"weave {re.escape(v)} for {'Linux' if system.NAME == 'linux' else system.TITLE}.*, \d\.\d MB, in ")
+        for d in (".claude/skills", ".agents/skills", ".hermes/skills"):
+            self.assertEqual(self.skills(d), {s: self.app / "skills" / s for s in I.SKILLS}, d)
+        self.assertEqual(self.skills(".gemini/config/skills"), {})
+        self.assertEqual({p.name for p in self.app.rglob("on_*.py")}, set(I.PARTS[system.NAME]))
+        self.assertEqual({p.name for p in self.app.iterdir()}, {"skills", "LICENSE", "install.json"})
+        self.assertIn("/weave <objective>", out)
+        self.assertIn("uninstall", out)
+
+    def test_it_works_from_the_install_with_no_network(self):
+        self.install()
+        repo = self.top / "proj"
+        repo.mkdir()
+        self.run_(["git", "init", "-q", "-b", "main"], cwd=repo)
+        (repo / "app.py").write_text("x = 1\n")
+        self.run_(["git", "-c", "user.name=t", "-c", "user.email=t@t", "add", "-A"], cwd=repo)
+        self.run_(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], cwd=repo)
+        for args in (["warp"], ["pattern"], ["tapestry"], ["welcome", "--first"], ["draft", "--outline"], ["treadle"],
+                     ["skein"], ["host"], ["spool"]):
+            self.loom(*args, cwd=repo)
+        r = self.run_([sys.executable, self.home / ".claude/skills/unravel/scripts/loom.py", "pattern"], cwd=repo)      # through a link
+        self.assertNotIn("Traceback", r)
+        self.assertTrue((repo / ".orchestrator/dashboard.html").is_file())
+
+    def test_only_one_skill(self):
+        self.install("--only", "unravel")
+        self.assertEqual(list(self.skills()), ["unravel"])
+        self.install()
+        self.assertEqual(set(self.skills()), set(I.SKILLS))
+        self.install("--only", "unravel", self.top / "elsewhere")
+        self.assertEqual([p.name for p in (self.top / "elsewhere").iterdir()], ["unravel"])
+        self.assertEqual(set(self.skills()), set(I.SKILLS))            # the others keep what they have
+
+    def test_moving_from_a_clone_takes_one_command(self):
+        clone = self.top / "clone"
+        shutil.copytree(REPO / "skills", clone / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+        for n in ("install.sh", "install.ps1"):
+            shutil.copy(REPO / n, clone / n)
+        out = self.starter(folder=clone)
+        self.assertIn(f"linked to {clone}", out)
+        self.assertEqual(self.skills(), {s: clone / "skills" / s for s in I.SKILLS})
+        self.assertFalse(self.app.exists())
+        said = self.run_([sys.executable, self.home / ".claude/skills/weave/scripts/loom.py", "update"], 2)
+        self.assertIn("runs from a clone", said)
+        self.assertIn("runs from a clone", self.run_([sys.executable, clone / "skills/weave/scripts/loom.py", "uninstall"], 2))
+        folder_link(self.home / ".claude/skills/weave-status", clone / "skills/weave-status") if not system.WINDOWS else None
+        out = self.install()
+        self.assertIn(f"The skills no longer link to {clone}. Delete that folder yourself", out)
+        self.assertEqual(self.skills(), {s: self.app / "skills" / s for s in I.SKILLS})
+        self.assertTrue((clone / "skills/weave/SKILL.md").is_file())       # the clone is the user's
+
+    def test_a_folder_of_the_users_is_left_alone(self):
+        mine = self.home / ".claude/skills/unravel"
+        mine.mkdir(parents=True)
+        (mine / "SKILL.md").write_text("mine")
+        self.assertIn(f"skipped {mine}", self.install())
+        self.loom("uninstall", "--go")
+        self.assertEqual((mine / "SKILL.md").read_text(), "mine")
+
+    def test_a_link_of_the_users_is_left_alone(self):
+        mine = self.top / "my unravel"
+        mine.mkdir()
+        (self.home / ".claude/skills").mkdir(parents=True)
+        p = self.home / ".claude/skills/unravel"
+        folder_link(p, mine)
+        out = self.install()
+        self.assertIn(f"skipped {p}: it links to {mine}", out)
+        self.assertNotIn("no longer link to", out)
+        self.loom("update", "--from", self.version("99.1"))
+        self.loom("uninstall", "--go")
+        self.assertEqual(I.target(p), mine)
+
+    def test_an_update_changes_only_what_is_the_copys(self):
+        gone = self.top / "gone" / "skills"
+        self.install()
+        self.install("--only", "unravel", gone)
+        shutil.rmtree(gone.parent)
+        clone = self.top / "clone"
+        shutil.copytree(REPO / "skills", clone / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+        p = self.home / ".claude/skills/unravel"
+        I.unlink(p)
+        folder_link(p, clone / "skills/unravel")
+        new = self.version("99.1")
+        self.assertIn("There is an installed copy too", self.run_([sys.executable, clone / "skills/weave/scripts/loom.py", "update", "--from", new], 2))
+        out = self.loom("update", "--from", new)
+        self.assertIn(f"skipped {gone}: the folder is gone", out)
+        self.assertFalse(gone.parent.exists())
+        self.assertEqual(I.target(p), clone / "skills/unravel")
+
+    def test_an_update_leaves_no_old_files(self):
+        self.install()
+        elsewhere = self.top / "other skills"
+        self.install("--only", "unravel", elsewhere)
+        lead = self.app / "skills/weave/reference/lead.md"
+        self.assertTrue(lead.is_file())
+        (self.app / "skills/weave/stale.txt").write_text("x")
+        out = self.loom("update", "--from", self.version("99.1"))
+        self.assertIn(f"weave 99.1 (was {I.version(REPO)})", out)
+        self.assertFalse(lead.exists() or (self.app / "skills/weave/stale.txt").exists())
+        self.assertEqual([p.name for p in (self.home / ".weave").iterdir() if p.name.startswith("app")], ["app"])
+        self.assertEqual(set(self.skills()), set(I.SKILLS))
+        self.assertEqual([p.name for p in elsewhere.iterdir()], ["unravel"])
+
+    def test_an_update_that_fails_leaves_the_version_that_was_there(self):
+        self.install()
+        bad = self.top / "bad.zip"
+        bad.write_bytes(self.zip.read_bytes()[:5000])
+        self.assertIn("isn't a weave release", self.loom("update", "--from", bad, code=2))
+        other = next(n for n in I.PARTS if n != system.NAME and set(I.PARTS[n]) != set(I.PARTS[system.NAME]))
+        self.assertIn("is for another system than this one", self.loom("update", "--from", built() / f"weave-{other}.zip", code=2))
+        self.assertIn("can't be downloaded: gh says: no network in tests", self.loom("update", code=2))
+        self.assertIn("weave", self.loom("help"))
+
+    def test_the_newest_release_is_fetched_with_the_users_sign_in(self):
+        self.install()
+        for v, want in (("99.2", "weave 99.2 (was "), ("99.2", "weave 99.2 is the newest release"), ("0.1", "weave 99.2 is the newest release (0.1 is")):
+            fake_bin(self.bin, "gh", f"""[ "$1 $2 $3 $4 $5" = "release download --repo karthik-somu/weave --pattern" ] || exit 1
+cp '{quick.slash(self.version(v))}' "$8/$6\"""")
+            self.assertIn(want, self.loom("update"))
+
+    def test_removing_it_leaves_nothing(self):
+        before = {p for p in self.home.rglob("*")}
+        self.install()
+        self.install("--only", "unravel", self.top / "elsewhere")
+        (self.home / ".weave/allowances.json").write_text("{}")
+        mine = self.top / "mine"
+        mine.mkdir()
+        folder_link(self.home / ".agents/skills/mine", mine)
+        plan = self.loom("uninstall")
+        self.assertIn("allowances.json", plan)
+        self.assertTrue(self.app.is_dir())                                 # it only said what it would do
+        self.loom("uninstall", "--go", cwd=self.app / "skills" if not system.WINDOWS else None)
+        left = {p for p in self.home.rglob("*") if not p.is_dir() or I.target(p)} - before
+        self.assertEqual(left, {self.home / ".agents/skills/mine"})
+        self.assertFalse((self.home / ".weave").exists())
+        self.assertEqual(list((self.top / "elsewhere").iterdir()), [])
+
+    def test_work_from_another_computer_stays(self):
+        self.install()
+        (self.home / ".weave/proj/repo").mkdir(parents=True)
+        self.assertIn("stays, with work other computers sent here: proj", self.loom("uninstall", "--go"))
+        self.assertEqual([p.name for p in (self.home / ".weave").iterdir()], ["proj"])
+
+    def test_it_says_what_is_missing(self):
+        if not system.WINDOWS:
+            fake_bin(self.bin, "python3", "exit 1")
+            self.assertIn("weave needs Python 3.11 or later", self.starter("--from", self.zip, code=1))
+            self.assertFalse(self.app.exists())
+            (self.bin / "python3").unlink()
+        self.assertIn("no file", self.starter("--from", self.top / "nothing.zip", code=1))
+
+    @unittest.skipIf(system.WINDOWS, "install.sh is for a Mac and Linux")
+    def test_the_starter_works_through_a_pipe(self):
+        fake_bin(self.bin, "gh", f"""cp '{self.zip}' "$8\"""" )
+        r = subprocess.run([BASH, "-s", "--", "--only", "unravel"], input=(built() / "install.sh").read_text(), cwd=self.top, env=self.env, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(list(self.skills()), ["unravel"])
+
+
+class RunTests(QueueCase):
+    """An installed copy and an Unattended run on the same computer."""
+
+    def installed(self):
+        app = self.home / ".weave/app"
+        app.mkdir(parents=True)
+        (app / "install.json").write_text(json.dumps({"version": "0.1", "system": system.NAME, "all": [], "links": {}}))
+        return app
+
+    def test_nothing_changes_under_a_run_and_removing_takes_its_timer(self):
+        self.plan("Login form")
+        self.start()
+        app = self.installed()
+        self.assertTrue(self.timer())
+        for args in (["update", "--from", "x.zip"], ["uninstall", "--go"]):
+            self.assertIn(f"an Unattended run goes on in {self.repo.resolve()}", self.loom(*args, ok=False))
+        self.assertTrue(app.is_dir() and self.timer())
+        system.rmtree(self.repo / ".orchestrator")                   # the project is gone, and its timer was left behind
+        (self.base / "x").mkdir()
+        self.assertIn("weave is removed", self.loom("uninstall", "--go"))
+        self.assertFalse(self.timer() or app.exists())
+        self.assertFalse((self.home / ".weave").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

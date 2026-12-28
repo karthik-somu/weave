@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 
 import areas as A
 import external
+import textio as T
 import workspace as ws
 
 STUB_RE = re.compile(r"Moved to `([^`\n]+)`\.\s*\Z")
@@ -50,7 +51,7 @@ class Plan:
 
 
 def _git(cwd: Path, *args: str) -> str:
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, **T.TEXT)
     if r.returncode:
         raise MigrateError(f"git {args[0]} failed: {r.stderr.strip()}")
     return r.stdout
@@ -80,7 +81,7 @@ def moves(root: Path, prefix: str, areas_: list[dict]) -> list[Move]:
     st = A.load(root)
     have = [{"path": a.path, "code": a.code, "name": a.name} for a in st.areas if a.repo == prefix and not a.is_root] if st else []
     all_ = have + [a for a in areas_ if not a.get("root")]
-    trackers = [str(d.relative_to(root)) + "/" for d in external.tracker_dirs(root)]
+    trackers = [d.relative_to(root).as_posix() + "/" for d in external.tracker_dirs(root)]
     read = A._reader(root)
 
     def home(f: str) -> dict | None:
@@ -137,7 +138,7 @@ def moves(root: Path, prefix: str, areas_: list[dict]) -> list[Move]:
 
 def _tracker_docs(root: Path) -> dict[str, str]:
     """Every External plan's document, also where git ignores the tracker."""
-    return {str(p.relative_to(root)): p.read_text(errors="ignore")
+    return {p.relative_to(root).as_posix(): T.read(p, "ignore")
             for d in external.tracker_dirs(root) for p in sorted(d.rglob("*.md"))}
 
 
@@ -228,14 +229,14 @@ def relink(text: str, was: str, now: str, to: dict[str, str], prefix: str, home:
 
 
 def web(repo: Path) -> list[str]:
-    r = subprocess.run(["git", "remote", "get-url", "origin"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    r = subprocess.run(["git", "remote", "get-url", "origin"], cwd=repo, capture_output=True, **T.TEXT).stdout.strip()
     m = re.match(r"(?:git@|ssh://git@|https?://(?:[^@/]+@)?)([^:/]+)[:/](.+?)(?:\.git)?/?$", r)
     return [f"https://{m[1]}/{m[2]}"] if m else []
 
 
 def _docs(top: Path) -> list[str]:
     """The documents of one checkout that weave may edit: never a tracker's (ADR-0007)."""
-    away = tuple(str(d.relative_to(top)) + "/" for d in external.tracker_dirs(top, children=False))
+    away = tuple(d.relative_to(top).as_posix() + "/" for d in external.tracker_dirs(top, children=False))
     away += tuple(r.prefix for r in ws.children(top))   # a hub's children are other repos
     return [f for f in ws.ls_files(top) if f.endswith((".md", ".mdx", ".markdown")) and not (away and f.startswith(away))]
 
@@ -246,14 +247,14 @@ def move(top: Path, p: Plan) -> list[str]:
     to = p.to
     for old, new in to.items():   # everything checked before anything moves
         o, n = top / old[cut:], top / new[cut:]
-        done = n.exists() and (not o.exists() or stub_target(o.read_text(errors="ignore")))
+        done = n.exists() and (not o.exists() or stub_target(T.read(o, "ignore")))
         if not done and n.exists():
             raise MigrateError(f"`{new}` already exists")
         if not done and not o.exists():
             raise MigrateError(f"`{old}` isn't here")
     fresh = {a["path"] for a in p.areas if not (top / a["path"][cut:]).is_dir()}
     ready = [(o, n) for o, n in to.items() if not (top / n[cut:]).exists()]
-    before = {f: (top / f).read_text(errors="surrogateescape") for f in _docs(top)}
+    before = {f: T.read(top / f, "surrogateescape") for f in _docs(top)}
     for old, new in ready:
         (top / new[cut:]).parent.mkdir(parents=True, exist_ok=True)
         _git(top, "mv", "--", old[cut:], new[cut:])
@@ -263,12 +264,12 @@ def move(top: Path, p: Plan) -> list[str]:
         now = moved.get(p.prefix + f, p.prefix + f)
         new = relink(text, p.prefix + f, now, moved, p.prefix, p.prefix, web(top))
         if new != text:
-            (top / now[cut:]).write_text(new, errors="surrogateescape")
+            T.write(top / now[cut:], new)
             n += 1
     for m in p.moves:
         if m.stub and m.old in to and not (top / m.old[cut:]).exists():
             (top / m.old[cut:]).parent.mkdir(parents=True, exist_ok=True)
-            (top / m.old[cut:]).write_text(f"Moved to `{to[m.old][cut:]}`.\n")
+            T.write(top / m.old[cut:], f"Moved to `{to[m.old][cut:]}`.\n")
     A.create(top, [dict(a, path=a["path"][cut:], new=a["path"] in fresh) for a in p.areas
                    if not (top / a["path"][cut:] / "INDEX.md").exists()])
     return [f"{len(p.areas)} Areas, {len(ready)} files moved, links rewritten in {n} files, "
@@ -279,12 +280,12 @@ def fix_links(top: Path, repo: ws.Repo, p: Plan, urls: list[str], write: bool = 
     """Rewrite another repo's links to moved files. Returns the files with one."""
     out = []
     for f in _docs(top):
-        text = (top / f).read_text(errors="surrogateescape")
+        text = T.read(top / f, "surrogateescape")
         new = relink(text, repo.prefix + f, repo.prefix + f, p.to, p.prefix, repo.prefix, urls)
         if new != text:
             out.append(f)
             if write:
-                (top / f).write_text(new, errors="surrogateescape")
+                T.write(top / f, new)
     return out
 
 
@@ -307,13 +308,13 @@ def check(top: Path, repo: ws.Repo, p: Plan, urls: list[str]) -> list[str]:
         o = top / old[cut:]
         if not (top / new[cut:]).exists():
             out.append(f"{new} is missing")
-        if o.exists() and not stub_target(o.read_text(errors="ignore")):
+        if o.exists() and not stub_target(T.read(o, "ignore")):
             out.append(f"{old} is still there")
         elif old in stubs and not o.exists():
             out.append(f"{old} needs its Move stub")
     out += [f"{a['path'] or '.'}/INDEX.md is missing" for a in p.areas if not (top / a["path"][cut:] / "INDEX.md").exists()]
     for f in _docs(top):
-        for t in targets((top / f).read_text(errors="ignore")):
+        for t in targets(T.read(top / f, "ignore")):
             if (at := resolve(t, p.prefix + f, p.prefix)) in p.to:
                 out.append(f"{f} still links to {at}")
     return out
@@ -329,13 +330,13 @@ def stub_target(text: str) -> str:
 def idle_stubs(root: Path) -> list[str]:
     """Move stubs no document links to or names any more: safe to delete."""
     files = set(ws.ls_files(root))
-    stubs = [f for f, n, _ in A.grep(root, r"^Moved to `[^`]+`\.$", files) if n == 1 and stub_target((root / f).read_text())]
+    stubs = [f for f, n, _ in A.grep(root, r"^Moved to `[^`]+`\.$", files) if n == 1 and stub_target(T.read(root / f))]
     if not stubs:
         return []
     texts = _tracker_docs(root)
     for f in files:
         if f.endswith((".md", ".mdx", ".markdown")) and f not in stubs:
-            texts.setdefault(f, (root / f).read_text(errors="ignore"))
+            texts.setdefault(f, T.read(root / f, "ignore"))
     return sorted(s for s in stubs if not any(_names(t, s, ws.repo_for(root, s).prefix, d) for d, t in texts.items()))
 
 
@@ -370,7 +371,7 @@ def plan_tickets(root: Path, p: Plan, slug: str) -> dict[str, str]:
 
     to = p.to
     touched = {p.prefix + f for f in _docs(mine.path)
-               if relink(t := (mine.path / f).read_text(errors="ignore"), p.prefix + f, to.get(p.prefix + f, p.prefix + f),
+               if relink(t := T.read(mine.path / f, "ignore"), p.prefix + f, to.get(p.prefix + f, p.prefix + f),
                          to, p.prefix, p.prefix, urls) != t}
     readme = p.prefix + next((f for f in _docs(mine.path) if f.lower() == "readme.md"), "README.md")
     top = [readme] + [p.prefix + x for x in ("DECISIONS.md", "CHANGELOG.md", "INDEX.md")]

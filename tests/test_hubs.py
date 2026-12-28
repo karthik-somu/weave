@@ -8,12 +8,14 @@ import sys
 import tempfile
 import textwrap
 import threading
+import time
 import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import quick  # first: it decides where compiled files go
+from quick import bin_of, fake_bin, shell_path, system
 from test_workspace import MAP, WorkspaceCase, commit, git_init, sh
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "skills" / "weave" / "scripts"))
@@ -193,9 +195,7 @@ class ExposureTests(HubCase):
         return web
 
     def gh(self, view: str, people: str = "[]") -> None:
-        p = Path(self.env["PATH"].split(":")[0]) / "gh"
-        p.write_text(f"#!/bin/sh\nif [ \"$1\" = api ]; then echo '{people}'; else echo '{view}'; fi\n")
-        p.chmod(0o755)
+        fake_bin(bin_of(self.env), "gh", f"if [ \"$1\" = api ]; then echo '{people}'; else echo '{view}'; fi")
 
     def test_a_repo_loom_cannot_check_waits_for_the_answer(self):
         web = self.web()
@@ -268,7 +268,7 @@ class SettingsTests(HubCase):
 
     def test_a_repo_cloned_without_its_hub_still_works(self):
         alone = self.base / "alone"
-        sh(f"git clone -q {self.infra} {alone}", self.base)
+        sh(f"git clone -q '{self.infra}' '{alone}'", self.base)
         self.loom("pattern", cwd=alone)
         self.plan_in(alone, "edge", "Edge rules", "`stacks/edge/**`")
         self.assertIn("edge/01", self.loom("shuttle", "--frontier", cwd=alone))
@@ -324,7 +324,7 @@ class DashboardTests(HubCase):
                 self.assertNotIn("Tickets integrated", (d / ".orchestrator" / f).read_text(), (d, f))
 
     def test_agents_are_kept_from_the_hubs_carried_secrets(self):
-        self.assertIn(f"{self.hub}/.orchestrator/carried/**", self.loom("selvage", cwd=self.infra))
+        self.assertIn(f"{shell_path(self.hub)}/.orchestrator/carried/**", json.loads('"' + self.loom("selvage", cwd=self.infra).replace('"', "").replace("\n", "") + '"'))
 
 
 class MigrateTests(HubCase):
@@ -436,7 +436,7 @@ class BraidTests(HubCase):
 
     def test_a_check_can_run_loom_in_the_hub(self):
         self.finish_both()
-        cmd = f"{sys.executable} {Path(L.__file__).resolve()} pattern > seen.txt"
+        cmd = f"{system.join([sys.executable, Path(L.__file__).resolve()])} pattern > seen.txt"
         self.loom("braid", "launch", "--check", f"{cmd} & p=$!; (sleep 20; kill $p) 2>/dev/null & wait $p")
         self.assertIn("closed", self.loom("braid", "launch", "--close"))
         self.assertIn("Hub tasks", (self.hub / "seen.txt").read_text())
@@ -444,7 +444,7 @@ class BraidTests(HubCase):
     def test_a_task_changed_while_its_checks_run_stays_open(self):
         self.finish_both()
         p = self.hub / ".orchestrator/tasks/launch.md"
-        self.loom("braid", "launch", "--check", f"{sys.executable} {Path(L.__file__).resolve()} braid launch --title Other")
+        self.loom("braid", "launch", "--check", f"{system.join([sys.executable, Path(L.__file__).resolve()])} braid launch --title Other")
         self.assertIn("changed while its checks ran", self.loom("braid", "launch", "--close", ok=False))
         self.assertIn("**Status:** open", p.read_text())
 
@@ -494,7 +494,7 @@ class MergedTests(unittest.TestCase):
 
     def test_merged_on_the_remote_but_not_pulled(self):
         far = self.d.with_name(self.d.name + "-far")
-        sh(f"git clone -q --bare . {far} && git remote add origin {far} && git fetch -q", self.d)
+        sh(f"git clone -q --bare . '{far}' && git remote add origin '{far}' && git fetch -q", self.d)
         sh("git checkout -qb up && git merge -q --no-edit weave/f && git push -q origin up:main && git fetch -q && git checkout -q main", self.d)
         self.assertEqual(self.how(), "remote")
 
@@ -585,7 +585,7 @@ class SharedContextTests(HubCase):
         self.assertIn("Prices are in euros", (self.hub / L.ply.SHARED).read_text())
         self.plan_in(self.infra, "edge", "Edge rules", "`stacks/edge/**`")
         out = self.loom("shuttle", "edge/01", cwd=self.infra)
-        self.assertIn(str(self.hub / L.ply.SHARED), out)
+        self.assertIn(system.slash(self.hub / L.ply.SHARED), out)
 
 
 class MapTests(HubCase):
@@ -660,7 +660,7 @@ class RehomeTests(WorkspaceCase):
         sh("git add -A && git commit -qm hub", self.hub)
 
     def tree(self, d: Path) -> dict[str, str]:
-        return {str(p.relative_to(d)): p.read_text() for p in sorted(d.rglob("*")) if p.is_file()
+        return {p.relative_to(d).as_posix(): p.read_text() for p in sorted(d.rglob("*")) if p.is_file()
                 and p.name not in (".lock", ".opened") and "claims" not in p.parts}
 
     def check_moved(self, before: dict[str, str]):
@@ -757,6 +757,7 @@ class RehomeTests(WorkspaceCase):
             for d in (self.hub, self.infra):
                 self.assertIn("part-way through moving", self.loom("pattern", cwd=d, ok=False))
         self.assertTrue(done)
+        os.chdir(cwd)            # Windows removes no folder that is somebody's current one
         self.check_moved(before)
         self.assertTrue((self.hub / ".orchestrator/moves/split.json").exists())
         for d in (self.hub, self.plan, self.infra):
@@ -790,7 +791,7 @@ class RehomeTests(WorkspaceCase):
         self.assertIn("must be put back, or declined", self.loom("workspace", "records", "--apply", ok=False))
         (orch / "carried.json").write_text(json.dumps({"files": [{"path": "~/.aws/key", "answer": "no"}]}))
         self.loom("workspace", "records", "--apply")
-        self.assertEqual([str(p.relative_to(orch)) for p in orch.rglob("key")], ["carried/key"])
+        self.assertEqual([p.relative_to(orch).as_posix() for p in orch.rglob("key")], ["carried/key"])
 
     JOURNEY = "# Audit\n\n**Journey repo:** {}\n**Journey:**\n- `sh e2e/run.sh`\n**Journey owns:** `northwind-infra/e2e/**`\n\n- `kept` as text\n\nThe end.\n"
 
@@ -895,11 +896,12 @@ class OneStepTests(unittest.TestCase):
         def reader():
             while not stop.is_set():
                 seen.add(read())
+                time.sleep(0.001 if system.WINDOWS else 0)      # there a file that is always open can't be replaced
         ts = [threading.Thread(target=reader) for _ in range(2)]
         for t in ts:
             t.start()
         try:
-            for i in range(1500):
+            for i in range(300 if system.WINDOWS else 1500):
                 write(i)
         finally:
             stop.set()
@@ -934,7 +936,8 @@ class OneStepTests(unittest.TestCase):
             real(a, b)
         p.write_text("old")
         with mock.patch.object(workspace.os, "replace", busy), mock.patch.object(workspace.time, "sleep"):
-            self.assertRaises(PermissionError, workspace.put, p, "new")
+            with mock.patch.object(workspace, "WINDOWS", False):
+                self.assertRaises(PermissionError, workspace.put, p, "new")
             self.assertEqual((p.read_text(), [x.name for x in self.dir.iterdir()]), ("old", ["f"]))
             tries.clear()
             with mock.patch.object(workspace, "WINDOWS", True):
@@ -945,10 +948,10 @@ class OneStepTests(unittest.TestCase):
         p, link = self.dir / "f", self.dir / "link"
         p.write_text("old")
         p.chmod(0o600)
-        link.symlink_to(p)
+        quick.link(link, p)
         workspace.put(link, "new")
         self.assertTrue(link.is_symlink())
-        self.assertEqual((p.read_text(), p.stat().st_mode & 0o777), ("new", 0o600))
+        self.assertEqual((p.read_text(), p.stat().st_mode & 0o777), ("new", 0o600 if os.name == "posix" else 0o666))
 
 
 class SlotTests(HubCase):

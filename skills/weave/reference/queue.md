@@ -12,6 +12,10 @@ Settle all of these with the user in one round, the most blocking first:
 4. Steps with an effect outside the repo: deploying, publishing, sending messages, spending money, changing live data. Take them out of the Ticket, or give the Ticket `**Hold:** <the step>`. Then it, and what builds on it, stays out of the Queue.
 5. Paid extra usage, credits and overage are off in each subscription's own settings. loom can't always see them.
 
+## Attack the plan, before approval
+
+Once the stops are cleared, tell the user that one Session of another agent will look for what could make the run fail, and run `loom treadle --attack <slug>…` (it takes some minutes, so run it in the background). Show them all of what it prints. Change the plan where they agree, then ask for the approval. It runs once per run; a changed Ticket needs no second one. `[gates] breaking_review = false` switches it off.
+
 ## Start, after approval
 
 1. Ask: **start now**, **save it for the end of the week** (what is left of each weekly Allowance goes to it, from the latest useful start), or **I'll run it myself**.

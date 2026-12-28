@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import re
-import shlex
 
 import areas
+import breaking
 import hubs
+import system
+import textio as T
 import workspace
 
 # rule: (default, what it means). The Queue script makes sure of each one.
@@ -58,7 +61,7 @@ def state(loom) -> dict | None:
     if getattr(loom.top, "_run", (None,))[0] == key:
         return loom.top._run[1]
     run = None
-    for e in loom.top.events()[0] if '"queue-start"' in p.read_text() else []:
+    for e in loom.top.events()[0] if '"queue-start"' in T.read(p) else []:
         ev, d = e.get("ev"), e.get("data") or {}
         if ev == "queue-start":
             run = {**d, "rules": {**defaults(), **(d.get("rules") or {})}, "tickets": dict(d.get("tickets") or {}), "at": e["ts"], "over": "", "ended": ""}
@@ -120,6 +123,8 @@ def check(key: str, value):
         return word in ("true", "on", "yes")
     try:
         n = float(value)
+        if not math.isfinite(n):
+            raise ValueError
     except (TypeError, ValueError):
         raise ValueError(f"{key} takes a number") from None
     if n < 0 or (key == "reserve" and n > 100) or (key == "builds" and (n < 1 or n != int(n))):
@@ -216,7 +221,7 @@ def answer(loom, api, t, text: str) -> None:
     was = next(iter(reversed(loom.records("checkpoints", t))), None)
     body = f"## The user's answer\n\nAsked: {p[1]}\n\n{text.strip()}\n"
     if was:
-        body += f"\n## The Checkpoint before it\n\n{was.read_text()}"
+        body += f"\n## The Checkpoint before it\n\n{T.read(was)}"
     api.write_record(loom, "checkpoints", t, "Checkpoint", body)
     prior = PARKED.match(t.get("snag"))["was"] or "PAUSED"
     t.set_field("Snag", None)
@@ -446,7 +451,7 @@ def held(t) -> str:
     """Why a Ticket can't be in the Queue at all, or ''."""
     if h := t.get("hold"):
         return h
-    if need := [x for x in t.needs if x in ("computer-use", "you-look", "windows")]:
+    if need := [x for x in t.needs if x in ("computer-use", "you-look") or (x == "windows" and not system.WINDOWS)]:
         return f"it needs {', '.join(need)}"
     if t.get("machine"):
         return "it is pinned to a Machine, and a run works on this computer only"
@@ -494,10 +499,11 @@ def returns(loom) -> list[tuple[str, list[str]]]:
     """What waits for the user, by kind: (heading, lines). Empty for a project that never ran unattended."""
     run = state(loom)
     since = run["at"] if run else ""
-    review, ask, denied, took, holds, prs = [], [], [], [], [], {}
+    review, ask, denied, took, holds, prs, faults = [], [], [], [], [], {}, []
     for rec in loom.every_record():
         tix = rec.tickets()
         name = rec.mark
+        faults += [f"{f'{rec.name} ' if rec.name else ''}{x['id']} {x['title']} (found while reviewing {name(x['ticket'])}) → loom thread --suggested {x['id']}" for x in breaking.suggestions(rec)]
         for i, t in tix.items():
             if (owes := t.get("provisional")) and t.state in ("VERIFIED", "INTEGRATED"):
                 n = len(behind(tix, {i}))
@@ -520,7 +526,8 @@ def returns(loom) -> list[tuple[str, list[str]]]:
     merge = [f"{url}" + (f": {why}" if why else "") for url, (rec, d, why) in prs.items()
              if hubs.merged(rec.repo_named(d["repo"]).path if rec.ws and not rec.split else rec.root, d["branch"], d["base"])[0] not in ("here", "remote")]
     out = [("Reviews waiting (the most blocking first)", [r[2] for r in sorted(review)]), ("Questions", ask),
-           ("Permissions that were denied", denied), ("Finished Features to merge", merge), ("Kept out of the Queue", holds), (DEFAULTS, took)]
+           ("Permissions that were denied", denied), ("Finished Features to merge", merge),
+           ("Suggested Tickets (nothing is built until you say yes)", faults), ("Kept out of the Queue", holds), (DEFAULTS, took)]
     return [(h, xs) for h, xs in out if xs]
 
 
@@ -560,7 +567,7 @@ def picture_paths(t) -> list[str]:
 
 
 def quote(root, script, *args: str) -> str:
-    return f"cd {shlex.quote(str(root))} && python3 {shlex.quote(str(script))} " + shlex.join(args)
+    return system.there(root, system.loom(script, *args))
 
 
 def last_result(log_text: str) -> dict:

@@ -38,9 +38,15 @@ def join_links(tops: list[str], links: list) -> None:
             F.join(a, b, name)
 
 
+def outside(journal: str) -> None:
+    """Windows renames no folder that this process is in. The journal's own folder is beside the project."""
+    os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(journal))))
+
+
 def rename_all(journal: str, j: dict) -> None:
     """`j["steps"]`: [from, to] in order. Written down before the first one, so a break can be put right."""
     F.save(journal, j)
+    outside(journal)
     for a, b in j["steps"]:
         if os.path.lexists(a) and not os.path.lexists(b):
             os.makedirs(os.path.dirname(b), exist_ok=True)
@@ -52,6 +58,7 @@ def rename_all(journal: str, j: dict) -> None:
 def take_back(journal: str) -> None:
     """Undo `rename_all`, from whatever point it reached."""
     j = F.load(journal)
+    outside(journal)
     for a, b in reversed(j.get("steps", [])):
         # no folder to put it back in: the step before it never ran, so neither did this one
         if os.path.lexists(b) and not os.path.lexists(a) and os.path.isdir(os.path.dirname(a)):
@@ -82,6 +89,8 @@ import leads  # noqa: E402
 import rejoin_build as B  # noqa: E402
 import rejoin_diff as D  # noqa: E402
 import spool as S  # noqa: E402
+import system
+import textio as T
 import workspace  # noqa: E402
 from rejoin_diff import INCOMING, KEPT  # noqa: E402
 from spool import SpoolError, ask, many, names, say, today  # noqa: E402
@@ -100,7 +109,7 @@ def refuse_if_half(loom, a) -> None:
             undo_ = st["stage"] == "undoing"
             raise SpoolError(f"{'going back from a Rejoin' if undo_ else 'a Rejoin'} broke off while folders were being swapped. Don't work here yet. "
                              "The user runs this in their own terminal: " +
-                             S.loom_cmd(loom, "spool", *(["--undo-rejoin"] if undo_ else ["--to", st["to"], "--rejoin", "--go"])))
+                             S.outside_cmd(loom, "spool", *(["--undo-rejoin"] if undo_ else ["--to", st["to"], "--rejoin", "--go"])))
 
 
 def aside_name(top: str) -> str:
@@ -215,13 +224,14 @@ def tidy(tops: list[str], kinds: dict[str, str]) -> None:
             for n in [*ds, *fs]:
                 p = os.path.join(base, n)
                 kind = "l" if os.path.islink(p) else "d" if n in ds else "f"
-                if kinds.get(f"{i}/{os.path.relpath(p, top)}") == kind:
+                now = kinds.get(f"{i}/{F.under(p, top)}")
+                if now == kind or (now, kind, system.WINDOWS) == ("l", "f", True):
                     continue
                 if kind == "d":
-                    shutil.rmtree(p)
+                    system.rmtree(p)
                     ds.remove(n)
                 else:
-                    os.unlink(p)
+                    F.drop(p)
 
 
 def plain_way(tops: list[str], key: str) -> str:
@@ -248,15 +258,17 @@ def mirror(ssh, here, sv: dict, tops: list[str], folder: str, mine: dict, secret
         elif v[0] == "l":
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             if os.path.lexists(dest):
-                os.unlink(dest)
-            os.symlink(v[4], dest)
+                F.drop(dest)
+            F.make_link(v[4], dest)
         elif not secrets and not F.in_git(p) and S.secretish(p.partition("/")[2]):
             continue
-        elif os.path.isfile(dest) and not os.path.islink(dest) and os.path.getsize(dest) == v[2] and F.digest(dest) == v[5]:
+        elif os.path.isfile(dest) and not os.path.islink(dest) and os.path.getsize(dest) == v[2] and F.digest(dest, raw=True) == v[5]:
             continue
         elif v[5] in same and os.path.isfile(src := F.at(here.tops, same[v[5]])) and F.digest(src) == v[5]:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            B.copy_file(src, dest)
+            if os.path.lexists(dest):
+                F.drop(dest)
+            Path(dest).write_bytes(F.content(src))
             os.chmod(dest, v[1] | 0o600)
         else:
             want.append(p)
@@ -269,7 +281,7 @@ def mirror(ssh, here, sv: dict, tops: list[str], folder: str, mine: dict, secret
         dest = plain_way(tops, p)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if os.path.lexists(dest):
-            os.unlink(dest)
+            F.drop(dest)
         with os.fdopen(os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
             while n:
                 b = read(min(F.CHUNK, n))
@@ -280,17 +292,22 @@ def mirror(ssh, here, sv: dict, tops: list[str], folder: str, mine: dict, secret
                 done[0] += len(b)
                 S.progress(done[0], total, t0)
         v = sv["files"][p]
-        if F.digest(dest) != v[5]:
-            os.unlink(dest)
+        if F.digest(dest, raw=True) != v[5]:
+            F.drop(dest)
             raise SpoolError(f"{S.far_label(p)} changed while it was read. Close what writes it there, then run this again")
-        os.chmod(dest, v[1] | 0o600)
         os.utime(dest, ns=(v[3], v[3]))
+        os.chmod(dest, v[1] | 0o600)
     if want:
         import time
         t0[0] = time.time()
         if gone := ssh.pull(want, sink, folder=folder, wts=here.specs):
             raise SpoolError(f"{S.far_label(gone[0])} went away while it was read. Run this again")
     B.join_all(tops, sv["repos"])
+    for r in sv["repos"]:
+        F.at_home(F.at(tops, r["at"]), {"system": sv["system"], "autocrlf": r.get("autocrlf", "")})
+        for key in (r["at"], *(w["at"] for w in r["worktrees"])):
+            if os.path.lexists(os.path.join(F.at(tops, key), ".git")):
+                F.new_sizes(F.at(tops, key))
 
 
 def lend(tops: list[str], repos: list[dict], here) -> None:
@@ -300,7 +317,7 @@ def lend(tops: list[str], repos: list[dict], here) -> None:
         if os.path.isdir(store):
             info = os.path.join(F.at(tops, r["at"]), ".git", "objects", "info")
             os.makedirs(info, exist_ok=True)
-            Path(info, "alternates").write_text(store + "\n")
+            T.write(Path(info, "alternates"), store + "\n")
 
 
 def compare(loom, here, mine: dict, sv: dict, tops: list[str], mid: str, api, secrets: bool) -> D.Diff:
@@ -343,7 +360,7 @@ def plan(loom, a, api) -> None:
             say(f"  - {x}")
     say("This copy stays as it is until the joined one is built and tested; then it is kept beside it under a dated name. Nothing is pushed.")
     say("the user runs this in their own terminal, once everything above is settled:")
-    say(f"  {S.loom_cmd(loom, 'spool', '--to', a.to, '--rejoin', '--go')}")
+    say(f"  {S.outside_cmd(loom, 'spool', '--to', a.to, '--rejoin', '--go')}")
 
 
 def cleaner(diff: D.Diff):
@@ -483,9 +500,10 @@ def go(loom, a, api) -> None:
         st, j = F.load(state), F.load(journal)
         if st.get("stage") == "undoing":
             if started(j):
+                let_go(loom, [root], "spool", "--undo-rejoin")
                 rename_all(journal, j)
                 say("the undo that broke off is finished now")
-            shutil.rmtree(w, ignore_errors=True)
+            system.rmtree(w, ignore_errors=True)
         elif st.get("stage") == "swapping" and finished(j):     # only the last note is missing, and work may have been done here since
             for tops, links in j["links"]:
                 join_links(tops, links)
@@ -496,7 +514,7 @@ def go(loom, a, api) -> None:
             keep_later_work(st)
             F.save(state, {**st, "stage": "building", "mark": None})
         if st.get("stage") == "swapped" and st.get("to") != a.to:
-            raise SpoolError(f"the Rejoin with {st['to']} isn't finished: run this first: {S.loom_cmd(loom, 'spool', '--to', st['to'], '--rejoin', '--go')}")
+            raise SpoolError(f"the Rejoin with {st['to']} isn't finished: run this first: {S.outside_cmd(loom, 'spool', '--to', st['to'], '--rejoin', '--go')}")
         workspace.forget()
         loom = type(loom)(root=root)            # another copy may be in place now
         if st.get("stage") == "swapped":
@@ -524,14 +542,14 @@ def go(loom, a, api) -> None:
         except (SpoolError, F.Far, *api.error, KeyboardInterrupt, OSError) as exc:
             stage = F.load(os.path.join(work, "state.json")).get("stage")
             if isinstance(exc, NotYet) and not os.path.isdir(os.path.join(work, "there")):
-                shutil.rmtree(work, ignore_errors=True)
+                system.rmtree(work, ignore_errors=True)
                 raise
-            why = "you stopped it" if isinstance(exc, KeyboardInterrupt) else exc.strerror if isinstance(exc, OSError) and exc.strerror else str(exc)
+            why = "you stopped it" if isinstance(exc, KeyboardInterrupt) else exc.strerror + (f": {exc.filename}" if exc.filename else "") if isinstance(exc, OSError) and exc.strerror else str(exc)
             raise SpoolError(f"the Rejoin stopped: {why}\n" + (
                 f"  - the joined copy is in place, but the copy on {target} isn't locked yet. Run the same command again to finish\n" if stage == "swapped" else
                 "  - this copy is as it was, and nothing was changed on the other computer\n"
                 "  - running the same command again carries on, and asks only about what changed meanwhile\n"
-                f"  - {work} holds what was read, secrets included. If you give up, delete it: rm -rf {S.shlex.quote(work)}\n")
+                f"  - {work} holds what was read, secrets included. If you give up, delete it: {system.deleting([work])}\n")
                 + f"  - what ssh said is in {ssh.log} (only you can read it)") from None
 
 
@@ -594,7 +612,7 @@ def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, ap
     F.save(state, {"id": mid, "to": to, "stage": "building", "at": today()})
     name = os.path.basename(here.tops[0])
     tops = tops_in(work, name, "new", here.specs)
-    shutil.rmtree(os.path.join(work, "new"), ignore_errors=True)
+    system.rmtree(os.path.join(work, "new"), ignore_errors=True)
     for i, (x, y) in enumerate(zip(here.tops, tops)):
         if os.path.isdir(x):
             B.copy_tree(x, y, i == 0)
@@ -623,7 +641,7 @@ def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, ap
     F.drop_snapshots([b.path(k) for k in b.shared], mid)
     for m in split_records(new):
         F.drop_snapshots([b.path(k) for k in b.shared], m)
-    shutil.rmtree(new.orch / "moves", ignore_errors=True)
+    system.rmtree(new.orch / "moves", ignore_errors=True)
     for key in b.t.repos:
         if os.path.isdir(os.path.join(b.path(key), ".git")) and F.git(b.path(key), "fsck", "--connectivity-only", "--no-dangling", check=False) is None:
             raise SpoolError(f"git fsck found something missing in {'the joined copy' if key == '0/.' else key[2:]}, so it wasn't put in place")
@@ -636,6 +654,7 @@ def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, ap
     F.save(os.path.join(work, "read.json"), work_in(sv))
     st = {"id": mid, "to": to, "stage": "swapping", "at": today(), "folder": folder, "wts": here.specs, "there": sv["tops"], "back": here.tops[0],
           "closing": report(b, diff, saved, again, here)}
+    let_go(loom, here.tops, "spool", "--to", to, "--rejoin", "--go")
     swap(work, here, tops, mine["repos"], F.survey(tops, False)["repos"], st)
     finish(type(loom)(root=here.tops[0]), ssh, work, st)
 
@@ -659,6 +678,20 @@ def report(b: B.Build, diff: D.Diff, saved: list[str], again: dict[str, list[str
     return [clean(b.loom.clean(x)) for x in out]
 
 
+def let_go(loom, tops: list[str], *args: str) -> None:
+    """Windows renames no folder that a program or a terminal has open, so look before the first one is renamed."""
+    if not system.WINDOWS:
+        return
+    os.chdir(os.path.dirname(tops[0]))
+    for t in filter(os.path.isdir, tops):
+        try:
+            os.rename(t, t + ".moving")
+            os.rename(t + ".moving", t)
+        except OSError:
+            raise SpoolError(f"a program or a terminal has {t} open. Close what works in it, your agent's app too, then run this in a PowerShell "
+                             f"opened elsewhere: {S.outside_cmd(loom, *args)}") from None
+
+
 def swap(work: str, here, tops: list[str], old_repos: list[dict], new_repos: list[dict], st: dict) -> None:
     """The Kept copy's folders to a dated name, and the joined ones into their places."""
     links = lambda rs: [[r["at"], w["at"], w["name"]] for r in rs for w in r["worktrees"]]  # noqa: E731
@@ -673,7 +706,7 @@ def swap(work: str, here, tops: list[str], old_repos: list[dict], new_repos: lis
         os.unlink(journal)                  # an older one would put the wrong things back
     F.save(state, st)
     say(f"putting it in place. If this breaks off and {here.tops[0]} is missing, run: "
-        f"{S.shlex.join([sys.executable, os.path.abspath(__file__), work])}")
+        f"{put_back_cmd(work)}")
     j = {"steps": steps, "links": [[here.tops, st["links"]], [before, st["old_links"]]], "links_before": [[here.tops, st["old_links"]], [tops, st["links"]]]}
     try:
         rename_all(journal, j)
@@ -686,6 +719,11 @@ def swap(work: str, here, tops: list[str], old_repos: list[dict], new_repos: lis
         take_back(journal)
         F.save(state, dict(st, stage="building"))
         raise
+
+
+def put_back_cmd(work: str) -> str:
+    me = os.path.abspath(__file__)
+    return system.loom(me, work) if system.WINDOWS else system.join([sys.executable, me, work])
 
 
 def mark(tops: list[str]) -> dict:
@@ -713,7 +751,7 @@ def finish(loom, ssh, work: str, st: dict) -> None:
     with contextlib.suppress(Exception):    # it shows paths, so it is drawn again where the project lives; the result doesn't depend on it
         for rec in loom.every_record():
             rec.rebuild(promote=False)
-    shutil.rmtree(work, ignore_errors=True)
+    system.rmtree(work, ignore_errors=True)
     t = ssh.target
     say(f"\ndone: the work from {t} is joined into {loom.root}. weave is paused here. Nothing was pushed")
     for x in st["closing"]:
@@ -722,14 +760,14 @@ def finish(loom, ssh, work: str, st: dict) -> None:
     say("  1. Open this project in your coding app and type /weave-run")
     say("  2. Check that the app starts. Databases weren't joined: this copy's are in use")
     before = [b for b in st["before"] if os.path.isdir(b)]
-    say(f"  3. This copy as it was is in {names(before)}. It holds secrets. Once the joined copy works: rm -rf {' '.join(map(S.shlex.quote, before))}")
+    say(f"  3. This copy as it was is in {names(before)}. It holds secrets. Once the joined copy works: {system.deleting(before)}")
     if later:
         say(f"  4. Don't delete the copy on {t}: it changed after it was read, and that work isn't in the joined copy: {names(map(loom.clean, later), 20)}. That copy is locked now. "
             f"To bring it too: go back with the command below, run `loom spool --unlock` on {t}, then do the Rejoin again")
     else:
         say(f"  4. The copy on {t} is locked now. First look there for what is named above as only there. Then delete it on {t}: "
-            f"rm -rf {' '.join(S.shlex.quote(x) for x in st['there'])}")
-    say(f"To go back to how this copy was: {S.loom_cmd(loom, 'spool', '--undo-rejoin')}")
+            f"{system.deleting(st['there'], windows=ssh.windows)}")
+    say(f"To go back to how this copy was: {S.outside_cmd(loom, 'spool', '--undo-rejoin')}")
 
 
 # ---------------------------------------------------------------- undo
@@ -742,12 +780,12 @@ def undo(loom, api) -> None:
         if stage == "undoing" and finished(j):
             for tops, links in j["links"]:
                 join_links(tops, links)
-            shutil.rmtree(w, ignore_errors=True)
+            system.rmtree(w, ignore_errors=True)
             say("the undo that broke off is finished now: this copy is as it was before the Rejoin")
             return
         if stage == "undoing":
             take_back(os.path.join(w, "journal.json"))
-            shutil.rmtree(w, ignore_errors=True)
+            system.rmtree(w, ignore_errors=True)
             workspace.forget()
             loom = type(loom)(root=root)
         elif stage == "swapped" or (stage == "swapping" and started(j)):
@@ -779,19 +817,20 @@ def undo(loom, api) -> None:
         i, _, rel = key.partition("/")
         if int(i) < len(tops) and os.path.isdir(os.path.dirname(os.path.join(before[int(i)], rel))) and not os.path.lexists(os.path.join(before[int(i)], rel)):
             steps.append([os.path.join(aside[int(i)], rel), os.path.join(tops[int(i)], rel)])
+    let_go(loom, tops, "spool", "--undo-rejoin")
     work = f"{root}.rejoin-{r['id']}"
     os.makedirs(work, mode=0o700, exist_ok=True)
     journal = os.path.join(work, "journal.json")
     with contextlib.suppress(FileNotFoundError):
         os.unlink(journal)
     F.save(os.path.join(work, "state.json"), {"stage": "undoing"})
-    say(f"putting it back. If this breaks off and {tops[0]} is missing, run: {S.shlex.join([sys.executable, os.path.abspath(__file__), work])}")
+    say(f"putting it back. If this breaks off and {tops[0]} is missing, run: {put_back_cmd(work)}")
     try:
         rename_all(journal, {"steps": steps, "links": [[tops, r["old_links"]], [aside, now]], "links_before": [[tops, now], [before, r["old_links"]]]})
     except BaseException:
         take_back(journal)
-        shutil.rmtree(work, ignore_errors=True)
+        system.rmtree(work, ignore_errors=True)
         raise
-    shutil.rmtree(work, ignore_errors=True)
+    system.rmtree(work, ignore_errors=True)
     say(f"this copy is as it was before the Rejoin. The joined one is in {names(x for x in aside if os.path.isdir(x))}; it holds secrets, so delete it when you're sure")
     say("The other computer's copy is still locked. To use it again, run `loom spool --unlock` there. As long as both keep their Split record, a Rejoin can be done again")

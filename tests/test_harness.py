@@ -15,6 +15,7 @@ from unittest import mock
 import unittest
 from pathlib import Path
 
+from quick import SYSTEM_DIRS, bin_of, fake_bin, path_of, slash, system  # noqa: F401
 from test_loom import LOOM, LoomTestCase, sh  # noqa: F401  (shared fixtures)
 
 sys.path.insert(0, str(LOOM.parent))
@@ -53,14 +54,6 @@ FAKE_ACP = textwrap.dedent('''\
                   "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "all done"}}}})
             send({"id": m["id"], "result": {"stopReason": "end_turn"}})
 ''')
-
-
-def fake_bin(d: Path, name: str, body: str = "exit 0") -> Path:
-    for n in [name] + (["orca-ide"] if name == "orca" else []):   # on Linux loom runs only `orca-ide`
-        p = d / n
-        p.write_text(f"#!/bin/sh\n{body}\n")
-        p.chmod(0o755)
-    return d / name
 
 
 def wait_for(cond, seconds=20.0):
@@ -225,10 +218,10 @@ class AcpClientTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             agent = Path(d) / "agent.py"
             agent.write_text(FAKE_ACP)
-            rc = acp.run(f"{sys.executable} {agent}", d, "the brief", model="big", timeout=20)
+            rc = acp.run(system.join([sys.executable, agent]), d, "the brief", model="big", timeout=20)
             self.assertEqual(rc, 0)
             self.assertEqual((Path(d) / "model.txt").read_text(), "big")
-            self.assertEqual((Path(d) / "cwd.txt").read_text(), d)
+            self.assertEqual(os.path.realpath((Path(d) / "cwd.txt").read_text()), os.path.realpath(d))
             self.assertEqual((Path(d) / "brief.txt").read_text(), "the brief")
             fs, perm = json.loads((Path(d) / "answers.json").read_text())
             self.assertEqual(fs["error"]["code"], -32601)  # no file system offered
@@ -259,7 +252,7 @@ class AcpClientTests(unittest.TestCase):
             brief.write_text("x")
             began = time.time()
             with mock.patch.object(acp.Client, "_send", late), open(out, "w") as fh, mock.patch.object(sys, "stdout", fh):
-                acp.main(["--command", f"{sys.executable} {agent}", "--cwd", d, "--brief", str(brief), "--exit-file", str(end), "--timeout", "60"])
+                acp.main(["--command", system.join([sys.executable, agent]), "--cwd", d, "--brief", str(brief), "--exit-file", str(end), "--timeout", "60"])
             self.assertLess(time.time() - began, 30)
             return int(end.read_text()), out.read_text()
 
@@ -332,7 +325,7 @@ class DocDisagreementTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.bin = Path(self.tmp.name) / "bin"; self.bin.mkdir()
         self.calls = Path(self.tmp.name) / "calls"
-        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "XDG_CACHE_HOME": self.tmp.name}
+        env = {"PATH": path_of(self.bin, *SYSTEM_DIRS), "XDG_CACHE_HOME": self.tmp.name}
         self.env = mock.patch.dict(os.environ, env)
         self.env.start()
         for v in ("ORCA_CLI_COMMAND", "ORCA_TERMINAL_HANDLE", "OLLAMA_CONTEXT_LENGTH"):
@@ -360,14 +353,14 @@ class DocDisagreementTests(unittest.TestCase):
 
     def test_orca_cli_command_wins_and_linux_never_runs_bare_orca(self):
         fake_bin(self.bin, "orca"); ide = fake_bin(self.bin, "orca-ide")
-        with mock.patch.object(sys, "platform", "linux"):
+        with mock.patch.object(H.system, "NAME", "linux"):
             self.assertEqual(H.host_bin("orca"), str(ide))
-        (self.bin / "orca-ide").unlink()
-        with mock.patch.object(sys, "platform", "linux"):
+        ide.unlink()
+        with mock.patch.object(H.system, "NAME", "linux"):
             self.assertIsNone(H.host_bin("orca"))   # bare `orca` on Linux is the GNOME screen reader
         mine = fake_bin(self.bin, "my-orca")
         os.environ["ORCA_CLI_COMMAND"] = str(mine)
-        with mock.patch.object(sys, "platform", "linux"):
+        with mock.patch.object(H.system, "NAME", "linux"):
             self.assertEqual(H.host_bin("orca"), str(mine))
 
     def test_orca_routes_only_agents_this_orca_has(self):
@@ -384,10 +377,10 @@ esac""")
 
     def test_orca_launch_waits_until_orca_sees_the_new_worktree(self):
         wt = Path(self.tmp.name); n = Path(self.tmp.name) / "n"
-        fake_bin(self.bin, "orca", f'''printf "%s\\n" "$*" >> {self.calls}
+        fake_bin(self.bin, "orca", f'''printf "%s\\n" "$*" >> '{self.calls}'
 if [ "$1 $2" = "worktree ps" ]; then
-  echo x >> {n}
-  if [ $(wc -l < {n}) -ge 3 ]; then echo '{{"result":{{"worktrees":[{{"path":"{wt}"}}]}}}}'
+  echo x >> '{n}'
+  if [ $(wc -l < '{n}') -ge 3 ]; then echo '{{"result":{{"worktrees":[{{"path":"{slash(wt)}"}}]}}}}'
   else echo '{{"result":{{"worktrees":[]}}}}'; fi
 else echo "{{}}"; fi''')
         H.launch_orca(H.Profile("codex"), "m", wt, "brief", {})
@@ -398,13 +391,13 @@ else echo "{{}}"; fi''')
     def test_orca_cli_inside_the_mac_app_when_not_on_path(self):
         app = Path(self.tmp.name) / "Orca.app/Contents/Resources/bin"; app.mkdir(parents=True)
         cli = fake_bin(app, "orca")
-        with mock.patch.dict(H.HOSTS["orca"], {"bundle": [str(cli)]}), mock.patch.object(sys, "platform", "darwin"):
+        with mock.patch.dict(H.HOSTS["orca"], {"bundle": [str(cli)]}), mock.patch.object(H.system, "NAME", "mac"):
             self.assertEqual(H.host_bin("orca"), str(cli))
 
     def test_orca_launch_uses_agent_launch_and_passes_model_only_where_honoured(self):
         wt = Path(self.tmp.name)
-        fake_bin(self.bin, "orca", f'''printf "%s\\n" "$*" >> {self.calls}
-[ "$1 $2" = "worktree ps" ] && echo '{{"result":{{"worktrees":[{{"path":"{wt}"}}]}}}}' || echo "{{}}"''')
+        fake_bin(self.bin, "orca", f'''printf "%s\\n" "$*" >> '{self.calls}'
+[ "$1 $2" = "worktree ps" ] && echo '{{"result":{{"worktrees":[{{"path":"{slash(wt)}"}}]}}}}' || echo "{{}}"''')
         cfg = {"host": {"orca": {"allowed": True, "orchestration": True}}}
         os.environ["ORCA_TERMINAL_HANDLE"] = "t1"
         H.launch_orca(H.Profile("codex"), "gpt-x", wt, "the brief", cfg)
@@ -503,7 +496,7 @@ class RoutingRepoTests(LoomTestCase):
 
     def setUp(self):
         super().setUp()
-        self.bin = Path(self.env["PATH"].split(":")[0])
+        self.bin = bin_of(self.env)
         fake_bin(self.bin, "claude")
         fake_bin(self.bin, "codex")
         self.env["CLAUDECODE"] = "1"
@@ -614,8 +607,7 @@ class RoutingRepoTests(LoomTestCase):
         cfg = self.repo / ".orchestrator/config.toml"
         self.loom("warp")
         self.assertNotIn("new Harness installed", self.loom("pattern"))
-        exe = Path(self.env["PATH"].split(":")[0]) / "pi"
-        exe.write_text("#!/bin/sh\n"); exe.chmod(0o755)
+        fake_bin(bin_of(self.env), "pi")
         self.assertIn("new Harness installed: pi", self.loom("pattern"))
         self.assertNotIn("[harness.pi]", cfg.read_text())   # only offered: reading state changes nothing
         cfg.write_text(cfg.read_text() + "\n# my own line\n")
@@ -695,7 +687,7 @@ class RoutingRepoTests(LoomTestCase):
 
     def test_t3_host_gets_the_worktree_and_brief_and_bind_cleans_up(self):
         calls = self.base / "t3-calls"
-        fake_bin(self.bin, "t3", f'printf "%s\\n" "$*" >> {calls}; [ "$2" = start ] && cat > {calls}.stdin; exit 0')
+        fake_bin(self.bin, "t3", f'printf "%s\\n" "$*" >> "{calls}"; [ "$2" = start ] && cat > "{calls}.stdin"; exit 0')
         self.env["WEAVE_HOSTS"] = "t3"
         self.profiles('''
             [harness.claude-code]
@@ -736,9 +728,9 @@ class RoutingRepoTests(LoomTestCase):
         env = dict(os.environ, PATH=self.env["PATH"])
         probe = [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import harness; print(harness.host_running('t3'))",
                  str(LOOM.parent)]
-        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, text=True).stdout.strip(), "True")
+        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, encoding="utf-8").stdout.strip(), "True")
         fake_bin(self.bin, "t3", "echo 'No running T3 Code server uses /x. Start T3 Code, then retry.' >&2; exit 1")
-        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, text=True).stdout.strip(), "False")
+        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, encoding="utf-8").stdout.strip(), "False")
 
     def test_inside_t3_the_orchestrator_is_told_to_delegate(self):
         fake_bin(self.bin, "t3")
@@ -761,7 +753,7 @@ class RoutingRepoTests(LoomTestCase):
 
     def test_orca_needs_the_users_yes_first(self):
         calls = self.base / "orca-calls"
-        fake_bin(self.bin, "orca", f'printf "%s\\n" "$*" >> {calls}; exit 0')
+        fake_bin(self.bin, "orca", f'printf "%s\\n" "$*" >> "{calls}"; exit 0')
         self.env["WEAVE_HOSTS"] = "orca"
         self.profiles('''
             [harness.claude-code]
@@ -790,13 +782,14 @@ class RoutingRepoTests(LoomTestCase):
             models = {{ standard = "sonnet" }}
             context = 1000000
             dispatch = "acp"
-            acp = "{self.bin / 'python3'} {agent}"
+            acp = {json.dumps(system.join([sys.executable, agent]))}
             ''')
         self.ticket("auth", 1, "Login form")
         self.loom("thread", "auth", "--approve")
         self.env.pop("CLAUDECODE")
         self.env["WEAVE_HARNESS"] = "claude-code"
         self.set_config('tier = "auto"', 'tier = "manual"')
+        self.env["PYTHONIOENCODING"] = "cp1252"         # as Windows has it for what goes to a file, up to Python 3.14
         out = self.loom("shuttle", "auth/01")
         self.assertIn("in ACP · claude-code · sonnet", out)
         wt = self.wt("auth/01")
@@ -812,13 +805,13 @@ class RoutingRepoTests(LoomTestCase):
         env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", WEAVE_WAIT_POLL="0.2")
         env.pop("WEAVE_HARNESS")
         w = subprocess.run([sys.executable, str(LOOM), "wait", "auth/01", "--timeout", "30"], cwd=self.repo, env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, encoding="utf-8")
         self.assertIn("auth/01 is done", w.stdout)
         self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")
 
     def test_herdr_starts_the_agent_in_the_worktree_waits_then_sends_the_brief(self):
         calls = self.base / "hc-calls"
-        fake_bin(self.bin, "hc", f'''printf "%s\\n" "$*" >> {calls}
+        fake_bin(self.bin, "hc", f'''printf "%s\\n" "$*" >> '{calls}'
 case "$1" in
   run) echo '{{"address":"t4","name":"x","state":"live"}}' ;;
   wait) echo '{{"ended":true,"exit_code":null,"reason":"status","status":"idle","terminal":"t4"}}' ;;
@@ -848,7 +841,7 @@ exit 0''')
 
     def test_vscode_opens_the_worktree_and_hands_the_brief_to_chat(self):
         calls = self.base / "code-calls"
-        fake_bin(self.bin, "code", f'printf "%s\\n" "$*" >> {calls}; [ "$1" = chat ] && cat > {calls}.stdin; exit 0')
+        fake_bin(self.bin, "code", f'printf "%s\\n" "$*" >> "{calls}"; [ "$1" = chat ] && cat > "{calls}.stdin"; exit 0')
         self.profiles('''
             [harness.claude-code]
             models = { standard = "sonnet" }
@@ -869,7 +862,7 @@ exit 0''')
             models = {{ standard = "sonnet" }}
             context = 1000000
             dispatch = "acp"
-            acp = "{self.bin / 'python3'} -c 'import sys; sys.exit(0)'"
+            acp = {json.dumps(system.join([sys.executable]) + " -c 'import sys; sys.exit(0)'")}
             ''')
         self.ticket("auth", 1, "Login form")
         self.loom("thread", "auth", "--approve")
@@ -879,7 +872,7 @@ exit 0''')
         env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", WEAVE_WAIT_POLL="0.2")
         env.pop("WEAVE_HARNESS")
         w = subprocess.Popen([sys.executable, str(LOOM), "wait", "auth/01", "--timeout", "30"], cwd=self.repo, env=env,
-                             stdout=subprocess.PIPE, text=True)
+                             stdout=subprocess.PIPE, encoding="utf-8")
         time.sleep(0.5)
         self.loom("shuttle", "auth/01")   # the "agent" exits at once: initialize gets no answer
         out = w.communicate(timeout=40)[0]
@@ -890,7 +883,7 @@ exit 0''')
         self.loom("thread", "auth", "--approve")
         env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_WAIT_POLL="0.1")
         r = subprocess.run([sys.executable, str(LOOM), "wait", "auth/01", "--timeout", "0.3"], cwd=self.repo, env=env,
-                           capture_output=True, text=True)
+                           capture_output=True, encoding="utf-8")
         self.assertEqual(r.returncode, 3)
         self.assertIn("no report after", r.stdout)
 
@@ -922,7 +915,7 @@ class OldHarnessLineTests(LoomTestCase):
 
     def setUp(self):
         super().setUp()
-        self.bin = Path(self.env["PATH"].split(":")[0])
+        self.bin = bin_of(self.env)
         fake_bin(self.bin, "claude")
         fake_bin(self.bin, "codex")
         self.env["CLAUDECODE"] = "1"
@@ -1013,13 +1006,14 @@ class EquivalenceTests(LoomTestCase):
 
     OLD = "360c816"
 
+    @unittest.skipIf(system.WINDOWS, "v0.10 doesn't start on Windows")
     def test_brief_matches_v010_apart_from_the_harness_and_note_lines(self):
         root = LOOM.parent.parent.parent.parent
         if subprocess.run(["git", "cat-file", "-e", f"{self.OLD}^{{commit}}"], cwd=root, capture_output=True).returncode:
             self.skipTest("v0.10 commit not in this checkout (shallow clone)")
         old = self.base / "old"
         old.mkdir()
-        sh(f"git -C {root} archive {self.OLD} skills/weave | tar -x -C {old}", self.base)
+        sh(f"git -C '{root}' archive {self.OLD} skills/weave | tar -x -C '{old}'", self.base)
         old_loom = old / "skills/weave/scripts/loom.py"
         twin = self.base / "twin" / "proj"
         twin.parent.mkdir()
@@ -1029,7 +1023,7 @@ class EquivalenceTests(LoomTestCase):
         def run(loom_py, repo, *args):
             env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", CLAUDECODE="1")
             return subprocess.run([sys.executable, str(loom_py), *args], cwd=repo, env=env, capture_output=True,
-                                  text=True, check=True).stdout
+                                  encoding="utf-8", check=True).stdout
 
         outs = []
         for loom_py, repo in ((old_loom, twin), (LOOM, self.repo)):
@@ -1045,7 +1039,7 @@ class EquivalenceTests(LoomTestCase):
             for path, name in ((repo.parent.resolve(), "BASE"), (repo.parent, "BASE"), ((old / "skills").resolve(), "SKILLS"),
                                (old / "skills", "SKILLS"), (LOOM.parent.parent.parent, "SKILLS")):
                 out = out.replace(str(path), name)
-            outs.append(out.splitlines())
+            outs.append(out.replace("'", "").splitlines())      # a folder with a space in its name is quoted
         old_lines, new_lines = outs
         gone = [l for l in old_lines if l not in new_lines]
         self.assertEqual(len(gone), 3, gone)   # the prefix heading, the prefix, `Begin: … pick`

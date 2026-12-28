@@ -7,7 +7,9 @@ on:
   push:
     branches: [main]
     paths-ignore: ["docs/**", "README.md", "GLOSSARY.md", "CHANGELOG.md"]
+  # `ready_for_review`: Windows runs only once a pull request is no longer a draft (below).
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths-ignore: ["docs/**", "README.md", "GLOSSARY.md", "CHANGELOG.md"]
 
 permissions:
@@ -35,14 +37,19 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # One Python version per place: 3.11, the floor (loom uses tomllib), on pull requests; the newest stable on main.
           PYTHON: ${{ github.event_name == 'pull_request' && '3.11' || '3.15' }}
-        run: python3 tests/passed.py --python "$PYTHON" --parts 3 >> "$GITHUB_OUTPUT"
+          # Linux always. Windows, at twice the price, once a pull request is ready to merge, and after merging.
+          WINDOWS: ${{ (github.event_name == 'push' || !github.event.pull_request.draft) && '--windows' || '' }}
+        run: python3 tests/passed.py --python "$PYTHON" --parts 3 $WINDOWS >> "$GITHUB_OUTPUT"
 
   test:
-    name: Python ${{ matrix.python }}, part ${{ matrix.part }}
+    name: ${{ startsWith(matrix.on, 'windows') && 'Windows, ' || '' }}Python ${{ matrix.python }}, part ${{ matrix.part }}
     needs: look
     if: needs.look.outputs.jobs != '[]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15   # a part takes about 5
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: ${{ startsWith(matrix.on, 'windows') && 40 || 15 }}   # a part takes about 5 on Linux
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -65,12 +72,14 @@ jobs:
       # with no interfaces up (`unshare -rn`). Ubuntu 24.04 blocks unprivileged
       # user namespaces through AppArmor; lift that so unshare can run.
       - name: Allow unprivileged user namespaces
+        if: runner.os == 'Linux'
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
       - name: Check the network is blocked
+        if: runner.os == 'Linux'
         run: |
           # By hostname (DNS) and by raw IP (routing), so the check covers both.
           for host in api.github.com 1.1.1.1; do
@@ -82,11 +91,37 @@ jobs:
             echo "$host blocked inside unshare -rn"
           done
 
+      # Windows has no such thing for one program and all it starts, so there the firewall stops Python alone, which is
+      # what loom's own requests come from. The whole suite without a network is the Linux run's to prove.
+      - name: Block the network for Python (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = python -c "import sys; print(sys.executable)"
+          New-NetFirewallRule -DisplayName "weave tests" -Direction Outbound -Program $exe -Action Block | Out-Null
+          Set-NetFirewallProfile -All -Enabled True
+          python -c "import socket; socket.create_connection(('1.1.1.1', 443), timeout=5)" 2>$null
+          if ($LASTEXITCODE -eq 0) { Write-Output "::error::Python still reaches the network"; exit 1 }
+          exit 0
+
+      # The runner has one in System32, which the tests can't take off PATH. weave sees no Docker without it, as on most PCs.
+      - name: Take Docker away (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-Command docker.exe -All -CommandType Application -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_.Source; Rename-Item $_.Source docker-off.exe }
+          exit 0
+
       - name: Run tests (network blocked)
+        if: runner.os == 'Linux'
         # The same tests as `python3 -m unittest discover -s tests`, one worker process per CPU.
         run: unshare -rn python3 tests/parallel.py --part ${{ matrix.part }} --slowest 15
 
-      # Only after a pass. The name is the record: the code, the Python version and the part (tests/passed.py).
+      - name: Run tests on Windows
+        if: runner.os == 'Windows'
+        run: python tests/parallel.py --part ${{ matrix.part }} --slowest 15
+
+      # Only after a pass. The name is the record: the code, the system, the Python version and the part (tests/passed.py).
       - name: Record that this part passed
         run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/passed.txt"
       - uses: actions/upload-artifact@v7

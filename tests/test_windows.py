@@ -13,6 +13,7 @@ from unittest import mock
 
 PC_HOME = "C:/Users/pc user"   # as in fake_hc.py
 from test_loom import sh
+from quick import shell_path, slash, system  # noqa: E402
 from test_harness import wait_for
 import test_machines as TM
 
@@ -32,6 +33,9 @@ class PlaceTests(unittest.TestCase):
     """A PC takes only work chosen for it."""
 
     def setUp(self):
+        patch = mock.patch.object(system, "WINDOWS", False)     # a main computer that isn't a PC
+        patch.start()
+        self.addCleanup(patch.stop)
         self.ms = MA.load({"machine": {"pc": {"os": "windows", "labels": ["computer-use"]}, "mini": {}}})
 
     def place(self, role="implementer", needs=(), pin="", rules=None):
@@ -58,6 +62,15 @@ class PlaceTests(unittest.TestCase):
         self.assertEqual(self.at("reviewer", needs=["windows"]), "mini")   # a Reviewer reads; it needs no Windows
         self.assertEqual(self.place(needs=["windows"]).text(), "pc (needs windows)")
 
+    def test_a_pc_as_main_computer_is_windows_too(self):     # ADR-0041
+        with mock.patch.object(system, "WINDOWS", True):
+            self.assertEqual(self.at(needs=["windows"]), "pc")
+            self.assertEqual(self.at(needs=["windows", "you-look"]), "main")
+            self.assertEqual(self.at(needs=["windows"], pin="main"), "main")
+            del self.ms["pc"]
+            self.assertEqual(self.at(needs=["windows"]), "main")       # never the Mac
+            self.assertEqual(self.at("prover", needs=["windows"]), "main")
+
     def test_a_rule_for_any_worker_doesnt_mean_the_pc(self):   # the user's answer, 2026-12-23
         self.assertEqual(self.at(rules={"implementer": "workers"}), "mini")
         self.assertEqual(self.at(rules={"implementer": "workers"}, needs=["windows"]), "pc")
@@ -74,8 +87,8 @@ class PlaceTests(unittest.TestCase):
 
     def test_no_computer_use_there_even_when_labelled_and_pinned(self):
         self.assertIsNone(self.at(needs=["computer-use"]))
-        self.assertIn("doesn't do computer use", self.place(needs=["computer-use"], pin="pc").text())
-        self.assertIn("doesn't do computer use", self.place(needs=["computer-use", "windows"]).text())
+        self.assertIn("no Harness has computer use", self.place(needs=["computer-use"], pin="pc").text())
+        self.assertIn("no Harness has computer use", self.place(needs=["computer-use", "windows"]).text())
 
 
 class Case(TM.Case):
@@ -85,7 +98,7 @@ class Case(TM.Case):
         super().setUp()
         self.home = self.hc / "homes" / "pc"
         self.home.mkdir(parents=True)
-        (self.home / ".profile").write_text(f'export PATH="{self.hc}/shims:{self.bin}:$PATH"\n')
+        (self.home / ".profile").write_text(f'export PATH="{shell_path(self.hc / "shims", self.bin)}:$PATH"\n')
         (self.hc / "machines.json").unlink()
         self.line("connected", "pc", os="windows")
 
@@ -133,7 +146,7 @@ class CarryTests(Case):
         self.assertEqual(sh("git rev-parse main", there).strip(), head)
         self.assertGreaterEqual(sum("-i" in x for x in self.calls()), 4)
         other = self.base / "other"
-        sh(f"git init -q {other}", self.base)
+        sh(f"git init -q '{other}'", self.base)
         MA.take_commits(other, m, c, "refs/heads/main", "refs/weave/from/pc/x")
         self.assertEqual(sh("git rev-parse refs/weave/from/pc/x", other).strip(), head)
         sh("git fsck --connectivity-only", other)
@@ -174,7 +187,7 @@ class CarryTests(Case):
             r = whole(m_, *argv, **kw)
             return MA.Ran(r.code, r.out[:-1] + b"!", r.err) if any("head -c" in a for a in argv) else r
         other = self.base / "other"
-        sh(f"git init -q {other}", self.base)
+        sh(f"git init -q '{other}'", self.base)
         with mock.patch.object(MA, "exec_", cut), self.assertRaisesRegex(MA.MachineError, "arrived changed"):
             MA.take_commits(other, m, c, "refs/heads/main", "refs/x/y")
         self.assertEqual(sh("git for-each-ref", other), "")
@@ -206,7 +219,7 @@ class CarryTests(Case):
         self.assertEqual(list(there.glob("weave-carry-*")), [])
         MA.send_commits(self.repo, m, c, {"refs/heads/main": head})
         other = self.base / "other"
-        sh(f"git init -q {other}", self.base)
+        sh(f"git init -q '{other}'", self.base)
         with dropping("head -c"), self.assertRaisesRegex(MA.MachineError, "dropped"):
             MA.take_commits(other, m, c, "refs/heads/main", "refs/x/y")
         self.assertEqual(sh("git for-each-ref", other), "")
@@ -225,7 +238,7 @@ class DispatchTests(Case):
     def test_commands_in_a_brief_are_quoted_for_the_pcs_path(self):
         self.start("**Machine:** pc")
         self.assertTrue(wait_for(lambda: (self.hc / "sent-pc-t1.txt").exists()))
-        rwt = f"{PC_HOME}/{self.rwt('auth/01').relative_to(self.home)}"
+        rwt = f"{PC_HOME}/{self.rwt('auth/01').relative_to(self.home).as_posix()}"
         line = next(x for x in (self.hc / "sent-pc-t1.txt").read_text().splitlines() if x.startswith("Begin: "))
         self.assertEqual(shlex.split(line), ["Begin:", "cd", rwt])
         self.work("auth/01", {"src/login_form.py": "x\n"})
@@ -255,10 +268,10 @@ class DispatchTests(Case):
         self.assertRegex(out, r"in herdr on pc · \S+ · \S+ \(needs windows\)\. Terminal: pc/t1")
         rwt = self.rwt("auth/01")
         self.assertEqual((rwt / "crlf.txt").read_bytes(), b"one\ntwo\n")   # its system git would have made this CRLF
-        self.assertEqual(self.terms()["pc/t1"]["cwd"], f"{PC_HOME}/{rwt.relative_to(self.home)}")
+        self.assertEqual(self.terms()["pc/t1"]["cwd"], f"{PC_HOME}/{rwt.relative_to(self.home).as_posix()}")
         self.assertTrue(wait_for(lambda: (self.hc / "sent-pc-t1.txt").exists()))
         brief = (self.hc / "sent-pc-t1.txt").read_text()
-        self.assertNotIn(str(self.repo), brief)
+        self.assertNotIn(slash(self.repo), brief)
         named = re.findall(rf"{re.escape(PC_HOME)}/[^\n]*?/\.weave/brief/[^\s,;)]+", brief)
         self.assertGreaterEqual(len(named), 3)
         for p in named:
@@ -306,6 +319,7 @@ class DispatchTests(Case):
         self.assertIn("✓ test -f src/login_form.py\n", out)
         self.assertNotIn("(on pc)", out)
 
+    @unittest.skipIf(system.WINDOWS, "a Windows main computer then checks it itself")
     def test_nothing_is_recorded_while_the_pc_is_off(self):
         self.start()
         self.work("auth/01", {"src/login_form.py": "x\n"})
@@ -317,6 +331,7 @@ class DispatchTests(Case):
         self.line("connected", "pc", os="windows")
         self.assertIn("needs Reviewer", self.loom("inspect", "auth/01"))
 
+    @unittest.skipIf(system.WINDOWS, "a Windows main computer then checks it itself")
     def test_the_pc_going_off_at_bind_leaves_no_merge_behind(self):
         self.start()
         self.work("auth/01", {"src/login_form.py": "x\n"})
@@ -415,7 +430,8 @@ class FrameTests(Case):
         self.assertEqual((self.repo / ".orchestrator/config.toml").read_text(), before)
         (self.hc / "no-git").unlink()
         for name in ("claude", "codex"):
-            (self.bin / name).unlink()
+            for p in self.bin.glob(f"{name}*"):
+                p.unlink()
         self.assertIn("none found (install and sign in to one there", self.loom("frame", "pc"))
         self.assertEqual(self.left() if (self.home / ".weave").exists() else [], [])
 

@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import quick  # noqa: F401  first: it decides where compiled files go
+from quick import system, told_by_sh  # noqa: E402
 from test_harness import fake_bin, wait_for
 from test_hubs import HubCase
 from test_workspace import RUN_LOOM, commit, sh
@@ -83,16 +84,16 @@ class StartTests(LeadCase):
         self.plan_lead()
         env = {**self.BOSS, "CLAUDECODE": "1"}
         seen = self.base / "seen"
-        fake_bin(self.base / "bin", "claude", f'pwd > {seen}; for a in "$@"; do printf "%s\\n" "$a" >> {seen}; done')
+        fake_bin(self.base / "bin", "claude", f'pwd > "{seen}"; for a in "$@"; do printf "%s\\n" "$a" >> "{seen}"; done')
         out = self.loom("lead", "infra", "--start", env=env)
         self.assertIn("No Lead runs yet", out)
         self.assertFalse(list((self.hub / ".orchestrator/claims").glob("*.lead")))
         self.assertIn("waits for the user to open it", self.loom("lead", env=env))
         line = next(x for x in out.splitlines() if x.startswith("cd "))
-        r = subprocess.run(["sh", "-c", line], env=self.env, cwd="/", capture_output=True, text=True)
+        r = subprocess.run(system.shell(line), env=self.env, cwd="/", capture_output=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
         got = seen.read_text().splitlines()
-        self.assertEqual(Path(got[0]).resolve(), self.infra.resolve())
+        self.assertEqual(got[0], told_by_sh(self.infra.resolve()))
         brief = Path(got[-1].removeprefix("Read ").removesuffix(" and follow it."))
         text = brief.read_text()
         self.assertIn("loom lead infra --join", text)
@@ -101,7 +102,7 @@ class StartTests(LeadCase):
 
     def herdr(self, body="") -> Path:
         calls = self.base / "hc-calls"
-        fake_bin(self.base / "bin", "hc", f'''printf "%s\\n" "$*" >> {calls}
+        fake_bin(self.base / "bin", "hc", f'''printf "%s\\n" "$*" >> '{calls}'
 {body}
 case "$1" in get) echo '{{"id":"x","state":"live","status":"working"}}' ;; *) echo '{{}}' ;; esac''')
         fake_bin(self.base / "bin", "claude")
@@ -156,7 +157,7 @@ case "$1" in get) echo '{{"id":"x","state":"live","status":"working"}}' ;; *) ec
         join = shlex.join([sys.executable, str(RUN_LOOM), "lead", "infra", "--join"])
         self.put(self.infra, "edge", 1, "Edge rules", "`stacks/edge/**`")
         approve = shlex.join([sys.executable, str(RUN_LOOM), "thread", "edge", "--approve"])
-        r = subprocess.run([str(agent), "-c", f"{join}; {approve}; true"], cwd=self.infra, capture_output=True, text=True,
+        r = subprocess.run([str(agent), "-c", f"{join}; {approve}; true"], cwd=self.infra, capture_output=True, encoding="utf-8",
                            env=dict(self.env, WEAVE_ROLE="orchestrator", **boss))
         self.assertIn("this Session is the Lead of infra", r.stdout, r.stderr)
         self.assertIn("never approves its own plan", r.stderr)
@@ -699,7 +700,7 @@ class LimitTests(LeadCase):
         done = []
 
         def begin(place, cwd, env):
-            r = subprocess.run([sys.executable, str(RUN_LOOM), "lead", place, "--join"], cwd=cwd, capture_output=True, text=True,
+            r = subprocess.run([sys.executable, str(RUN_LOOM), "lead", place, "--join"], cwd=cwd, capture_output=True, encoding="utf-8",
                                env=dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="x", **env))
             done.append(r.returncode)
         ts = [threading.Thread(target=begin, args=x) for x in (("infra", self.infra, self.LEAD), ("plan", self.plan, self.NEXT))]

@@ -20,24 +20,71 @@ import sys
 import tarfile
 import time
 import uuid
+from io import BytesIO
 from pathlib import Path
+
+WINDOWS = os.name == "nt"
 
 MARK = "WEAVE-SPOOL "          # starts the one line of output spool.py reads
 CHUNK = 1 << 20
 SPLIT_REFS = "refs/weave/split/"
 BY_NAME = {"node_modules", "__pycache__"}
 TAG = b"Signature: 8a477f597d28d172789f06886806bc55"      # https://bford.info/cachedir/
-TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", "/bin", "/usr/sbin")
+TOOL_DIRS = ("%ProgramFiles%/Git/cmd", "%LOCALAPPDATA%/Programs/Git/cmd", "%ProgramFiles%/Docker/Docker/resources/bin") if WINDOWS else \
+    ("/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", "/bin", "/usr/sbin")
 SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.hermes/skills", "~/.gemini/config/skills")
 # weave's own files that belong to one copy only, relative to the project folder
 OWN = {".orchestrator/claude-settings.json", ".orchestrator/move.json", ".orchestrator/.lock", ".orchestrator/claims",
-       ".orchestrator/carried", ".orchestrator/carried.json", ".orchestrator/rejoin.json", ".orchestrator/moves/pending.json", ".orchestrator/moves/log.txt"}
+       ".orchestrator/carried", ".orchestrator/carried.json", ".orchestrator/rejoin.json", ".orchestrator/moves/pending.json", ".orchestrator/moves/log.txt", ".orchestrator/moves/set-up.txt"}
 JOURNALS = {"journal.json", "volumes.json"}      # in the staging folder: what a swap did, so it can be put back
 SETUP_MARKER = "weave-setup.json"
 
 
 class Far(Exception):
     """A problem described in fixed words and file names only."""
+
+
+# ---------------------------------------------------------------- names and bytes, the same on every system
+
+def slash(p):
+    """A path as every system reads it."""
+    return p.replace("\\", "/") if WINDOWS else p
+
+
+def under(path, top):
+    """`path` as it is named inside `top`, with `/`."""
+    return slash(os.path.relpath(path, top))
+
+
+def encode(text):
+    return text.encode("utf-8", "surrogateescape")
+
+
+def decode(b):
+    return b.decode("utf-8", "surrogateescape")
+
+
+def drop(path):
+    """Delete a file, also one git made read-only, which Windows refuses to delete."""
+    try:
+        os.unlink(path)
+    except PermissionError:
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        os.unlink(path)
+
+
+def drop_tree(path):
+    for left in ((3, 2, 1, 0) if WINDOWS else (0,)):
+        try:
+            return shutil.rmtree(path)
+        except OSError:
+            if not left:
+                raise
+            for d, _, files in os.walk(path):
+                for f in files:
+                    with contextlib.suppress(OSError):
+                        os.chmod(os.path.join(d, f), stat.S_IWRITE)
+            time.sleep(0.2)
 
 
 # ---------------------------------------------------------------- git, quietly
@@ -57,7 +104,7 @@ def git(cwd, *args, stdin=None, env=None, check=True):
             word = next((a for a in args if not a.startswith("-") and "=" not in a), "git")
             raise Far(f"git {word} failed (exit {r.returncode})")
         return None
-    return os.fsdecode(r.stdout)
+    return decode(r.stdout)
 
 
 def refs_of(repo):
@@ -69,14 +116,109 @@ def checkout_facts(path):
     """HEAD and what `git status` says, without this account's global ignore file (it differs between computers)."""
     head = (git(path, "rev-parse", "--verify", "-q", "HEAD", check=False) or "").strip()
     ref = (git(path, "symbolic-ref", "-q", "HEAD", check=False) or "").strip()
-    st = git(path, "-c", f"core.excludesFile={os.devnull}", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z",
+    st = git(path, "-c", "core.excludesFile=/dev/null", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z",
              "--untracked-files=all")
     rows = sorted(x for x in st.split("\0") if x)
-    return {"head": head, "ref": ref, "status": hashlib.sha256(os.fsencode("\0".join(rows))).hexdigest(), "dirty": len(rows)}
+    return {"head": head, "ref": ref, "status": hashlib.sha256(encode("\0".join(rows))).hexdigest(), "dirty": len(rows)}
 
 
 def stashes(repo):
     return (git(repo, "stash", "list", "--format=%H", check=False) or "").split()
+
+
+# ---------------------------------------------------------------- a file as git and the other systems see it
+# On Windows git writes `\r\n` into text files, keeps links as small files and has no mode for "may be run". A copy is always
+# listed, compared and sent as a Mac or Linux has it, so two copies on different systems can be compared file by file.
+
+_views = {}
+
+
+def git_view(checkout):
+    """{path: "text", "link", "run"} of the tracked files of a checkout that differ between Windows and the others."""
+    gd = os.path.join(checkout, ".git")
+    with contextlib.suppress(OSError):
+        if os.path.isfile(gd):
+            with open(gd, encoding="utf-8", errors="surrogateescape") as fh:
+                gd = os.path.join(checkout, fh.read().removeprefix("gitdir:").strip())
+        st = os.stat(os.path.join(gd, "index"))
+        sig = (st.st_mtime_ns, st.st_size)
+        if _views.get(checkout, ("",))[0] != sig:
+            auto = (git(checkout, "config", "core.autocrlf", check=False) or "").strip().lower() in ("true", "input")
+            _views[checkout] = sig, view_of(git(checkout, "ls-files", "-s", "--eol", "-z", check=False) or "", auto)
+        return _views[checkout][1]
+    return {}
+
+
+def view_of(listed, auto):
+    out = {}
+    for x in listed.split("\0"):
+        if x.count("\t") < 2:
+            continue
+        meta, eol, name = x.split("\t", 2)
+        index, _, attr = eol.partition("attr/")
+        how = {"120000": "link", "100755": "run"}.get(meta[:6], "")
+        # git turns `\r\n` into `\n` when it reads such a file, unless what it holds already has `\r\n`
+        if how != "link" and index.split()[0] in ("i/lf", "i/none") and "-text" not in attr and "eol=crlf" not in attr and ("text" in attr or auto):
+            how += " text"
+        if how:
+            out[name] = how
+    return out
+
+
+def kind_of(path):
+    """What `git_view` says of one file."""
+    d = os.path.dirname(path)
+    while not os.path.lexists(os.path.join(d, ".git")):
+        if d == (d := os.path.dirname(d)):
+            return ""
+    return git_view(d).get(under(path, d), "")
+
+
+def content(path):
+    """A small file's bytes, as a Mac or Linux has them."""
+    with open(path, "rb") as fh:
+        b = fh.read()
+    return b.replace(b"\r\n", b"\n") if WINDOWS and b"\r\n" in b and b"\0" not in b[:8000] and "text" in kind_of(path) else b
+
+
+def reader(path):
+    """The file to send, open: its real bytes, or on Windows git's own text."""
+    return BytesIO(content(path)) if WINDOWS and "text" in kind_of(path) else open(path, "rb")
+
+
+def size_of(path):
+    return len(content(path)) if WINDOWS and "text" in kind_of(path) else os.path.getsize(path)
+
+
+def make_link(target, path):
+    """A link, or on Windows what git makes there of one: a file that holds its target."""
+    if WINDOWS:
+        with open(path, "wb") as fh:
+            fh.write(encode(target))
+    else:
+        os.symlink(target, path)
+
+
+def link_target(path):
+    """Where a link leads; None for anything else."""
+    if os.path.islink(path):
+        return slash(os.readlink(path))
+    if WINDOWS and os.path.isfile(path) and os.path.getsize(path) < 5000:
+        with open(path, "rb") as fh:
+            return decode(fh.read())
+    return None
+
+
+def unix_mode(rel, how, folder):
+    """The mode a file from Windows gets on a Mac or Linux: git says what may be run, and what may hold a secret is the owner's alone."""
+    name, kept = rel.rsplit("/", 1)[-1], re.search(r"(^|/)\.orchestrator/(moves|carried)(/|$)", rel)
+    if folder:
+        return 0o700 if kept else 0o755
+    if in_git(rel):
+        return 0o444 if "/objects/" in rel else 0o755 if "/hooks/" in rel and not name.endswith(".sample") else 0o644
+    if kept or name.startswith(".env") or name.endswith((".env", ".pem", ".key")):
+        return 0o600
+    return 0o755 if "run" in how else 0o644
 
 
 # ---------------------------------------------------------------- listing files
@@ -85,6 +227,10 @@ def is_cache(d):
     """Why a folder can be made again ('' when loom can't tell): its name, a virtualenv's file, or the cache marker."""
     if os.path.basename(d) in BY_NAME:
         return "name"
+    top, name = os.path.split(d)
+    if name == "Pods" and os.path.isfile(os.path.join(top, "Podfile")) or \
+            name == "bundle" and os.path.basename(top) == "vendor" and os.path.isfile(os.path.join(os.path.dirname(top), "Gemfile")):
+        return "packages"           # CocoaPods and Bundler, built for one system
     with contextlib.suppress(OSError):
         if os.path.isfile(os.path.join(d, "pyvenv.cfg")):
             return "virtualenv"
@@ -100,7 +246,7 @@ def rebuildable(d, checkout):
     """A cache git ignores, with no tracked file in it."""
     if not checkout or not is_cache(d):
         return False
-    rel = os.path.relpath(d, checkout)
+    rel = under(d, checkout)
     if git(checkout, "check-ignore", "-q", "--", rel + "/", check=False) is None:
         return False
     return not (git(checkout, "ls-files", "-z", "--", rel, check=False) or "")
@@ -144,9 +290,19 @@ def walk(top, project=True):
                 continue
             try:
                 st = e.stat(follow_symlinks=False)
-                m, mode = st.st_mode, stat.S_IMODE(st.st_mode)
+                m, mode, n = st.st_mode, stat.S_IMODE(st.st_mode), st.st_size
+                if WINDOWS:
+                    if st.st_reparse_tag == 0xA0000003:        # a junction: a folder that is somewhere else
+                        out["special"].append(r)
+                        continue
+                    how = git_view(checkout).get(under(e.path, checkout), "") if checkout and not in_git else ""
+                    mode = unix_mode(r, how, stat.S_ISDIR(m))
+                    if how == "link" and stat.S_ISREG(m) and (to := link_target(e.path)) is not None:
+                        out["files"][r] = ["l", 0o777, 0, st.st_mtime_ns, to]
+                        continue
+                    n = len(content(e.path)) if "text" in how and stat.S_ISREG(m) else n
                 if stat.S_ISLNK(m):
-                    out["files"][r] = ["l", mode, 0, st.st_mtime_ns, os.readlink(e.path)]
+                    out["files"][r] = ["l", mode, 0, st.st_mtime_ns, slash(os.readlink(e.path))]
                 elif stat.S_ISDIR(m):
                     if not in_git and e.name != ".git" and rebuildable(e.path, checkout):
                         out["skipped"].append(r)
@@ -157,7 +313,7 @@ def walk(top, project=True):
                     if not os.access(e.path, os.R_OK) and os.path.lexists(e.path):
                         out["unreadable"].append(r)
                         continue
-                    out["files"][r] = ["f", mode, st.st_size, st.st_mtime_ns, ""]
+                    out["files"][r] = ["f", mode, n, st.st_mtime_ns, ""]
                 else:
                     out["special"].append(r)
             except FileNotFoundError:
@@ -169,9 +325,10 @@ def walk(top, project=True):
     return out
 
 
-def digest(path):
+def digest(path, raw=False):
+    """SHA-256 of a file as `reader` gives it; `raw`: of what is on the disk."""
     h = hashlib.sha256()
-    with open(path, "rb") as fh:
+    with (open(path, "rb") if raw else reader(path)) as fh:
         while b := fh.read(CHUNK):
             h.update(b)
     return h.hexdigest()
@@ -212,10 +369,10 @@ def changed_since(rec, tops):
     if event_count(tops[0]) != rec["events"]:
         out.append("weave's history")
     out += [f"weave's history in {k.rstrip('/')}" for k, n in kids.items() if event_count(os.path.join(tops[0], k)) != n]
-    left, n = dict(rec["files"]), 0
+    left, n, stays = dict(rec["files"]), 0, set(rec.get("links_left", []))
     for i, top in enumerate(tops):
         for rel, v in (walk(top, i == 0)["files"] if os.path.isdir(top) else {}).items():
-            if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)):
+            if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)) or f"{i}/{rel}" in stays:
                 continue
             was = left.pop(f"{i}/{rel}", None)
             if was is None or was[0] != v[2] or was[1] != (digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]):
@@ -238,16 +395,16 @@ def computer_id():
     """A random name for this computer, so a Move back is known to join the same two folders. Kept in ~/.weave."""
     p = Path.home() / ".weave" / "computer-id"
     with contextlib.suppress(OSError):
-        if t := p.read_text().strip():
+        if t := p.read_text(encoding="utf-8").strip():
             return t
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(uuid.uuid4().hex + "\n")
-    return p.read_text().strip()
+    p.write_text(uuid.uuid4().hex + "\n", encoding="utf-8")
+    return p.read_text(encoding="utf-8").strip()
 
 
 def find_tools():
     path = os.environ.get("PATH", "").split(os.pathsep)
-    path += [d for d in map(os.path.expanduser, TOOL_DIRS) if d not in path]
+    path += [d for d in (os.path.expandvars(os.path.expanduser(d)) for d in TOOL_DIRS) if d not in path and "%" not in d]
     os.environ["PATH"] = os.pathsep.join(path)
 
 
@@ -265,7 +422,7 @@ def weave_versions():
     for d in SKILL_DIRS:
         p = Path(os.path.expanduser(d)) / "weave" / "scripts" / "loom.py"
         with contextlib.suppress(OSError):
-            if m := re.search(r'^LOOM_VERSION = "([^"]+)"', p.read_text(errors="replace"), re.M):
+            if m := re.search(r'^LOOM_VERSION = "([^"]+)"', p.read_text(encoding="utf-8", errors="replace"), re.M):
                 out.setdefault(m[1], str(p))
     return out
 
@@ -306,7 +463,13 @@ def save(path, data, mode=0o600):
         json.dump(data, fh)
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(tmp, path)
+    for left in range(20 if WINDOWS else 0, -1, -1):
+        try:
+            return os.replace(tmp, path)
+        except PermissionError:           # Windows, while another program reads the old one
+            if not left:
+                raise
+            time.sleep(0.05)
 
 
 def record_of(folder, mid):
@@ -325,14 +488,25 @@ def op_probe(q, _):
     leftovers = sorted(n for n in (os.listdir(up) if os.access(up, os.R_OK) else [])
                        if n.startswith((os.path.basename(folder) + ".incoming-", os.path.basename(folder) + ".before-"))
                        and up == os.path.dirname(folder))
-    d = {"home": os.path.expanduser("~"), "folder": folder, "tops": tops, "arch": platform.machine(), "system": platform.system(),
-         "git": have_git(), "weave": weave_versions(), "free": shutil.disk_usage(up).free, "writable": os.access(up, os.W_OK | os.X_OK),
+    home = os.path.expanduser("~")
+    d = {"home": home, "folder": slash(folder), "tops": [slash(t) for t in tops], "arch": platform.machine(), "system": platform.system(), "long": long_paths(),
+         "git": have_git(), "weave": weave_versions(), "free": shutil.disk_usage(up).free, "writable": WINDOWS or os.access(up, os.W_OK | os.X_OK),
          "leftovers": leftovers, "docker": docker_ok() if q.get("docker") else None, "computer": f"{sys.platform}"}
     if d["git"]:
-        d["identity"] = bool((git("/", "config", "--global", "user.email", check=False) or "").strip())
-        d["lfs"] = git("/", "lfs", "version", check=False) is not None
+        d["identity"] = bool((git(home, "config", "--global", "user.email", check=False) or "").strip())
+        d["lfs"] = git(home, "lfs", "version", check=False) is not None
         d["there"] = existing(tops)
     return d
+
+
+def long_paths():
+    """Whether a path may be longer than 259 characters here."""
+    if not WINDOWS:
+        return True
+    import winreg
+    with contextlib.suppress(OSError), winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\FileSystem") as k:
+        return winreg.QueryValueEx(k, "LongPathsEnabled")[0] == 1
+    return False
 
 
 def existing(tops):
@@ -406,7 +580,7 @@ def survey(tops, hashes=True):
         raw = git(path, "worktree", "list", "--porcelain", "-z", check=False)
         if raw is None:
             continue
-        r = {"at": key, "refs": refs_of(path), "stashes": stashes(path), "main": checkout_facts(path), "worktrees": [], "outside": []}
+        r = {"at": key, "autocrlf": (git(path, "config", "core.autocrlf", check=False) or "").strip(), "refs": refs_of(path), "stashes": stashes(path), "main": checkout_facts(path), "worktrees": [], "outside": []}
         for p in [x[9:] for x in raw.split("\0") if x.startswith("worktree ")][1:]:
             if not os.path.isdir(p):
                 continue
@@ -416,7 +590,7 @@ def survey(tops, hashes=True):
                 r["outside"].append(os.path.basename(p))
                 continue
             name = os.path.basename((git(p, "rev-parse", "--absolute-git-dir") or "").strip())
-            r["worktrees"].append({"at": f"{i}/{os.path.relpath(q, real[i])}", "name": name, **checkout_facts(p)})
+            r["worktrees"].append({"at": f"{i}/{under(q, real[i])}", "name": name, **checkout_facts(p)})
         repos.append(r)
     return {"files": files, "repos": repos}
 
@@ -451,7 +625,7 @@ def op_survey(q, _):
     folder = the_folder(q["folder"])
     tops = the_tops(folder, q["wts"])
     d = survey(tops, q.get("hashes", True))
-    return {**d, "folder": folder, "tops": tops, "paused": is_paused(folder), "busy": busy(tops, d["repos"])}
+    return {**d, "folder": slash(folder), "tops": [slash(t) for t in tops], "system": platform.system(), "paused": is_paused(folder), "busy": busy(tops, d["repos"])}
 
 
 def op_give(q, src):
@@ -475,12 +649,13 @@ def op_give(q, src):
         try:
             if os.path.islink(path):
                 raise FileNotFoundError(path)
-            fh = open(path, "rb")
+            fh = reader(path)
         except FileNotFoundError:
             gone.append(p)
             continue
         with fh:
-            n = left = os.fstat(fh.fileno()).st_size
+            n = left = fh.seek(0, os.SEEK_END)
+            fh.seek(0)
             out.write(json.dumps({"p": p, "s": n}).encode() + b"\n")
             while left and (b := fh.read(min(CHUNK, left))):
                 out.write(b)
@@ -515,12 +690,12 @@ def op_have(q, _):
         for n in dirs:                    # an earlier run may have set a folder read-only already
             if not os.path.islink(p := os.path.join(base, n)):
                 os.chmod(p, 0o700)
-            folders.append(os.path.relpath(p, st))
+            folders.append(under(p, st))
         for n in files:
             p = os.path.join(base, n)
-            rel = os.path.relpath(p, st)
+            rel = under(p, st)
             if rel not in JOURNALS and not os.path.islink(p):
-                out[rel] = [os.path.getsize(p), digest(p)]
+                out[rel] = [os.path.getsize(p), digest(p, raw=True)]
     return {"files": out, "dirs": folders}
 
 
@@ -552,15 +727,15 @@ def op_recv(q, src):
         kind = e["k"]
         if kind == "d":
             if os.path.islink(p) or (os.path.lexists(p) and not os.path.isdir(p)):
-                os.unlink(p)
+                drop(p)
             os.makedirs(p, mode=0o700, exist_ok=True)
             continue
         if os.path.isdir(p) and not os.path.islink(p):
-            shutil.rmtree(p)
+            drop_tree(p)
         elif os.path.lexists(p):
-            os.unlink(p)
+            drop(p)
         if kind == "l":
-            os.symlink(e["l"], p)
+            make_link(e["l"], p)
         elif kind == "f":
             fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, "wb") as fh:
@@ -571,8 +746,8 @@ def op_recv(q, src):
                         raise Far("the connection ended early")
                     fh.write(b)
                     left -= len(b)
+            os.utime(p, ns=(e["t"], e["t"]))          # before the mode: Windows changes nothing of a read-only file
             os.chmod(p, e["m"])
-            os.utime(p, ns=(e["t"], e["t"]))
         elif kind != "x":      # x: gone from the old copy, so gone here
             raise Far("an unknown entry was refused")
         n += 1
@@ -593,18 +768,18 @@ def op_check(q, src):
     have = set()
     for base, dirs, files in os.walk(st):
         for n in dirs + files:
-            have.add(os.path.relpath(os.path.join(base, n), st))
+            have.add(under(os.path.join(base, n), st))
     have -= JOURNALS
     bad += sorted(have - set(want))
     for rel, e in want.items():
         p = os.path.join(st, rel)
         try:
             if e["k"] == "l":
-                ok = os.path.islink(p) and os.readlink(p) == e["l"]
+                ok = (WINDOWS or os.path.islink(p)) and link_target(p) == e["l"]
             elif e["k"] == "d":
                 ok = os.path.isdir(p) and not os.path.islink(p)
             else:
-                ok = not os.path.islink(p) and os.path.getsize(p) == e["s"] and digest(p) == e["h"]
+                ok = not os.path.islink(p) and os.path.getsize(p) == e["s"] and digest(p, raw=True) == e["h"]
         except OSError:
             ok = False
         if not ok:
@@ -660,7 +835,7 @@ def op_place(q, _):
             j["kept"].append([old, new])
             save(journal, j)
             os.rename(old, new)
-    return {"before": [b for _, b in j["moved"]], "kept": len(j["kept"])}
+    return {"before": [slash(b) for _, b in j["moved"]], "kept": len(j["kept"])}
 
 
 def put_back(q):
@@ -691,12 +866,48 @@ def join(repo, wt, name):
     """Point a copied worktree and its repo at each other. `git worktree repair` before git 2.48 leaves a copy joined
     to the original while that still exists. Relative links (git 2.48's option) are right already."""
     admin = os.path.join(repo, ".git", "worktrees", name)
-    for path, text in ((os.path.join(wt, ".git"), f"gitdir: {admin}\n"), (os.path.join(admin, "gitdir"), os.path.join(wt, ".git") + "\n")):
+    for path, text in ((os.path.join(wt, ".git"), f"gitdir: {slash(admin)}\n"), (os.path.join(admin, "gitdir"), slash(os.path.join(wt, ".git")) + "\n")):
         with open(path, encoding="utf-8", errors="surrogateescape") as fh:
             old = fh.read().removeprefix("gitdir:").strip()
-        if os.path.isabs(old):
-            with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+        if re.match(r"/|\\|[A-Za-z]:", old):            # a full path, of whichever system it came from
+            os.unlink(path)                              # git hides `.git` on Windows, which lets nobody write over a hidden file
+            with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fh:
                 fh.write(text)
+
+
+def new_sizes(checkout):
+    """git's index holds each file's size, and a file of another size is changed for it, whatever is in it. Text from Windows
+    comes without its `\\r`, so forget the size of the files whose content is as it was: git then reads them again."""
+    listed = [x for x in (git(checkout, "ls-files", "-s", "-z", check=False) or "").split("\0") if x]
+    for x in listed:
+        if x.startswith("160000 ") and os.path.lexists(sub := os.path.join(checkout, x.partition("\t")[2], ".git")):
+            new_sizes(os.path.dirname(sub))
+    seems = (git(checkout, "diff-files", "--name-only", "-z", check=False) or "").split("\0")
+    if not any(seems):
+        return
+    changed = set((git(checkout, "diff", "--name-only", "-z", check=False) or "").split("\0"))
+    same = {x for x in seems if x and x not in changed}
+    rows = [x for x in listed if x.partition("\t")[2] in same]
+    if rows:
+        git(checkout, "update-index", "-z", "--index-info", stdin=encode("\0".join(rows) + "\0"))
+
+
+def at_home(repo, source):
+    """What a repo's own config says of the computer it is on, after a Move from another system. `source`: the old copy's
+    system and how git treats line ends there. A copy on Windows keeps the line ends it came with."""
+    here = platform.system()
+    if WINDOWS:
+        new = {"core.symlinks": "false", "core.longpaths": "true"}
+        if source["system"] != here:
+            new.update({"core.filemode": "false", "core.ignorecase": "true", "core.autocrlf": source["autocrlf"] or "false", "core.eol": "lf"})
+    elif source["system"] == here:
+        return
+    else:
+        new = {"core.filemode": "true", "core.symlinks": "true", "core.ignorecase": "true" if here == "Darwin" else "false"}
+        if (git(repo, "config", "--local", "core.autocrlf", check=False) or "").strip().lower() == "true":
+            new["core.autocrlf"] = "input"
+    for k, v in new.items():
+        git(repo, "config", "--local", k, v)
 
 
 def op_gitcheck(q, _):
@@ -705,6 +916,8 @@ def op_gitcheck(q, _):
     tops, bad = q["tops"], []
     for r in q["repos"]:
         path = at(tops, r["at"])
+        if q.get("source"):
+            at_home(path, {"system": q["source"], "autocrlf": r.get("autocrlf", "")})
         for w in r["worktrees"]:
             join(path, at(tops, w["at"]), w["name"])
         if r["worktrees"]:
@@ -725,6 +938,7 @@ def op_gitcheck(q, _):
                 if common is None or os.path.realpath(common.strip()) != os.path.realpath(os.path.join(path, ".git")):
                     bad.append(f"{c['at'].split('/', 1)[1]}: it isn't joined to the new repo")
                     continue
+                new_sizes(p)
                 now = checkout_facts(p)
                 if any(now[k] != c[k] for k in ("head", "ref", "status")):
                     bad.append(f"{c['at'].split('/', 1)[1] if c['at'] != '0/.' else 'the project'}: git status differs "
@@ -736,21 +950,21 @@ def op_gitcheck(q, _):
 
 def same_file(a, b):
     if os.path.islink(a) or os.path.islink(b):
-        return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
-    return os.path.isfile(b) and os.path.getsize(a) == os.path.getsize(b) and digest(a) == digest(b)
+        return link_target(a) == link_target(b)
+    return os.path.isfile(b) and size_of(a) == size_of(b) and digest(a) == digest(b)
 
 
 def thin(old, new):
     """In-place: a dated folder keeps only what the new copy replaced or lacks, and each repo's old .git whole."""
     for base, dirs, files in os.walk(old, topdown=False):
-        rel = os.path.relpath(base, old)
+        rel = under(base, old)
         if in_git(rel):
             continue
         for n in files + [d for d in dirs if os.path.islink(os.path.join(base, d))]:
             p, q = os.path.join(base, n), os.path.normpath(os.path.join(new, rel, n))
             with contextlib.suppress(OSError):
                 if os.path.lexists(q) and not in_git(n) and same_file(p, q):
-                    os.unlink(p)
+                    drop(p)
         with contextlib.suppress(OSError):
             os.rmdir(base)
 
@@ -785,8 +999,21 @@ def op_finish(q, _):
                 thin(old, new)
     drop_records(tops[0], tops, q["repos"], q["id"], q["ends"])
     if os.path.isdir(st):
-        shutil.rmtree(st)
-    return {"before": [b for _, b in j.get("moved", []) if os.path.lexists(b)]}
+        drop_tree(st)
+    return {"before": [slash(b) for _, b in j.get("moved", []) if os.path.lexists(b)]}
+
+
+def op_setup(q, _):
+    """After a Move to another system: loom there runs the project's own setup steps. Its answer holds names and exit codes only."""
+    env = dict(os.environ)
+    if not WINDOWS:                 # `ssh host command` reads no profile, and package managers are often only on the PATH it sets
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            r = subprocess.run([env.get("SHELL") or "sh", "-lc", 'printf "\\n%s" "$PATH"'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
+            if (p := decode(r.stdout).rpartition("\n")[2]) and r.returncode == 0:
+                env["PATH"] = p + os.pathsep + env.get("PATH", "")
+    r = subprocess.run([sys.executable, q["weave"], "spool", "--set-up"], cwd=the_folder(q["folder"]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.DEVNULL)
+    return {"rows": [x[7:].strip() for x in decode(r.stdout).splitlines() if x.startswith("setup: ")], "code": r.returncode}
 
 
 def op_state(q, _):
@@ -1035,8 +1262,8 @@ def serve(src=None):
     except Exception as exc:            # its message could quote anything, so only its kind is said
         out = {"far": f"{type(exc).__name__} while doing {q['op']}"}
     with contextlib.suppress(OSError):
-        sys.stdout.write("\n" + MARK + json.dumps(out) + "\n")
-        sys.stdout.flush()
+        sys.stdout.buffer.write(encode("\n" + MARK + json.dumps(out) + "\n"))
+        sys.stdout.buffer.flush()
 
 
 if __name__ == "__main__":

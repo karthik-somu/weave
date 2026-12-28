@@ -16,37 +16,11 @@ from pathlib import Path
 from unittest import mock
 
 import quick  # first: it decides where compiled files go
-from quick import RUN_LOOM
+from quick import RUN_LOOM, SYSTEM_DIRS, home, isolated_path, sh  # noqa: F401  (other tests take them from here)
 
 LOOM = Path(__file__).resolve().parent.parent / "skills" / "weave" / "scripts" / "loom.py"
 sys.path.insert(0, str(LOOM.parent))
 import loom as L  # noqa: E402
-
-
-def sh(cmd: str, cwd: Path) -> str:
-    return subprocess.run(cmd, shell=True, cwd=cwd, check=True, capture_output=True, text=True).stdout
-
-
-SYSTEM_DIRS = ["/usr/bin", "/bin"]
-
-
-def isolated_path(base: Path) -> dict:
-    """PATH with only git, python3 and the system tools, so no installed Harness, Host or docker leaks into a test."""
-    b = base / "bin"
-    b.mkdir(exist_ok=True)
-    for name, target in (("git", shutil.which("git")), ("python3", sys.executable)):
-        if target and not (b / name).exists():
-            (b / name).symlink_to(target)
-    if not any(Path(d, "docker").exists() for d in SYSTEM_DIRS):
-        return {"PATH": ":".join([str(b), *SYSTEM_DIRS])}
-    tools = quick.scratch() / "system-bin"   # CI runners have a real docker in /usr/bin: the same tools, without it
-    if not tools.exists():   # about 1,500 links, so once per process; tests only read it
-        tools.mkdir()
-        for d in SYSTEM_DIRS:
-            for f in Path(d).iterdir():
-                if f.name != "docker" and not (tools / f.name).is_symlink():
-                    (tools / f.name).symlink_to(f)
-    return {"PATH": f"{b}:{tools}"}
 
 
 TICKET = """\
@@ -102,7 +76,7 @@ class LoomTestCase(unittest.TestCase):
     def loom(self, *args, role="orchestrator", agent=None, cwd=None, ok=True, stdin=None):
         env = dict(self.env, WEAVE_ROLE=role, WEAVE_AGENT=agent or role)
         r = subprocess.run([sys.executable, str(RUN_LOOM), *args], cwd=cwd or self.repo, env=env,
-                           capture_output=True, text=True, input=stdin)
+                           capture_output=True, encoding="utf-8", input=stdin)
         if ok and r.returncode != 0:
             self.fail(f"loom {' '.join(args)} failed:\n{r.stdout}\n{r.stderr}")
         if not ok and r.returncode == 0:
@@ -448,7 +422,7 @@ class ReviewAndSourceTests(LoomTestCase):
     def test_skill_sources_are_recorded_per_ticket(self):
         self.ticket("auth", 1, "Login form")
         self.loom("thread", "auth", "--approve")
-        self.env["HOME"] = str(self.base)   # no local copies: the offline stand-in
+        self.env.update(home(self.base))   # no local copies: the offline stand-in
         brief = self.loom("shuttle", "auth/01")   # v0.15: loom resolves the brief's skills and records them
         self.assertIn("Follow skill `tdd` inline", brief)
         self.assertIn("stand-in", brief)
@@ -662,7 +636,7 @@ class CompareTests(unittest.TestCase):
             (Path(d) / "a").write_text(act)
             (Path(d) / "e").write_text(exp)
             return subprocess.run([sys.executable, str(LOOM), "compare", "a", "e", *flags], cwd=d,
-                                  capture_output=True, text=True)
+                                  capture_output=True, encoding="utf-8")
 
     def test_numbers_within_tolerance(self):
         self.assertEqual(self.check("t=1.0 x=2.0000000001\n", "t=1 x=2.0\n", "--rtol", "1e-9").returncode, 0)
@@ -703,7 +677,7 @@ class LifecycleTests(LoomTestCase):
         # the skill's own path contains a space ("Project Orchestrator"); the brief must survive that
         self.plan_two()
         begin = [l for l in self.loom("shuttle", "auth/01").splitlines() if l.startswith("Begin: ")][0]
-        r = subprocess.run(begin[len("Begin: "):], shell=True, env=self.env, capture_output=True, text=True)
+        r = subprocess.run(begin[len("Begin: "):], shell=True, env=self.env, capture_output=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.state("auth/01")["state"], "IN_PROGRESS")
 
@@ -803,7 +777,7 @@ class SchedulingTests(LoomTestCase):
         self.assertIn("implementer for Ticket", self.loom("shuttle", "pay/01"))
         self.implement("pay/01", {"src/charge_card.py": "ok\n"})
         self.loom("inspect", "pay/01")
-        self.assertIn("needs human review", self.loom("inspect", "pay/01", "--review", "pass"))
+        self.assertIn("needs human review", self.loom("inspect", "pay/01", "--review", "pass", "--note", "-", stdin=quick.TRIED))
         self.assertIn("VERIFIED", self.loom("inspect", "pay/01", "--human", "pass"))
 
 

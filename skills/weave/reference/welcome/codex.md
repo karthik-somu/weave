@@ -1,4 +1,4 @@
-- **Call the skills:** type `$` to mention a skill: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. `/skills` lists them. Codex reads user skills from `~/.agents/skills`, where `install.sh` links them.
+- **Call the skills:** type `$` to mention a skill: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. `/skills` lists them. Codex reads user skills from `~/.agents/skills`, where the installer links them.
 - **Kept out of context:** Codex ignores `disable-model-invocation`; each weave skill ships `agents/openai.yaml` with `allow_implicit_invocation: false`, so it still loads only when you call it.
 - **Dispatch from here:** native sub-agents; a running Host (T3 Code, Orca, herdr); ACP with `codex-acp`; or a pasted brief.
 - **Best for in weave:** an Orchestrator or a worker, and a Reviewer on another Harness for work Claude Code wrote.

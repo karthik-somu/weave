@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # Weave: pause
 
-`loom` means `python3 <this skill's base directory>/scripts/loom.py`.
+`loom` means `python3 "<this skill's base directory>/scripts/loom.py"` (`python` where there is no `python3`).
 
 1. Run `loom tie --reason "<the reason the user gave>"`, leaving out `--reason` when they gave none. Pass on loom's lines as written. Don't read Ticket files, notes or logs: loom has listed everything that matters.
 2. If loom printed a `question:` line, ask the user that question in loom's words. On a yes, run `loom tie --checkpoint` and pass on its lines. On anything else, do nothing more.

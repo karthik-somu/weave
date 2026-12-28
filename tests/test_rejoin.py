@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import quick
+from quick import system
 from test_loom import LOOM, TICKET, sh
 from test_spool import SECRET, SpoolCase, state_of
 import hubs
@@ -48,7 +49,7 @@ class RejoinCase(SpoolCase):
             for d in ("proj", "far home/proj", *self.EXTRA):
                 shutil.copytree(self.base / d, made / d, symlinks=True)
             return
-        shutil.rmtree(self.repo)
+        system.rmtree(self.repo)
         for d in ("proj", "far home/proj", *self.EXTRA):
             shutil.copytree(made / d, self.base / d, symlinks=True)
 
@@ -76,7 +77,7 @@ class RejoinCase(SpoolCase):
 
     def at(self, repo, *args, **kw):
         """loom in one of the two copies, with that computer's home."""
-        with mock.patch.dict(self.env, HOME=str(self.far if self.far in [repo, *repo.parents] else self.base)):
+        with mock.patch.dict(self.env, **quick.home(self.far if self.far in [repo, *repo.parents] else self.base)):
             return self.loom(*args, cwd=repo, **kw)
 
     def wt_of(self, repo, tid) -> Path:
@@ -494,6 +495,7 @@ class BreakTests(RejoinCase):
         self.assertTrue((self.repo / "node_modules/dep").exists())
         self.assertEqual(self.states()["mail/01"], "INTEGRATED")
 
+    @unittest.skipIf(R.system.WINDOWS, "nobody can make a symlink there")
     def test_a_link_that_became_a_folder_between_two_runs(self):
         self.two()
         out = self.base / "outside"
@@ -555,7 +557,7 @@ class BreakTests(RejoinCase):
         self.assertIn("If this breaks off", out)
         if not (self.repo / ".git").exists():       # the project folder is away, so loom can't be run there
             work = next(p for p in self.base.iterdir() if ".rejoin-" in p.name)
-            self.assertIn(f"rejoin.py {work}", out)
+            self.assertRegex(out, rf"rejoin\.py['\"]? {re.escape(system.quote(work))}")       # quoted when weave's own path needs it
             sh(f"'{sys.executable}' '{LOOM.with_name('rejoin.py')}' '{work}' 2>&1 || true", self.base)
 
     def test_a_break_while_reading_and_a_second_run(self):
@@ -815,7 +817,7 @@ class EnvGoneTests(RejoinCase):
         self.pause()
         self.rejoin("i\ni\ni\n")
         self.assertIn(f"API_KEY={SECRET}", (self.repo / ".env").read_text())
-        self.assertEqual((self.repo / ".env").stat().st_mode & 0o077, 0)
+        self.assertMode(self.repo / ".env", 0o600)
 
 
 class GitHubTests(RejoinCase):
@@ -1139,7 +1141,7 @@ class NewRepoTests(HubRejoin):
         mine = self.wt_in(self.repo, "extra", "job/01")
         self.assertEqual((mine / "src/j.txt").read_text(), "half\n")
         self.assertIn("?? src/", sh("git status --porcelain", mine))
-        self.assertIn(str(mine), sh("git worktree list", self.repo / "extra"))
+        self.assertIn(R.system.slash(mine), sh("git worktree list --porcelain -z", self.repo / "extra"))
 
 
 class WaitingCase(HubRejoin):

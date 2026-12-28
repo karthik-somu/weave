@@ -16,6 +16,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import textio as T
+
 FIELD_RE = re.compile(r"^\**(?P<k>[A-Za-z][A-Za-z -]*?)\**:\**\s*(?P<v>.*)$")
 ISSUE_RE = re.compile(r"^(?P<num>\d+)-.*\.md$")
 BUCKETS = ("open", "in progress", "done", "other")
@@ -57,7 +59,7 @@ def tracker_dirs(root: Path, children: bool = True) -> list[Path]:
     doc = root / "docs" / "agents" / "issue-tracker.md"
     if doc.exists():
         from draft import strip_dot_slash  # sibling module
-        names += [strip_dot_slash(c).split("/")[0] for c in re.findall(r"`([^`\s]+/)[^`]*`", doc.read_text())]
+        names += [strip_dot_slash(c).split("/")[0] for c in re.findall(r"`([^`\s]+/)[^`]*`", T.read(doc))]
     out = []
     for n in dict.fromkeys(names):
         d = root / n
@@ -90,7 +92,7 @@ def tracker_plans(root: Path, sources: dict[str, str] | None = None, children: b
             slug = effort.name
             title, destination = slug, ""
             if mp.exists():
-                mt = mp.read_text(errors="ignore")
+                mt = T.read(mp, "ignore")
                 title = re.sub(r"^Map\s*[—:-]\s*", "", heading(mt)) or slug
                 if m := re.search(r"^##\s+Destination\s*\n+(.+?)(?:\n\s*\n|\n##)", mt, re.S | re.M):
                     destination = " ".join(m.group(1).replace("**", "").split())
@@ -99,9 +101,9 @@ def tracker_plans(root: Path, sources: dict[str, str] | None = None, children: b
                 im = ISSUE_RE.match(p.name)
                 if not im:
                     continue
-                text = p.read_text(errors="ignore")
+                text = T.read(p, "ignore")
                 f = fields(text)
-                rel = str(p.relative_to(root))
+                rel = p.relative_to(root).as_posix()
                 status = f.get("status", "")
                 tickets.append({
                     "id": f"{slug}#{int(im['num']):02d}", "num": f"{int(im['num']):02d}",
@@ -113,7 +115,7 @@ def tracker_plans(root: Path, sources: dict[str, str] | None = None, children: b
                 })
             counts = {b: sum(1 for t in tickets if t["bucket"] == b) for b in BUCKETS}
             plans.append({"slug": slug, "title": title, "destination": destination,
-                          "path": str(effort.relative_to(root)), "tickets": tickets, "counts": counts})
+                          "path": effort.relative_to(root).as_posix(), "tickets": tickets, "counts": counts})
     return plans
 
 
@@ -130,7 +132,7 @@ MIME = ("application/", "text/", "image/", "audio/", "video/", "font/", "multipa
 
 def _git(cwd: Path, *args: str, stdin: str | None = None) -> str:
     """Read-only git; '' when it fails."""
-    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, errors="replace", input=stdin)
+    r = T.ask(["git", *args], cwd, stdin)
     return r.stdout if r.returncode == 0 else ""
 
 
@@ -254,7 +256,7 @@ def _map_gaps(root: Path, xp: dict) -> list[dict]:
 
     named: set[int] = set()
     section, listed, twice = "", {}, {}
-    for i, line in enumerate(_prose(mp.read_text(errors="ignore")), 1):
+    for i, line in enumerate(_prose(T.read(mp, "ignore")), 1):
         if line.startswith("#") and re.match(r"#{1,6}\s", line):
             section = line
         hits = list(ref.finditer(line))
@@ -281,7 +283,7 @@ def _map_gaps(root: Path, xp: dict) -> list[dict]:
 
 def _status_line(root: Path, path: str) -> int | None:
     with contextlib.suppress(OSError):
-        for i, line in enumerate((root / path).read_text(errors="ignore").splitlines()[:30], 1):
+        for i, line in enumerate(T.read(root / path, "ignore").splitlines()[:30], 1):
             if (m := FIELD_RE.match(line.strip())) and m["k"].strip().lower() == "status":
                 return i
     return None
@@ -314,7 +316,7 @@ def _stale_claims(root: Path, repo, xp: dict, refs: list[tuple[str, str, int]], 
             with contextlib.suppress(OSError):
                 times.append(int(p.stat().st_mtime))
         with contextlib.suppress(OSError):
-            named = fields(p.read_text(errors="ignore")).get("branch", "").strip("` ")
+            named = fields(T.read(p, "ignore")).get("branch", "").strip("` ")
             slug = p.stem.split("-", 1)[1]
             for name, _, when in refs:
                 last = name.split("/")[-1]
@@ -339,7 +341,7 @@ def _lost_stub(p: Path, homes: list) -> str:
     """Where a Move stub points, when nothing is there. '' for any other file."""
     if p.suffix != ".md" or not p.is_file() or p.stat().st_size > 500:
         return ""
-    m = re.fullmatch(r"Moved to `([^`\n]+)`\.\s*", p.read_text(errors="ignore"))
+    m = re.fullmatch(r"Moved to `([^`\n]+)`\.\s*", T.read(p, "ignore"))
     return m[1] if m and not any((r.path / m[1]).exists() for r in homes) else ""
 
 
@@ -358,12 +360,12 @@ def _dead_paths(root: Path, plans: list[dict]) -> list[dict]:
     missing: list[tuple[str, int, str, str | None, bool, list]] = []
     stubs: list[dict] = []
     for doc, plan, ticket in docs:
-        rel = str(doc.relative_to(root))
+        rel = doc.relative_to(root).as_posix()
         own = workspace.repo_for(root, rel)
         homes = [own] + [r for r in rs if r != own]
         seen: set[str] = set()
         try:
-            lines = _prose(doc.read_text(errors="ignore"))
+            lines = _prose(T.read(doc, "ignore"))
         except OSError:
             continue
         for i, line in enumerate(lines, 1):
@@ -546,7 +548,7 @@ def commit_log(root: Path, limit: int = 2000) -> list[tuple[str, list[str]]]:
     log = []
     for cwd, prefix in workspace.git_roots(root):
         out = subprocess.run(["git", "log", f"-n{limit}", "--name-only", "--format=%x1e%s"],
-                             cwd=cwd, capture_output=True, text=True).stdout
+                             cwd=cwd, capture_output=True, **T.TEXT).stdout
         for chunk in out.split("\x1e")[1:]:
             lines = [l for l in chunk.splitlines() if l.strip()]
             if lines:
@@ -560,7 +562,7 @@ def plan_items(plans: list[dict], progress: dict | None, root: Path) -> list[dic
         for t in xp["tickets"]:
             body = ""
             with contextlib.suppress(OSError):
-                body = (root / t["path"]).read_text(errors="ignore")[:1500]
+                body = T.read(root / t["path"], "ignore")[:1500]
             items.append({"id": t["id"], "plan": xp["slug"], "num": t["num"], "title": t["title"], "text": body,
                           "kind": KIND.get(t["bucket"], "queued"), "status": t["bucket"], "source": t["path"]})
     for m in (progress or {}).get("milestones", []):
@@ -581,7 +583,7 @@ def link(root: Path, comps: list[dict], items: list[dict], files: list[str],
 
     log = commit_log(root) if log is None else log
     # files that record plans rather than do the work: a commit touching only these links nothing
-    skip = tuple(str(d.relative_to(root)) + "/" for d in tracker_dirs(root)) + (".orchestrator/",)
+    skip = tuple(d.relative_to(root).as_posix() + "/" for d in tracker_dirs(root)) + (".orchestrator/",)
     skip_files = set(bookkeeping or [])
     nums: dict[str, set[str]] = {}
     for it in items:

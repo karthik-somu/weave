@@ -18,11 +18,13 @@ import areas
 import hubs
 import rejoin_diff as D
 import spool_far as F
+import system
+import textio as T
 import workspace
 from rejoin_diff import INCOMING, KEPT, Names, many
 
 IN = "refs/weave/in/"
-QUIET = ("-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-c", "core.safecrlf=false", "-c", "commit.gpgsign=false")
+QUIET = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.safecrlf=false", "-c", "commit.gpgsign=false")
 DONE = {"INTEGRATED", "CANCELLED"}
 CHECK = "rejoin-check"             # the worktree the suite runs in: a name of its own, so a Compose project of its own (ADR-0025)
 
@@ -34,9 +36,9 @@ class Conflict(Exception):
 def copy_file(src: str | Path, dest: str | Path) -> None:
     Path(dest).parent.mkdir(parents=True, exist_ok=True)
     if os.path.islink(dest) or os.path.isfile(dest):
-        os.unlink(dest)
+        F.drop(dest)
     if os.path.islink(src):
-        os.symlink(os.readlink(src), dest)
+        F.make_link(F.link_target(src), dest)
     else:
         shutil.copy2(src, dest)
 
@@ -44,7 +46,7 @@ def copy_file(src: str | Path, dest: str | Path) -> None:
 def free_way(top: str | Path, path: str | Path) -> bool:
     """Every folder between `top` and `path` is a real one, or not there yet: nothing is written through a link."""
     p = str(top)
-    for x in os.path.relpath(path, top).split(os.sep)[:-1]:
+    for x in F.under(path, top).split("/")[:-1]:
         p = os.path.join(p, x)
         if os.path.islink(p) or (os.path.lexists(p) and not os.path.isdir(p)):
             return False
@@ -64,7 +66,7 @@ def copy_tree(top: str, dest: str, project: bool) -> None:
             os.makedirs(b, exist_ok=True)
             dirs.append((b, v[1], v[3]))
         elif v[0] == "l":
-            os.symlink(v[4], b)
+            F.make_link(v[4], b)
         else:
             shutil.copy2(a, b)
     for b, mode, t in reversed(dirs):
@@ -171,7 +173,7 @@ class Build:
         tree = F.git(wt, "write-tree", check=False)
         if tree is None:        # a merge with conflicts has no tree, only files
             shas = {x.split()[1] for x in F.git(wt, "ls-files", "-s", "-z").split("\0") if x and not x.startswith("160000")}
-            tree = F.git(repo, "mktree", "-z", stdin=os.fsencode("".join(f"100644 blob {s}\t{s}\0" for s in shas)))
+            tree = F.git(repo, "mktree", "-z", stdin=F.encode("".join(f"100644 blob {s}\t{s}\0" for s in shas)))
         who = {f"GIT_{x}_{y}": z for x in ("AUTHOR", "COMMITTER") for y, z in (("NAME", "weave"), ("EMAIL", "weave@localhost"))}
         F.git(repo, "update-ref", ref, F.git(repo, "commit-tree", tree.strip(), "-m", "weave: staged", env=who).strip())
 
@@ -209,7 +211,7 @@ class Build:
             rows = F.git(repo, "ls-tree", "-r", "-z", like, "--", ".orchestrator/")
             if rows:
                 lines = "".join(f"{m} {s}\t{p}\0" for x in rows.split("\0") if x for (m, _, s), p in [(x.split("\t", 1)[0].split(), x.split("\t", 1)[1])])
-                F.git(repo, "update-index", "-z", "--index-info", stdin=os.fsencode(lines), env=env)
+                F.git(repo, "update-index", "-z", "--index-info", stdin=F.encode(lines), env=env)
             return F.git(repo, "write-tree", env=env).strip()
 
     def fetch(self) -> list[str]:
@@ -262,10 +264,10 @@ class Build:
                         was = int(areas.ADR_FILE.match(f.rsplit("/", 1)[-1])[1])
                         new = re.sub(rf"^(#\s+)0*{was}(\s*[:.–—-])", rf"\g<1>{int(m[1])}\2", new, count=1, flags=re.M)
                     if new != text or to != f:
-                        sha = F.git(repo, "hash-object", "-w", "--stdin", stdin=os.fsencode(new)).strip()
+                        sha = F.git(repo, "hash-object", "-w", "--stdin", stdin=F.encode(new)).strip()
                         feed += [f"0 {'0' * len(sha)}\t{f}", f"{rows[f]} {sha}\t{to}"]
                 if feed:
-                    run("update-index", "-z", "--index-info", stdin=os.fsencode("\0".join(feed) + "\0"))
+                    run("update-index", "-z", "--index-info", stdin=F.encode("\0".join(feed) + "\0"))
             return run("write-tree").strip()
 
     def new_path(self, f: str, names: Names) -> str:
@@ -470,7 +472,7 @@ class Build:
                 if lm:
                     lm.stack_down(wt, repo)
                 F.git(self.path(key), "worktree", "remove", "--force", str(wt), check=False)
-                shutil.rmtree(wt, ignore_errors=True)
+                system.rmtree(wt, ignore_errors=True)
                 F.git(self.path(key), "worktree", "prune", check=False)
 
     def pick(self, key: str, wt: str, how: str, c: str) -> str:
@@ -505,7 +507,7 @@ class Build:
         if how == "undo":
             why = "It doesn't fit into the copy a Rejoin made" if self.misfit_key(key, "k", c) in self.misfits else "The other version of this Ticket was chosen in a Rejoin"
             msg = f"weave: take back {msg.splitlines()[0]}\n\n{why}."
-        new = F.git(wt, "commit-tree", tree, "-p", head, "-F", "-", stdin=os.fsencode(msg + "\n"), env=who).strip()
+        new = F.git(wt, "commit-tree", tree, "-p", head, "-F", "-", stdin=F.encode(msg + "\n"), env=who).strip()
         self.must(wt, "reset", "-q", "--hard", new)
         return new
 
@@ -526,7 +528,7 @@ class Build:
                 new = self.filed_text(key, f, text(head, f), text(after, f))
             if new is not None and free_way(wt, os.path.join(wt, f)) and not os.path.islink(os.path.join(wt, f)):
                 Path(wt, f).parent.mkdir(parents=True, exist_ok=True)
-                Path(wt, f).write_bytes(os.fsencode(new))
+                Path(wt, f).write_bytes(F.encode(new))
                 self.must(wt, "add", "-f", "--", f)
 
     def filed_text(self, key: str, f: str, here: str, there: str | None) -> str | None:
@@ -809,7 +811,7 @@ class Build:
                 if was != now and now and not f.startswith(".orchestrator/") and not os.path.islink(mine):
                     base, theirs = mine + ".base", mine + ".new"
                     for ref, to in ((old, base), (new, theirs)):
-                        Path(to).write_bytes(os.fsencode(F.git(wt, "show", f"{ref}:{f}", check=False) or ""))
+                        Path(to).write_bytes(F.encode(F.git(wt, "show", f"{ref}:{f}", check=False) or ""))
                     if F.git(wt, "merge-file", "-q", mine, base, theirs, check=False) is None:
                         copy_file(os.path.join(self.k_side(wt), f), mine)         # as it was, before merge-file marked it
                         clash.append(f)
@@ -822,7 +824,7 @@ class Build:
     def k_side(self, wt: str) -> str:
         """The Kept copy's folder for one in the result."""
         for a, b in zip(self.tops, self.k.tops):
-            if wt == a or wt.startswith(a + "/"):
+            if wt == a or wt.startswith(a + os.sep):
                 return b + wt[len(a):]
         return wt
 
@@ -852,7 +854,7 @@ class Build:
             if D.TICKET_FILE.fullmatch(rel):
                 workspace.put(dest, nm.ticket_text(there["t"].text, d.base_ids[p].get(tid, ""), tid))
             elif nm and dest.suffix == ".md" and not dest.is_symlink():
-                dest.write_bytes(os.fsencode(nm.text(D.read(orch / rel), "")))
+                dest.write_bytes(F.encode(nm.text(D.read(orch / rel), "")))
         t = there["t"]
         if orch not in t.path.parents:                  # filed in its Area (ADR-0029): there once its commit is
             f, n = to.split("/")
@@ -888,7 +890,7 @@ class Build:
                 left = spool.snapshot(wt, ref, self.mid, [x["wt"]["head"]], [])
                 self.notes.append(f"this copy's uncommitted edits for {x['t'].id} are on {ref[11:]}" + (f" (not {', '.join(left[:5])})" if left else ""))
             F.git(self.path(key), "worktree", "remove", "--force", wt, check=False)
-            shutil.rmtree(wt, ignore_errors=True)
+            system.rmtree(wt, ignore_errors=True)
             F.git(self.path(key), "worktree", "prune", check=False)
         if x["sha"] and self.d.take[p, x["t"].id] == "ask":
             self.must(self.path(key), "update-ref", f"refs/heads/{self.saved}kept/{b}", x["sha"])
@@ -898,16 +900,18 @@ class Build:
         repo = self.path(key)
         if wt.exists():
             F.git(repo, "worktree", "remove", "--force", str(wt), check=False)
-            shutil.rmtree(wt, ignore_errors=True)
+            system.rmtree(wt, ignore_errors=True)
         wt.parent.mkdir(parents=True, exist_ok=True)
         self.must(repo, "worktree", "add", "-q", "--no-checkout", "-f", str(wt), b)
-        dot = (wt / ".git").read_text()
+        dot = T.read(wt / ".git")
+        (wt / ".git").unlink()                  # hidden on Windows, which lets nobody write over it
         copy_tree(src, str(wt), False)          # its .git file comes along, and still names the repo it came from
-        (wt / ".git").write_text(dot)
+        T.write(wt / ".git", dot)
         old, new = Path(self.t.path(key), ".git", "worktrees", name), Path(F.git(wt, "rev-parse", "--absolute-git-dir").strip())
         for f in ("index", "MERGE_HEAD", "MERGE_MODE", "MERGE_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD"):
             if (old / f).exists():
                 shutil.copy2(old / f, new / f)
+        F.new_sizes(str(wt))
 
     # -- files of the record and the project
     def files(self) -> None:
@@ -920,7 +924,7 @@ class Build:
                 dest = lm.orch / d.new_rel(p, rel)
                 copy_file(src / rel, dest)
                 if dest.suffix == ".md" and not dest.is_symlink():
-                    dest.write_bytes(os.fsencode(d.incoming_text(p, rel)))
+                    dest.write_bytes(F.encode(d.incoming_text(p, rel)))
             for rel in d.gone[p]:
                 (lm.orch / rel).unlink(missing_ok=True)
         for key, sub in d.loose_files():
@@ -941,7 +945,7 @@ class Build:
                 k = next((k for k, x in d.entries[key][2].items() if x["file"] == sub), None)
                 text = have if k and d.decision(key, k) == KEPT else text
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(os.fsencode(text))
+            dest.write_bytes(F.encode(text))
         for f in d.settings:
             if self.fits(self.path(f), f[2:]):
                 copy_file(F.at(self.t.tops, f), self.path(f))
@@ -979,7 +983,7 @@ class Build:
                 mine.parent.mkdir(parents=True, exist_ok=True)
                 mine.unlink(missing_ok=True)
                 os.close(os.open(mine, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
-            mine.write_bytes(os.fsencode(text))
+            mine.write_bytes(F.encode(text))
 
     # -- saved branches
     def save_rest(self) -> list[str]:

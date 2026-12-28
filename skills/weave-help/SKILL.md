@@ -7,4 +7,4 @@ disable-model-invocation: true
 
 # Weave: help
 
-Run `python3 <this skill's base directory>/scripts/loom.py welcome <topic>`, leaving out `<topic>` when none was given. Pass on the line it prints and nothing else. Don't read the page or the files under `reference/welcome/`: the user reads them in the browser.
+Run `python3 "<this skill's base directory>/scripts/loom.py" welcome <topic>` (`python` where there is no `python3`), leaving out `<topic>` when none was given. Pass on the line it prints and nothing else. Don't read the page or the files under `reference/welcome/`: the user reads them in the browser.

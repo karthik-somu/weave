@@ -19,6 +19,7 @@ from pathlib import Path
 
 import hubs
 import spool
+import textio as T
 import workspace
 
 GITHUB = re.compile(r"^(?:https://(?:[^@/]+@)?|ssh://git@|git@)github\.com[:/](?P<name>[^/]+/[^/]+?)(?:\.git)?/?$")
@@ -34,7 +35,7 @@ class PullError(Exception):
 def call(cmd: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
     env = {**os.environ, "GH_PROMPT_DISABLED": "1", "GIT_TERMINAL_PROMPT": "0", "NO_COLOR": "1"}
     try:
-        r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=SECONDS, env=env, stdin=subprocess.DEVNULL)
+        r = subprocess.run(cmd, cwd=cwd, capture_output=True, **T.TEXT, timeout=SECONDS, env=env, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PullError(f"`{' '.join(cmd[:3])}` didn't finish: {exc}") from None
     if check and r.returncode != 0:
@@ -67,7 +68,7 @@ def switch_file() -> Path:
 
 def switched() -> dict:
     with contextlib.suppress(OSError, ValueError):
-        d = json.loads(switch_file().read_text())
+        d = T.load_json(switch_file())
         return d if isinstance(d, dict) else {}
     return {}
 
@@ -139,7 +140,7 @@ def open_one(loom, repo, branch: str, base: str, title: str, body: str, **data) 
     found = gh_json(repo.path, "pr", "list", "--repo", github(repo), "--head", branch, "--state", "open", "--json", "url,baseRefName")
     url, new = next((x["url"] for x in found or [] if x["baseRefName"] == base), ""), False
     if not url:
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8", newline="\n") as f:
             f.write(loom.clean(body))
         try:
             out = call(["gh", "pr", "create", "--repo", github(repo), "--head", branch, "--base", base, "--title", loom.clean(title), "--body-file", f.name], repo.path)
@@ -235,7 +236,7 @@ def just_pushed(loom, repo, branch: str) -> bool:
 
 def hubs_title(loom, slug: str) -> str:
     p = loom.orch / "features" / slug / "spec.md"
-    return next((x[2:].strip() for x in (p.read_text().splitlines() if p.exists() else []) if x.startswith("# ")), "")
+    return next((x[2:].strip() for x in (T.read(p).splitlines() if p.exists() else []) if x.startswith("# ")), "")
 
 
 def not_reviewed(loom, tix: list) -> list[str]:

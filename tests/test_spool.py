@@ -3,19 +3,19 @@ from __future__ import annotations
 
 import json
 import os
-import pty
 import re
 import select
-import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from quick import RUN_LOOM
+import quick
+from quick import RUN_LOOM, system
 from test_loom import LOOM, L, LoomTestCase, sh
 import spool as S
 import spool_far as F
@@ -23,8 +23,10 @@ import spool_far as F
 SECRET = "s3cr3t-Zq81-do-not-print"
 
 FAKE_SSH = r'''#!{python}
-"""ssh for tests: the other computer is $FAR_HOME on this one. $SSH_PLAN names one thing to go wrong."""
+"""ssh for tests: the other computer is $FAR_HOME on this one. $SSH_PLAN names one thing to go wrong; $FAR_SYSTEM is what it says it runs.
+On Windows a command goes to cmd, as Windows' own sshd does it."""
 import os, subprocess, sys
+NT = os.name == "nt"
 a, exiting = sys.argv[1:], False
 while a and a[0].startswith("-"):
     exiting |= a[0] == "-O"
@@ -34,7 +36,7 @@ while a and a[0].startswith("-"):
 if exiting:
     sys.exit(0)
 target, command = a[0], a[1]
-op = command.rsplit(" ", 1)[1] if "spool_far" in command else "look"
+op = command.rsplit(" ", 1)[1] if "spool_far" in command or "fromhex" in command else "look"
 with open(os.environ["SSH_LOG"], "a") as fh:
     fh.write(op + "\n")
 plan = os.environ.get("SSH_PLAN", "")
@@ -51,23 +53,32 @@ if target == "windows":
     sys.stderr.write("'sh' is not recognized\n"); sys.exit(1)
 env = {k: v for k, v in os.environ.items() if k.startswith("GIT_CONFIG_") or not k.startswith(("WEAVE", "GIT_", "SSH_PLAN"))}
 env["HOME"] = os.environ["FAR_HOME"]
+if NT: env["USERPROFILE"] = env["HOME"]
+def start(command, **kw):
+    return subprocess.Popen(command if NT else ["sh", "-c", command], shell=NT, env=env, cwd=env["HOME"], **kw)
+if NT and op == "look" and not os.environ.get("SSH_REAL_LOOK"):       # PowerShell takes a second or two to start
+    if command.startswith("sh "): sys.stderr.write("'sh' is not recognized\n"); sys.exit(1)
+    print("Windows\n" + sys.executable); sys.exit(0)
 if os.environ.get("FAR_PATH"): env["PATH"] = os.environ["FAR_PATH"]
 if want == op and how == "half":
     os.unlink(plan)
-    p = subprocess.Popen(["sh", "-c", command], env=env, cwd=env["HOME"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    p = start(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
     n = 0
     limit = int(os.environ.get("SSH_HALF", "150000"))
     while n < limit and (b := sys.stdin.buffer.read(min(4096, limit - n))):
         p.stdin.write(b); n += len(b)
     p.stdin.close(); p.wait()
     sys.stderr.write("Connection to mini closed by remote host. {secret}\n"); sys.exit(255)
-r = subprocess.run(["sh", "-c", command], env=env, cwd=env["HOME"])
+far = os.environ.get("FAR_SYSTEM") if op == "look" else ""
+r = start(command, stdout=subprocess.PIPE if far else None)
+if far: print("\n".join([far, *r.communicate()[0].decode().splitlines()[1:]]))
+r.wait()
 if want == op and how == "after":
     os.unlink(plan)
     sys.stderr.write("client_loop: send disconnect: Broken pipe {secret}\n"); sys.exit(255)
 if want == op and how.startswith("run "):
     os.unlink(plan)
-    subprocess.run(how[4:], shell=True, env=env, cwd=env["HOME"])
+    subprocess.run([os.environ["REAL_SH"], "-c", how[4:] + " "], env=env, cwd=env["HOME"])
 sys.exit(r.returncode)
 '''
 
@@ -79,13 +90,22 @@ class SpoolCase(LoomTestCase):
         self.repo = self.base / "proj"
         self.far = self.base / "far home"
         (self.far / ".claude/skills").mkdir(parents=True)
-        (self.far / ".claude/skills/weave").symlink_to(LOOM.parent.parent)
-        p = self.base / "bin" / "ssh"
-        p.write_text(FAKE_SSH.replace("{python}", sys.executable).replace("{secret}", SECRET))
-        p.chmod(0o755)
+        quick.folder_link(self.far / ".claude/skills/weave", LOOM.parent.parent)
+        self.program("ssh", FAKE_SSH)
         self.plan_file, self.ssh_log = self.base / "ssh-plan", self.base / "ssh-log"
-        self.env.update(HOME=str(self.base), FAR_HOME=str(self.far), SSH_PLAN=str(self.plan_file), SSH_LOG=str(self.ssh_log))
+        self.env.update(quick.home(self.base), REAL_SH=system.shell("")[0], FAR_HOME=str(self.far), SSH_PLAN=str(self.plan_file), SSH_LOG=str(self.ssh_log))
         sh("git add -A && git commit -qm weave", self.repo)
+
+    def program(self, name, text):
+        p = self.base / "bin" / name
+        p.write_text(text.replace("{python}", sys.executable).replace("{secret}", SECRET))
+        p.chmod(0o755)
+        if system.WINDOWS:
+            quick.launcher(p.with_name(f"{name}.exe"), [sys.executable, "-X", "utf8", str(p)])
+
+    def assertMode(self, path, mode):
+        if not system.WINDOWS:          # its files have no such modes
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)
 
     @property
     def there(self) -> Path:
@@ -93,10 +113,15 @@ class SpoolCase(LoomTestCase):
 
     def tty(self, *args, answers="\n", ok=True, cwd=None, home=None, script=RUN_LOOM, env=None):
         """Run loom in a terminal of its own, typing `answers`."""
-        master, slave = pty.openpty()
         e = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", **(env or {}))
         if home:
-            e["HOME"] = str(home)
+            e.update(quick.home(home))
+        if system.WINDOWS:          # no terminal of its own to be had there, so loom is told that it has one
+            p = subprocess.run([sys.executable, str(script), *args], cwd=cwd or self.repo, env=dict(e, TEST_TERMINAL="1"), input=answers.replace("\x04", "").encode(),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+            return self.said(p.returncode, p.stdout, ok)
+        import pty
+        master, slave = pty.openpty()
         p = subprocess.Popen([sys.executable, str(script), *args], cwd=cwd or self.repo, env=e, stdin=slave, stdout=slave, stderr=slave, close_fds=True)
         os.close(slave)
         os.write(master, answers.encode())
@@ -117,6 +142,9 @@ class SpoolCase(LoomTestCase):
             self.fail("loom never finished:\n" + out.decode())
         rc = p.wait()
         os.close(master)
+        return self.said(rc, out, ok)
+
+    def said(self, rc, out, ok):
         text = out.decode().replace("\r\n", "\n")
         self.assertEqual(rc == 0, ok, text)
         self.assertNotIn(SECRET, text)
@@ -133,7 +161,7 @@ class SpoolCase(LoomTestCase):
         return bool(F.load(str((repo or self.repo) / ".orchestrator/move.json")).get("locked"))
 
     def far_loom(self, *args, **kw):
-        with mock.patch.dict(self.env, HOME=str(self.far)):
+        with mock.patch.dict(self.env, **quick.home(self.far)):
             return self.loom(*args, cwd=kw.pop("cwd", self.there), **kw)
 
 
@@ -185,7 +213,7 @@ class PlanTests(SpoolCase):
         out = self.loom("spool", "--to", "locked-out")
         self.assertIn("couldn't sign in", out)
         self.assertIn("--go", out)
-        self.assertIn("Windows isn't supported", self.loom("spool", "--to", "windows", ok=False))
+        self.assertIn("runs no commands over ssh", self.loom("spool", "--to", "windows", ok=False))
         out = self.loom("spool", "--to", "down", ok=False)
         self.assertIn("didn't answer", out)
         self.assertNotIn(SECRET, out)
@@ -262,9 +290,10 @@ class MoveTests(SpoolCase):
         self.assertEqual(Path(sh("git rev-parse --path-format=absolute --git-common-dir", wt).strip()).resolve(), self.there / ".git")
         self.assertEqual(Path(sh("git rev-parse --path-format=absolute --git-common-dir", self.wt("auth/01")).strip()).resolve(), self.repo / ".git")
         self.assertIn(SECRET, (self.there / ".env").read_text())
-        self.assertEqual(stat.S_IMODE((self.there / ".env").stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE((self.there / "run.sh").stat().st_mode), 0o755)
-        self.assertEqual(os.readlink(self.there / "link"), "README.md")
+        self.assertMode(self.there / ".env", 0o600)
+        self.assertMode(self.there / "run.sh", 0o755)
+        if not system.WINDOWS:              # where `ln -s` makes a copy
+            self.assertEqual(os.readlink(self.there / "link"), "README.md")
         self.assertTrue((self.there / "build/out").exists())       # loom can't tell that it can be rebuilt
         self.assertFalse((self.there / "node_modules").exists())
         self.assertFalse((self.there / ".venv").exists())
@@ -280,7 +309,7 @@ class MoveTests(SpoolCase):
             self.assertIn("this project moved to mini", self.loom(*a, ok=False))
         before = (self.repo / ".orchestrator/events.jsonl").read_bytes()
         self.assertIn("Moved to mini", self.loom("pattern"))
-        self.assertIn("rm -rf", self.loom("spool"))
+        self.assertIn("Remove-Item -Recurse" if system.WINDOWS else "rm -rf", self.loom("spool"))
         self.loom("tapestry")
         self.loom("selvage")
         self.assertIn("Moved to mini", (self.repo / ".orchestrator/STATUS.md").read_text())
@@ -334,13 +363,16 @@ class MoveTests(SpoolCase):
         self.assertEqual(len(list((self.there / ".orchestrator/moves").glob("*.json"))), 1)
 
     def test_leftovers_of_a_broken_try_go(self):
-        (self.repo / "old-link").symlink_to("README.md")
+        if system.WINDOWS:                                  # which lets nobody make a symlink
+            (self.repo / "old-link").write_text("x")
+        else:
+            (self.repo / "old-link").symlink_to("README.md")
         (self.repo / "old-dir").mkdir()
         (self.repo / "old-dir/f").write_text("x")
         self.trouble("check", "before")
         self.go(ok=False)
         (self.repo / "old-link").unlink()
-        shutil.rmtree(self.repo / "old-dir")
+        system.rmtree(self.repo / "old-dir")
         out = self.go()
         self.assertNotIn("left from an earlier Move", out)
         self.assertFalse(os.path.lexists(self.there / "old-link"))
@@ -362,11 +394,8 @@ class MoveTests(SpoolCase):
         self.assertFalse((self.there / ".git/worktrees" / gd.name / F.SETUP_MARKER).exists())
 
     def test_two_at_once(self):
-        import fcntl
-        fd = os.open(self.repo / ".orchestrator", os.O_RDONLY)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        self.assertIn("another `loom spool --go`", self.go(ok=False))
-        os.close(fd)
+        with mock.patch.dict(os.environ, quick.home(self.base)), S.only_one(mock.Mock(orch=self.repo / ".orchestrator")):
+            self.assertIn("another `loom spool --go`", self.go(ok=False))
 
     def test_a_break_after_the_check_only_locks_on_the_rerun(self):
         for how in ("before", "after"):
@@ -380,7 +409,7 @@ class MoveTests(SpoolCase):
                 if how == "after":
                     self.assertNotIn("recv", self.ssh_log.read_text())
                 self.tty("spool", "--unlock", answers="y\n")
-                shutil.rmtree(self.there)
+                system.rmtree(self.there)
 
     def test_a_changed_byte_on_arrival_is_sent_again_or_stops_the_move(self):
         self.trouble("recv", "run printf X | dd of=proj.incoming-*/0/README.md bs=1 conv=notrunc 2>/dev/null; "
@@ -478,7 +507,7 @@ class ThereAlreadyTests(SpoolCase):
     def back(self, *args, answers="\n\n", **kw):
         (self.base / ".claude/skills").mkdir(parents=True, exist_ok=True)
         if not (self.base / ".claude/skills/weave").exists():
-            (self.base / ".claude/skills/weave").symlink_to(LOOM.parent.parent)
+            quick.folder_link(self.base / ".claude/skills/weave", LOOM.parent.parent)
         return self.tty("spool", "--to", "book", *args, "--go", answers=answers, cwd=self.there, home=self.far, env={"FAR_HOME": str(self.base)}, **kw)
 
     def test_moving_back_onto_a_copy_that_was_worked_on(self):
@@ -513,9 +542,9 @@ class RecordTests(SpoolCase):
         self.assertEqual(before, look())
         r = next((self.repo / ".orchestrator/moves").glob("*.json"))
         self.assertEqual(r.read_bytes(), (self.there / ".orchestrator/moves" / r.name).read_bytes())
-        self.assertEqual(stat.S_IMODE(r.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(r.parent.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE((self.there / ".orchestrator/moves").stat().st_mode), 0o700)
+        self.assertMode(r, 0o600)
+        self.assertMode(r.parent, 0o700)
+        self.assertMode(self.there / ".orchestrator/moves", 0o700)
         self.assertNotIn(SECRET, r.read_text())
         d = json.loads(r.read_text())
         self.assertIn(".orchestrator/features/auth/issues/01-login_form.md", d["plans"])
@@ -692,7 +721,7 @@ class CarriedTests(SpoolCase):
         sh("git add . && git commit -qm tf", self.repo)
         out = self.loom("spool", "--to", "mini")
         self.assertIn("--also ~/.aws", out)
-        self.assertIn("/etc/hosts", out)
+        self.assertRegex(out, r"[/\\]etc[/\\]hosts")
         self.assertNotIn(SECRET, out)
 
     def test_carry_and_unpack(self):
@@ -704,8 +733,10 @@ class CarriedTests(SpoolCase):
         self.assertIn("--unpack", out)
         self.assertFalse((self.repo / ".orchestrator/carried").exists())
         c = self.there / ".orchestrator/carried"
-        self.assertEqual(stat.S_IMODE(c.stat().st_mode), 0o700)
-        self.assertTrue(all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in c.rglob("*") if p.is_file()))
+        self.assertMode(c, 0o700)
+        for p in c.rglob("*"):
+            if p.is_file():
+                self.assertMode(p, 0o600)
         self.assertNotIn(SECRET, (self.there / ".orchestrator/carried.json").read_text())
         self.assertEqual(sh("git status --porcelain -- .orchestrator/carried", self.there), "")
         self.far_loom("rethread", "--resume")
@@ -717,7 +748,7 @@ class CarriedTests(SpoolCase):
         self.unpack("y\ny\nn\nn\n")
         self.assertEqual((self.far / ".aws/config").read_text(), "region=x")
         self.assertEqual((self.far / ".aws/credentials").read_text(), SECRET)
-        self.assertEqual(stat.S_IMODE((self.far / ".aws/credentials").stat().st_mode), 0o600)
+        self.assertMode(self.far / ".aws/credentials", 0o600)
         self.assertEqual(next((self.far / ".aws").glob("credentials.before-*")).read_text(), "older")
         self.assertFalse((self.far / ".aws/no").exists())
         self.assertEqual(len(list((c / "files").iterdir())), 1)      # only the declined one
@@ -727,7 +758,7 @@ class CarriedTests(SpoolCase):
         self.assertIn("nothing is waiting", self.unpack(""))
 
     def test_only_from_home(self):
-        self.assertIn("isn't under your home", self.loom("spool", "--to", "mini", "--also", "/etc/hosts", ok=False))
+        self.assertIn("isn't under your home", self.loom("spool", "--to", "mini", "--also", r"C:\Windows\System32\drivers\etc\hosts" if system.WINDOWS else "/etc/hosts", ok=False))
         self.assertIn("holds it", self.loom("spool", "--to", "mini", "--also", str(self.base), ok=False))
 
 
@@ -777,9 +808,7 @@ else: die()
 class VolumeTests(SpoolCase):
     def setUp(self):
         super().setUp()
-        p = self.base / "bin" / "docker"
-        p.write_text(FAKE_DOCKER.replace("{python}", sys.executable).replace("{secret}", SECRET))
-        p.chmod(0o755)
+        self.program("docker", FAKE_DOCKER)
         (self.repo / "docker-compose.yml").write_text("services:\n  a:\n    image: x\nvolumes:\n  db:\n  shared:\n    external: true\n")
         sh("git add . && git commit -qm compose", self.repo)
         for v in ("proj_db", "shared"):
@@ -805,7 +834,7 @@ class VolumeTests(SpoolCase):
         self.go("--volumes")
         v = self.daemon(self.far)
         self.assertEqual((v / "v/proj_db/data").read_text(), "mine")
-        self.assertEqual(stat.S_IMODE((v / "v/proj_db/data").stat().st_mode), 0o640)
+        self.assertMode(v / "v/proj_db/data", 0o640)
         self.assertEqual(json.loads((v / "proj_db.labels").read_text())["com.docker.compose.project"], "proj")
         self.assertEqual([p.name for p in (v / "v").iterdir()], ["proj_db"])
         self.assertEqual(list((v / "c").iterdir()), [])
@@ -849,12 +878,153 @@ class FarTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d = os.path.realpath(d)
             os.makedirs(f"{d}/0")
-            os.symlink("/tmp", f"{d}/0/out")
+            quick.link(Path(d, "0/out"), "/tmp")
             for bad in ("/etc/x", "../x", "0/../../x", "0//x", "x/y", "0/out/x"):
                 with self.assertRaises(F.Far, msg=bad):
                     F.inside(d, bad)
             F.inside(d, "0/fine")
 
 
+class PackagesTests(unittest.TestCase):
+    def test_packages_built_for_one_system_are_known(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            for x in ("ios/Pods", "web/vendor/bundle", "other/Pods", "lib/vendor/bundle"):
+                (d / x).mkdir(parents=True)
+            (d / "ios/Podfile").touch()
+            (d / "web/Gemfile").touch()
+            self.assertEqual([F.is_cache(str(d / x)) for x in ("ios/Pods", "web/vendor/bundle", "other/Pods", "lib/vendor/bundle")], ["packages", "packages", "", ""])
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class OtherSystemTests(SpoolCase):
+    """The other computer says that it runs another system (ADR-0041)."""
+
+    def setUp(self):
+        super().setUp()
+        if system.WINDOWS:
+            self.skipTest("a played Linux needs a Unix shell")
+        self.env["FAR_SYSTEM"] = "Darwin" if system.NAME == "linux" else "Linux"
+
+    def packages(self, *scripts):
+        (self.repo / ".gitignore").write_text("node_modules/\n")
+        (self.repo / "node_modules").mkdir()
+        (self.repo / "node_modules/x.node").write_text("built here")
+        if scripts:
+            (self.repo / "t3.json").write_text(json.dumps({"scripts": [{"name": n, "command": c, "runOnWorktreeCreate": True} for n, c in scripts]}))
+        self.plan_two()
+        sh("git add -A && git commit -qm setup", self.repo)
+
+    def test_packages_stay_and_the_setup_steps_run_there(self):
+        self.packages(("install", "mkdir -p node_modules && uname > node_modules/made"))
+        self.loom("shuttle", "auth/01")
+        self.assertIn("left out, since mini runs another system: installed packages", self.loom("spool", "--to", "mini"))
+        out = self.go(answers="y\n\n")
+        self.assertIn("the project: install: done", out)
+        self.assertIn("worktree auth-01: done", out)
+        self.assertIn("left out: installed packages, which the project's setup steps bring back: node_modules", out)
+        for d in (self.there, self.far / "proj.weave/auth-01"):
+            self.assertTrue((d / "node_modules/made").exists())
+            self.assertFalse((d / "node_modules/x.node").exists())
+        self.assertFalse((self.repo / "node_modules/made").exists())
+
+    def test_a_setup_step_that_fails_doesnt_undo_the_move(self):
+        self.packages(("install", f"echo {SECRET[:4]}oops; exit 3"))
+        out = self.go()
+        self.assertTrue(self.locked())
+        self.assertIn("the project: install: failed (exit 3)", out)
+        self.assertNotIn("oops", out)
+        self.assertRegex(out, r"spool --set-up")
+        said = self.there / ".orchestrator/moves/set-up.txt"
+        self.assertIn("oops", said.read_text())
+        self.assertMode(said, 0o600)
+        self.assertNotIn("set-up", sh("git status --porcelain -uall", self.there))
+
+    def test_a_project_without_setup_steps_says_so(self):
+        self.packages()
+        self.assertIn("it names no setup steps (t3.json), so install its packages yourself", self.go())
+
+    def test_the_same_system_runs_no_setup(self):
+        del self.env["FAR_SYSTEM"]
+        self.packages(("install", "touch node_modules/made"))
+        out = self.go()
+        self.assertNotIn("another system", out)
+        self.assertNotIn("setting the project up", out)
+
+
+class OtherSystemVolumeTests(VolumeTests):
+    def setUp(self):
+        super().setUp()
+        if system.WINDOWS:
+            self.skipTest("a played Linux needs a Unix shell")
+        self.env["FAR_SYSTEM"] = "Darwin" if system.NAME == "linux" else "Linux"
+
+    def test_docker_data_is_left_out_and_listed(self):
+        out = self.loom("spool", "--to", "mini", "--volumes")
+        self.assertIn("left out, since mini runs another system: Docker volumes: proj_db", out)
+        self.assertNotIn("add `--volumes`", out)
+        out = self.go("--volumes")
+        self.assertIn("left out: Docker volumes: proj_db", out)
+        self.assertFalse((self.daemon(self.far) / "v/proj_db").exists())
+        self.assertFalse(self.locked(self.there))
+
+
+for _name in [n for n in dir(VolumeTests) if n.startswith("test_")]:       # those are for two computers of one system
+    setattr(OtherSystemVolumeTests, _name, None)
+
+
+class WindowsViewTests(unittest.TestCase):
+    """What a copy on Windows says of its files, and what Windows can't hold. None of it needs a Windows to be checked."""
+
+    def test_only_text_that_git_converts_is_read_as_git_has_it(self):
+        row = lambda mode, index, work, attr, name: f"{mode} {'0' * 40} 0\ti/{index:<5} w/{work:<5} attr/{attr:<17}\t{name}"  # noqa: E731
+        listed = "\0".join([row("100644", "lf", "crlf", "", "a"), row("100755", "lf", "crlf", "", "run me.sh"), row("100644", "crlf", "crlf", "", "stays"),
+                            row("100644", "-text", "-text", "", "pic"), row("100644", "lf", "crlf", "text=auto", "auto"), row("100644", "lf", "lf", "-text", "raw"),
+                            row("100644", "lf", "crlf", "text eol=crlf", "x.bat"), row("120000", "", "", "", "link"), ""])
+        self.assertEqual(F.view_of(listed, True), {"a": " text", "run me.sh": "run text", "auto": " text", "link": "link"})
+        self.assertEqual(F.view_of(listed, False), {"run me.sh": "run", "auto": " text", "link": "link"})
+
+    def test_modes_for_what_comes_from_windows(self):
+        for rel, how, folder, want in (("a.py", "", False, 0o644), ("run.sh", "run", False, 0o755), (".env", "", False, 0o600), ("k/x.pem", "", False, 0o600), ("d", "", True, 0o755),
+                                       (".orchestrator/moves", "", True, 0o700), (".orchestrator/moves/x.json", "", False, 0o600), (".git/hooks/pre-commit", "", False, 0o755),
+                                       (".git/hooks/x.sample", "", False, 0o644), (".git/objects/aa/b", "", False, 0o444), (".git/config", "", False, 0o644)):
+            self.assertEqual(F.unix_mode(rel, how, folder), want, rel)
+
+    def here(self, *rels, on="Darwin", far="Windows"):
+        h = S.Here.__new__(S.Here)
+        h.system, h.far, h.walks = on, far, [{"files": {r: ["f", 0o644, 0, 0, ""] for r in rels}, "repos": [], "linked": []}]
+        return h
+
+    def test_names_windows_cant_hold_stop_the_move(self):
+        d = {"long": False, "folder": "C:/Users/me/proj"}
+        self.assertEqual(self.here("a.py", "con_x/b", ".git/refs/heads/x").stops_for(d), [])
+        for bad in ("a:b", "what?", "x/ends.", "x/ends ", "aux", "sub/NUL.txt", 'q"q', "a\\b"):
+            self.assertIn("can't hold these names", " ".join(self.here(bad).stops_for(d)), bad)
+        self.assertIn("up to 259", " ".join(self.here("d/" * 130 + "f").stops_for(d)))
+        self.assertEqual(self.here("d/" * 130 + "f").stops_for(dict(d, long=True)), [])
+        self.assertIn("upper and lower case", " ".join(self.here("A", "a", on="Linux").stops_for(d)))
+        self.assertIn("a Mac can't hold", " ".join(self.here("A", "a", on="Linux", far="Darwin").stops_for(d)))
+        self.assertEqual(self.here("a:b", far="Linux").stops_for(d), [])
+
+    def test_the_command_for_windows_reads_the_same_in_cmd_and_powershell(self):
+        ssh = S.Ssh.__new__(S.Ssh)
+        ssh.system, ssh.python = "Windows", r"C:\Py\python.exe"
+        c = ssh.far("probe")
+        self.assertRegex(c, r"""^C:\\Py\\python\.exe -c "exec\(bytes\.fromhex\('[0-9a-f]+'\)\)" probe$""")
+        self.assertEqual(bytes.fromhex(re.search(r"'([0-9a-f]+)'", c)[1]).decode(), S.BOOT)
+
+    def test_a_worktree_is_joined_again_whatever_system_its_paths_came_from(self):
+        import tempfile
+        for was in ("C:/Users/me/proj/.git/worktrees/x", r"D:\w\x", "/Users/me/proj/.git/worktrees/x"):
+            with tempfile.TemporaryDirectory() as d:
+                repo, wt = Path(d, "r"), Path(d, "w")
+                (repo / ".git/worktrees/x").mkdir(parents=True)
+                wt.mkdir()
+                (wt / ".git").write_text(f"gitdir: {was}\n")
+                (repo / ".git/worktrees/x/gitdir").write_text("../../../../w/.git\n")
+                F.join(str(repo), str(wt), "x")
+                self.assertEqual((wt / ".git").read_text(), f"gitdir: {quick.slash(repo / '.git' / 'worktrees' / 'x')}\n")
+                self.assertEqual((repo / ".git/worktrees/x/gitdir").read_text(), "../../../../w/.git\n")     # a relative one is right already

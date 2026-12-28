@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from quick import home
 from test_loom import LOOM, L, LoomTestCase, sh
 from test_workspace import WorkspaceCase
 
@@ -233,7 +234,7 @@ class WelcomeTextTests(unittest.TestCase):
 class WelcomeCommandTests(ModeCase):
     def setUp(self):
         super().setUp()
-        self.env.update(HOME=str(self.base / "home"), WEAVE_NO_BROWSER="1")
+        self.env.update(**home(self.base / "home"), WEAVE_NO_BROWSER="1")
 
     def test_first_use_shows_once_per_computer(self):
         out = self.loom("welcome", "--first")
@@ -252,7 +253,7 @@ class WelcomeCommandTests(ModeCase):
     def test_open_false_prints_the_path(self):
         self.set_config("open = true", "open = false")
         out = self.loom("welcome")
-        self.assertIn(str(self.repo / ".orchestrator" / "dashboard.html"), out)
+        self.assertIn(str(self.repo.resolve() / ".orchestrator" / "dashboard.html"), out)
         self.assertIn("dashboard.open is off", out)
 
     def test_outside_a_weave_repo_the_page_stands_alone(self):
@@ -273,9 +274,9 @@ class WeaveHelpSkillTests(unittest.TestCase):
         sk = SKILLS / "weave-help"
         text = (sk / "SKILL.md").read_text()
         self.assertIn("disable-model-invocation: true", text)
-        self.assertIn("loom.py welcome", text)
+        self.assertIn('loom.py" welcome', text)
         self.assertIn("allow_implicit_invocation: false", (sk / "agents" / "openai.yaml").read_text())
-        self.assertIn("weave-help", (SKILLS.parent / "install.sh").read_text())
+        self.assertIn("weave-help", (SKILLS / "weave/scripts/install.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

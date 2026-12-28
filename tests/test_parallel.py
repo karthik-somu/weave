@@ -39,7 +39,7 @@ class PartTests(unittest.TestCase):
 
     def test_the_runner_runs_one_part_and_fails_when_it_is_empty_or_wrong(self):
         def run(*a):
-            return subprocess.run([sys.executable, str(HERE / "parallel.py"), "-j", "2", "-k", "test_types.", *a], capture_output=True, text=True)
+            return subprocess.run([sys.executable, str(HERE / "parallel.py"), "-j", "2", "-k", "test_types.", *a], capture_output=True, encoding="utf-8")
         rs = [run("--part", f"{m}/2") for m in (1, 2)]
         self.assertEqual([r.returncode for r in rs], [0, 0], rs)
         ran = [re.findall(r"(?m)^(test_\S+) \.\.\. ", r.stdout) for r in rs]
@@ -86,6 +86,8 @@ class PassedTests(unittest.TestCase):
             self.assertEqual(self.to_run(answer), ["1/3", "2/3", "3/3"])
         with mock.patch("urllib.request.urlopen", side_effect=OSError("no network")):
             self.assertEqual(len(passed.to_run("3.11", 3)), 3)
+            linux, windows = passed.to_run("3.11", 1)[0], passed.to_run("3.11", 1, "windows-latest")[0]
+            self.assertNotEqual(linux["record"], windows["record"])       # a pass on one system says nothing of the other
 
     def test_the_hash_changes_with_the_code_and_not_with_the_docs(self):
         with tempfile.TemporaryDirectory() as d:
@@ -95,7 +97,7 @@ class PassedTests(unittest.TestCase):
             seen = [passed.code_hash(repo)]
             sh("echo b > README.md; echo b > docs/adr/1.md; echo b > GLOSSARY.md; echo b > CHANGELOG.md; git add -A && git commit -qm docs", repo)
             self.assertEqual(passed.code_hash(repo), seen[0])
-            for change in ("echo b > a.py", "chmod +x a.py", "git mv a.py b.py", "echo b > skills/README.md", "echo b > skills/docs/x.md", "echo b > .github/w.yml"):
+            for change in ("echo b > a.py", "git update-index --chmod=+x a.py && chmod +x a.py", "git mv a.py b.py", "echo b > skills/README.md", "echo b > skills/docs/x.md", "echo b > .github/w.yml"):
                 sh(f"{change}; git add -A && git commit -qm code", repo)
                 self.assertNotIn(passed.code_hash(repo), seen, change)
                 seen.append(passed.code_hash(repo))

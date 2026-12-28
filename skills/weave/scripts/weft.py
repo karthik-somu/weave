@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 
 import areas as A
 import external
+import textio as T
 
 ACTIONS = ("new", "supersede", "retire", "open")
 ITEM_RE = re.compile(r"^\s{0,3}[-*]\s+(?P<do>[a-z]+)\s+(?P<ref>[A-Z][A-Z0-9]{1,5}(?:-(?:\d{2,4}|NEW\d*))?)\s*(?::\s*(?P<title>.*))?$")
@@ -125,12 +126,12 @@ def set_fields(root: Path, e: A.Entry, **values: str | None) -> None:
     """Set (None: remove) an entry's fields, leaving every other line as written. The file is read again each time,
     so an earlier change to it doesn't matter."""
     p = root / e.file
-    lines = p.read_text().split("\n")
+    lines = T.read(p).split("\n")
     if is_adr(e):
         start = next((i for i, x in enumerate(lines) if x.startswith("# ")), -1) + 1
         end = min(len(lines), start + 30)
     else:
-        now = next((x for x in A.parse_entries(p.read_text(), e.file, e.area) if x.key == e.key and x.ident == e.ident), None)
+        now = next((x for x in A.parse_entries(T.read(p), e.file, e.area) if x.key == e.key and x.ident == e.ident), None)
         if not now:
             raise WeftError(f"{e.id} is no longer in {e.file}")
         start, end = now.line, now.end
@@ -158,7 +159,7 @@ def set_fields(root: Path, e: A.Entry, **values: str | None) -> None:
                 new = ["", *new]
             lines[where:where] = new
             end += len(new)
-    p.write_text("\n".join(lines))
+    T.write(p, "\n".join(lines))
 
 
 def _names(st: A.State, keys: list[tuple[str, int]]) -> str:
@@ -188,15 +189,15 @@ def _write_entry(root: Path, a: A.Area, num: int, width: int, x: Item, decided: 
         rows = [("Status", "proposed"), ("Date", day), ("Decided in", decided), ("Evidence", _path_form(x.evidence, a)),
                 ("Supersedes", supersedes)]
         body = f"# {x.title}\n\n" + "\n\n".join(f"**{k}:** {v}" for k, v in rows if v)
-        (root / f).write_text(body + "\n\n" + "\n".join(says) + "\n")
+        T.write(root / f, body + "\n\n" + "\n".join(says) + "\n")
         return id_, f
     id_ = f"{a.code}-{num:02d}"
     f = A._join(a.path, "DECISIONS.md")
     p = root / f
-    old = p.read_text() if p.exists() else "# Decisions\n"
+    old = T.read(p) if p.exists() else "# Decisions\n"
     rows = [("Status", "proposed"), ("Decided in", decided), ("Evidence", _path_form(x.evidence, a)),
             ("Supersedes", supersedes), ("Date", day)]
-    p.write_text(old.rstrip() + f"\n\n## {id_} {x.title}\n" + "\n".join(f"- {k}: {v}" for k, v in rows if v)
+    T.write(p, old.rstrip() + f"\n\n## {id_} {x.title}\n" + "\n".join(f"- {k}: {v}" for k, v in rows if v)
                  + ("\n\n" + "\n".join(says) if says else "") + "\n")
     return id_, f
 
@@ -288,14 +289,14 @@ def _fill(root: Path, st: A.State, marks: dict[str, str]) -> list[str]:
     if not marks:
         return []
     files = set(A.ws.ls_files(root))
-    away = tuple(str(d.relative_to(root)) + "/" for d in external.tracker_dirs(root))
+    away = tuple(d.relative_to(root).as_posix() + "/" for d in external.tracker_dirs(root))
     names = "|".join(sorted(map(re.escape, marks), key=len, reverse=True))
     out = []
     for f in sorted({f for f, _, _ in A.grep(root, names, files)}):
         if not f.startswith(away):
-            old = (root / f).read_text()
+            old = T.read(root / f)
             if (new := fill(old, marks)) != old:
-                (root / f).write_text(new)
+                T.write(root / f, new)
                 out.append(f)
     return out
 

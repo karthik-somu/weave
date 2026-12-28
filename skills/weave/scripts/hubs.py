@@ -28,6 +28,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
+import system
+import textio as T
 import workspace
 from workspace import HUB, Repo, WorkspaceError
 
@@ -123,7 +125,7 @@ def exposure(r: Repo) -> str:
 
     def gh(*args: str):
         try:
-            q = subprocess.run(["gh", *args], cwd=r.path, capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+            q = subprocess.run(["gh", *args], cwd=r.path, capture_output=True, **T.TEXT, timeout=15, stdin=subprocess.DEVNULL)
             return json.loads(q.stdout) if q.returncode == 0 else None
         except (OSError, ValueError, subprocess.TimeoutExpired):
             return None
@@ -148,7 +150,7 @@ def exclude_file(r: Repo) -> Path | None:
 def _exclude(r: Repo, note: str, lines: list[str], yes: bool) -> None:
     """Lines in the repo's own info/exclude, which is never committed: there, or gone."""
     p = exclude_file(r)
-    text = p.read_text() if p and p.exists() else ""
+    text = T.read(p) if p and p.exists() else ""
     have = text.splitlines()
     if p and yes and (new := [x for x in lines if x not in have]):
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -252,7 +254,7 @@ def _section(text: str, name: str) -> str:
 
 
 def read_task(p: Path) -> Task:
-    text = p.read_text()
+    text = T.read(p)
     t = Task(p.stem, next((x[2:].strip() for x in text.splitlines() if x.startswith("# ")), p.stem))
     if m := re.search(r"^\*\*Status:\*\*\s*closed\s*(\S*)", text, re.M):
         t.closed = m[1] or "yes"
@@ -375,14 +377,6 @@ HARNESSES = {"claude", "codex", "grok", "opencode", "agy", "gemini", "hermes", "
 SHELLS = re.compile(r"^-?(?:sh|bash|zsh|dash|fish|ksh|env|timeout|python[\d.]*|Python|loom|pwsh|powershell|cmd)(?:\.exe)?$")
 
 
-def _ps(pid: int, what: str) -> str:
-    try:
-        out = subprocess.run(["ps", "-o", f"{what}=", "-p", str(pid)], capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"}).stdout
-        return " ".join(out.split()) if what == "lstart" else out.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-
-
 class Proc(NamedTuple):
     pid: int
     name: str
@@ -392,19 +386,12 @@ class Proc(NamedTuple):
 @functools.cache
 def above() -> list[Proc]:
     """The processes this command runs under, nearest first. [] when they can't be read."""
-    try:
-        text = subprocess.run(["ps", "-axo", "pid=,ppid=,lstart=,comm="], capture_output=True, text=True, timeout=5, env={**os.environ, "LC_ALL": "C"}).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    table = {}
-    for line in text.splitlines():
-        f = line.split(None, 7)             # pid, ppid, five words of start time, the program
-        if len(f) == 8 and f[0].isdigit() and f[1].isdigit():
-            table[int(f[0])] = (int(f[1]), Proc(int(f[0]), f[7].rsplit("/", 1)[-1], " ".join(f[2:7])))
+    table = system.table()
     out, pid = [], os.getppid()
     while pid > 1 and pid in table and len(out) < 40:
-        out.append(table[pid][1])
-        pid = table[pid][0]
+        parent, name, born = table[pid]
+        out.append(Proc(pid, name, born))
+        pid = parent
     return out
 
 
@@ -445,7 +432,7 @@ def me(loom) -> dict | None:
     if not var and not (pid := _owner_pid()):
         return None
     return {"id": os.environ[var] if var else f"process {pid}", "harness": "" if loom.harness == "manual" else loom.harness, "pid": pid,
-            "born": _ps(pid, "lstart") if pid else "", "host": platform.node()}
+            "born": system.born(pid) if pid else "", "host": platform.node()}
 
 
 def seat_file(loom, area: str = "") -> Path:
@@ -454,7 +441,7 @@ def seat_file(loom, area: str = "") -> Path:
 
 def seat(loom, area: str = "") -> dict | None:
     with contextlib.suppress(OSError, ValueError):
-        return json.loads(seat_file(loom, area).read_text())
+        return T.load_json(seat_file(loom, area))
     return None
 
 
@@ -470,9 +457,8 @@ def _age(s: dict) -> float:
 
 def stopped(loom, s: dict) -> str:
     """Why a managing Session counts as stopped, or ''."""
-    if s.get("pid") and s.get("host") == platform.node() and os.name == "posix":
-        born = _ps(s["pid"], "lstart")
-        if not born or (s.get("born") and born != s["born"]):
+    if s.get("pid") and s.get("host") == platform.node():
+        if not system.same(s["pid"], s.get("born", "")):
             return "its program has ended"
     if _age(s) > 60 * loom.c("run", "session_timeout", 240):
         return f"nothing from it for {int(_age(s) // 60)} minutes"

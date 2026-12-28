@@ -208,7 +208,7 @@ class CommandTests(HygieneCase):
 class HubTests(WorkspaceCase):
     def test_a_childs_tracker_and_docs_resolve_from_the_child_and_the_hub(self):
         name, child = next(iter((r.name, r.path) for r in __import__("workspace").children(self.hub)))
-        pre = str(child.relative_to(self.hub))
+        pre = child.relative_to(self.hub).as_posix()
         (child / "docs/agents").mkdir(parents=True, exist_ok=True)
         real = next(p for p in child.iterdir() if p.is_file())
         (child / "docs/agents/x.md").write_text(f"`./{real.name}` `{pre}/{real.name}` `docs/none.md`\n")

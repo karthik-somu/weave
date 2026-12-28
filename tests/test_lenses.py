@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from quick import fake_bin  # noqa: E402
 from test_loom import LOOM, LoomTestCase, map_md, sh  # noqa: E402
 
 sys.path.insert(0, str(LOOM.parent))
@@ -39,7 +40,7 @@ class ImportGraphTests(unittest.TestCase):
             "cmd/run.go": 'package main\n\nimport (\n  "fmt"\n  "example.com/svc/internal/db"\n)\n',
             "internal/db/db.go": "package db\n",
         })
-        files = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*") if p.is_file())
+        files = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
         pairs, methods = lenses.import_graph(self.root, files)
         self.assertIn(("app/api.py", "app/store.py"), pairs)  # absolute, via ast
         self.assertIn(("app/api.py", "app/util.py"), pairs)  # relative
@@ -184,7 +185,7 @@ class ServicesTests(unittest.TestCase):
             "requirements.txt": "stripe==9.0\nopenai>=1\n",
             "store/db.py": "import psycopg\n",
         })
-        files = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*") if p.is_file())
+        files = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
         owned = {"Payments": ["pay/charge.py"], "Mail": ["mail/send.ts"], "Store": ["store/db.py"]}
         found = {s["name"]: s for s in lenses.find_services(self.root, files, owned, lenses.load_services())}
         self.assertEqual(found["Stripe"]["status"], "found")
@@ -567,12 +568,10 @@ class DepcruiseTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def fake(self, modules: list) -> Path:
-        exe = self.root / "node_modules/.bin/depcruise"
-        exe.parent.mkdir(parents=True, exist_ok=True)
+        (d := self.root / "node_modules/.bin").mkdir(parents=True, exist_ok=True)
         log = self.root.parent / (self.root.name + "-args.txt")
         payload = json.dumps({"modules": modules}).replace("'", "'\\''")
-        exe.write_text(f"#!/bin/sh\necho \"$@\" > '{log}'\ncat \"$2\" >> '{log}'\necho '{payload}'\n")
-        exe.chmod(0o755)
+        fake_bin(d, "depcruise", f"printf '%s\\n' \"$*\" > '{log}'\ncat \"$2\" >> '{log}'\nprintf '%s' '{payload}'")
         return log
 
     def test_exact_links_from_dependency_cruiser(self):

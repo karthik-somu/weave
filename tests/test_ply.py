@@ -6,6 +6,7 @@ import re
 import sys
 import unittest
 
+from quick import git_ssh, home, link, slash, told_by_sh
 from test_loom import LoomTestCase, sh
 from test_harness import fake_bin, wait_for
 from test_workspace import WorkspaceCase
@@ -72,10 +73,10 @@ class HubTests(WorkspaceCase):
         p = next((self.hub / ".orchestrator/features/edge/issues").glob("01-*"))
         p.write_text(p.read_text().replace("- `true`", "- `test -f stacks/edge/new.yml`\n\n**Proof:**\n- `test -f stacks/edge/new.yml`"))
         out = self.brief()
-        self.assertIn(f"- Shared facts (read them): {self.hub}/SHARED.md. Paths in it start at {self.hub}/.", out)
+        self.assertIn(f"- Shared facts (read them): {slash(self.hub)}/SHARED.md. Paths in it start at {slash(self.hub)}/.", out)
         self.assertIn("own rules win", out)
-        self.assertIn(f"- How this field works (read it): {self.infra}/stacks/SPECIALTY.md\n", out)
-        self.assertNotIn(f"{self.infra}/SPECIALTY.md", out)   # only the nearest
+        self.assertIn(f"- How this field works (read it): {slash(self.infra)}/stacks/SPECIALTY.md\n", out)
+        self.assertNotIn(f"{slash(self.infra)}/SPECIALTY.md", out)   # only the nearest
         self.assertNotIn(f"{self.hub}/SPECIALTY.md", out)      # a child doesn't get the Hub's
         wt = next(self.hub.glob("*.weave/edge-01"))
         (wt / "stacks/edge/new.yml").write_text("a: 1\n")
@@ -112,7 +113,7 @@ class HubTests(WorkspaceCase):
 
     def test_it_never_writes_through_a_link(self):
         (self.base / "outside.md").write_text("mine\n")
-        (self.hub / "SHARED.md").symlink_to(self.base / "outside.md")
+        link(self.hub / "SHARED.md", self.base / "outside.md")
         self.assertIn("plain file", self.loom("ply", "x", ok=False))
         self.assertEqual((self.base / "outside.md").read_text(), "mine\n")
 
@@ -125,9 +126,10 @@ class RemoteTests(WorkspaceCase):
         self.hc = self.base / "hc"
         (self.hc / "homes/mini").mkdir(parents=True)
         b = self.base / "bin"
-        self.env.update(FAKE_HC=str(self.hc), CLAUDECODE="1", HOME=str(self.base))
+        self.env.update(FAKE_HC=str(self.hc), CLAUDECODE="1", **home(self.base))
         for name in ("hc", "ssh"):
-            fake_bin(b, name, f'exec "{sys.executable}" "{TM.FAKE}" {name} "$@"')
+            fake_bin(b, name, f'exec "{sys.executable}" -X utf8 "{TM.FAKE}" {name} "$@"')
+        self.env.update(git_ssh(b))
         for name in ("claude", "codex"):
             fake_bin(b, name, f"echo {name} 1.0")
         (self.hc / "machines.json").write_text(json.dumps({"mini": {"state": "connected", "target": "me@mini"}}))
@@ -155,11 +157,11 @@ class RemoteTests(WorkspaceCase):
         (self.infra / "SPECIALTY.md").write_text("infra\n")
         brief, there = self.sent()
         hub = there / ".weave/brief/hub"
-        self.assertIn(f"{hub}/SHARED.md", brief)
-        self.assertIn(f"{hub}/northwind-infra/SPECIALTY.md", brief)
-        self.assertNotIn(f"{self.hub}/SHARED.md", brief)
-        self.assertNotIn(f"{self.infra}/SPECIALTY.md", brief)
-        self.assertIn(f"`brand/voice.md` at {hub}/brand/voice.md", brief)
+        self.assertIn(f"{told_by_sh(hub)}/SHARED.md", brief)
+        self.assertIn(f"{told_by_sh(hub)}/northwind-infra/SPECIALTY.md", brief)
+        self.assertNotIn(f"{slash(self.hub)}/SHARED.md", brief)
+        self.assertNotIn(f"{slash(self.infra)}/SPECIALTY.md", brief)
+        self.assertIn(f"`brand/voice.md` at {told_by_sh(hub)}/brand/voice.md", brief)
         self.assertEqual((hub / "SHARED.md").read_text(), USER)
         self.assertEqual((hub / "brand/logo.png").read_bytes(), b"\x89PNG\x00\xff")
         self.assertEqual(sorted(x.name for x in (hub / "brand").iterdir()), ["logo.png", "voice.md"])
@@ -168,12 +170,12 @@ class RemoteTests(WorkspaceCase):
     def test_with_only_a_specialty_the_brief_says_where_hub_files_are(self):
         (self.infra / "SPECIALTY.md").write_text("infra\n")
         brief, there = self.sent()
-        self.assertIn(f"- Hub files your Ticket names: `brand/logo.png` at {there}/.weave/brief/hub/brand/logo.png, `brand/voice.md`", brief)
+        self.assertIn(f"- Hub files your Ticket names: `brand/logo.png` at {told_by_sh(there)}/.weave/brief/hub/brand/logo.png, `brand/voice.md`", brief)
 
     def test_a_linked_file_never_leaves_this_computer(self):
         (self.base / "secret.md").write_text("not for others\n")
-        (self.hub / "SHARED.md").symlink_to(self.base / "secret.md")
-        (self.infra / "SPECIALTY.md").symlink_to(self.base / "secret.md")
+        link(self.hub / "SHARED.md", self.base / "secret.md")
+        link(self.infra / "SPECIALTY.md", self.base / "secret.md")
         brief, there = self.sent()
         self.assertFalse((there / ".weave/brief/hub").exists())
         self.assertNotIn("SHARED.md", brief)
@@ -192,7 +194,7 @@ class OneRepoTests(LoomTestCase):
         self.ticket("auth", 1, "Login form")
         self.loom("thread", "auth", "--approve")
         out = self.loom("shuttle", "auth/01")
-        self.assertIn(f"How this field works (read it): {self.repo.resolve()}/SPECIALTY.md", out)
+        self.assertIn(f"How this field works (read it): {slash(self.repo.resolve())}/SPECIALTY.md", out)
         self.assertNotIn("Shared facts", out)
         self.assertIn("is for a Hub", self.loom("ply", "x", ok=False))
 

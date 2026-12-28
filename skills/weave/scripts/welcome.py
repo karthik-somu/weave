@@ -13,6 +13,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import textio as T
+
 DIR = Path(__file__).resolve().parent.parent / "reference" / "welcome"
 HARNESSES = ("claude-code", "codex", "opencode", "hermes", "antigravity", "cursor", "grok", "pi")
 TITLES = {"claude-code": "Claude Code", "codex": "Codex", "opencode": "OpenCode", "hermes": "Hermes",
@@ -51,7 +53,7 @@ def machines() -> list[str]:
     if not exe:
         return []
     try:
-        r = subprocess.run([exe, "machine", "ls", "--json"], capture_output=True, text=True, timeout=5)
+        r = subprocess.run([exe, "machine", "ls", "--json"], capture_output=True, **T.TEXT, timeout=5)
         data = json.loads(r.stdout or "{}")
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return []
@@ -173,12 +175,12 @@ def facts(home: str, installed: list[str], hosts: list[tuple[str, str]], mode: s
 
 def sections(home: str, f: dict[str, str]) -> str:
     """The whole page as HTML: shared sections from weave.md, the Home Harness's section 3, the others in 5."""
-    shared = fill((DIR / "weave.md").read_text(), f)
+    shared = fill(T.read(DIR / "weave.md"), f)
     order = ([home] if home in HARNESSES else []) + [h for h in HARNESSES if h != home]
     nav = " · ".join(f"[{TITLES[h]}](#start:harness-{h})" + (" (yours)" if h == home else "") for h in HARNESSES)
 
     def part(h: str) -> str:
-        body = fill((DIR / f"{h}.md").read_text(), dict(f, here=TITLES[h], w=call(h, "weave"),
+        body = fill(T.read(DIR / f"{h}.md"), dict(f, here=TITLES[h], w=call(h, "weave"),
                                                          wr=call(h, "weave-run"), u=call(h, "unravel"),
                                                          wh=call(h, "weave-help")))
         return f"### {TITLES[h]} {{#harness-{h}}}\n\n{body.strip()}\n"

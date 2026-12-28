@@ -20,6 +20,9 @@ import sys
 import threading
 import time
 
+import system
+import textio as T
+
 PROTOCOL_VERSION = 1
 
 
@@ -36,8 +39,8 @@ def log(msg: str) -> None:
 class Client:
     def __init__(self, argv: list[str], cwd: str, timeout: float):
         try:
-            self.proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=sys.stdout, text=True, bufsize=1)
+            self.proc = subprocess.Popen(system.program(argv), cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=sys.stdout, **T.TEXT, bufsize=1)
         except OSError as exc:
             raise AcpError(f"could not start {shlex.join(argv)}: {exc}", 2) from exc
         self.timeout = timeout
@@ -190,7 +193,7 @@ def set_model(c: Client, session: str, options: list, model: str) -> bool | None
 
 def run(command: str, cwd: str, brief: str, model: str = "", model_flag: str = "", timeout: float = 600,
         turn_timeout: float = 4 * 3600) -> int:
-    argv = shlex.split(command)
+    argv = system.split(command)
     if model and model_flag:
         argv += [model_flag, model]
     try:
@@ -232,7 +235,7 @@ def write_exit(path: str, code: int) -> None:
     """Tell loom how the Session ended, so `loom wait` notices a Session that never reported."""
     if path:
         try:
-            with open(path, "w") as fh:
+            with open(path, "w", encoding="utf-8", newline="\n") as fh:
                 fh.write(f"{code}\n")
         except OSError:
             pass
@@ -250,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     code = 4
     try:
-        brief = sys.stdin.read() if a.brief == "-" else open(a.brief).read()
+        brief = sys.stdin.read() if a.brief == "-" else T.read(a.brief)
         code = run(a.command, a.cwd, brief, a.model, a.model_flag, a.timeout)
     finally:                               # also after an error nobody expected: `loom wait` looks for this file
         write_exit(a.exit_file, code)
@@ -258,4 +261,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    T.std()             # its output is a Session's log, which loom reads as UTF-8
     sys.exit(main())

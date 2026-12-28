@@ -18,6 +18,8 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+import textio as T
+
 MODELS_DEV = "https://models.dev/api.json"
 OPENROUTER = "https://openrouter.ai/api/v1/models"
 TIMEOUT = 8
@@ -91,12 +93,12 @@ def cached_json(name: str, url: str, offline: bool) -> dict | None:
     body, meta = d / f"{name}.json", d / f"{name}.meta.json"
     old = None
     with contextlib.suppress(OSError, json.JSONDecodeError):
-        old = json.loads(body.read_text())
+        old = T.load_json(body)
     if offline:
         return old
     headers = {}
     with contextlib.suppress(OSError, json.JSONDecodeError):
-        if old is not None and (etag := json.loads(meta.read_text()).get("etag")):
+        if old is not None and (etag := T.load_json(meta).get("etag")):
             headers["If-None-Match"] = etag
     try:
         status, raw, hdrs = _get(url, TIMEOUT, headers)
@@ -110,8 +112,8 @@ def cached_json(name: str, url: str, offline: bool) -> dict | None:
         return old
     with contextlib.suppress(OSError):
         d.mkdir(parents=True, exist_ok=True)
-        body.write_text(json.dumps(data))
-        meta.write_text(json.dumps({"etag": hdrs.get("ETag") or hdrs.get("etag"), "at": time.time()}))
+        T.write(body, json.dumps(data))
+        T.write(meta, json.dumps({"etag": hdrs.get("ETag") or hdrs.get("etag"), "at": time.time()}))
     return data
 
 
@@ -218,7 +220,7 @@ def codex_catalog() -> list[dict]:
     """The models Codex itself offers this account, from its own cache file (no network, nothing started)."""
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     try:
-        data = json.loads((home / "models_cache.json").read_text())
+        data = T.load_json(home / "models_cache.json")
     except (OSError, ValueError):
         return []
     models = data.get("models") if isinstance(data, dict) else None

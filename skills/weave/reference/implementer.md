@@ -5,7 +5,7 @@ You carry out exactly one Ticket. Your brief gave you the Ticket, the worktree a
 ## Steps
 
 1. **Check.** Create and delete a scratch file in the worktree. If you can't write there, write the note (step 5) as `NOT DONE` saying so, and stop.
-2. **Load.** Read the Ticket, the Feature spec, the Component guides, and the rework notes and latest Checkpoint the brief names. Open other `.orchestrator/` files only when one of those points to them. Resuming → confirm `git status` and `git log` match the Checkpoint; trust the repo where they differ.
+2. **Load.** Read the Ticket, the Feature spec, the Component guides, and the rework notes and latest Checkpoint the brief names. When the notes hold a failing test, add it first, at the path and as they give it, see it fail, and only then fix the work. Open other `.orchestrator/` files only when one of those points to them. Resuming → confirm `git status` and `git log` match the Checkpoint; trust the repo where they differ.
 3. **Build test-first.** Follow the `tdd` skill your brief names. Each Test contract line becomes a test that goes **red**, then code that turns it **green**. After each red→green cycle, commit, and rewrite the note's first line as `IN PROGRESS: <one line, e.g. 3/5 contract items green>`.
    - Stay inside Owns. When the work needs any other file, stop: commit, write the note as `NOT DONE` naming the files and why.
    - Existing tests stay intact: a failing test is fixed by the code, never by deleting, skipping or loosening it.

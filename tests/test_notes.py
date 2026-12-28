@@ -11,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 
+from quick import bin_of, slash
 from test_loom import LOOM, LoomTestCase, sh  # noqa: F401
 from test_harness import fake_bin, wait_for  # noqa: E402
 
@@ -181,12 +182,12 @@ class ReviewAndProofNoteTests(NoteTestCase):
         self.assertEqual(st["rounds"][-1]["review"]["verdict"], "fail")
 
 
-HC = """printf "%s\\n" "$*" >> {calls}
+HC = """printf "%s\\n" "$*" >> '{calls}'
 case "$1" in
   run) echo '{{"address":"t4","state":"live"}}' ;;
   wait) echo '{{"ended":true,"reason":"status","status":"idle","terminal":"t4"}}' ;;
   send) echo '{{"started":true}}' ;;
-  get) cat {state} ;;
+  get) cat '{state}' ;;
 esac
 exit 0"""
 
@@ -211,7 +212,7 @@ class HostTestCase(NoteTestCase):
 
     def setUp(self):
         super().setUp()
-        self.bin = Path(self.env["PATH"].split(":")[0])
+        self.bin = bin_of(self.env)
         fake_bin(self.bin, "claude")
         fake_bin(self.bin, "codex")
         fake_bin(self.bin, "hermes")
@@ -225,7 +226,7 @@ class HostTestCase(NoteTestCase):
     def waiting(self, *ids, timeout="30"):
         env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", WEAVE_WAIT_POLL="0.2")
         return subprocess.Popen([sys.executable, str(LOOM), "wait", *ids, "--timeout", timeout], cwd=self.repo,
-                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                                env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
 
     def session(self):
         return json.loads(next((self.repo / ".orchestrator/features/auth/sessions").glob("01-*.json")).read_text())
@@ -285,8 +286,8 @@ class WaitTests(HostTestCase):
 
 class OrcaTests(HostTestCase):
     def orca(self, worker_start_rc=0):
-        wt = os.path.realpath(self.base) + "/proj.weave/auth-01"
-        fake_bin(self.bin, "orca", f"""printf "%s\\n" "$*" >> {self.calls}
+        wt = slash(os.path.realpath(self.base)) + "/proj.weave/auth-01"
+        fake_bin(self.bin, "orca", f"""printf "%s\\n" "$*" >> '{self.calls}'
 case "$1 $2" in
   "status --json") echo '{{"result":{{"app":{{"running":true}}}}}}' ;;
   "agent installed") echo '{{"result":{{"agents":[{{"id":"codex"}},{{"id":"claude"}}]}}}}' ;;
@@ -320,17 +321,17 @@ exit 0""")
     def test_worker_show_says_ended_or_waiting(self):
         import harness as H
         show = self.base / "show.json"
-        fake_bin(self.bin, "orca", f"cat {show}")
+        fake_bin(self.bin, "orca", f"cat '{show}'")
         real = {"ok": True, "result": {"dispatchId": "ctx_4b", "state": "succeeded", "stage": "settled",
                                        "liveness": "live", "activity": "idle", "waitingOnHuman": "unknown"}}  # trial
         show.write_text(json.dumps(real))
         env = dict(os.environ, PATH=self.env["PATH"])
         probe = [sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import harness; "
                  "print(harness.session_state('orca', 'ctx_4b', 'worker')[0])", str(LOOM.parent)]
-        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, text=True).stdout.strip(), "ended")
+        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, encoding="utf-8").stdout.strip(), "ended")
         real["result"].update(state="running", stage="working", waitingOnHuman="yes")
         show.write_text(json.dumps(real))
-        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, text=True).stdout.strip(), "stopped")
+        self.assertEqual(subprocess.run(probe, env=env, capture_output=True, encoding="utf-8").stdout.strip(), "stopped")
 
     def test_a_refused_worker_start_falls_back_to_agent_launch(self):
         self.orca(worker_start_rc=1)
@@ -343,11 +344,11 @@ class HermesKanbanTests(HostTestCase):
     def test_hermes_tickets_go_to_the_kanban_board_in_weaves_worktree(self):
         status = self.base / "kanban-status"
         status.write_text("running")
-        fake_bin(self.bin, "hermes", f"""printf "%s\\n" "$*" >> {self.calls}
+        fake_bin(self.bin, "hermes", f"""printf "%s\\n" "$*" >> '{self.calls}'
 case "$1 $2" in
   "gateway status") echo "Gateway is running (PID: 1)" ;;
   "kanban create") echo '{{"id":"t_9","status":"ready"}}' ;;
-  "kanban show") echo '{{"task":{{"id":"t_9","status":"'"$(cat {status})"'"}},"runs":[]}}' ;;
+  "kanban show") echo '{{"task":{{"id":"t_9","status":"'"$(cat '{status}')"'"}},"runs":[]}}' ;;
 esac
 exit 0""")
         self.env["WEAVE_HOSTS"] = "hermes"
@@ -378,10 +379,10 @@ class T3Tests(HostTestCase):
     def test_wait_reads_the_t3_threads_state(self):
         status = self.base / "t3-status"
         status.write_text("running")
-        fake_bin(self.bin, "t3", f"""printf "%s\\n" "$*" >> {self.calls}
+        fake_bin(self.bin, "t3", f"""printf "%s\\n" "$*" >> '{self.calls}'
 case "$1 $2" in
   "thread start") cat > /dev/null; echo '{{"threadId":"th_7","runId":"r1"}}' ;;
-  "thread show") echo '{{"thread":{{"threadId":"th_7","status":"'"$(cat {status})"'","pendingRequestCount":0}}}}' ;;
+  "thread show") echo '{{"thread":{{"threadId":"th_7","status":"'"$(cat '{status}')"'","pendingRequestCount":0}}}}' ;;
 esac
 exit 0""")
         self.env["WEAVE_HOSTS"] = "t3"

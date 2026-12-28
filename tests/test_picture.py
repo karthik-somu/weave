@@ -94,7 +94,7 @@ class FactsTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def facts(self):
-        files = sorted(str(p.relative_to(self.root)) for p in self.root.rglob("*") if p.is_file())
+        files = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
         owned = {"API": files}
         svcs = lenses.find_services(self.root, files, owned, lenses.load_services())
         return picture.service_facts(self.root, files, owned, svcs), svcs
@@ -129,7 +129,7 @@ class OverrideStoreTests(unittest.TestCase):
             root = Path(d)
             write(root, {"compose.yml": "services:\n  db:\n    build: ./db\n", "db/Dockerfile": "FROM postgres:17\n",
                          "compose.prod.yml": "services:\n  db:\n    image: acme-db:1\n"})
-            files = sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file())
+            files = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
             got = nodes.scan(root, files, [], {}, lenses.SOURCE_EXT, repo="x")
             self.assertEqual({n["name"]: n["is"] for n in got["nodes"]}["prod/db"], "store")
 
@@ -208,7 +208,7 @@ class SceneTests(unittest.TestCase):
             process.stdin.on("end", async () => { const v = await Viz.instance(); process.stdout.write(v.renderString(dot, {format: "svg"})); });
             """)
         out = subprocess.run(["node", "-e", js, str(LOOM.parent / "vendor" / "viz-global.js")], input=p["pictures"]["prod"]["dot"],
-                             capture_output=True, text=True, timeout=60)
+                             capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn('class="cluster dnode is&#45;environment"', out.stdout)
         self.assertIn("APP_FCM_SERVICE_ACCOUNT", out.stdout)

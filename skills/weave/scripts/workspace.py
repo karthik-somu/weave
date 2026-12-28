@@ -26,6 +26,9 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+import system
+import textio as T
+
 HUB = "hub"
 WINDOWS = os.name == "nt"
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -41,7 +44,7 @@ def put(path: Path, text: str) -> None:
     path = path.resolve() if path.is_symlink() else path
     tmp = path.with_name(f".{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(text)
+        T.write(tmp, text)
         if path.exists():
             shutil.copymode(path, tmp)
         for left in range(40, -1, -1):
@@ -70,7 +73,7 @@ class Repo:
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, **T.TEXT)
 
 
 _CFG: dict[tuple, dict | None] = {}
@@ -79,7 +82,7 @@ _CFG: dict[tuple, dict | None] = {}
 def config(root: Path) -> dict | None:
     """The [workspace] table, or None in single-repo mode. Re-read whenever config.toml changes."""
     dot = Path(root) / ".git"
-    if dot.is_file() and "/worktrees/" in dot.read_text(errors="ignore").replace("\\", "/"):
+    if dot.is_file() and "/worktrees/" in T.read(dot, "ignore").replace("\\", "/"):
         return None   # a worktree of the hub holds the committed config, but none of the child repos (a submodule may)
     p = Path(root) / ".orchestrator" / "config.toml"
     try:
@@ -89,7 +92,7 @@ def config(root: Path) -> dict | None:
     key = (str(p), st.st_mtime_ns, st.st_size)
     if key not in _CFG:
         try:
-            ws = tomllib.loads(p.read_text()).get("workspace")
+            ws = T.load_toml(p).get("workspace")
         except (OSError, tomllib.TOMLDecodeError):
             ws = None
         _CFG[key] = ws if isinstance(ws, dict) and "repos" in ws else None
@@ -123,7 +126,7 @@ def forget() -> None:
 def _own_settings(path: Path) -> dict:
     """What [workspace.<name>] says in an ADR-0011 Hub, from a Child repo's own config."""
     try:
-        c = tomllib.loads((path / ".orchestrator" / "config.toml").read_text())
+        c = T.load_toml(path / ".orchestrator" / "config.toml")
     except (OSError, tomllib.TOMLDecodeError):
         return {}
     keys = {"base": "git", "worktree_dir": "git", "suite": "verify", "test_globs": "verify", "setup": "worktree", "env": "run", "env_allow": "run"}
@@ -430,7 +433,7 @@ def siblings(root: Path) -> list[dict]:
         if not kind:
             continue
         try:
-            lines = (root / f).read_text(errors="replace").splitlines()
+            lines = T.read(root / f, "replace").splitlines()
         except OSError:
             continue
         folder = (root / f).parent
@@ -451,7 +454,7 @@ def _wt_dir(repo: Path) -> tuple[str, bool]:
     default = f"../{repo.name}.weave"
     p = repo / ".orchestrator" / "config.toml"
     try:
-        raw = tomllib.loads(p.read_text()).get("git", {}).get("worktree_dir")
+        raw = T.load_toml(p).get("git", {}).get("worktree_dir")
     except (OSError, tomllib.TOMLDecodeError):
         raw = None
     raw = (raw or default).replace("{repo}", repo.name)
@@ -534,20 +537,20 @@ def plan_text(plan: dict, after_moves: bool = False) -> list[str]:
         elif plan["in_place"]:
             steps.append([f"The hub is {hub}, the folder that already holds them: nothing moves."])
         else:
-            steps.append([f"Move the repos, and each one's worktree folder, into {hub}:", f"     mkdir -p {_q(hub)}"]
-                         + [f"     mv {_q(a)} {_q(b)}" for a, b in plan["moves"]])
+            steps.append([f"Move the repos, and each one's worktree folder, into {hub}:", f"     mkdir -p {system.quote(hub)}"]
+                         + [f"     mv {system.quote(a)} {system.quote(b)}" for a, b in plan["moves"]])
         if plan["repairs"]:
             steps.append(["git records worktree paths as absolute paths, and both ends moved, so repair them:"]
-                         + [f"     git -C {_q(r)} worktree repair {' '.join(_q(w) for w in ws)}" for r, ws in plan["repairs"]])
+                         + [f"     git -C {system.quote(r)} worktree repair {' '.join(system.quote(w) for w in ws)}" for r, ws in plan["repairs"]])
     if not plan["hub_is_repo"]:
         steps.append(["Make the hub a git repo, so weave's state has history (you run these; loom never does):",
-                      f"     cd {_q(hub)} && git init",
+                      f"     cd {system.quote(hub)} && git init",
                       "     add the .gitignore lines below, commit, and optionally create a remote for it "
                       "(for example on GitHub) and push"])
     steps.append(["The hub's .gitignore keeps the children (and their worktrees) out of its history: "
                   + " ".join(plan["gitignore"])])
     pairs = " ".join(f"--repo {x['name']}={x['name']}" for x in plan["repos"])
-    warp = [f"Set up workspace mode in the hub: cd {_q(hub)} && loom warp {pairs}"]
+    warp = [f"Set up workspace mode in the hub: cd {system.quote(hub)} && loom warp {pairs}"]
     if plan["pins"]:
         warp += ["   " + x for x in pin_lines(plan)]
     steps.append(warp)
@@ -561,11 +564,6 @@ def plan_text(plan: dict, after_moves: bool = False) -> list[str]:
     if plan["moves"]:
         out.append("note: Harness and IDE sessions opened on the old paths need reopening after the move.")
     return out
-
-
-def _q(s: str) -> str:
-    import shlex
-    return shlex.quote(str(s))
 
 
 def _json(s: str) -> str:
