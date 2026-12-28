@@ -730,7 +730,7 @@ class NoMachinesTests(Case):
 
 class SameAsV020Tests(LoomTestCase):
     """v0.20's own code and this code, through the same lifecycle with no Machines: the same words, events and state."""
-    OLD = "939773c"
+    OLD = "e8ef2d6"
 
     def test_a_whole_lifecycle_is_identical(self):
         root = LOOM.parent.parent.parent.parent

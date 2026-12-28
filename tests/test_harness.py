@@ -1011,7 +1011,7 @@ class EquivalenceTests(LoomTestCase):
     """A single-Harness repo gets the v0.10 brief, less the loom prefix (v0.15: workers run no loom), plus the
     Harness line (v0.13) and the Skill, Report and Begin lines (v0.15, ADR-0019)."""
 
-    OLD = "ffdb564"
+    OLD = "360c816"
 
     def test_brief_matches_v010_apart_from_the_harness_and_note_lines(self):
         root = LOOM.parent.parent.parent.parent
