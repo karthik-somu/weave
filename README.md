@@ -2,6 +2,8 @@
 
 Weave is a persistent multi-agent development orchestrator, packaged as agent skills (`/weave`, `/weave-run`, `/unravel`) plus `loom`, a state engine written in Python using only the standard library. You give it an objective. It turns that into small Tickets that each fit in one session, and every Ticket has its tests defined before any code is written. Sub-agents carry out the Tickets in parallel git worktrees. Their work is verified independently, then merged into a feature branch. Everything is recorded in the repo, so any session in any harness can pick up where the last one stopped.
 
+**Thanks** to Matt Pocock, whose skills weave's way of working is built on, and to Lauren Tan, Cursor and everyone else in the [Acknowledgements](#acknowledgements).
+
 ## Commands
 
 | Command | What it does |
@@ -440,6 +442,14 @@ Weave's Proof pass and can-fail check come from pstack's idea that a check you h
 ### Viz.js and Graphviz
 
 The dashboard draws its diagrams with [Viz.js](https://github.com/mdaines/viz-js) 3.32.0 by Michael Daines (MIT), a WebAssembly build of [Graphviz](https://graphviz.org) (EPL-2.0, source at https://gitlab.com/graphviz/graphviz) with the Expat parser (MIT). It's bundled unmodified in `skills/weave/scripts/vendor/` with its licences; see `vendor/THIRD_PARTY.md`.
+
+### The apps, data and standards weave works with
+
+None of these are bundled, apart from the few figures and commands named here.
+
+- **[T3 Code](https://github.com/pingdotgg/t3code)** (MIT), **[Orca](https://github.com/stablyai/orca)** by Stably AI (MIT) and **[herdr](https://github.com/herdrdev/herdr)** (Apache-2.0): the apps weave can start its Sessions in. Through herdr it also reaches your other computers.
+- **[models.dev](https://github.com/anomalyco/models.dev)** (MIT) and **[OpenRouter](https://openrouter.ai)**: where weave looks up how much a model can read at once. A few of those figures ship with weave for use without a network.
+- **[Agent Client Protocol](https://github.com/agentclientprotocol/agent-client-protocol)** (Apache-2.0): the standard weave's own client speaks to an agent. The commands that start each agent come from its [registry](https://github.com/agentclientprotocol/registry).
 
 ### Ideas borrowed, not code
 
