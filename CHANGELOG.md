@@ -6,7 +6,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 ## 2026-12-28
 
 - ADR-0043 Another computer is worked by weave's own helper, and code reaches it through GitHub, a shared folder or herdr · accepted
-- ADR-0044 Nothing is spent beyond the subscription, and weave works in the app the user started from · accepted
+- ADR-0044 Nothing is spent beyond the subscription unless the user allows it, and weave works in the app the user started from · accepted
 
 ## 2026-12-27
 

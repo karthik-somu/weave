@@ -161,7 +161,7 @@ What a subscription lets the user use before it resets. One subscription can hav
 _Avoid_: budget, quota, tokens, Token mode (that is how much detail weave pays for)
 
 **Paid use**:
-Use of a Harness that costs money beyond its subscription, through an API key or through credits. weave's limit for it is 0 unless the user allows it for that Harness, and always 0 in an Unattended run.
+Use of a Harness that costs money beyond its subscription, through an API key or through credits. Off unless the user allows it for that Harness; an Unattended run also needs its own yes and an amount.
 _Avoid_: overage, extra usage, API usage
 
 **Breaking review**:

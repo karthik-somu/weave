@@ -52,7 +52,7 @@ generated: weave
 | 0041-weave-runs-on-mac-windows-and-linux-and-projects-move-between-them.md | weave runs on Mac, Windows and Linux, and projects move between them | human | accepted |
 | 0042-weave-is-installed-from-a-release-made-for-each-system.md | weave is installed from a release made for each system, and updated only by the user | human | accepted |
 | 0043-another-computer-is-worked-by-weaves-own-helper.md | Another computer is worked by weave's own helper, and code reaches it through GitHub, a shared folder or herdr | human | accepted |
-| 0044-nothing-is-spent-beyond-the-subscription-and-weave-stays-in-the-users-app.md | Nothing is spent beyond the subscription, and weave works in the app the user started from | human | accepted |
+| 0044-paid-use-only-when-the-user-allows-it-and-weave-stays-in-the-users-app.md | Nothing is spent beyond the subscription unless the user allows it, and weave works in the app the user started from | human | accepted |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -98,4 +98,4 @@ generated: weave
 - ADR-0041 weave runs on Mac, Windows and Linux, and projects move between them
 - ADR-0042 weave is installed from a release made for each system, and updated only by the user
 - ADR-0043 Another computer is worked by weave's own helper, and code reaches it through GitHub, a shared folder or herdr
-- ADR-0044 Nothing is spent beyond the subscription, and weave works in the app the user started from
+- ADR-0044 Nothing is spent beyond the subscription unless the user allows it, and weave works in the app the user started from
