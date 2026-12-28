@@ -8,7 +8,8 @@ except where what it says to the user differs, or a step exists on one system on
   commands    python() → its name, shell(command) → argv, program(argv) → argv, tools(env) → env
   files       lock(file, wait), lock_file(path)
   time        zone(name)
-  the timer   timer_missing(), timer_install(argv, env, log), timer_there(), timer_remove(), timer_start(), timer_name(), timer_note()
+  the timer   timer_missing(), timer_install(argv, env, log, every), timer_there(), timer_remove(), timer_start(), timer_name(), timer_note();
+              `which` is "queue" (the Queue script) or "helper" (ADR-0043), and each has a timer of its own
   the person  notify(title, text), power()
 """
 from __future__ import annotations

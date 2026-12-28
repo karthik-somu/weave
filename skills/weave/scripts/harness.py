@@ -87,6 +87,7 @@ HOSTS: dict[str, dict] = {
                      "pi": "pi"},
              "bundle": ["/Applications/Orca.app/Contents/Resources/bin/orca",
                         "~/Applications/Orca.app/Contents/Resources/bin/orca"],
+             "bundle_windows": ["Programs/Orca/resources/bin/orca.exe"],       # under %LOCALAPPDATA%
              "running": lambda out: (json.loads(out).get("result") or {}).get("app", {}).get("running", True)},
     # herdr-core's CLI `hc` (not the older `herdr` multiplexer); ids are the command each Harness runs as
     "herdr": {"title": "herdr", "bin": "hc", "alt_bin": "herdr-core", "env": ["HC_TERMINAL_ID"],
@@ -104,9 +105,11 @@ HOSTS: dict[str, dict] = {
 ORCA_MODEL_AGENTS = {"claude", "codex", "copilot", "cursor", "antigravity", "grok", "muse", "pi", "opencode"}
 HERDR_NAME = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")   # hc: 1-32 of a-z 0-9 - _ (a letter first, to be safe)
 HC_READY_TRIES = 3     # each `hc wait` checks in after 45 s (under LAUNCH_TIMEOUT); this many tries to get ready
+HC_ANSWER_WAIT, HC_ANSWER_POLL = 4 * 3600, 3      # seconds a Brief waits for the user's answer to a question in the terminal, and between looks
 PROBE_TIMEOUT = 5
 NO_SCREEN = "computer_use isn't set to true in its profile"
 LAUNCH_TIMEOUT = 60
+ORCA_PROMPT_WAIT = 100      # Orca itself gives up after 60 s on an agent that isn't ready, and says so (seen 2026-12-28)
 CURRENT = "its current model"   # shown for the Home Harness when its profile lists no models; never passed as a flag
 
 
@@ -350,9 +353,11 @@ def host_bin(name: str) -> str | None:
         if system.NAME == "linux":   # bare `orca` there is the GNOME screen reader
             return shutil.which(h["alt_bin"])
         found = shutil.which(h["bin"]) or shutil.which(h["alt_bin"])
-        if found or system.NAME != "mac":
+        if found:
             return found
         # Orca's CLI ships inside the app; it is on PATH only after "Install CLI" or in Orca's own terminals
+        if system.WINDOWS:
+            return next((str(b) for x in h["bundle_windows"] if (b := Path(os.environ.get("LOCALAPPDATA", ""), x)).is_file()), None)
         return next((str(b) for b in (Path(x).expanduser() for x in h["bundle"]) if os.access(b, os.X_OK)), None)
     return shutil.which(h["bin"]) or (shutil.which(h["alt_bin"]) if h.get("alt_bin") else None)
 
@@ -459,11 +464,12 @@ def route(cfg: dict, p: Profile | None, home: str, home_tier: str, environ: dict
 
 # ---------------------------------------------------------------- launching (detached; loom never waits)
 
-def _run(cmd: list[str], cwd: Path | None = None, stdin: str | None = None) -> subprocess.CompletedProcess:
+def _run(cmd: list[str], cwd: Path | None = None, stdin: str | None = None, timeout: float = 0) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(system.program(cmd), cwd=cwd, input=stdin, capture_output=True, **T.TEXT, timeout=LAUNCH_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise HarnessError(f"`{shlex.join(cmd)}` failed: {exc}") from exc
+        return subprocess.run(system.program(cmd), cwd=cwd, input=stdin, capture_output=True, **T.TEXT, timeout=timeout or LAUNCH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:       # not the whole command: a Brief may be in it
+        why = f"no answer in {exc.timeout:.0f} s" if isinstance(exc, subprocess.TimeoutExpired) else str(exc)
+        raise HarnessError(f"`{shlex.join(cmd)[:160]}` failed: {why[:300]}") from exc
 
 
 def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None, env: dict | None = None) -> int:
@@ -590,10 +596,16 @@ def launch_orca(p: Profile, model: str, wt: Path, brief: str, cfg: dict, brief_f
         note = "; ".join(x for x in [note, f"Orca refused an orchestration worker ({why[-1][:160] if why else r.returncode}), "
                                            "so loom used `agent launch`"] if x)
     r = _run([exe, "agent", "launch", "--agent", agent, "--worktree", f"path:{wt}", *model_args,
-              "--prompt", brief, "--json"], cwd=wt)
+              "--prompt", brief, "--json"], cwd=wt, timeout=ORCA_PROMPT_WAIT)
     if r.returncode != 0:
         raise HarnessError(f"orca failed ({r.returncode}): {(r.stderr or r.stdout).strip()[-400:]}")
-    return {"ok": True, "out": r.stdout.strip()[-400:], "via": "launch", **({"note": note} if note else {})}
+    with contextlib.suppress(ValueError, KeyError, TypeError):
+        if json.loads(r.stdout)["result"]["prompt"]["outcome"] == "not-delivered":
+            raise HarnessError(f"Orca started {p.name} in a terminal, where it first asks something that only you can answer, so it didn't get its work. "
+                               "Open that terminal in Orca, on the computer it runs on, and read the question. Once you have answered it, start the Ticket again")
+    chat, term = json_find(r.stdout, "sessionId"), json_find(r.stdout, "handle")      # Orca opens one or the other (seen 2026-12-28), as its settings say
+    return {"ok": True, "out": r.stdout.strip()[-400:], "via": "agent" if chat else "terminal" if term else "launch",
+            **({"ref": chat or term} if chat or term else {}), **({"note": note} if note else {})}
 
 
 def orca_allow(root: Path) -> list[str]:
@@ -716,6 +728,7 @@ def launch_hermes(p: Profile, model: str, wt: Path, brief_file: Path, agent: str
 
 # ---------------------------------------------------------------- is a Session still going? (v0.15, read-only)
 
+ORCA_WORKING = {"working", "running", "starting", "busy", "queued"}
 T3_WORKING = {"running", "starting", "pending", "working", "busy", "streaming", "queued"}
 T3_ENDED = {"failed", "error", "cancelled", "canceled", "interrupted", "archived", "deleted", "rolled_back"}
 KANBAN_WORKING = {"triage", "todo", "ready", "running", "scheduled"}
@@ -747,6 +760,11 @@ def herdr_state(d: dict) -> tuple[str, str]:
 # used unattended. Grok Build is from its documentation (docs.grok.com, 2026-12-27) and has never been run by weave.
 UNATTENDED = ("claude-code", "codex", "antigravity", "grok")
 UNTRIED = ("antigravity", "grok")
+# Apps whose Sessions a test showed to stay within a permission limit. None does yet: in T3 Code 0.1.18 and Orca (December 2026) a
+# Session told to write outside its folder did so without asking, and neither has an option for it (2026-12-28, ADR-0043).
+HOLDS_LIMIT: tuple[str, ...] = ()
+NO_LIMIT = ("no test has shown that T3 Code or Orca holds a Session to a permission limit, so Claude Code or another Harness runs directly, "
+            "with its own checks on, and its Session doesn't show in the app")
 
 
 def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, common: str, allow: list[str]) -> tuple[list[str], bool]:
@@ -814,8 +832,10 @@ def run_headless(a, argv: list[str]) -> int:
             out.write(f"could not start {argv[0]}: {exc}\n".encode())
     T.write(log.with_suffix(".exit"), f"{124 if late else code}\n")
     log.with_suffix(".pid").unlink(missing_ok=True)
+    import helper
     import treadle
-    treadle.kick()                     # the next step needn't wait for the timer
+    helper.kick()                      # the next step needn't wait for the timer
+    treadle.kick()
     return code
 
 
@@ -826,6 +846,25 @@ def _copy(src, out, echo: bool) -> None:
         if echo:
             sys.stdout.buffer.write(data)
             sys.stdout.flush()
+
+
+def orca_terminal(exe: str, ref: str) -> tuple[str, str]:
+    """The state of an agent that Orca runs in a terminal; Orca lists it as an agent a moment after it started."""
+    def rows(what: str) -> list[dict]:
+        r = subprocess.run([exe, what, "list", "--json"], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
+        d = json.loads(r.stdout)["result"]
+        if d.get("truncated"):
+            raise ValueError("not the whole list")
+        return d[f"{what}s"]
+    try:
+        for a in rows("agent"):
+            if a.get("terminalHandle") == ref:
+                st = str(a.get("state") or "").lower()
+                return ("stopped", "it is waiting for an answer in Orca") if st in ("waiting", "blocked") else \
+                    ("working", st) if st in ORCA_WORKING or not st else ("stopped", f"its terminal in Orca is {st}")
+        return ("working", "it is starting") if any(x.get("handle") == ref for x in rows("terminal")) else ("ended", "Orca no longer has it")
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError):
+        return "unknown", ""
 
 
 def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
@@ -851,8 +890,12 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
     cmd = {"t3": ["thread", "show", ref, "--json"], "herdr": ["get", ref, "--json"],
            "orca": ["orchestration", "worker-show", "--dispatch", ref, "--json"],
            "hermes": ["kanban", "show", ref, "--json"]}[route]
-    if route == "orca" and via != "worker":
-        return "unknown", ""   # `agent launch` gives no handle Orca can report on
+    if route == "orca" and via == "agent":
+        cmd = ["agent", "show", ref, "--json"]
+    elif route == "orca" and via == "terminal":
+        return orca_terminal(exe, ref)
+    elif route == "orca" and via != "worker":
+        return "unknown", ""   # `agent launch` gave no handle Orca can report on
     try:
         r = subprocess.run([exe, *cmd], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
         d = json.loads(r.stdout) if r.returncode == 0 else None
@@ -884,6 +927,12 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
                 return "stopped", f"its card is {st} on the Hermes board"
             return "working", st
         res = d.get("result") or d
+        if via == "agent":
+            places = res.get("places") or []
+            st = str((places[0] if places else {}).get("state") or "").lower()
+            if not places:
+                return "ended", "Orca no longer has it"
+            return ("working", st) if st in ORCA_WORKING or not st else ("stopped", f"its chat in Orca is {st}")
         wait = (res.get("observation") or {}).get("agentWait") if isinstance(res.get("observation"), dict) else None
         if str(res.get("waitingOnHuman", "")).lower() in {"yes", "true", "waiting"} or res.get("waitingOnHuman") is True:
             wait = wait or "waitingOnHuman"   # worker-show's field (Orca 1.4.309, trial); "unknown" when it can't tell
@@ -899,26 +948,43 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
 
 def herdr_sequence(wt: str, agent: str, brief: str, argv: list[str]) -> int:
     exe = host_bin("herdr") or "hc"
-    steps = [("run", [exe, "run", "--bg", "--json", "--name", agent, "--cwd", wt, "--outlive-parent", *argv])] if argv else []
-    steps += [("wait", [exe, "wait", agent, "--timeout", "45", "--json"])] * HC_READY_TRIES
-    steps += [("send", [exe, "send", agent, brief, "--json"])]
-    reason = ""
-    for what, cmd in steps:
-        if what == "wait" and reason and reason != "timeout":
-            continue   # it was ready at the last wait
-        r = _run(cmd)
-        print(f"hc {what}: {(r.stdout + r.stderr).strip()[:400]}")
-        if r.returncode != 0:
+
+    def hc(what: str, *args: str) -> tuple[bool, dict]:
+        r = _run([exe, *args, "--json"])
+        print(f"hc {what}: {(r.stdout + r.stderr).strip()[:400]}", flush=True)
+        try:
+            d = json.loads(r.stdout)
+        except ValueError:
+            d = {}
+        return r.returncode == 0, d if isinstance(d, dict) else {}
+
+    if argv and not (r := _run([exe, "run", "--bg", "--json", "--name", agent, "--cwd", wt, "--outlive-parent", *argv])).returncode == 0:
+        print(f"hc run: {(r.stdout + r.stderr).strip()[:400]}")
+        return 1
+    tries, end = HC_READY_TRIES, time.time() + HC_ANSWER_WAIT
+    while tries:
+        ok, d = hc("wait", "wait", agent, "--timeout", "45")
+        if not ok:
             return 1
-        if what == "wait":
-            try:
-                reason = str(json.loads(r.stdout).get("reason") or "")
-            except (ValueError, AttributeError):
-                reason = "unreadable"
-            if reason == "exit":   # `ended` is the wait ending; `reason: exit` is the program ending (trial)
-                print(f"hc: {agent} exited before it was given the Brief")
+        if d.get("reason") == "exit":   # `ended` is the wait ending; `reason: exit` is the program ending (trial)
+            print(f"hc: {agent} exited before it was given the Brief")
+            return 1
+        if herdr_word(d) == "blocked":  # Claude Code asks whether to trust a new folder: only the user answers, and `hc send` refuses until then
+            if time.time() > end:
+                print(f"hc: {agent} still waits for an answer, so it wasn't given the Brief")
                 return 1
-    return 0
+            while herdr_word(d) == "blocked" and time.time() < end:
+                time.sleep(HC_ANSWER_POLL)
+                r = _run([exe, "get", agent, "--json"])
+                if r.returncode != 0:
+                    print(f"hc get: {(r.stdout + r.stderr).strip()[:400]}")
+                    return 1
+                d = json.loads(r.stdout)
+            continue
+        if d.get("reason") != "timeout":
+            break
+        tries -= 1
+    return 0 if hc("send", "send", agent, brief)[0] else 1
 
 
 def launch_acp(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None = None) -> dict:

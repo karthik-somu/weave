@@ -1,4 +1,5 @@
-"""machines: other computers reached through herdr, and where a Ticket runs (v0.21, ADR-0023).
+"""machines: other computers, and where a Ticket runs (v0.21, ADR-0023). One is reached through herdr, as here, or worked by
+its Helper (v0.31, ADR-0043), which `outpost.py` talks to: such a Machine has `helper` set, and nothing below calls it.
 
 Standard library only; loom imports this. The main machine keeps all weave state and every gate; a worker holds
 a bare clone, a worktree and one note file. loom only reads `hc machine ls`: it never adds, logs in to or
@@ -69,6 +70,8 @@ class Machine:
     ssh: str = ""               # yours, only if `hc machine ls` doesn't give the SSH target
     os: str = ""                # "windows", written by `loom frame`; "" for a Mac or Linux
     sh: str = ""                # on Windows: Git's sh.exe
+    helper: bool = False        # weave runs there too and does the work itself (ADR-0043)
+    post: object = None         # the main computer's side of that: an outpost.Outpost, set by `Loom.machines`
 
     @property
     def main(self) -> bool:
@@ -92,10 +95,10 @@ def load(cfg: dict) -> dict[str, Machine]:
         cap = t.get("cap")
         out[name] = Machine(
             name=name, hc="" if main else str(t.get("hc") or name), labels={str(x) for x in t.get("labels") or []},
-            cap=cap if isinstance(cap, int) and not isinstance(cap, bool) and cap >= 0 else (MAIN_CAP if main else WORKER_CAP),
+            cap=1 if t.get("helper") is True and not main and cap != 0 else cap if isinstance(cap, int) and not isinstance(cap, bool) and cap >= 0 else (MAIN_CAP if main else WORKER_CAP),
             copy=[str(x) for x in t.get("copy") or []], harnesses=[H.canon(x) for x in t.get("harnesses") or []],
             tables={H.canon(k): v for k, v in (t.get("harness") or {}).items() if isinstance(v, dict)},
-            ssh=str(t.get("ssh") or ""), os="" if main else str(t.get("os") or "").strip().lower(), sh=str(t.get("sh") or ""))
+            ssh=str(t.get("ssh") or ""), helper=not main and t.get("helper") is True, os="" if main else str(t.get("os") or "").strip().lower(), sh=str(t.get("sh") or ""))
         if out[name].windows:
             out[name].labels.add(WINDOWS)
     return out
@@ -106,7 +109,7 @@ def profiles(m: Machine, cfg: dict) -> dict[str, H.Profile]:
     base = {H.canon(k): v for k, v in H.tables(cfg).items() if isinstance(v, dict)}
     names = list(dict.fromkeys([*m.harnesses, *m.tables]))
     out = {n: {**(base.get(n) or {"models": H.KNOWN.get(n, {}).get("models", {})}), **m.tables.get(n, {})} for n in names}
-    return {n: p for n, p in H.profiles({"harness": out}).items() if H.host_id("herdr", p)} if out else {}
+    return {n: p for n, p in H.profiles({"harness": out}).items() if m.helper or H.host_id("herdr", p)} if out else {}
 
 
 # ---------------------------------------------------------------- asking hc
@@ -180,6 +183,11 @@ def offline(m: Machine, ls: dict[str, Line] | None) -> str:
     """Why this Machine can't be reached now, in one sentence; '' when it is connected."""
     if m.main:
         return ""
+    return m.post.down() if m.helper else line_down(m, ls)
+
+
+def line_down(m: Machine, ls: dict[str, Line] | None) -> str:
+    """`offline` for herdr's line alone."""
     if ls is None:
         return f"{m.name} can't be reached: herdr isn't running on this machine"
     ln = ls.get(m.hc)
@@ -502,6 +510,27 @@ def drop_there(m: Machine, clone: str, name: str) -> None:
         pass
 
 
+def pack(repo: Path, refs: dict[str, str], known: list[str]) -> tuple[bytes, dict[str, str]]:
+    """(a git bundle, ref → its name inside) for each ref whose commit isn't among `known`; (b"", {}) when all are."""
+    fresh = {ref: sha for ref, sha in refs.items() if git_here(repo, "rev-list", "-n", "1", sha, *known).stdout.strip()}
+    if not fresh:
+        return b"", {}
+    name = carry_name()
+    temp = {ref: f"refs/weave/out/{name}/{i}" for i, ref in enumerate(fresh)}   # a bundle holds refs, not bare commits
+    try:
+        for ref, sha in fresh.items():
+            git_here(repo, "update-ref", temp[ref], sha)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / name
+            r = git_here(repo, "bundle", "create", "--quiet", str(f), *temp.values(), *known)
+            if r.returncode != 0:
+                raise MachineError(f"git couldn't pack the commits: {r.stderr.strip()[-300:]}")
+            return f.read_bytes(), temp
+    finally:
+        for x in temp.values():
+            git_here(repo, "update-ref", "-d", x)
+
+
 def send_commits(repo: Path, m: Machine, clone: str, refs: dict[str, str]) -> None:
     """Make each ref in the worker's clone point at the commit given, sending only what it doesn't have. git packs the
     commits (a bundle), hc carries it, and git there checks that nothing is missing before it moves a ref."""
@@ -509,28 +538,17 @@ def send_commits(repo: Path, m: Machine, clone: str, refs: dict[str, str]) -> No
     there = refs_there(m, clone)
     known = shared(repo, there)
     refs = {ref: sha for ref, sha in refs.items() if there.get(ref) != sha}
-    fresh = {ref: sha for ref, sha in refs.items()
-             if git_here(repo, "rev-list", "-n", "1", sha, *known).stdout.strip()}
-    if fresh:
+    data, temp = pack(repo, refs, known)
+    if temp:
         name = carry_name()
-        temp = {ref: f"refs/weave/out/{name}/{i}" for i, ref in enumerate(fresh)}   # a bundle holds refs, not bare commits
         try:
-            for ref, sha in fresh.items():
-                git_here(repo, "update-ref", temp[ref], sha)
-            with tempfile.TemporaryDirectory() as d:
-                f = Path(d) / name
-                r = git_here(repo, "bundle", "create", "--quiet", str(f), *temp.values(), *known)
-                if r.returncode != 0:
-                    raise MachineError(f"git couldn't pack the commits for {m.name}: {r.stderr.strip()[-300:]}")
-                put(m, f"{clone}/{name}", f.read_bytes())
+            put(m, f"{clone}/{name}", data)
             must(m, "git", "fetch", "--quiet", "--no-tags", "--no-auto-maintenance", f"./{name}",
-                 *[f"+{temp[ref]}:{ref}" for ref in fresh], cwd=clone, timeout=EXEC_MAX)
+                 *[f"+{x}:{ref}" for ref, x in temp.items()], cwd=clone, timeout=EXEC_MAX)
         finally:
-            for x in temp.values():
-                git_here(repo, "update-ref", "-d", x)
             drop_there(m, clone, name)
     for ref, sha in refs.items():
-        if ref not in fresh:
+        if ref not in temp:
             must(m, "git", "update-ref", ref, sha, cwd=clone)
     now = refs_there(m, clone) if refs else {}
     if any(now.get(ref) != sha for ref, sha in refs.items()):
@@ -631,7 +649,8 @@ def place(ms: dict[str, Machine], rules: dict, role: str, needs: list[str], pin:
     ('' when it can); `choose` picks the Harness there. `avoid`: the Implementer's Harness, for its Reviewer."""
     screen = SCREEN in needs and role == "implementer"
     looks = LOOK in needs and role == "implementer"
-    pc = WINDOWS in needs and role != "reviewer"
+    # a Helper's review of a Windows Ticket runs on a PC too (ADR-0043); one through herdr stays as ADR-0033 has it
+    pc = WINDOWS in needs and (role != "reviewer" or any(m.helper and m.windows for m in ms.values()))
     workers = [m for m in ms.values() if not m.main and (pc or not m.windows)]   # a PC only takes work chosen for it (ADR-0033)
     main = ms[MAIN]
     pcs = [m for m in ms.values() if m.windows or (m.main and system.WINDOWS)]
@@ -664,6 +683,9 @@ def place(ms: dict[str, Machine], rules: dict, role: str, needs: list[str], pin:
     for m in cands:
         if screen and (m.windows or (m.main and system.NAME != "mac")):
             skipped.append(f"{m.name} runs {'Windows' if m.windows else system.TITLE}, where no Harness has computer use that weave can start")
+            continue
+        if screen and m.helper:
+            skipped.append(f"{m.name} works through a Helper, which starts no Session that controls a screen")
             continue
         if only and m not in pcs:
             skipped.append(f"{m.name} doesn't run Windows")

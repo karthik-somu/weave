@@ -165,10 +165,15 @@ def ticket_body(loom, t) -> str:
     return f"## What it must do\n\n{boxes}\n\n## How it passes\n\n{proof}\n\n{MARK} loom merges it into its Feature branch once its review passes.\n"
 
 
+def wanted(loom, t, repo) -> bool:
+    """Does this Ticket get a pull request of its own? A single Ticket has only the last one."""
+    return bool(github(repo)) and len(tickets_of(loom, t.feature, repo)) > 1
+
+
 def ticket(loom, api, t) -> str:
     """After a Ticket's checks pass: push it, and open its pull request into the Feature branch."""
     repo = loom.repo_of(t)
-    if not github(repo) or len(tickets_of(loom, t.feature, repo)) < 2:      # a single Ticket has only the last one
+    if not wanted(loom, t, repo):
         return ""
     push(loom, repo, loom.feature_branch(t.feature))
     push(loom, repo, loom.ticket_branch(t))

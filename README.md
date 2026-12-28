@@ -29,14 +29,9 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antig
 
 **Several repos (v0.20, ADR-0026).** A project made of several repos lives in one parent folder, the hub (see [Workspace mode](#workspace-mode)). When a repo points at a sibling with `../` (compose build paths, `file:` dependencies, path dependencies in `pyproject.toml`, `go.mod` or `Cargo.toml`), `loom pattern` prints `siblings:` and `loom workspace plan [<repo>…] [--parent DIR]` prints the moves: each repo and its `<repo>.weave` worktree folder, `git worktree repair`, the `.gitignore` lines, the `[workspace]` table and each repo's own record. `--apply` runs it after your yes, refuses with uncommitted changes or a running Session, and never runs `git init`, creates a remote or pushes.
 
-**Other computers (v0.21, ADR-0023).** `/weave-run` can send Sessions to other computers on your network through herdr (`hc`, over SSH), while this one keeps every record and every gate. You add a computer (`hc machine add <ssh target>`), then `loom frame <name>` finds its Harnesses and writes `[machine.<name>]` in `config.toml`. loom pushes the Ticket's branch to a bare clone there (`~/.weave/clones/`), makes a worktree, starts the Harness in an `hc` terminal, and fetches the commits back for the usual checks here.
-- **Where a Ticket runs:** its `**Machine:**` pin, then your `[placement]` rules, then the defaults. Implementers, Test authors and Reviewers go to a free worker, else here at once. Provers and `**Needs:** you-look` Tickets stay here.
-- **Computer use:** a `**Needs:** computer-use` Ticket goes only to a Machine you labelled `computer-use`, with a Harness you gave `computer_use = true`, one Session per screen. Codex gets its computer-use tools only for such Tickets. Evidence is text first, with a few screenshots.
-- **What leaves this computer:** the Ticket's, Feature's and base branches, and redacted copies of the weave files its brief names (the Ticket, spec, guides, skills). No untracked project file goes unless you list it in that Machine's `copy`.
-- **A Windows PC (v0.26, ADR-0033)** needs herdr, [Git for Windows](https://git-scm.com/download/win) and a Harness; `loom frame` says what is missing and installs nothing. Commits travel through herdr's own connection, so it needs no SSH key. It gets only Tickets chosen for it: by its name, by a `[placement]` rule that names it (`"workers"` means Macs and Linux), or by `**Needs:** windows`. A Ticket that needs Windows also has its Verify and Proof commands run there, started by loom in a fresh worktree, with Git's `sh`; a repo's own `[verify] suite` still runs here at `bind`. No computer use there. Not yet tried with an agent on a real PC. (A PC can also be the main computer: see [Which systems](#which-systems).)
-- **A worker that drops off** shows as *unreachable*: its Session keeps running there, and only `run.session_timeout` pauses the Ticket.
+**Other computers (v0.31, ADR-0043).** weave can spread approved Tickets over your computers: a Windows PC, a Mac, a Linux machine. This one plans, checks and merges; the others build. Setting it up takes a few minutes, and you do the parts that need a sign-in. See [Working on several computers](#working-on-several-computers).
 
-With no `[machine.*]` table, weave behaves as in v0.20.
+With no other computer set up, none of this runs.
 
 **Unattended runs (v0.29, ADR-0037 to ADR-0040).** When you approve a plan of two or more Tickets, `/weave` offers to work it with nobody there: now, or saved for the end of your subscription's week. "I'll run it myself" stays the default, and is `/weave-run` as always.
 - **How it goes on:** a script, not a model, does the Orchestrator's loop. A timer of your system (launchd, Task Scheduler or systemd) starts it every 10 minutes while you are signed in, and whenever a Session ends. It collects, checks, merges into the Feature branch, and starts a new Session for each build and each review. After a usage limit it goes on by itself. It removes its timer at the end. Keep the computer awake, a laptop with its lid open. Where there is no such timer, your own scheduler runs `loom treadle --step`.
@@ -100,8 +95,61 @@ Requires git and Python 3.11+.
 - **Windows means Windows itself.** WSL counts as Linux, and it can stop when no terminal is open, which also stops an Unattended run.
 - **Timers run only while you are signed in.** A locked screen is fine. The computer must stay awake.
 - **Your project's commands run in `sh` on every system,** on Windows the one in Git for Windows, so a Verify command means the same everywhere.
-- **Tried how far:** Real agents on a Mac only. On one Windows 11 PC and on Ubuntu inside WSL on that PC: loom itself, the installer, the timers with a small Unattended run, and Moves and a Rejoin between the two, all with stand-in agents. Untested: Linux on a computer of its own, other systems with systemd, and Codex, Antigravity and Grok on Windows and Linux. Nor were these tried anywhere: Moves, Rejoin and worker computers between two Macs, computer use on a worker computer, Antigravity and Grok Build in an Unattended run, Codex on a paid ChatGPT plan, and starting T3 Code threads on another computer.
+- **Tried how far:** Real agents on a Mac, and since v0.31 Claude Code on one Windows 11 PC and on Ubuntu inside WSL on that PC, as main and as worker computers (see the table below). Also there, with stand-in agents: the installer, the timers with a small Unattended run, and Moves and a Rejoin between the two. Untested: Linux on a computer of its own, other systems with systemd, and Codex, Antigravity and Grok on Windows and Linux. Nor were these tried anywhere: Moves, Rejoin and worker computers between two Macs, computer use on a worker computer, Antigravity and Grok Build in an Unattended run, an Unattended run with real agents on a worker computer, and Codex on a paid ChatGPT plan.
 - **One project folder belongs to one system.** `.orchestrator/` keeps full paths, so don't open a synced folder on another one; use `/weave-move`.
+
+### Working on several computers
+
+One computer is the **main** one: it holds the plan and the record, checks every result again and merges, one Ticket at a time. Any Mac, Windows PC or Linux machine can be the main computer, and any can work for it. There are two ways to reach another computer.
+
+**1. With weave on it too: a Helper (v0.31, ADR-0043).** The other computer's own timer starts weave there every minute. It takes one job at a time from your main computer, starts the Session in **T3 Code, Orca or herdr**, brings in the newest work, runs the checks itself and sends the result back. No model decides any of that.
+
+1. On both computers: install weave, git and a Harness such as Claude Code, and sign in to it.
+2. On the main computer, in the project, in a terminal of your own: `loom frame pc --pair --through folder:/path/to/shared/folder`. `pc` is any name you like. It prints a pairing code once.
+3. On the other computer, in a terminal: `loom heddle --join /path/to/that/folder --app t3` (or `orca`, or `herdr`), and type the code.
+4. Back on the main computer: `loom frame pc` checks that it answers and which Harnesses it has. `loom frame pc --go` shows what would be copied there and which commands may run there, and asks you.
+
+From then on `/weave-run` sends Tickets there by itself. (`loom` here is the command the installer prints in full.)
+
+| Work travels through | Say | Good to know |
+|---|---|---|
+| A folder both computers see (a network share, or a synced one) | `folder:PATH` | Works for any project whose packed history is under about 65 MB. Nobody works inside the folder; it only holds signed, packed messages |
+| The project's own GitHub repo | `github` | Private repos only: loom asks GitHub before every write, and refuses a public or internal one. Both computers need `gh` signed in. There, join with `github:owner/name`, and add more projects with `loom heddle --also github:owner/other` |
+| herdr's own connection | `herdr` | The other computer is in `hc machine ls` here (`herdr:NAME` if it has another name there). There, join with `herdr` |
+
+- **Whom it obeys:** only the computer that made the code. Every job is signed with it, so a job that someone else puts in the folder or repo is refused. Keep the code to yourself.
+- **What it may run:** the project's checks and setup steps you said yes to, and the Verify and Proof lines of Tickets you approved. When the project's commands change, you are asked again.
+- **What never leaves this computer:** `.env` files. A project that has one in git, or had one, isn't sent at all. Other files that look like keys are sent only if you say they are harmless. loom goes by file names here: a key written into your code goes along with it, as it would to GitHub. If the project needs a file that git ignores, put it in `~/.weave/keep/<project>/` on the other computer yourself; `loom heddle` there names the folder.
+- **Unattended runs** use it too, but not through an app: a test showed that Sessions started in T3 Code and Orca aren't held to a permission limit. So Claude Code runs directly there, with its own safety checks on, and doesn't show in the app. loom says so.
+- **Answer the first question there.** In herdr, and in Orca if it opens Claude Code in a terminal, Claude Code asks whether to trust the project's folder. Only you can answer, once for each project and computer. loom says that the Session is waiting, and gives it its work once you have.
+- **Full access:** Sessions that T3 Code and Orca start aren't held to the project's folder, there as here.
+- **If it goes offline,** it keeps its Ticket and the others go on. After two hours the Ticket is Parked. It goes on by itself when the computer is back. loom never starts it elsewhere unless you say so, since its Session may still be running.
+- **Turn it off** on either computer: `loom heddle --off` there, or `loom frame pc --off` here. It starts nothing more and ends an unattended Session; one that is open in an app goes on there. Only that computer can turn it on again. `loom heddle --leave` ends the pairing.
+- **Keep it awake and signed in,** with the app open. T3 Code and Orca can also be linked to each other in their own settings, if you want to watch from the main computer; weave doesn't need it.
+- **It adds no usage:** two computers on one subscription finish sooner, but share its limits.
+
+**2. Without weave on it: through herdr alone (v0.21, ADR-0023).** Add the computer with `hc machine add <ssh target>`, then `loom frame <name>`. loom pushes the Ticket's branch to a bare clone there (`~/.weave/clones/`), starts the Harness in an `hc` terminal, and fetches the commits back. This is as before v0.31, and isn't used in an Unattended run.
+- **What goes there:** the Ticket's, Feature's and base branches, and redacted copies of the weave files its brief names. No untracked project file goes unless you list it in that Machine's `copy`.
+- **A Windows PC** needs herdr, [Git for Windows](https://git-scm.com/download/win) and a Harness; `loom frame` says what is missing and installs nothing.
+- **A worker that drops off** shows as *unreachable*: its Session keeps running there, and only `run.session_timeout` pauses the Ticket.
+
+**Both ways**
+- **Where a Ticket runs:** its `**Machine:**` pin, then your `[placement]` rules, then the defaults. Implementers, Test authors and Reviewers go to a free computer, else here at once. Provers and `**Needs:** you-look` Tickets stay here.
+- **A Windows PC gets only Tickets chosen for it:** by its name, by a `[placement]` rule that names it (`"workers"` means Macs and Linux), or by `**Needs:** windows`. A Ticket that needs Windows also has its checks run there. With a Helper, a separate Session reviews it there too, never the one that built it.
+- **Computer use:** a `**Needs:** computer-use` Ticket goes only to a Mac you labelled `computer-use`, reached through herdr alone, with a Harness you gave `computer_use = true`, one Session per screen.
+
+**What was tried,** with real agents on small throwaway projects ([details](docs/proposals/v0-31-tested.md)):
+
+| Main computer | Worker | T3 Code | Orca | herdr |
+|---|---|---|---|---|
+| Mac | Windows 11 | works | works | works |
+| Mac | Ubuntu in WSL 2 | works | starts, not tried to the end | works |
+| Windows 11 | Mac | works | works | works |
+| Ubuntu in WSL 2 | Windows 11 | works | not tried | not tried |
+
+Orca on Ubuntu starts Claude Code without permission checks, and Claude Code asks you once whether you accept that. The trial stopped there; T3 Code and herdr don't ask it.
+
+T3 Code must be 0.1.18 or newer. For Orca, use a version from December 2026 or later; nothing older was tried with a Helper.
 
 ## How it works
 
@@ -295,7 +343,8 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `proof.propose` | *mode*: `"offer"` / `"size-m"` | `"size-m"` proposes a Proof on every Size M Ticket while planning; you can drop any |
 | `machines.screenshots` | *mode*: `3` / `10` | The most evidence screenshots a computer-use Ticket brings back |
 | `machine.main.cap` · `labels` | `2` · `[]` | Sessions at once on this computer, once any `[machine.*]` table exists. Label it `computer-use` only if GUI work may take over this screen |
-| `machine.<name>.hc` · `cap` · `harnesses` | written by `loom frame` | Its name in `hc machine ls`, Sessions at once there, and the Harnesses found. A line you write yourself wins |
+| `machine.<name>.hc` · `cap` · `harnesses` | written by `loom frame` | Its name in `hc machine ls`, Sessions at once there, and the Harnesses found. A line you write yourself wins. A Helper always takes one Session at a time |
+| `machine.<name>.helper` | written by `loom frame --pair` | `true`: weave runs there too and does the work (v0.31). The pairing code is never in this file |
 | `machine.<name>.labels` · `harness.<h>.computer_use` | unset | Yours; loom never sets them. `["computer-use"]` and `true` let GUI work go there |
 | `machine.<name>.os` · `sh` | written by `loom frame` | Only for a Windows PC: `"windows"`, and where Git's `sh.exe` is |
 | `machine.<name>.copy` · `ssh` | `[]` · from hc | Untracked, git-ignored files to send there, such as `[".env.test"]`; the SSH target, if hc doesn't give one |

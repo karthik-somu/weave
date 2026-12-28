@@ -10,7 +10,7 @@ from pathlib import Path
 
 from on_unix import alive, born, end_tree, let_go, lock, lock_file, program, python, shell, start, table, tools, zone  # noqa: F401  (system.py takes them from here)
 
-UNIT = "weave-queue"
+WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer"}
 
 
 def _ctl(*args: str) -> subprocess.CompletedProcess | None:
@@ -25,9 +25,9 @@ def _ctl(*args: str) -> subprocess.CompletedProcess | None:
         return None
 
 
-def _units() -> tuple[Path, Path]:
+def _units(which: str) -> tuple[Path, Path]:
     d = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "systemd" / "user"
-    return d / f"{UNIT}.service", d / f"{UNIT}.timer"
+    return d / f"weave-{which}.service", d / f"weave-{which}.timer"
 
 
 def timer_missing() -> str:
@@ -36,8 +36,8 @@ def timer_missing() -> str:
     return "" if r and r.returncode == 0 else "there is no systemd for your account here"
 
 
-def timer_name() -> str:
-    return str(_units()[1])
+def timer_name(which: str = "queue") -> str:
+    return str(_units(which)[1])
 
 
 def timer_note() -> str:
@@ -47,8 +47,8 @@ def timer_note() -> str:
     return out
 
 
-def timer_there() -> bool:
-    return _units()[1].exists()
+def timer_there(which: str = "queue") -> bool:
+    return _units(which)[1].exists()
 
 
 def _word(x: str) -> str:
@@ -56,32 +56,32 @@ def _word(x: str) -> str:
     return '"' + x.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("\n", "\\n") + '"'
 
 
-def timer_install(argv: list[str], env: dict, log: Path, every: int) -> str:
+def timer_install(argv: list[str], env: dict, log: Path, every: int, which: str = "queue") -> str:
     """'' when the timer runs, else why not."""
-    service, timer = _units()
+    service, timer = _units(which)
     service.parent.mkdir(parents=True, exist_ok=True)
     _ctl("stop", timer.name)
     service.write_text("\n".join([
-        "[Unit]", "Description=weave's Queue script", "", "[Service]", "Type=oneshot",
+        "[Unit]", f"Description=weave's {WHAT[which]}", "", "[Service]", "Type=oneshot",
         "KillMode=process",                        # a Session it started goes on when the step ends
         "ExecStart=" + " ".join(_word(x).replace("$", "$$") for x in argv),
         *(f"Environment={_word(f'{k}={v}')}" for k, v in env.items()),
         f"StandardOutput=append:{str(log).replace('%', '%%')}", f"StandardError=append:{str(log).replace('%', '%%')}", ""]), encoding="utf-8")
     timer.write_text("\n".join([
-        "[Unit]", "Description=weave's Queue script, while an Unattended run goes on", "", "[Timer]", "OnActiveSec=1s",
+        "[Unit]", f"Description=weave's {WHAT[which]}", "", "[Timer]", "OnActiveSec=1s",
         f"OnUnitInactiveSec={every}s", "AccuracySec=5s", "", "[Install]", "WantedBy=timers.target", ""]), encoding="utf-8")
     for args in (("daemon-reload",), ("enable", timer.name), ("restart", timer.name)):
         r = _ctl(*args)
         if not r or r.returncode:
             why = (r.stderr or r.stdout).strip()[-200:] if r else "systemctl gave no answer"
-            timer_remove()
+            timer_remove(which)
             return why or f"systemctl exit {r.returncode}"
     return ""
 
 
-def timer_remove() -> bool:
+def timer_remove(which: str = "queue") -> bool:
     """A step may remove its own timer: only the timer is stopped, and the step under way ends by itself."""
-    service, timer = _units()
+    service, timer = _units(which)
     was = timer.exists()
     if was or service.exists():
         _ctl("disable", "--now", timer.name)
@@ -93,9 +93,9 @@ def timer_remove() -> bool:
     return was
 
 
-def timer_start() -> None:
+def timer_start(which: str = "queue") -> None:
     """Start the next step now. systemd ignores this while one runs."""
-    _ctl("start", "--no-block", _units()[0].name)
+    _ctl("start", "--no-block", _units(which)[0].name)
 
 
 def notify(title: str, text: str) -> None:

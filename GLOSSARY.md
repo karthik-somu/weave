@@ -49,7 +49,7 @@ An app the user has open that can run Sessions in many Harnesses and show them, 
 _Avoid_: provider, multiplexer, IDE (on its own)
 
 **Machine**:
-A computer weave can run Sessions on: the main machine, where `/weave-run` runs and all state lives, or a worker that herdr reaches. A Windows PC is a worker that takes only Tickets chosen for it. The user adds workers; loom only uses them.
+A computer weave can run Sessions on: the main machine, where `/weave-run` runs and all state lives, or a worker, which is worked by its own Helper or reached through herdr. A Windows PC is a worker that takes only Tickets chosen for it. The user adds workers; loom only uses them.
 _Avoid_: node (that is where the product runs), host, server, remote
 
 **Helper**:
