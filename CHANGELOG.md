@@ -3,6 +3,10 @@
 
 Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
+## 2026-12-28
+
+- ADR-0043 Another computer is worked by weave's own helper, and code reaches it through GitHub, a shared folder or herdr · accepted
+
 ## 2026-12-27
 
 - ADR-0040 loom merges into the base branch only where the user switched it on · accepted

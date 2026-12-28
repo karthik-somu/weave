@@ -52,6 +52,10 @@ _Avoid_: provider, multiplexer, IDE (on its own)
 A computer weave can run Sessions on: the main machine, where `/weave-run` runs and all state lives, or a worker that herdr reaches. A Windows PC is a worker that takes only Tickets chosen for it. The user adds workers; loom only uses them.
 _Avoid_: node (that is where the product runs), host, server, remote
 
+**Helper**:
+weave running on another computer without a model. It does the jobs its one paired main computer gives it, and never chooses Tickets or merges.
+_Avoid_: agent, worker script, daemon
+
 **Needs**:
 What a Ticket's work needs of the Machine it runs on: `computer-use` (a screen to control), `you-look` (the user's eyes), `windows` (it is then checked there too), or another label.
 _Avoid_: requirements, capabilities
