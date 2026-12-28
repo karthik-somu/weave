@@ -160,6 +160,10 @@ _Avoid_: paused, stuck, on hold
 What a subscription lets the user use before it resets. One subscription can have several at once, such as a 5-hour and a weekly one.
 _Avoid_: budget, quota, tokens, Token mode (that is how much detail weave pays for)
 
+**Paid use**:
+Use of a Harness that costs money beyond its subscription, through an API key or through credits. weave's limit for it is 0 unless the user allows it for that Harness, and always 0 in an Unattended run.
+_Avoid_: overage, extra usage, API usage
+
 **Breaking review**:
 The part of a high-risk Ticket's review that tries to make the work fail. A problem it reports counts only with a failing test, or exact steps that reproduce it.
 _Avoid_: adversarial agent, red team, attack
