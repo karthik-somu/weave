@@ -1,6 +1,6 @@
 # Another computer is worked by weave's own helper, and code reaches it through GitHub, a shared folder or herdr
 
-**Status:** accepted, built in v0.31 (decided in a grilling session on 2026-12-28). Details are in `docs/proposals/v0-31.md`. This amends ADR-0023, which reached Machines through herdr only and rejected both GitHub and a shared drive for moving code, and ADR-0033: with a Helper on a PC, a Ticket that needs Windows is reviewed there too, by a separate Session.
+**Status:** accepted, built in v0.31 (decided in a grilling session on 2026-12-28). Details are in `docs/proposals/v0-31.md`. This amends ADR-0023, which reached Machines through herdr only and rejected both GitHub and a shared drive for moving code, and ADR-0033: with a Helper on a PC, a Ticket that needs Windows is reviewed there too, by a separate Session. ADR-0044 amends this: unattended work goes into the user's app once the guards hold there.
 
 People already have ways to work on several computers: T3 Code, Orca or herdr. T3 and Orca can start a Session on another computer, but no way was found for loom to run a check there through T3 without an agent in between, so the result would pass through a model.
 
