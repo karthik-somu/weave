@@ -12,7 +12,6 @@ from pathlib import Path
 
 from on_unix import alive, born, end_tree, let_go, lock, lock_file, program, python, shell, start, table, tools, zone  # noqa: F401  (system.py takes them from here)
 
-LABEL = "com.weave.queue"
 SETTLE = 1                  # seconds between a step letting go of its lock and launchd seeing it end
 
 
@@ -20,8 +19,12 @@ def _launchctl() -> str | None:
     return shutil.which("launchctl")
 
 
-def _plist() -> Path:
-    return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+def _label(which: str) -> str:
+    return f"com.weave.{which}"
+
+
+def _plist(which: str) -> Path:
+    return Path.home() / "Library" / "LaunchAgents" / f"{_label(which)}.plist"
 
 
 def timer_missing() -> str:
@@ -29,25 +32,25 @@ def timer_missing() -> str:
     return "" if _launchctl() else "there is no launchd here"
 
 
-def timer_name() -> str:
-    return str(_plist())
+def timer_name(which: str = "queue") -> str:
+    return str(_plist(which))
 
 
 def timer_note() -> str:
     return ""
 
 
-def timer_there() -> bool:
-    return _plist().exists()
+def timer_there(which: str = "queue") -> bool:
+    return _plist(which).exists()
 
 
-def timer_install(argv: list[str], env: dict, log: Path, every: int) -> str:
+def timer_install(argv: list[str], env: dict, log: Path, every: int, which: str = "queue") -> str:
     """'' when the timer runs, else why not."""
-    exe, p = _launchctl(), _plist()
+    exe, p = _launchctl(), _plist(which)
     p.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([exe, "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
+    subprocess.run([exe, "bootout", f"gui/{os.getuid()}/{_label(which)}"], capture_output=True)
     p.write_bytes(plistlib.dumps({
-        "Label": LABEL, "ProgramArguments": argv, "StartInterval": every, "RunAtLoad": True,
+        "Label": _label(which), "ProgramArguments": argv, "StartInterval": every, "RunAtLoad": True,
         "WorkingDirectory": str(Path.home()),      # not the project: it may be renamed, and then nothing would start
         "AbandonProcessGroup": True,               # a Session it started goes on when the step ends
         "EnvironmentVariables": env, "StandardOutPath": str(log), "StandardErrorPath": str(log)}))
@@ -60,23 +63,23 @@ def timer_install(argv: list[str], env: dict, log: Path, every: int) -> str:
     return (r.stderr or r.stdout).strip()[-200:] or f"launchctl exit {r.returncode}"
 
 
-def timer_remove() -> bool:
+def timer_remove(which: str = "queue") -> bool:
     """The last thing a step does, since launchd ends the job it removes."""
-    p = _plist()
+    p = _plist(which)
     was = p.exists()
     p.unlink(missing_ok=True)
     if was and (exe := _launchctl()):
         sys.stdout.flush()
-        subprocess.run([exe, "bootout", f"gui/{os.getuid()}/{LABEL}"], capture_output=True)
+        subprocess.run([exe, "bootout", f"gui/{os.getuid()}/{_label(which)}"], capture_output=True)
     return was
 
 
-def timer_start() -> None:
+def timer_start(which: str = "queue") -> None:
     """Start the next step now. launchd ignores this while one runs."""
     if exe := _launchctl():
         time.sleep(SETTLE)
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run([exe, "kickstart", f"gui/{os.getuid()}/{LABEL}"], capture_output=True, timeout=20)
+            subprocess.run([exe, "kickstart", f"gui/{os.getuid()}/{_label(which)}"], capture_output=True, timeout=20)
 
 
 def notify(title: str, text: str) -> None:

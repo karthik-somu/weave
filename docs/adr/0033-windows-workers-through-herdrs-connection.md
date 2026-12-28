@@ -1,6 +1,6 @@
 # Windows workers get their commits through herdr's connection, and Windows Tickets are checked there
 
-**Status:** accepted (decided in a grilling session on 2026-12-23), built in v0.26, not yet tried with an agent on a real PC. Details and test results are in `docs/proposals/windows-workers.md`. This extends ADR-0023 (Machines).
+**Status:** accepted (decided in a grilling session on 2026-12-23), built in v0.26, not yet tried with an agent on a real PC. Details and test results are in `docs/proposals/windows-workers.md`. This extends ADR-0023 (Machines). Amended by ADR-0043 (2026-12-28): where a PC has weave's Helper, a Ticket that needs Windows is reviewed there too.
 
 ADR-0023 assumes that a worker has a Unix shell, a home folder starting with `/`, and SSH that git can use without a password. The user's second computer is a Windows 11 PC. herdr runs on it natively and connects to it, but git over SSH is refused without a password there, and `sh` isn't on its PATH.
 

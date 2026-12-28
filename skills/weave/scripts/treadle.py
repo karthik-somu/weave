@@ -25,6 +25,7 @@ import allowance as AL
 import breaking as B
 import harness as H
 import hubs
+import machines as MA
 import pulls
 import runtime
 import spool
@@ -212,14 +213,14 @@ class Turn:
         others = [x for n in self.loom.profiles if n != name and n in H.UNATTENDED and (x := latest(self.reading(n), self.rules, self.at)) is not None]
         return min(others, default=(self.run["until"] or self.at) - 24 * AL.HOUR)
 
-    def choose(self, rec, t, role: str, tier: str, avoid: tuple[str, str], busy: dict, reading: int) -> H.Choice:
+    def choose(self, rec, t, role: str, tier: str, avoid: tuple[str, str], busy: dict, reading: int, on=None) -> H.Choice:
         """In place of loom's ordinary choice: the pin, the user's list for this kind of work, then what would lapse first."""
         kind = "review" if role in ("reviewer", "prover") else (t.types or ["code"])[0]
-        profs = rec.profiles
+        profs = MA.profiles(on, rec.cfg) if on else rec.profiles        # one Allowance per subscription, whichever computer uses it (ADR-0043)
         if t.get("last try") and kind != "review" and any(p.models.get("deep") for p in profs.values()):
             tier = "deep"
         prefer = (self.rules.get("prefer") or {}).get(kind) or None
-        press = {n: AL.lapsing(self.reading(n), self.at, self.rules["reserve"]) for n in profs if n in H.UNATTENDED and (profs[n].installed or n == rec.harness)}
+        press = {n: AL.lapsing(self.reading(n), self.at, self.rules["reserve"]) for n in profs if n in H.UNATTENDED and (on or profs[n].installed or n == rec.harness)}
 
         tried = stumbled(rec, t.id, role)
 
@@ -227,7 +228,7 @@ class Turn:
             return self.out(name, model) or ("its last Session here ended without finishing" if (name, H.flag_model(model) or model) in tried else "")
 
         def pick(tier: str) -> H.Choice:
-            return H.choose(profs, rec.cfg, rec.harness, tier=tier, size=t.size or "M", role=role, reading=reading, busy=busy, prefer=prefer,
+            return H.choose(profs, rec.cfg, "" if on else rec.harness, have=set(on.harnesses) if on else None, tier=tier, size=t.size or "M", role=role, reading=reading, busy=busy, prefer=prefer,
                             pinned=t.get("harness").strip("` ") if role in ("implementer", "test-author") else "",
                             avoid_harness=avoid[0], avoid_model=avoid[1], out=out, press=press)
         got = pick(tier)
@@ -283,7 +284,14 @@ class Turn:
     def collect(self) -> bool:
         moved = False
         for rec in self.records:
+            far = any(m.helper for m in rec.machines.values())
             for i, t in self.queued(rec).items():
+                if far and t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION", "BLOCKED"):
+                    for line in self.api.look_after(rec, t):
+                        self.say(line)
+                    if (p := U.parked(t)) and p[0] == "away":
+                        self.waits[f"{rec.mark(i)}'s computer to be back"] = 0
+                    self.api.mirror_note(rec, t)
                 if t.state not in ("IN_PROGRESS", "AWAITING_VERIFICATION"):
                     continue
                 role, st, _ = self.api.live_session(rec, t)
@@ -464,7 +472,8 @@ class Turn:
             return False
         w = self.reading(s["harness"]).long() if s.get("harness") else None
         L.edit_session(rec, t, s, round=t.attempts + 1, collected=False, **({"dispatched_week": w.used} if w else {}))
-        self.say(f"started the {s['role']} of {rec.mark(t.id)} on {s['harness']} · {s['model']}")
+        self.say(f"started the {s['role']} of {rec.mark(t.id)} on {s['harness']} · {s['model']}"
+                 + (f" on {s['machine']}, in no app: {H.NO_LIMIT}" if s.get("route") == "helper" else ""))
         return True
 
     def builds(self) -> bool:
@@ -583,6 +592,8 @@ def from_before(rec, t, s: dict, api) -> bool:
 
 def ended(s: dict) -> tuple[tuple[str, float] | None, list[str], str]:
     """(the limit that stopped it, permissions it was denied, its last words) from a Session's log."""
+    if got := s.get("over"):             # its Helper read it there (ADR-0043)
+        return tuple(got[0]) if got[0] else None, got[1], got[2]
     try:
         log = Path(s["ref"]).with_suffix(".log")
         with open(log, "rb") as f:
@@ -609,7 +620,8 @@ def low_disk(rec, gb: float) -> str:
 def beside(rec, t) -> str:
     """Why a build may not start beside the ones that run in its repo, or ''. What can't be told apart runs one at a time."""
     repo = rec.repo_of(t)
-    busy = [x for x in rec.tickets().values() if x.id != t.id and rec.repo_of(x) == repo and (x.state == "IN_PROGRESS" or rec.claim_live(rec.claim(x.id)))]
+    busy = [x for x in rec.tickets().values() if x.id != t.id and rec.repo_of(x) == repo and (x.state == "IN_PROGRESS" or rec.claim_live(rec.claim(x.id)))
+            and not (rec.claim(x.id) or {}).get("helper")]          # a Helper has test stacks of its own
     if not busy:
         return ""
     who = ", ".join(x.id for x in busy)
@@ -759,7 +771,7 @@ def at_work(rec, t, api) -> bool:
     """A Session of the run works on it, or has ended since and is collected next time."""
     role, st, _ = api.live_session(rec, t) if t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION") else ("", "", "")
     s = api.session_of(rec, t, role) if role else {}
-    return st == "working" or bool(s.get("route") == "background" and s.get("ref") and not s.get("collected"))
+    return st == "working" or bool(s.get("route") in ("background", "helper") and s.get("ref") and not s.get("collected"))
 
 
 def settle(loom, api, turn: Turn) -> None:
@@ -837,7 +849,7 @@ def begin(loom, api, a) -> None:
         ok, no_yes = rec.approved_features(), rec.waits_for_yes()
         tix = rec.tickets()
         open_ = {i: t for i, t in tix.items() if t.state not in U.FINAL and (not a.features or t.feature in a.features or rec.mark(t.feature) in a.features)}
-        kept = {i: why for i, t in open_.items() if (why := "its plan isn't approved" if t.feature not in ok or i in no_yes else U.held(t))}
+        kept = {i: why for i, t in open_.items() if (why := "its plan isn't approved" if t.feature not in ok or i in no_yes else U.held(t, rec))}
         kept |= {i: "it builds on one that is kept out" for i in U.behind(tix, set(kept)) if i in open_ and i not in kept}
         tickets |= {rec.mark(i): t.scope for i, t in open_.items() if i not in kept}
         out_of += [f"{rec.mark(i)}: {why}" for i, why in kept.items()]

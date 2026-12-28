@@ -35,8 +35,9 @@ GONE = ("weave-status",)       # replaced by /unravel and /weave-run in v0.5.0
 RECORD = "install.json"        # in the copy: its version, and where its links are
 PARTS = {"mac": ("on_unix.py", "on_mac.py"), "linux": ("on_unix.py", "on_linux.py"), "windows": ("on_windows.py",)}
 # What weave keeps in ~/.weave beside the copy. Anything else there is another computer's work (ADR-0023) and stays.
-STATE = ("allowances.json", "base-merge.json", "bin", "computer-id", "locks", "queue-timer.json", "queue.json", "queue.lock",
+STATE = ("allowances.json", "base-merge.json", "bin", "computer-id", "locks", "helper", "helper-timer.json", "mail", "outposts", "paired.json", "queue-timer.json", "queue.json", "queue.lock",
          "queue.log", "welcome.html", "welcomed")
+TIMERS = ("queue", "helper")
 CALLS = """First command, in the Harness you use (open a repo there first):
   Claude Code    /weave <objective>     (reads ~/.claude/skills)
   Codex          $weave <objective>     (type $ to mention a skill; reads ~/.agents/skills)
@@ -184,6 +185,9 @@ def busy() -> str:
 def refuse_if_busy(what: str) -> None:
     if root := busy():
         raise InstallError(f"an Unattended run goes on in {root}, so weave isn't {what} now. Wait until it is done, or end it there with `loom treadle --stop`")
+    import helper
+    if what_for := helper.at_work():
+        raise InstallError(f"this computer's Helper has {what_for} for your main computer, so weave isn't {what} now. Wait until it is done, or turn it off with `loom heddle --off`")
 
 
 def missing() -> list[str]:
@@ -324,15 +328,16 @@ def uninstall(go: bool) -> None:
     stays = f"{base()} stays, with work other computers sent here: {', '.join(rest)}" if rest else ""
     if not go:
         print("\n".join(["this removes weave from this computer:", f"  {app()} (weave {was['version']})", *(f"  {x}" for x in links),
-                         *(f"  {p}" for p in state), *([f"  the timer {system.timer_name()}"] if system.timer_there() else []),
+                         *(f"  {p}" for p in state), *(f"  the timer {system.timer_name(w)}" for w in TIMERS if system.timer_there(w)),
                          "Your projects keep their .orchestrator/ folders.", *([stays] if stays else []),
                          f"To do it, run it yourself: {loom_line('uninstall', '--go')}"]))
         return
     refuse_if_busy("removed")
-    if system.timer_there():
-        system.timer_remove()
-        if system.timer_there():
-            raise InstallError(f"the timer {system.timer_name()} can't be removed, so nothing was")
+    for which in TIMERS:
+        if system.timer_there(which):
+            system.timer_remove(which)
+            if system.timer_there(which):
+                raise InstallError(f"the timer {system.timer_name(which)} can't be removed, so nothing was")
     os.chdir(Path.home())          # no folder that anything is in can be removed on Windows
     take_links(dests)
     for p in [base() / "app.new", base() / "app.old", app(), *state]:

@@ -388,10 +388,38 @@ else echo "{{}}"; fi''')
         self.assertLess(self.log().index("worktree ps"), self.log().index("agent launch"))
         self.assertFalse(H.orca_sees(str(self.bin / "orca"), Path("/nowhere"), 0.2))
 
+    def test_orca_follows_a_chat_and_a_terminal(self):
+        """Orca opens one or the other for `agent launch`, as its settings say (seen 2026-12-28)."""
+        said = {"agent list": {"agents": [{"terminalHandle": "term_1", "state": "waiting"}, {"terminalHandle": "term_2", "state": "working"},
+                                          {"terminalHandle": "term_3", "state": "idle"}]},
+                "terminal list": {"terminals": [{"handle": f"term_{n}"} for n in range(1, 5)]},
+                "agent show": {"places": [{"state": "idle"}]}}
+
+        def run(cmd, **kw):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": said[" ".join(cmd[1:3])]}), "")
+        with mock.patch.object(H, "host_bin", lambda n: "orca"), mock.patch.object(H.subprocess, "run", run):
+            at = [H.session_state("orca", f"term_{n}", "terminal") for n in range(1, 6)]
+            self.assertEqual([x for x, _ in at], ["stopped", "working", "stopped", "working", "ended"])
+            self.assertEqual(at[0][1], "it is waiting for an answer in Orca")
+            self.assertEqual(H.session_state("orca", "s1", "agent"), ("stopped", "its chat in Orca is idle"))
+            said["agent show"]["places"] = []
+            self.assertEqual(H.session_state("orca", "s1", "agent")[0], "ended")
+
+    def test_orca_is_found_inside_its_app_on_windows(self):
+        """Its installer there leaves the PATH alone (seen on a PC, 2026-12-28)."""
+        exe = Path(self.tmp.name) / "Programs/Orca/resources/bin/orca.exe"
+        exe.parent.mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.tmp.name, "ORCA_CLI_COMMAND": ""}), mock.patch.object(H.system, "WINDOWS", True), \
+                mock.patch.object(H.system, "NAME", "windows"), mock.patch.object(H.shutil, "which", lambda *a, **k: None):
+            self.assertIsNone(H.host_bin("orca"))
+            exe.write_text("")
+            self.assertEqual(H.host_bin("orca"), str(exe))
+
     def test_orca_cli_inside_the_mac_app_when_not_on_path(self):
         app = Path(self.tmp.name) / "Orca.app/Contents/Resources/bin"; app.mkdir(parents=True)
         cli = fake_bin(app, "orca")
-        with mock.patch.dict(H.HOSTS["orca"], {"bundle": [str(cli)]}), mock.patch.object(H.system, "NAME", "mac"):
+        with mock.patch.dict(H.HOSTS["orca"], {"bundle": [str(cli)]}), mock.patch.object(H.system, "NAME", "mac"), \
+                mock.patch.object(H.system, "WINDOWS", False):
             self.assertEqual(H.host_bin("orca"), str(cli))
 
     def test_orca_launch_uses_agent_launch_and_passes_model_only_where_honoured(self):
@@ -407,7 +435,48 @@ else echo "{{}}"; fi''')
         self.assertNotIn("--model gem-x", self.log())
         self.assertIn("own model setting", res.get("note", ""))
 
+    def test_orca_says_when_an_agent_didnt_get_its_brief(self):
+        """Its agent stood at a question for the user, and Orca gave up on it after 60 s (seen 2026-12-28)."""
+        out = {"result": {"outcome": {"kind": "terminal", "handle": "term_1"}, "prompt": {"delivery": "submit", "outcome": "not-delivered"}}}
+        with mock.patch.object(H, "host_bin", lambda n: "orca"), mock.patch.object(H, "orca_sees", lambda *a: True), \
+                mock.patch.object(H, "_run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")):
+            with self.assertRaisesRegex(H.HarnessError, "only you can answer.*start the Ticket again"):
+                H.launch_orca(H.Profile("claude-code"), "haiku", Path(self.tmp.name), "the brief", {}, environ={})
+            out["result"]["prompt"]["outcome"] = "handed-to-terminal"
+            self.assertEqual(H.launch_orca(H.Profile("claude-code"), "haiku", Path(self.tmp.name), "the brief", {}, environ={})["ref"], "term_1")
+
+    def test_an_app_that_doesnt_answer_is_said_without_the_brief(self):
+        with mock.patch.object(H.subprocess, "run", mock.Mock(side_effect=subprocess.TimeoutExpired("x", 100))), self.assertRaises(H.HarnessError) as e:
+            H._run(["orca", "--prompt", "word " * 500])
+        self.assertLess(len(str(e.exception)), 260)
+        self.assertIn("no answer in 100 s", str(e.exception))
+
     # herdr
+    def test_a_brief_waits_until_the_user_answered_the_terminals_question(self):
+        """Claude Code asks whether to trust a new folder, and `hc send` refuses while it does (seen 2026-12-28)."""
+        said = iter([("run", {}), ("wait", {"reason": "status", "status": "blocked"}), ("get", {"status": {"state": "blocked"}}), ("get", {"status": "idle"}),
+                     ("wait", {"reason": "status", "status": "idle"}), ("send", {})])
+        did = []
+
+        def run(cmd, **kw):
+            did.append(cmd[1])
+            what, d = next(said)
+            self.assertEqual(what, cmd[1])
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(d), "")
+        with mock.patch.object(H, "host_bin", lambda n: "hc"), mock.patch.object(H, "_run", run), mock.patch.object(H, "HC_ANSWER_POLL", 0):
+            self.assertEqual(H.herdr_sequence("/w", "a", "the brief", ["claude"]), 0)
+        self.assertEqual(did, ["run", "wait", "get", "get", "wait", "send"])
+
+    def test_a_question_nobody_answers_gets_no_brief(self):
+        did = []
+
+        def run(cmd, **kw):
+            did.append(cmd[1])
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"reason": "status", "status": "blocked"}), "")
+        with mock.patch.object(H, "host_bin", lambda n: "hc"), mock.patch.object(H, "_run", run), mock.patch.object(H, "HC_ANSWER_WAIT", -1):
+            self.assertEqual(H.herdr_sequence("/w", "a", "the brief", []), 1)
+        self.assertNotIn("send", did)
+
     def test_opencode_gets_its_model_through_inline_config(self):
         argv = H.agent_argv(H.Profile("opencode"), "opencode", "opencode/flint")
         self.assertEqual(argv, ["env", 'OPENCODE_CONFIG_CONTENT={"model": "opencode/flint"}', "opencode", "--standalone"])

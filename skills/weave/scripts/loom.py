@@ -48,6 +48,9 @@ import status as ST  # noqa: E402  (sibling module: STATUS.md, ADR-0024)
 import harness as H  # noqa: E402  (sibling module: Harness profiles, routing and Hosts, ADR-0018)
 import models as M  # noqa: E402  (sibling module: context windows from published data)
 import machines as MA  # noqa: E402  (sibling module: other computers through herdr, and placement, ADR-0023)
+import mail  # noqa: E402  (sibling module: signed jobs and results between computers, ADR-0043)
+import helper  # noqa: E402  (sibling module: weave on a computer that works for the main one, ADR-0043)
+import outpost  # noqa: E402  (sibling module: the main computer's side of a Helper, ADR-0043)
 import ply  # noqa: E402  (sibling module: SHARED.md and SPECIALTY.md, ADR-0034)
 import hubs  # noqa: E402  (sibling module: a record per repo, Hub tasks and seats, ADR-0035)
 import rehome  # noqa: E402  (sibling module: an ADR-0011 Hub's records into its repos, ADR-0035)
@@ -90,7 +93,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.30.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.31.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json"]
@@ -168,7 +171,13 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   lead PLACE --join | --note F | --leave | --done   what that Session runs itself
   seat [AREA] [--take | --leave]  who manages this repo or Area; one Session at a time (managing Session)
   host [orca --allow]          Harness profiles and Hosts / set Orca up    (where work can run)
-  frame <machine>              check another computer herdr reaches and write its [machine.<name>] entry (machines)
+  frame <machine>              check another computer and write its [machine.<name>] entry (machines)
+  frame <machine> --pair --through folder:PATH|github|herdr   make the pairing code for a Helper there (the user, in a terminal)
+  frame <machine> --go         the user's yes to copy this project there and to its commands (the user, in a terminal)
+  frame <machine> --off|--on   give that Helper no work, and tell it to stop / may get work again
+  heddle                       on the other computer: what its Helper does now, needs no repo (Helper, ADR-0043)
+  heddle --join PLACE [--app t3|orca|herdr]   pair it: a folder, github:owner/name or herdr (the user, in a terminal)
+  heddle --off | --on | --leave | --also PLACE | --app A   stop / go on / work for nobody / one more place / another app
   welcome [topic] [--first]    open the Start here page (--first: once per computer) (welcome, help)
   wait <ID>... [--timeout S]   block until a Session reports or stops, then collect (wait, no tokens)
   update [--from FILE]         get the newest release for this computer, when you ask for it (update)
@@ -586,7 +595,8 @@ ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top o
 # [machines]
 # screenshots = 3  # the most evidence screenshots a computer-use Ticket brings back (high mode: 10)
 
-# Machines (ADR-0023): other computers herdr reaches. You add one with `hc machine add`, then `loom frame <name>`
+# Machines: other computers. One with weave on it works through a Helper (ADR-0043): `loom frame <name> --pair --through …`.
+# One that herdr reaches needs no weave there (ADR-0023): you add it with `hc machine add`. Then `loom frame <name>`
 # writes its [machine.<name>] table; labels and computer_use are yours to set. With no [machine.*] table, none of this runs.
 # [machine.main]            # the computer running /weave-run
 # cap = 2                   # Sessions at once here
@@ -668,6 +678,7 @@ class Loom:
         self._redactor: redact.Redactor | None = None
         self._cf: dict[str, dict] = {}
         self._hc: dict | None = None            # {"lines": …}: `hc machine ls`, asked once per command or poll
+        self._posts: dict[str, outpost.Outpost] = {}      # a Machine's name → its Helper, as this computer knows it (ADR-0043)
         self.waiting: dict[str, str] = {}       # Tickets the last frontier held back for a Machine, and why
         self.held: dict[str, str] = {}          # Features the last frontier held back for a Hub task's order, and why
         self._kids: list[Loom] | None = None
@@ -898,7 +909,7 @@ class Loom:
                 busy[c.get("harness", "")] = busy.get(c.get("harness", ""), 0) + 1
         tier = "standard" if role in {"reviewer", "prover"} else t.tier
         if self.queue is not None:
-            return self.queue.choose(self, t, role, tier, avoid, busy, reading_tokens(self, t, role))
+            return self.queue.choose(self, t, role, tier, avoid, busy, reading_tokens(self, t, role), on if on is not None and not on.main else None)
         worker = on is not None and not on.main
         return H.choose(MA.profiles(on, self.cfg) if worker else self.profiles, self.cfg, "" if worker else self.harness,
                         have=set(on.harnesses) if worker else None, screen=screen, tier=tier, size=t.size or "M", role=role,
@@ -916,7 +927,24 @@ class Loom:
     # -- Machines (v0.21, ADR-0023); every path here starts from `machines`, which is {} without a [machine.*] table
     @property
     def machines(self) -> dict[str, MA.Machine]:
-        return MA.load(self.cfg) if self.queue is None else {}   # an Unattended run works on this computer only
+        ms = MA.load(self.cfg)
+        for m in ms.values():
+            if m.helper:
+                if m.name not in self._posts:
+                    self._posts[m.name] = outpost.Outpost(self, m)
+                m.post = self._posts[m.name]
+        if self.queue is None:
+            return ms
+        # an Unattended run works on this computer, and on others only through a Helper (ADR-0043)
+        ms = {n: m for n, m in ms.items() if m.main or m.helper}
+        if len(ms) < 2:
+            return {}
+        ms[MA.MAIN].cap = self.queue.slots
+        return ms
+
+    def forget_config(self) -> None:
+        self._cfg = None
+        self._posts.clear()
 
     def hc_lines(self, fresh: bool = False) -> dict | None:
         if self._hc is None or fresh:
@@ -977,7 +1005,10 @@ class Loom:
                 load[x["machine"]] = load.get(x["machine"], 0) + 1
 
         def free(m: MA.Machine, screen: bool) -> str:
-            if not m.main:
+            if m.helper:
+                if not planning and (why := m.post.down() or m.post.cant(self.repo_of(t))):
+                    return why
+            elif not m.main:
                 if not planning and (why := MA.offline(m, self.hc_lines())):
                     return why
                 if not planning and not m.windows and not MA.ssh_target(m, self.hc_lines()):
@@ -1442,6 +1473,8 @@ class Loom:
         if c.get("by") == "loom":
             if c.get("ended"):
                 return False
+            if c.get("helper"):      # its Helper says when it ended, and only the user frees it otherwise (ADR-0043)
+                return True
             last = parse_iso(c["beat"]).timestamp()
             with contextlib.suppress(OSError):
                 last = max(last, (Path(c.get("worktree", "")) / NOTE_DIR / "handover.md").stat().st_mtime)
@@ -2048,7 +2081,8 @@ class Loom:
         tix = tix if tix is not None else self.snapshot()["tickets"]
         busy = [t for t in tix.values() if t["state"] == "IN_PROGRESS" or t["claim_live"]]
         elsewhere = self.busy_elsewhere()
-        slots = (self.c("run", "concurrency", 3) if self.only is None else self.queue.slots) - len(busy) - len(elsewhere)
+        slots = (self.c("run", "concurrency", 3) if self.only is None else self.queue.slots) \
+            - len(busy) - len(elsewhere)
         fixing = U.fixing(tix)
         rest = U.behind(tix, fixing) if fixing else set()
         taken = [o for t in busy for o in t["owns"]]
@@ -4692,6 +4726,9 @@ def cmd_shuttle(loom: Loom, a) -> None:
         s = loom.snapshot()
         c = loom.claim(t.id)
         again = a.force and t.state == "IN_PROGRESS" and c and c.get("by") == "loom"
+        if again and c.get("helper") and loom.claim_live(c):
+            raise LoomError(f"{t.id} is on {c['machine']}, and its Session may still run there, so --force doesn't start a second one. "
+                            f"{outpost.how_elsewhere(t.id)}")
         if t.state == "IN_PROGRESS" and c and c.get("by") == "loom" and not again:
             raise LoomError(f"{t.id} is already dispatched to {c['agent']} (started {ago(c['started'])}). If that Session "
                             f"never started, `loom shuttle {t.id} --force` dispatches it again")
@@ -4755,9 +4792,10 @@ class Dispatch:
         self.machine: MA.Machine | None = None      # the worker, or None for this machine
         self.screen = False                         # a computer-use Session: it takes that Machine's screen
         self.rwt = self.pushed = ""                 # its worktree on the worker, and the commit loom sent there
+        self.job: dict = {}                         # for a Helper: the job to send (ADR-0043)
 
     def where(self) -> dict:
-        return {"machine": self.place.machine.name} if self.place else {}
+        return {"machine": self.place.machine.name, **({"helper": True} if self.machine and self.machine.helper else {})} if self.place else {}
 
     def extra(self, loom: Loom) -> list[str] | None:
         """Launch flags: computer-use tools only for a Ticket that needs them, whenever Machines are configured."""
@@ -4783,7 +4821,8 @@ def plan_dispatch(loom: Loom, t: Ticket, role: str, avoid: tuple[str, str] = (""
         if not pl.machine:
             raise LoomError(f"{t.id}: its {role} waits for a Machine: {'; '.join(pl.skipped)}")
         worker = None if pl.machine.main else pl.machine
-        rt, host, notes = ("herdr", "herdr", []) if worker else H.route(loom.cfg, pl.choice.profile, loom.harness, loom.tier)
+        rt, host, notes = ("helper", None, []) if worker and worker.helper else ("herdr", "herdr", []) if worker else \
+            ("background", None, []) if loom.queue is not None else H.route(loom.cfg, pl.choice.profile, loom.harness, loom.tier)
         d = Dispatch(loom, t, role, pl.choice, rt, host, [*pl.skipped, *notes])
         d.place, d.machine, d.screen = pl, worker, role == "implementer" and MA.SCREEN in t.needs
         if d.screen and d.harness == "claude-code":
@@ -4794,6 +4833,8 @@ def plan_dispatch(loom: Loom, t: Ticket, role: str, avoid: tuple[str, str] = (""
         s = max((session_of(loom, t, r) for r in ("implementer", "test-author")), key=lambda s: s.get("dispatched", ""))
         if s.get("kept") and s.get("machine") != pl.machine.name:
             d.notes.append(f"{s['machine']} still holds {s['kept']} for {t.id}; this Session goes on without them")
+        if rt == "helper" and loom.queue is not None:
+            d.notes.append(f"on {worker.name} it runs in no app: {H.NO_LIMIT}")
         if worker and MA.LOOK in t.needs and role == "implementer":
             d.notes.append(f"{worker.name} runs {t.id}; open Screen Sharing to {worker.name} to watch")
         return d
@@ -4887,7 +4928,7 @@ def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", 
         refs = [*old.get("refs", []), *([ref] if ref and d.machine and ref not in old.get("refs", []) else [])]
         more = {**d.where(), "dispatched": iso(), "refs": refs, "screen": d.screen}
         if d.machine:
-            more.update(hc=d.machine.hc, rwt=d.rwt, pushed=d.pushed)
+            more.update(hc=d.machine.hc, rwt=d.rwt, pushed=d.pushed, **({"dispatched": old["dispatched"]} if d.machine.helper and old.get("ref") == ref != "" else {}))
         if not ref and old.get("machine") != more["machine"]:
             old["ref"] = ""   # that handle was on another Machine
     workspace.put(p, json.dumps({"agent": agent, "role": d.role, "route": d.route, "harness": d.harness, "model": d.model,
@@ -5789,6 +5830,8 @@ def cmd_inspect(loom: Loom, a) -> None:
     wt = loom.ticket_worktree(t)
     if a.brief:
         loom.refuse_new_session()   # a Reviewer brief starts a Session too
+        if (far := next((m for role, _, m in far_sessions(loom, t) if role == "reviewer" and m.helper), None)):
+            raise LoomError(f"{t.id}: its Reviewer is on {far.name}, and may still run there. {outpost.how_elsewhere(t.id)}")
         refuse_queued(loom, t)
         rnd = loom.round(t)
         d = plan_dispatch(loom, t, "reviewer", loom.dispatched(t) if loom.dispatched(t)[0] else
@@ -5847,6 +5890,9 @@ def cmd_inspect(loom: Loom, a) -> None:
             held = B.earlier(loom, t)
             not_added = [f for f, _, code in held if not B.holds(wt, f, code)]
             checks = run_checks(loom, t, list(dict.fromkeys([*t.verify, *(c for f, c, _ in held if f not in not_added)])), wt, loom.repo_of(t))
+            built = session_of(loom, t, "implementer")      # what failed for its Helper counts too, when it is this very commit
+            if built.get("checks") and built.get("head") == git(wt, "rev-parse", "HEAD"):
+                checks += [c for c in built["checks"] if c["rc"] != 0]
             changed, tests_touched, deleted_tests = changed_files(loom, t)
             r = loom.repo_of(t)  # changed paths are the repo's own; Owns is hub-relative (ADR-0011)
             out_of_scope = [r.prefix + f for f in changed if f.startswith(".orchestrator/") or not loom.owned(r, f, t.owns)]
@@ -6133,7 +6179,7 @@ def cmd_bind(loom: Loom, a) -> None:
         try:   # with no suite of the repo's own, a Ticket that needs Windows is checked there once more, merged
             if not loom.suite_of(repo) and suite and (m := checker(loom, t)):
                 merged = git(iw, "commit-tree", git(iw, "write-tree"), "-p", "HEAD", "-p", branch, "-m", f"weave: check {t.id}")
-                far = {c["cmd"]: c for c in run_there(loom, m, suite, iw, repo, merged, "merged")}
+                far = {c["cmd"]: c for c in run_there(loom, m, suite, iw, repo, merged, "merged", t=t)}
         except (LoomError, MA.MachineError):
             run(["git", "merge", "--abort"], iw, check=False)
             raise
@@ -6162,6 +6208,7 @@ def cmd_bind(loom: Loom, a) -> None:
             git(repo.path, "worktree", "remove", str(loom.ticket_worktree(t)))
         if loom.machines:
             after += leave_machines(loom, t)
+            outpost.send_latest(loom, sys.modules[__name__], t)
         after += bind_cleanup(loom, t)
         after += file_tickets(loom, t.feature)
         loom.rebuild()
@@ -6235,6 +6282,13 @@ def cmd_snag(loom: Loom, a) -> None:
         text = read_note(a.answer)
         with loom.lock():
             t = loom.ticket(a.id)
+            if (p := U.parked(t)) and p[0] == "away":
+                if text.strip().strip("`'\". ").lower() != "elsewhere":
+                    raise LoomError(f"{t.id} waits for a computer that is away, not for an answer: it goes on by itself once that is back. {outpost.how_elsewhere(t.id)}")
+                said = start_elsewhere(loom, t)
+                loom.rebuild()
+                print(said)
+                return
             U.answer(loom, sys.modules[__name__], t, text)
             loom.rebuild()
         print(f"{t.id} now {t.state}; its next brief carries your answer")
@@ -6242,6 +6296,8 @@ def cmd_snag(loom: Loom, a) -> None:
     with loom.lock():
         t = loom.ticket(a.id)
         if a.clear:
+            if (p := U.parked(t)) and p[0] == "away":
+                raise LoomError(f"{t.id} goes on by itself once its computer is back. {outpost.how_elsewhere(t.id)}")
             snag = t.get("snag")
             m = re.search(r"\(was ([A-Z_]+)\)\s*$", snag)
             if t.state != "BLOCKED" or not m:
@@ -6327,7 +6383,7 @@ def cmd_rethread(loom: Loom, a) -> None:
             and (not loom.claim_live(c) or live_session(loom, loom.ticket(tid))[1] == "ended")}
     report += [f"  {x}" for x in collect(loom, open_ids, ended=gone) if "still working" not in x]
     if loom.machines:
-        report += [f"  {x}" for x in retry_left(loom)]
+        report += [f"  {x}" for x in look_after_all(loom) + retry_left(loom)]
     with loom.lock():
         report += move_records(loom)
         report += [f"  {x}" for x in settle_filed(loom)]
@@ -6446,7 +6502,9 @@ def live_session(loom: Loom, t: Ticket) -> tuple[str, str, str]:
         if s:
             if s.get("closed"):
                 return role, "ended", "you said it is closed"
-            if (m := loom.machine_of(s)):
+            if (m := loom.machine_of(s)) and m.helper:
+                return role, *m.post.session(s, loom.repo_of(t))
+            if m:
                 return role, *MA.session_state(m, s.get("ref", ""), loom.hc_lines())
             st, detail = H.session_state(s.get("route", ""), s.get("ref", ""), s.get("via", ""))
             return role, st, detail
@@ -6487,13 +6545,15 @@ def cmd_wait(loom: Loom, a) -> None:
                 print(f"{t.id}: now {t.state}" + (" (a verdict or Proof was recorded)" if mark[0] == start[t.id][0] else ""))
                 return
             role, st, detail = live_session(loom, t)
+            if loom.machines and (said := look_after(loom, t)):
+                return done(said)
             if st == "unreachable" and t.id not in far:   # neither ended nor stopped: only session_timeout pauses it
                 far.add(t.id)
                 print(f"{t.id}: unreachable ({loom.clean(detail)}); its {role} may still be running there, so loom keeps waiting",
                       flush=True)
             if st == "ended":
                 said = collect(loom, [t.id], ended={t.id})
-                return done([f"{t.id}: a Session ended without reporting ({detail})"] + said if not note else said or
+                return done([f"{t.id}: a Session ended without reporting ({detail})"] + said if not note and detail != outpost.RESULT_HERE else said or
                             [f"{t.id}: its {role} Session ended ({detail}) without a final note; dispatch it again"])
             if st == "stopped" and not stopped[t.id]:
                 return done([f"{t.id}: its {role} stopped ({detail}). Its note says: "
@@ -6542,6 +6602,13 @@ def mirror_note(loom: Loom, t: Ticket) -> None:
     """Copy each worker's note into the Ticket's own worktree, only when it changed, so every check that reads notes
     (status, session_timeout, collect) works as it does for a Session here."""
     for role, s, m in far_sessions(loom, t):
+        if m.helper:       # a finished note counts once its result is here: until then its Helper merges and checks
+            text, here = m.post.note(s, loom.repo_of(t))
+            np = note_path(loom, t, role)
+            if text and (here or not note_final(role, text)) and (not np.exists() or T.read(np, "replace") != text):
+                np.parent.mkdir(parents=True, exist_ok=True)
+                T.write(np, text)
+            continue
         if MA.offline(m, loom.hc_lines()):
             continue
         text = MA.read_text(m, f"{s['rwt']}/{NOTE_DIR}/{NOTES[role]}")
@@ -6563,7 +6630,9 @@ def fetch_work(loom: Loom, t: Ticket, m: MA.Machine, pushed: str) -> None:
     a branch the worker rebased replaces ours only if ours is still what loom sent (kept at refs/weave/was/…)."""
     repo, wt, branch = loom.repo_of(t), loom.ticket_worktree(t), loom.ticket_branch(t)
     ref = f"refs/weave/from/{m.name}/{branch}"
-    if m.windows:
+    if m.helper:
+        pass                # its result brought them, and `take_result` put them there
+    elif m.windows:
         MA.take_commits(repo.path, m, f"{MA.home_of(m)}/{MA.clone_rel(repo.path)}", f"refs/heads/{branch}", ref)
     else:
         target = MA.ssh_target(m, loom.hc_lines())
@@ -6585,6 +6654,102 @@ def fetch_work(loom: Loom, t: Ticket, m: MA.Machine, pushed: str) -> None:
                               f"merge {ref} yourself in {wt}")
     git(wt, "update-ref", f"refs/weave/was/{branch}", here)
     git(wt, "reset", "--hard", "--quiet", ref)
+
+
+def take_result(loom: Loom, t: Ticket, role: str, s: dict, m: MA.Machine, ended: bool) -> tuple[bool, list[str]]:
+    """What a Helper sent back for one Session (ADR-0043): its note, commits, screenshots and checks. (hold, lines) as `bring_back`."""
+    try:
+        r = m.post.result(s.get("ref", ""), loom.repo_of(t))
+    except mail.MailError as exc:
+        return True, [f"{t.id}: nothing is recorded yet: {exc}"]
+    if not r:       # also when loom takes the Session for ended: only its Helper knows
+        return ended, [f"{t.id}: {m.name} hasn't sent its result yet, so nothing is recorded"] if ended else []
+    mirror_note(loom, t)
+    repo, out = loom.repo_of(t), []
+    if r.get("commits"):
+        branch = loom.ticket_branch(t)
+        c, back = r["commits"], f"refs/weave/back/{branch}"
+        ref = f"refs/weave/from/{m.name}/{branch}"
+        try:
+            mail.unpack(repo.path, {**c, "refs": {ref: c["refs"][back]}, "in": {ref: c["in"][back]} if back in c["in"] else {}})
+            fetch_work(loom, t, m, s.get("pushed", ""))
+        except (mail.MailError, MA.MachineError, KeyError) as exc:
+            return True, [f"{t.id}: finished on {m.name}, and nothing is recorded yet: {exc}"]
+    loom.left_there[t.id] = r.get("left") or []
+    d = loom.ticket_worktree(t) / NOTE_DIR / "evidence"
+    for n, data in (r.get("shots") or {}).items():
+        if MA.shots(f".weave/evidence/{n}") == [n]:
+            d.mkdir(parents=True, exist_ok=True)
+            (d / n).write_bytes(mail.raw(data))
+    if r.get("conflict"):
+        out.append(f"{t.id}: {m.name} couldn't resolve its conflict with the newest {loom.feature_branch(t.feature)}: {', '.join(r['conflict'][:4])}")
+    if r.get("pull") and pulls.github(repo):
+        with loom.lock():
+            loom.event("pushed", None, repo=repo.name, branch=loom.ticket_branch(t), head=r["head"])
+            loom.event("pull", None, repo=repo.name, branch=loom.ticket_branch(t), base=loom.feature_branch(t.feature), url=r["pull"], of=t.id)
+        out.append(f"{t.id}: pull request {r['pull']}")
+    elif r.get("pull_why"):
+        out.append(f"{t.id}: {m.name} couldn't open its pull request ({r['pull_why']}); this computer does")
+    if role != "prover" and (n := len(unsaved(loom, t))):
+        edit_session(loom, t, s, kept=f"{n} uncommitted file(s)")
+    edit_session(loom, t, s, head=r.get("head", ""), checks=r.get("checks") or [], over=r.get("over"))
+    return False, out
+
+
+def look_after(loom: Loom, t: Ticket) -> list[str]:
+    """A Ticket on a computer that is away: Parked after two hours, and on again when the computer is back (ADR-0043).
+    Nothing starts it elsewhere but the user's own yes, since its Session may still be running."""
+    if t.state == "BLOCKED" and (p := U.parked(t)) and p[0] == "away":
+        for role in ("implementer", "test-author", "reviewer", "prover"):
+            s = session_of(loom, t, role)
+            m = loom.machine_of(s) if s and not s.get("collected") else None
+            if m and m.helper and m.post.d and m.post.session(s, loom.repo_of(t))[0] not in ("unreachable", "lost", "unknown"):
+                with loom.lock():
+                    t.reload()
+                    prior = U.PARKED.match(t.get("snag"))["was"]
+                    t.set_field("Snag", None)
+                    loom.move(t, prior, f"{m.name} is back")
+                    loom.rebuild()
+                return [f"{t.id}: {m.name} is back, so it goes on there"]
+        return []
+    for role, s, m in far_sessions(loom, t):
+        if not m.helper:
+            continue
+        st, detail = m.post.session(s, loom.repo_of(t))
+        gone = time.time() - max(outpost.stamp(s.get("dispatched", "")), m.post.state().get("at") or 0) if m.post.d else outpost.AWAY
+        if st == "lost" or st == "unreachable" and gone >= outpost.AWAY:
+            with loom.lock():
+                t.reload()
+                U.park(loom, t, "away", f"{detail}. Its {role} may still be running there, so loom starts it nowhere else by itself. {outpost.how_elsewhere(t.id)}")
+                loom.rebuild()
+            return [f"{t.id} is Parked: {detail}. The rest goes on" + (", and so does this one once the computer is back" if st == "unreachable" else "")]
+    return []
+
+
+def look_after_all(loom: Loom) -> list[str]:
+    if not any(m.helper for m in loom.machines.values()):
+        return []
+    return [x for t in loom.tickets().values() if t.state in {"IN_PROGRESS", "AWAITING_VERIFICATION", "BLOCKED"} for x in look_after(loom, t)]
+
+
+def start_elsewhere(loom: Loom, t: Ticket) -> str:
+    """The user's yes to starting a Ticket elsewhere, though the computer that has it can't be asked. Call under the lock."""
+    names = []
+    for role in ("implementer", "test-author", "reviewer", "prover"):
+        s = session_of(loom, t, role)
+        m = loom.machine_of(s) if s and not s.get("collected") else None
+        if m and m.helper:
+            names.append(m.name)
+            with contextlib.suppress(mail.MailError, MA.MachineError):       # its result is ignored anyway: no Session record asks for it
+                m.post.send("drop", loom.repo_of(t), session=s["ref"], project=MA.clone_name(loom.repo_of(t).path))
+            edit_session(loom, t, s, collected=True, dropped=True)
+    prior = U.PARKED.match(t.get("snag"))["was"] or "PAUSED"
+    t.set_field("Snag", None)
+    loom.claim_path(t.id).unlink(missing_ok=True)
+    loom.move(t, "PAUSED" if prior == "IN_PROGRESS" else prior, "the user said to start it elsewhere")
+    if (r := U.active(loom)) and loom.mark(t.id) in r["tickets"]:
+        U.queue(loom, [t])
+    return f"{t.id} now {t.state}; what {' and '.join(names) or 'the other computer'} still makes of it no longer counts"
 
 
 def fetch_shots(loom: Loom, t: Ticket, s: dict, m: MA.Machine, note: str) -> list[str]:
@@ -6612,6 +6777,12 @@ def bring_back(loom: Loom, t: Ticket, ended: bool) -> tuple[bool, list[str]]:
     can't be had yet, so nothing may be recorded."""
     out: list[str] = []
     for role, s, m in far_sessions(loom, t):
+        if m.helper:
+            hold, said = take_result(loom, t, role, s, m, ended)
+            out += said
+            if hold:
+                return True, out
+            continue
         try:
             if (why := MA.offline(m, loom.hc_lines())):
                 raise MA.MachineError(why, lost=True)
@@ -6730,7 +6901,7 @@ def carry(loom: Loom, t: Ticket, d: Dispatch, text: str, wt: Path) -> tuple[str,
     for cmd in ("cd ", "git -C "):   # commands first, quoted for the worker's path, which may have a space where ours has none
         text = text.replace(cmd + system.quote(wt), cmd + system.quote(d.rwt))
     text = text.replace(system.slash(wt), d.rwt)
-    pc = (f" It runs Windows, and loom runs this Ticket's commands with Git for Windows: `\"{d.machine.sh or MA.GIT_SH}\" -lc "
+    pc = (f" It runs Windows, and loom runs this Ticket's commands with Git for Windows: `\"{helper.SH if d.machine.helper else d.machine.sh or MA.GIT_SH}\" -lc "
           "'<command>'`.") if d.machine.windows else ""
     text = text.replace("\n- Report: ", f"\n- You are on {d.machine.name}, another computer than the one weave runs on: work from the "
                         f"paths above.{pc} If something you need isn't here (a secret, a local file), say so in your note and stop."
@@ -6786,10 +6957,15 @@ def make_ready(loom: Loom, t: Ticket, d: Dispatch, wt: Path, text: str) -> str:
     """Get the worker ready for one Session: its clone, the branches, a worktree, setup, and the brief's files.
     Returns the brief with paths that exist there. Raises before anything is claimed."""
     m, repo, branch = d.machine, loom.repo_of(t), loom.ticket_branch(t)
-    target = MA.ssh_target(m, loom.hc_lines())
     if unsaved(loom, t):
         raise LoomError(f"{t.id}: {wt} has uncommitted work, which wouldn't reach {m.name}. Commit it, or run the Ticket "
                         "here with **Machine:** main")
+    if m.helper:      # it makes all of that itself; here only the job is written, and sent once the Ticket is claimed
+        d.rwt = helper.HERE
+        text, weave_files = carry(loom, t, d, text, wt)
+        d.job = outpost.send_session(loom, sys.modules[__name__], t, d, text, weave_files, wt)
+        return text
+    target = MA.ssh_target(m, loom.hc_lines())
     files = copy_list(loom, m, repo, wt)
     home, clone = ready_clone(loom, m, repo)
     d.rwt = f"{home}/{MA.worktree_rel(repo.path, wt.name)}"
@@ -6857,13 +7033,28 @@ def start_there(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: P
     bf, log = session_files(loom, t, agent)
     T.write(bf, text + "\n")
     if not launch:
-        return "\n".join(notes + [f"Route: herdr on {who} (not launched: --no-launch)", f"Brief: {bf}", "", text])
+        return "\n".join(notes + [f"Route: {'its Helper' if m.helper else 'herdr'} on {who} (not launched: --no-launch)", f"Brief: {bf}", "", text])
     s = session_of(loom, t, d.role)
     n = int(x.group(1)) if (x := re.search(r"-d(\d+)$", agent)) else len(s.get("refs", [])) + 1
     repo = loom.repo_of(t)
     name = H.herdr_session(loom.repo_label(repo), t.id, d.role, n)
-    argv = H.with_env(H.agent_argv(p, H.host_id("herdr", p), d.model, d.extra(loom)), loom.stack_env(wt, repo, m))
     try:
+        if m.helper:
+            job = mail.job_id()
+            save_session(loom, t, agent, d, ref=job)        # before it goes: a job loom doesn't know of would work for nobody
+            try:
+                m.post.send("session", repo, id=job, **d.job, agent=agent)
+            except outpost.Unsure as exc:
+                notes.append(f"note: loom couldn't tell whether the job reached {m.name} ({loom.clean(str(exc))}), so it waits for it")
+            except mail.MailError as exc:
+                raise MA.MachineError(str(exc)) from None
+            loom.event("launch", t.id, role=d.role, agent_id=agent, route=d.route, harness=d.harness, model=d.model, ok=True, **d.where())
+            return "\n".join(notes + [
+                f"Sent {d.role} {agent} of {t.id} to the Helper on {who} ({d.place.why}). It starts within a minute or two.",
+                f"Brief: {bf}",
+                f"{'Its Helper brings in the newest work, runs the checks and sends the result' if d.role == 'implementer' else 'Its Helper sends what it wrote'}; "
+                f"`loom wait {t.id}` returns then, and collects it."])
+        argv = H.with_env(H.agent_argv(p, H.host_id("herdr", p), d.model, d.extra(loom)), loom.stack_env(wt, repo, m))
         ref = MA.launch(m, argv, d.rwt, name, bf, log)
     except MA.MachineError as exc:
         maybe = f" It may have started anyway: check `hc ls` for {name} on {m.name} before you try again." if exc.lost else ""
@@ -6890,7 +7081,7 @@ def start_there(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: P
 def left_item(loom: Loom, t: Ticket, m: MA.Machine, rwt: str, refs: list[str]) -> dict:
     repo = loom.repo_of(t)
     stack = bool(loom.c("runtime", "isolate", True)) and bool(loom.compose_of(loom.integration_worktree(t.feature, repo)))
-    return {"machine": m.name, "hc": m.hc, "refs": refs, "there": rwt, "clone": MA.clone_rel(repo.path),
+    return {"machine": m.name, "hc": m.hc, "refs": refs, "there": rwt, "name": loom.ticket_worktree(t).name, "clone": MA.clone_rel(repo.path),
             "stack": loom.project_of(loom.ticket_worktree(t), repo) if stack else ""}
 
 
@@ -6906,6 +7097,19 @@ def clean_machine(loom: Loom, x: dict) -> list[str]:
     """Close one bound Ticket's terminals on a worker, stop its stack (never -v) and remove its worktree. The clone
     stays. Raises MachineError when something is still there."""
     m = loom.machine_of(x)
+    if m.helper:
+        if not m.post.d:
+            return [f"{m.name}: isn't paired any more, so what is left there is yours to delete"]
+        repo = next((r for r in repos_of(loom) if MA.clone_rel(r.path) == x["clone"]), None)
+        for ref in x["refs"]:
+            m.post.forget(ref)
+        try:
+            m.post.send("clean", repo, project=x["clone"].rpartition("/")[2], worktree=x["name"], ticket=x["name"], env={"COMPOSE_PROJECT_NAME": x["stack"]} if x["stack"] else {})
+        except mail.MailError as exc:
+            raise MA.MachineError(str(exc), lost=True) from None
+        if x["stack"]:
+            loom.free_slot(x["stack"], machine=m.name)
+        return [f"{m.name}: told its Helper to remove the worktree"]
     if (why := MA.offline(m, loom.hc_lines())):
         raise MA.MachineError(why, lost=True)
     for ref in x["refs"]:
@@ -6973,7 +7177,7 @@ def machine_facts(loom: Loom) -> list[dict]:
     out = []
     for m in loom.machines.values():
         why = MA.offline(m, ls)
-        out.append({"name": m.name, "here": m.main, "ok": not why, "line": why or ("this machine" if m.main else "connected"),
+        out.append({"name": m.name, "here": m.main, "ok": not why, "line": why or ("this machine" if m.main else "its Helper answers" if m.helper else "connected"),
                     "cap": m.cap, "labels": sorted(m.labels), "harnesses": m.harnesses, "screen": loom.screen_holder(m),
                     "sessions": [{"ticket": x["ticket"], "role": x["role"]} for x in busy if x["machine"] == m.name]})
     return out
@@ -6985,9 +7189,14 @@ def machine_line(m: dict) -> str:
             + (f" · {', '.join(m['labels'])}" if m["labels"] else "") + (f" · screen held by {m['screen']}" if m["screen"] else ""))
 
 
+def repos_of(loom: Loom) -> list[Repo]:
+    """The repos whose Tickets this record holds."""
+    return loom.repos() if loom.ws and not loom.split else [workspace.hub(loom.root)]
+
+
 def cmd_frame(loom: Loom, a) -> None:
-    """Check a computer the user added to herdr, find its Harnesses and write its [machine.<name>] entry. Never adds,
-    logs in to or updates a Machine, and never sets labels or computer_use: those are the user's."""
+    """Check a computer the user added to herdr or paired with a Helper, find its Harnesses and write its [machine.<name>]
+    entry. Never adds, logs in to or updates a Machine, and never sets labels or computer_use: those are the user's."""
     loom.require_role("orchestrator")
     loom.require_warped()
     name = a.machine
@@ -6996,6 +7205,16 @@ def cmd_frame(loom: Loom, a) -> None:
     if name in (MA.MAIN, MA.WORKERS):
         raise LoomError(f"'{name}' has its own meaning in weave; give the Machine another name with `hc machine rename`")
     m = loom.machines.get(name) or MA.Machine(name, hc=name)
+    api = sys.modules[__name__]
+    try:
+        if a.pair:
+            return outpost.pair(loom, api, a)
+        if m.helper or a.go or a.off or a.on:
+            if not m.helper:
+                raise LoomError(f"{name} has no Helper yet: `loom frame {name} --pair --through folder:PATH|github|herdr`")
+            return outpost.go(loom, api, m) if a.go else outpost.off(loom, m) if a.off else outpost.on(m) if a.on else outpost.frame(loom, api, m)
+    except (outpost.OutpostError, mail.MailError) as exc:
+        raise LoomError(str(exc)) from None
     ls = loom.hc_lines()
     if (why := MA.offline(m, ls)):
         raise LoomError(f"{why}. Nothing was written")
@@ -7108,7 +7327,7 @@ def checker(loom: Loom, t: Ticket) -> MA.Machine | None:
 def run_checks(loom: Loom, t: Ticket, cmds: list[str], cwd: Path, repo: Repo) -> list[dict]:
     """A Ticket's Verify or Proof commands on the commit checked out in `cwd`: here, or on a PC when it needs Windows."""
     m = checker(loom, t) if cmds else None
-    return run_there(loom, m, cmds, cwd, repo, git(cwd, "rev-parse", "HEAD"), "check") if m else run_cmds(loom, cmds, cwd, repo)
+    return run_there(loom, m, cmds, cwd, repo, git(cwd, "rev-parse", "HEAD"), "check", t=t) if m else run_cmds(loom, cmds, cwd, repo)
 
 
 CHECK_THERE = """\
@@ -7120,10 +7339,15 @@ exit $rc"""
 
 
 def run_there(loom: Loom, m: MA.Machine, cmds: list[str], wt: Path, repo: Repo, sha: str, why: str,
-              files: tuple[str, list[str]] = ("", [])) -> list[dict]:
+              files: tuple[str, list[str]] = ("", []), t: Ticket | None = None) -> list[dict]:
     """Run commands on a Windows worker as `run_cmds` does here, in a new worktree of `sha` that no agent has touched.
     `files`: (commit, paths) to check out over it. The worktree goes when they end. If the line drops, this raises
     and nothing is recorded."""
+    if m.helper:
+        try:
+            return outpost.check(loom, sys.modules[__name__], m, cmds, wt, repo, sha, why, files, t)
+        except (outpost.OutpostError, mail.MailError) as exc:
+            raise LoomError(f"{t.id}: {exc}") from None
     name = f"{wt.name}--{why}"
     near = wt.with_name(name)   # never made here: only its name counts, for the PC's own Compose project
     loom._cf[str(near)] = loom.compose_of(wt)
@@ -7203,7 +7427,7 @@ def can_fail(loom: Loom, t: Ticket, cmds: list[str], expect_pass: set[str], file
     present = [f for f in files if run(["git", "cat-file", "-e", f"{branch}:{f}"], r.path, False).returncode == 0]
     if (m := checker(loom, t)):
         return can_fail_result(run_there(loom, m, cmds, loom.ticket_worktree(t), r, git(r.path, "rev-parse", loom.feature_branch(t.feature)),
-                                         "can-fail", (branch, present)), present, expect_pass)
+                                         "can-fail", (branch, present), t), present, expect_pass)
     with apart(loom, t, "--can-fail", loom.feature_branch(t.feature)) as wt:
         if present:
             git(wt, "checkout", branch, "--", *present)
@@ -9003,6 +9227,15 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--leave", action="store_true")
     p = sp.add_parser("host"); p.add_argument("name", nargs="?"); p.add_argument("--allow", action="store_true")
     p = sp.add_parser("frame"); p.add_argument("machine")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--pair", action="store_true"); g.add_argument("--go", action="store_true")
+    g.add_argument("--off", action="store_true"); g.add_argument("--on", action="store_true")
+    p.add_argument("--through", metavar="folder:PATH|github|herdr[:NAME]")
+    p = sp.add_parser("heddle")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--join", metavar="PLACE"); g.add_argument("--also", metavar="PLACE"); g.add_argument("--leave", action="store_true")
+    g.add_argument("--off", action="store_true"); g.add_argument("--on", action="store_true"); g.add_argument("--step", action="store_true")
+    p.add_argument("--app", choices=helper.APPS)
     p = sp.add_parser("wait"); p.add_argument("ids", nargs="+"); p.add_argument("--timeout", type=float, default=4 * 3600)
     sp.add_parser("mend")
     p = sp.add_parser("selvage"); p.add_argument("--write", action="store_true")
@@ -9047,6 +9280,8 @@ def main(argv: list[str] | None = None) -> int:
             cmd_fibre(None, args)
         elif args.cmd == "compare":
             cmd_compare(args)
+        elif args.cmd == "heddle":       # on a computer that works for another one: there is no record here (ADR-0043)
+            helper.command(sys.modules[__name__], args)
         elif args.cmd == "update":
             install.update(args.file)
         elif args.cmd == "uninstall":
@@ -9071,7 +9306,8 @@ def main(argv: list[str] | None = None) -> int:
             leads.guard(loom, args, area_now)
             sit_down(loom, args)
             COMMANDS[args.cmd](loom, args)
-    except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, *T.BAD_FILE) as exc:
+    except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
+            mail.MailError, H.HarnessError, *T.BAD_FILE) as exc:
         if isinstance(exc, BrokenPipeError):     # `loom pattern | head`: nobody reads any more
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
             return 1

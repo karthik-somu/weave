@@ -447,14 +447,16 @@ OUTSIDE = re.compile(r"\b(deploy\w*|releas(?:e|ing)|publish\w*|go(?:es)? live|se
 ACCESS = re.compile(r"\b(api keys?|credentials?|oauth|tokens?|secrets?|sign[- ]in to|log ?in to|(?:create|set up|register) an? account)\b", re.I)
 
 
-def held(t) -> str:
+def held(t, loom) -> str:
     """Why a Ticket can't be in the Queue at all, or ''."""
     if h := t.get("hold"):
         return h
-    if need := [x for x in t.needs if x in ("computer-use", "you-look") or (x == "windows" and not system.WINDOWS)]:
+    far = [m for m in loom.machines.values() if m.helper]        # other computers take part in a run only through a Helper (ADR-0043)
+    pc = system.WINDOWS or any(m.windows for m in far)
+    if need := [x for x in t.needs if x in ("computer-use", "you-look") or (x == "windows" and not pc)]:
         return f"it needs {', '.join(need)}"
-    if t.get("machine"):
-        return "it is pinned to a Machine, and a run works on this computer only"
+    if (pin := t.get("machine").strip("` ")) and pin not in ("main", *(m.name for m in far)):
+        return f"it is pinned to {pin}, which has no Helper, and a run reaches another computer only through one"
     return ""
 
 
@@ -475,7 +477,7 @@ def stops(loom, api, feature: str) -> list[str]:
             why.append(f"your answer on any Decision it proposes in {area.code}")
         if why:
             waits.add(i)
-        if h := held(t):
+        if h := held(t, loom):
             out_of.add(i)
             why.append(f"kept out of a run: {h}")
         text = " ".join([t.title, *(c["text"] for c in t.criteria)])
@@ -510,7 +512,7 @@ def returns(loom) -> list[tuple[str, list[str]]]:
                 do = f"loom inspect {i} --human pass, or --human fail --note F" if "review" in owes or "sign-off" in owes else "loom weft --accept <id>… or --leave <id>…"
                 review.append((-n, i, f"{name(i)} {t.title}: {owes} · {n} Ticket{' rests' if n == 1 else 's rest'} on it · {rec.feature_branch(t.feature)} → {do}"))
             if t.state == "BLOCKED" and (p := parked(t)):
-                (denied if p[0] == "permission" else ask).append(f"{name(i)} {t.title} ({p[0]}): {p[1]} → loom snag {i} --answer F")
+                (denied if p[0] == "permission" else ask).append(f"{name(i)} {t.title} ({p[0]}): {p[1]}" + ("" if p[0] == "away" else f" → loom snag {i} --answer F"))
             if run and not run["over"] and name(i) in run["tickets"] and t.state not in FINAL and run["tickets"][name(i)] != t.scope:
                 holds.append(f"{name(i)} {t.title}: it changed since your yes, so the Queue leaves it")
         for e in rec.events()[0] if run else []:

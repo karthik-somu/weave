@@ -26,7 +26,7 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 NO_WINDOW, NEW_GROUP, BREAKAWAY, SUSPENDED = 0x08000000, 0x200, 0x01000000, 0x4
-TASK = "weave-queue"
+WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer"}
 
 _k = ctypes.WinDLL("kernel32", use_last_error=True)
 _nt = ctypes.WinDLL("ntdll")
@@ -315,8 +315,8 @@ def _schtasks(*args: str) -> subprocess.CompletedProcess | None:
         return None
 
 
-def _job_file() -> Path:
-    return Path.home() / ".weave" / "queue-timer.json"
+def _job_file(which: str) -> Path:
+    return Path.home() / ".weave" / f"{which}-timer.json"
 
 
 def timer_missing() -> str:
@@ -324,21 +324,21 @@ def timer_missing() -> str:
     return "" if shutil.which("schtasks") else "Task Scheduler's schtasks isn't here"
 
 
-def timer_name() -> str:
-    return f"the task '{TASK}' in Task Scheduler"
+def timer_name(which: str = "queue") -> str:
+    return f"the task 'weave-{which}' in Task Scheduler"
 
 
 def timer_note() -> str:
     return "The timer runs while you are signed in to Windows; a locked screen is fine."
 
 
-def timer_there() -> bool:
-    return _job_file().exists()
+def timer_there(which: str = "queue") -> bool:
+    return _job_file(which).exists()
 
 
 XML = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>weave's Queue script, while an Unattended run goes on</Description></RegistrationInfo>
+  <RegistrationInfo><Description>weave's {what}</Description></RegistrationInfo>
   <Triggers><TimeTrigger><Repetition><Interval>PT{minutes}M</Interval></Repetition><StartBoundary>{start}</StartBoundary></TimeTrigger></Triggers>
   <Principals><Principal id="me"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
@@ -349,43 +349,52 @@ XML = """<?xml version="1.0" encoding="UTF-16"?>
 """
 
 
-def timer_install(argv: list[str], env: dict, log: Path, every: int) -> str:
+def _me() -> str:
+    """The signed-in user for Task Scheduler: their security ID, since over ssh %USERDOMAIN% names no domain it knows (2026-12-28)."""
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        r = subprocess.run([str(Path(os.environ.get("SystemRoot", "C:/Windows"), "System32", "whoami.exe")), "/user"], capture_output=True, timeout=20)
+        if m := re.search(rb"S-1-[\d-]+", r.stdout):
+            return m[0].decode()
+    return f"{os.environ.get('USERDOMAIN', '.')}\\{os.environ.get('USERNAME', '')}"
+
+
+def timer_install(argv: list[str], env: dict, log: Path, every: int, which: str = "queue") -> str:
     """'' when the timer runs, else why not. No password: it runs as the user who is signed in."""
-    f = _job_file()
+    f = _job_file(which)
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(json.dumps({"argv": argv, "env": env, "log": str(log)}, indent=1), encoding="utf-8", newline="\n")
     quiet = Path(sys.executable).with_name("pythonw.exe")
-    user = f"{os.environ.get('USERDOMAIN', '.')}\\{os.environ.get('USERNAME', '')}"
-    text = XML.format(minutes=every // 60, start=time.strftime("%Y-%m-%dT%H:%M:%S"), user=escape(user), program=escape(str(quiet if quiet.exists() else sys.executable)),
+    user = _me()
+    text = XML.format(what=WHAT[which], minutes=every // 60, start=time.strftime("%Y-%m-%dT%H:%M:%S"), user=escape(user), program=escape(str(quiet if quiet.exists() else sys.executable)),
                       args=escape(subprocess.list2cmdline([str(Path(__file__).resolve()), "task", str(f)])))
     fd, xml = tempfile.mkstemp(suffix=".xml")
     try:
         with os.fdopen(fd, "wb") as out:
             out.write(text.encode("utf-16"))
-        r = _schtasks("/Create", "/TN", TASK, "/XML", xml, "/F")
+        r = _schtasks("/Create", "/TN", f"weave-{which}", "/XML", xml, "/F")
     finally:
         os.unlink(xml)
     if not r or r.returncode:
         f.unlink(missing_ok=True)
         return ((r.stderr or r.stdout).strip()[-200:] or f"schtasks exit {r.returncode}") if r else "schtasks gave no answer"
-    timer_start()
+    timer_start(which)
     return ""
 
 
-def timer_remove() -> bool:
+def timer_remove(which: str = "queue") -> bool:
     """A step may remove its own timer: Windows lets the step under way finish."""
-    was = _job_file().exists()
+    was = _job_file(which).exists()
     if was:
-        r = _schtasks("/Delete", "/TN", TASK, "/F")
-        if (not r or r.returncode) and (not (q := _schtasks("/Query", "/TN", TASK)) or not q.returncode):
+        r = _schtasks("/Delete", "/TN", f"weave-{which}", "/F")
+        if (not r or r.returncode) and (not (q := _schtasks("/Query", "/TN", f"weave-{which}")) or not q.returncode):
             return False            # it is still there, so `timer_there` goes on saying so and the next step tries again
-        _job_file().unlink(missing_ok=True)
+        _job_file(which).unlink(missing_ok=True)
     return was
 
 
-def timer_start() -> None:
+def timer_start(which: str = "queue") -> None:
     """Start the next step now. Task Scheduler ignores this while one runs."""
-    _schtasks("/Run", "/TN", TASK)
+    _schtasks("/Run", "/TN", f"weave-{which}")
 
 
 def _task(file: str) -> int:

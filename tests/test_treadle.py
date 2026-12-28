@@ -43,7 +43,7 @@ if argv[:2] == ["-p", "/usage"]:
 if name == "codex" and argv[:1] != ["exec"]:
     sys.exit(1)
 text = sys.stdin.read()
-p = next((x for x in re.findall(r"((?:\b[A-Za-z]:)?[/\\].*?[/\\]issues[/\\][^/\\\s]+\.md)", text) if Path(x).exists()), None)
+p = next((x for x in re.findall(r"((?:\b[A-Za-z]:)?[/\\].*?[/\\](?:[a-z-]+-)?issues[/\\-][^/\\\s]+\.md)", text) if Path(x).exists()), None)
 if p:
     text += Path(p).read_text(encoding="utf-8")
 judge = "--tools" in argv or "--skip-git-repo-check" in argv
@@ -80,6 +80,11 @@ if now == "denied":
 while now == "wait" and not (ctl / "go").exists():
     time.sleep(0.05)
 n = Path(".weave"); n.mkdir(exist_ok=True)
+if now == "fix" or "You resolve a merge conflict" in text:      # both sides stay
+    for f in subprocess.run(["git", "diff", "--name-only", "--diff-filter=U"], capture_output=True, text=True).stdout.split():
+        Path(f).write_text("".join(l for l in Path(f).read_text().splitlines(True) if not l.startswith(("<<<<", "====", ">>>>"))))
+    subprocess.run("git add -A && git commit -q --no-edit", shell=True)
+    end("resolved")
 if now == "badnote":
     (n / "handover.md").unlink(missing_ok=True); (n / "handover.md").mkdir(exist_ok=True)
     end("built")
