@@ -69,8 +69,12 @@ The record that one Session controls a Machine's screen. It is released once tha
 _Avoid_: mutex, screen claim
 
 **Feature**:
-A coherent objective that has been broken into Tickets, with its own spec and feature branch.
-_Avoid_: epic, milestone, project
+Something the product does for its users that lasts as long as the product has it, such as signing in. It has one page that says what it does now, and it changes through Changes.
+_Avoid_: epic, milestone, project, plan
+
+**Change**:
+One addition or edit to a Feature, planned and approved as a whole: its Tickets, its branch and its pull request. Building a Feature for the first time is its first Change.
+_Avoid_: feature (for one round of work), sub-feature, phase
 
 **Claim**:
 The record that a Session is working a Ticket right now. loom writes it when it dispatches the Ticket. It lives until the Session finishes its note, its Host says it ended, or it goes quiet for `session_timeout`. Before v0.15 a worker made it with `pick` and kept it fresh by heartbeats. A Claim is a fact about a Session, not a Ticket state.
