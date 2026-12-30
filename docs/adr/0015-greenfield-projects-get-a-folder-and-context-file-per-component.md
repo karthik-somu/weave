@@ -1,6 +1,6 @@
 # Projects weave builds from scratch get a folder and an in-place Context file per Component
 
-**Status:** accepted (2026-12-12)
+**Status:** accepted (2026-12-12). ADR-0045 amends it for v0.32: Features last, and each round of work is a Change.
 
 **Extended by ADR-0030 (2026-12-22):** a new project with no code gets Areas (ADR-0028) instead of Component folders, and a new code project's decisions go to a root ADR Area.
 

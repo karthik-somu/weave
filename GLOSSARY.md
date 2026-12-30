@@ -76,6 +76,14 @@ _Avoid_: epic, milestone, project, plan
 One addition or edit to a Feature, planned and approved as a whole: its Tickets, its branch and its pull request. Building a Feature for the first time is its first Change.
 _Avoid_: feature (for one round of work), sub-feature, phase
 
+**Upkeep**:
+The one standing Feature for work that belongs to no other, such as updates and clean-up.
+_Avoid_: misc, chores, maintenance
+
+**Task list**:
+Everything still to do in a project, each item owned by the user, an agent or both. Tickets and what waits for the user are on it by themselves; other tasks are added, and are not Tickets until they are planned and approved.
+_Avoid_: backlog, to-do list, board
+
 **Claim**:
 The record that a Session is working a Ticket right now. loom writes it when it dispatches the Ticket. It lives until the Session finishes its note, its Host says it ended, or it goes quiet for `session_timeout`. Before v0.15 a worker made it with `pick` and kept it fresh by heartbeats. A Claim is a fact about a Session, not a Ticket state.
 _Avoid_: assignment, dispatch, lock

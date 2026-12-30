@@ -3,6 +3,10 @@
 
 Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
+## 2026-12-31
+
+- ADR-0045 A Feature lasts, and each round of work on it is a Change · accepted
+
 ## 2026-12-28
 
 - ADR-0043 Another computer is worked by weave's own helper, and code reaches it through GitHub, a shared folder or herdr · accepted
