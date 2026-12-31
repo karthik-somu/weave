@@ -84,7 +84,8 @@ class InstallCase(unittest.TestCase):
             fake_bin(self.bin, "curl", "exit 6")
         git = str(Path(shutil.which("git")).parent)
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDE"))}, **home(self.home),
-                    "PATH": path_of(self.bin, Path(sys.executable).parent, git, *SYSTEM_DIRS), "WEAVE_NO_BROWSER": "1"}
+                    "PATH": path_of(self.bin, Path(sys.executable).parent, git, *SYSTEM_DIRS), "WEAVE_NO_BROWSER": "1",
+                    "https_proxy": "http://127.0.0.1:9", "no_proxy": ""}       # nothing here may reach the real releases
         self.app = self.home / ".weave" / "app"
         self.zip = built() / f"weave-{system.NAME}.zip"
 
