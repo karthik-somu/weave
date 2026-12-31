@@ -248,7 +248,7 @@ def _dot(items: list[dict], edges: list[dict]) -> str:
         )
         out.append(
             f'  {it["id"]} [id={_q("n-" + it["id"])}, class={_q("feat state-" + it["state"])}, '
-            f'style="{style}", color="{it["color"]}", label={label}, tooltip={_q(tip)}];'
+            f'style="{style}", color="{it["color"]}", label={label}, tooltip={_q(_h(tip))}];'
         )
     for e in edges:
         a, b = fid.get(e["from"]), fid.get(e["to"])
@@ -258,12 +258,12 @@ def _dot(items: list[dict], edges: list[dict]) -> str:
         if e["kind"] == "builds_on":
             out.append(
                 f'  {a} -> {b} [id={_q(f"e-bo-{a}-{b}")}, class="builds-on", '
-                f'label="builds on", tooltip={_q(tip)}];'
+                f'label="builds on", tooltip={_q(_h(tip))}];'
             )
         else:
             out.append(
                 f'  {a} -> {b} [id={_q(f"e-sc-{a}-{b}")}, class="shares-code", '
-                f'style=dashed, dir=none, constraint=false, label="shares code with", tooltip={_q(tip)}];'
+                f'style=dashed, dir=none, constraint=false, label="shares code with", tooltip={_q(_h(tip))}];'
             )
     out.append("}")
     return "\n".join(out)

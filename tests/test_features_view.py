@@ -268,6 +268,35 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertIn('data-theme="dark"', shell)
         self.assertIn("@media (max-width: 640px)", shell)
 
+    def test_titles_are_text(self):
+        evil = "<script>alert(1)</script>"
+        state = sample_state(
+            features=[make_feature("xss", evil, tickets=["xss/01"])],
+            tickets={"xss/01": {"id": "xss/01", "feature": "xss", "title": evil, "state": "READY", "deps": [], "owns": ["a.py"]}},
+        )
+        fv = features_view.build(state)
+        self.assertNotIn("<script>", fv["dot"])
+        self.assertNotIn("</script>", fv["dot"])
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", fv["dot"])
+        self.assertNotIn("</script>", tapestry.render_state(state))
+
+        import shutil
+        import subprocess
+        if shutil.which("node"):
+            js = (
+                "const Viz = require(process.argv[1]);\n"
+                "let dot = ''; process.stdin.on('data', d => dot += d);\n"
+                "process.stdin.on('end', async () => {\n"
+                "  const v = await Viz.instance();\n"
+                "  process.stdout.write(v.renderString(dot, {format: 'svg'}));\n"
+                "});\n"
+            )
+            viz = ROOT / "skills" / "weave" / "scripts" / "vendor" / "viz-global.js"
+            out = subprocess.run(["node", "-e", js, str(viz)], input=fv["dot"], capture_output=True, encoding="utf-8", timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertNotIn("<script>", out.stdout)
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", out.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
