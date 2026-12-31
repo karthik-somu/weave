@@ -17,6 +17,7 @@ import json
 import os
 import stat
 import subprocess
+import threading
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -37,6 +38,8 @@ DAY = 86400
 KEEP = 7
 CHECKED = "checked.txt"
 _CHUNK = 1 << 20
+_LOCKS_GUARD = threading.Lock()
+_LOCKS: dict[str, threading.Lock] = {}
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,37 @@ def _state_dir() -> Path:
 
 def _state_path(root: Path | str) -> Path:
     return _state_dir() / f"{_project_key(root)}.json"
+
+
+def _lock_path(root: Path | str) -> Path:
+    return _state_dir() / f"{_project_key(root)}.lock"
+
+
+@contextlib.contextmanager
+def _hold_lock(root: Path | str):
+    """Non-blocking per-project lock across threads and processes. Yields True if acquired, False if busy."""
+    key = _project_key(root)
+    with _LOCKS_GUARD:
+        tlock = _LOCKS.setdefault(key, threading.Lock())
+    if not tlock.acquire(blocking=False):
+        yield False
+        return
+    fh = None
+    try:
+        lp = _lock_path(root)
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        fh = open(system.lock_file(lp), "a+b")
+        if not system.lock(fh, wait=False):
+            yield False
+            return
+        yield True
+    except OSError:
+        yield False
+    finally:
+        if fh is not None:
+            with contextlib.suppress(OSError):
+                fh.close()
+        tlock.release()
 
 
 def _iso(ts: float) -> str:
@@ -141,13 +175,22 @@ def _check_occasion(occasion: str) -> None:
         raise ValueError(f"unknown backup occasion {occasion!r}; expected one of {OCCASIONS}")
 
 
-def _is_due(st: dict, occasion: str, now: float) -> bool:
+def _elapsed(now: float, mono: float, prev_wall, prev_mono) -> float:
+    """Seconds elapsed since `(prev_wall, prev_mono)`, resilient to a wall clock that jumped backwards."""
+    if prev_wall is None:
+        return float("inf")
+    wall_dt = now - float(prev_wall)
+    if wall_dt < 0:
+        if prev_mono is not None and mono >= float(prev_mono):
+            return mono - float(prev_mono)
+        return 0.0
+    return wall_dt
+
+
+def _is_due(st: dict, occasion: str, now: float, mono: float) -> bool:
     if occasion in (END, PAUSE) or st.get("pending_retry"):
         return True
-    last_ok = st.get("last_ok_at")
-    if last_ok is None:
-        return True
-    return (now - float(last_ok)) >= HOUR
+    return _elapsed(now, mono, st.get("last_ok_at"), st.get("last_ok_mono")) >= HOUR
 
 
 def _clear_failure(st: dict) -> None:
@@ -368,7 +411,8 @@ def due(loom, occasion: str, *, place: Path | str | None = None, now: float | No
     if place_of(loom, place) is None:
         return False
     now = time.time() if now is None else float(now)
-    return _is_due(_load_state(Path(loom.root)), occasion, now)
+    mono = time.monotonic() if mono is None else float(mono)
+    return _is_due(_load_state(Path(loom.root)), occasion, now, mono)
 
 
 def run(
@@ -388,59 +432,66 @@ def run(
     if target is None:
         return Outcome("none")
     now = time.time() if now is None else float(now)
+    mono = time.monotonic() if mono is None else float(mono)
     root = Path(loom.root)
-    st = _load_state(root)
-    if not _is_due(st, occasion, now):
-        return Outcome("skipped", checked_at=st.get("checked_at", ""))
 
-    make_fn = backup.make if make is None else make
-    listed_fn = backup.listed if listed is None else listed
-    drop_fn = backup.drop if drop is None else drop
+    with _hold_lock(root) as acquired:
+        if not acquired:
+            return Outcome("busy")
+        st = _load_state(root)
+        if not _is_due(st, occasion, now, mono):
+            return Outcome("skipped", checked_at=st.get("checked_at", ""))
 
-    try:
-        existing = _project_backups(listed_fn, target, root)
-        latest = existing[0] if existing else None
-        chosen = latest.chosen if latest else ()
-        fp = _fingerprint_project(loom, chosen)
+        make_fn = backup.make if make is None else make
+        listed_fn = backup.listed if listed is None else listed
+        drop_fn = backup.drop if drop is None else drop
 
-        checked_iso = _iso(now)
-        prev_checked = st.get("checked_at", "")
-        if prev_checked and checked_iso < prev_checked:
-            checked_iso = prev_checked
+        try:
+            existing = _project_backups(listed_fn, target, root)
+            latest = existing[0] if existing else None
+            chosen = latest.chosen if latest else ()
+            fp = _fingerprint_project(loom, chosen)
 
-        if latest is not None and st.get("last_id") == latest.id and st.get("fingerprint") == fp:
-            _write_checked(latest.folder, checked_iso)
+            checked_iso = _iso(now)
+            prev_checked = st.get("checked_at", "")
+            if prev_checked and checked_iso < prev_checked:
+                checked_iso = prev_checked
+
+            if latest is not None and st.get("last_id") == latest.id and st.get("fingerprint") == fp:
+                _write_checked(latest.folder, checked_iso)
+                _clear_failure(st)
+                st.update({
+                    "last_ok_at": now,
+                    "last_ok_mono": mono,
+                    "checked_at": checked_iso,
+                })
+                _save_state(root, st)
+                return Outcome("unchanged", backup=latest, checked_at=checked_iso)
+
+            made = make_fn(loom, target)
+            _write_checked(made.folder, checked_iso)
+            dropped = _trim(target, root, made, listed_fn, drop_fn)
             _clear_failure(st)
             st.update({
+                "last_id": made.id,
+                "fingerprint": fp,
                 "last_ok_at": now,
+                "last_ok_mono": mono,
                 "checked_at": checked_iso,
             })
             _save_state(root, st)
-            return Outcome("unchanged", backup=latest, checked_at=checked_iso)
-
-        made = make_fn(loom, target)
-        _write_checked(made.folder, checked_iso)
-        dropped = _trim(target, root, made, listed_fn, drop_fn)
-        _clear_failure(st)
-        st.update({
-            "last_id": made.id,
-            "fingerprint": fp,
-            "last_ok_at": now,
-            "checked_at": checked_iso,
-        })
-        _save_state(root, st)
-        return Outcome("made", backup=made, checked_at=checked_iso, dropped=tuple(dropped))
-    except Exception as exc:
-        reason = str(exc) or type(exc).__name__
-        said_at = st.get("said_at")
-        should_say = said_at is None or (now - float(said_at)) >= DAY
-        st["pending_retry"] = True
-        st["failed_at"] = now
-        st["last_error"] = reason
-        note = ""
-        if should_say:
-            st["said_at"] = now
-            note = f"Backup didn't finish: {reason}. Work goes on; weave will try again at the next occasion"
-        with contextlib.suppress(OSError):
-            _save_state(root, st)
-        return Outcome("failed", checked_at=st.get("checked_at", ""), note=note, error=reason)
+            return Outcome("made", backup=made, checked_at=checked_iso, dropped=tuple(dropped))
+        except Exception as exc:
+            reason = str(exc) or type(exc).__name__
+            should_say = _elapsed(now, mono, st.get("said_at"), st.get("said_mono")) >= DAY
+            st["pending_retry"] = True
+            st["failed_at"] = now
+            st["last_error"] = reason
+            note = ""
+            if should_say:
+                st["said_at"] = now
+                st["said_mono"] = mono
+                note = f"Backup didn't finish: {reason}. Work goes on; weave will try again at the next occasion"
+            with contextlib.suppress(OSError):
+                _save_state(root, st)
+            return Outcome("failed", checked_at=st.get("checked_at", ""), note=note, error=reason)

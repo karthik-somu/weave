@@ -4,6 +4,9 @@ Run: python3 -m unittest discover -s tests -p "test_backup_when.py"
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -257,6 +260,69 @@ class BackupWhenTests(LoomTestCase):
         # Missing/disconnected disk also fails gracefully without stopping work
         missing = W.run(lm, W.END, place=self.base / "not-connected", now=t7 + 60.0)
         self.assertEqual(missing.status, "failed")
+
+    def test_one_at_a_time(self):
+        """Two at the same time don't happen, also with a clock that jumped."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0, m0 = 1_800_000_000.0, 50_000.0
+
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+        first_out = []
+
+        def slow_make(loom_obj, place_obj):
+            calls.append(1)
+            entered.set()
+            release.wait(timeout=5)
+            return backup.make(loom_obj, place_obj)
+
+        t = threading.Thread(target=lambda: first_out.append(W.run(lm, W.END, now=t0, mono=m0, make=slow_make)))
+        t.start()
+        self.assertTrue(entered.wait(timeout=5), "first backup never entered make")
+        try:
+            # A second start in-process changes nothing
+            second = W.run(lm, W.END, now=t0 + 1.0, mono=m0 + 1.0)
+            self.assertEqual(second.status, "busy")
+            self.assertIsNone(second.backup)
+
+            # A second start in a separate process also sees the lock and changes nothing
+            scripts = str(Path(L.__file__).resolve().parent)
+            code = (
+                f"import sys; sys.path.insert(0, {scripts!r}); "
+                f"import backup_when as W, loom as L; "
+                f"out = W.run(L.Loom(root={str(self.repo)!r}), W.END, now={t0 + 2.0!r}); "
+                f"print(out.status)"
+            )
+            proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=self.env, timeout=10)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "busy")
+        finally:
+            release.set()
+            t.join(timeout=10)
+
+        self.assertEqual(len(first_out), 1)
+        self.assertEqual(first_out[0].status, "made")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(backup.listed(self.place)), 1)
+        state_before = W.state(lm)
+
+        # Wall clock jumps backwards by 2 hours while work goes on: changes nothing
+        self.put("later.txt", "change after clock jump\n")
+        self.assertFalse(W.due(lm, W.WORK, now=t0 - 7200.0, mono=m0 + 10.0))
+        back = W.run(lm, W.WORK, now=t0 - 7200.0, mono=m0 + 10.0)
+        self.assertEqual(back.status, "skipped")
+        self.assertEqual(len(backup.listed(self.place)), 1)
+        self.assertEqual(W.state(lm), state_before)
+
+        # Once a real monotonic hour passes despite the wall clock still being behind, WORK becomes due
+        self.assertTrue(W.due(lm, W.WORK, now=t0 - 3600.0, mono=m0 + W.HOUR))
+        after_hour = W.run(lm, W.WORK, now=t0 - 3600.0, mono=m0 + W.HOUR)
+        self.assertEqual(after_hour.status, "made")
+        self.assertEqual(len(backup.listed(self.place)), 2)
 
 
 if __name__ == "__main__":
