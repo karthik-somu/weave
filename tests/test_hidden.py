@@ -94,7 +94,7 @@ class ListTests(Case):
 class WhyNotTests(Case):
     def setUp(self):
         super().setUp()
-        real = HI.cannot                # on Windows itself Claude Code is never trusted, which has a test of its own
+        real = self.real = HI.cannot    # on Windows itself Claude Code is never trusted, which has a test of its own
         self.enterContext(mock.patch.object(HI, "cannot", side_effect=lambda n: "" if n == "claude-code" else real(n)))
 
     def passed(self, name="claude-code", version="1.0", **kw):
@@ -130,7 +130,7 @@ class WhyNotTests(Case):
         self.put(".env")
         self.approve()
         self.assertIn("can't keep", HI.why_not("opencode", [self.root]))
-        with mock.patch.object(system, "WINDOWS", True):
+        with mock.patch.object(system, "WINDOWS", True), mock.patch.object(HI, "cannot", self.real):
             self.assertIn("WSL", HI.why_not("claude-code", [self.root]))
 
     def test_a_new_secret_file_asks_again(self):
