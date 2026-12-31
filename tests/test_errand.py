@@ -270,6 +270,18 @@ class ProgramTests(Case):
         E.step(stay=0)
         self.assertEqual(json.loads((E.done_dir() / ("a" * 32 + ".json")).read_text())["rc"], E.FAILED)
 
+    def test_it_leaves_nothing_half_written_behind(self):
+        real = E.G.put
+
+        def slow(p, text):
+            time.sleep(0.2)
+            real(p, text)
+            time.sleep(0.2)
+            (p.parent / "written").write_text("x")
+        with mock.patch.object(E.G, "put", side_effect=slow):
+            E.step(stay=0)
+            self.assertTrue((E.done_dir() / "written").exists())
+
     def test_the_timer_goes_when_no_project_needs_it(self):
         HI.save({**self.d, "on": False})
         with mock.patch.object(system, "timer_remove") as gone:

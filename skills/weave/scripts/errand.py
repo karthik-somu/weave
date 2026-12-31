@@ -443,7 +443,8 @@ def step(stay: float = STAY) -> None:
             system.timer_remove(TIMER)
             return
         over = threading.Event()
-        threading.Thread(target=_beats, args=(over,), daemon=True).start()
+        beats = threading.Thread(target=_beats, args=(over,), daemon=True)
+        beats.start()
         try:
             end = 0.0
             while True:
@@ -454,11 +455,12 @@ def step(stay: float = STAY) -> None:
                     break
                 time.sleep(0.3)
                 HI.forget()                  # the user may have switched it off, or approved another command
-            for p in done_dir().glob("*.json"):
+            for p in done_dir().iterdir():
                 if p.name != "beat.json" and time.time() - p.stat().st_mtime > 3600:
                     p.unlink(missing_ok=True)
         finally:
             over.set()
+            beats.join(5)                    # or the program ends in the middle of a write, and leaves half a file
 
 
 def _beats(over: threading.Event) -> None:
