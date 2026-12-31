@@ -352,6 +352,53 @@ cp '{quick.slash(self.version(v))}' "$8/$6\"""")
         self.assertEqual(list(self.skills()), ["unravel"])
 
 
+@unittest.skipUnless(BASH or (system.WINDOWS and SHELL), "neither bash nor PowerShell is here")
+class ProgramTests(InstallCase):
+    """`weave` and `loom` as typed (v0.34): two small programs in ~/.local/bin."""
+
+    def setUp(self):
+        super().setUp()
+        self.programs = self.home / ".local" / "bin"
+
+    def program(self, name):
+        return self.programs / (f"{name}.cmd" if system.WINDOWS else name)
+
+    def typed(self, name, *args, code=0, cwd=None):
+        """`name` as typed in another folder, with the programs' folder on PATH."""
+        env = {**self.env, "PATH": path_of(self.env["PATH"], self.programs)}
+        exe = shutil.which(name, path=env["PATH"])
+        self.assertEqual(Path(exe).parent, self.programs)
+        r = subprocess.run([exe, *args], cwd=cwd or self.top, env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return r.stdout + r.stderr
+
+    def stub(self, top, body):
+        """A loom.py of the test's own in place of the one below `top`."""
+        (top / "skills/weave/scripts/loom.py").write_text('LOOM_VERSION = "0.1"\n' + body, encoding="utf-8")
+
+    def test_both_programs_start_loom(self):
+        self.install()
+        want = self.loom("help")
+        for name in ("weave", "loom"):
+            self.assertEqual(self.typed(name, "help"), want, name)
+            self.typed(name, "nothing-like-this", code=2)
+        for name in ("weave", "loom"):                              # an update replaces both
+            text = self.program(name).read_text()
+            self.program(name).write_text(text + "exit 9\n" if system.WINDOWS else text.replace("loom.py", "old.py"))
+        self.loom("update", "--from", self.version("99.1"))
+        for name in ("weave", "loom"):
+            self.assertIn("weave help", self.typed(name, "help"), name)
+
+    def test_arguments_pass_through(self):
+        self.install()
+        self.stub(self.app, "import json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(2)\n")
+        args = ["a b", 'say "hi" twice', "it's", ""]
+        if not system.WINDOWS:
+            args += ["$HOME", "`x`", "*", "a\\b", '"']
+        for name in ("weave", "loom"):
+            self.assertEqual(json.loads(self.typed(name, *args, code=2)), args, name)
+
+
 class RunTests(QueueCase):
     """An installed copy and an Unattended run on the same computer."""
 

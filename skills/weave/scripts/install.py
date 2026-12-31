@@ -14,6 +14,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -38,6 +39,8 @@ PARTS = {"mac": ("on_unix.py", "on_mac.py"), "linux": ("on_unix.py", "on_linux.p
 STATE = ("allowances.json", "base-merge.json", "bin", "busy", "computer-id", "copies.json", "errands", "limits.json", "locks", "helper", "helper-timer.json", "mail", "outposts", "paired.json", "queue-timer.json", "queue.json", "queue.lock",
          "queue.log", "secrets", "secrets-timer.json", "welcome.html", "welcomed")
 TIMERS = ("queue", "helper", "secrets")
+PROGRAMS = ("weave", "loom")   # typed in a terminal, each starts loom.py (v0.34)
+MARK = "weave's installer made this; it starts: "      # how a program of weave's is told from anyone else's
 CALLS = """First command, in the Harness you use (open a repo there first):
   Claude Code    /weave <objective>     (reads ~/.claude/skills)
   Codex          $weave <objective>     (type $ to mention a skill; reads ~/.agents/skills)
@@ -168,6 +171,39 @@ def take_links(links, keep: dict[str, list[str]] = {}) -> list[Path]:
     return out
 
 
+# ---------------------------------------------------------------- the programs `weave` and `loom`
+
+def bin_dir() -> Path:
+    return Path.home() / ".local" / "bin"
+
+
+def program_files(name: str) -> list[Path]:
+    """On Windows, one for PowerShell and cmd and one for Git's sh, which agents use."""
+    return [bin_dir() / f"{name}.cmd", bin_dir() / name] if system.WINDOWS else [bin_dir() / name]
+
+
+def program_bytes(p: Path, to: Path) -> bytes:
+    """A few lines that start `to` with the words given, and end with its exit code."""
+    if p.suffix != ".cmd":
+        return f"#!/bin/sh\n# {MARK}{system.slash(to)}\nexec {system.python()} {shlex.quote(system.slash(to))} \"$@\"\n".encode("utf-8", "surrogateescape")
+    at = str(to)
+    with contextlib.suppress(ValueError):      # from the program's own folder, so that a user name with other letters isn't in it
+        at = "%~dp0" + os.path.relpath(to, p.parent).replace("%", "%%")
+    lines = ["@echo off", f"rem {MARK}{to}", f'{system.python()} "{at}" %*', "exit /b %errorlevel%", ""]
+    return "\r\n".join(lines).encode("oem", "replace")      # cmd reads its files in this code page
+
+
+def place_programs(top: Path) -> list[str]:
+    to, said = top / "skills" / "weave" / "scripts" / "loom.py", []
+    for name in PROGRAMS:
+        for p in program_files(name):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(program_bytes(p, to))
+            p.chmod(0o755)
+        said.append(f"{bin_dir()}: {name}")
+    return said
+
+
 # ---------------------------------------------------------------- this computer
 
 def busy() -> str:
@@ -260,6 +296,7 @@ def install(source: Path, only: list[str], dests: list[Path], again: bool = Fals
     swap(new)
     said = place_links(app(), links, again)
     said += [f"removed {p}" for p in take_links(links, links)]
+    said += place_programs(app())
     before = f" (was {was['version']})" if was.get("version") not in (None, version(app())) else ""
     said.insert(0, f"weave {version(app())}{before} for {'Linux (WSL)' if system.is_wsl() else system.TITLE}, {size(app())}, in {app()}")
     said += [f"The skills no longer link to {c}. Delete that folder yourself if you don't work on weave there" for c in clones]
