@@ -300,7 +300,7 @@ def send_latest(loom, api, t) -> None:
     """After a merge: each Helper that builds a Ticket of this Feature gets the Feature branch as it is now."""
     repo = loom.repo_of(t)
     ref = f"refs/heads/{loom.feature_branch(t.change)}"
-    for x in loom.tickets(t.feature).values():
+    for x in loom.in_change(t.change).values():
         for role, s, m in api.far_sessions(loom, x) if x.id != t.id and loom.repo_of(x).name == repo.name else []:
             if m.helper and role == "implementer":
                 with contextlib.suppress(mail.MailError, MA.MachineError, OutpostError):      # it finishes with what it has, and `bind` looks again

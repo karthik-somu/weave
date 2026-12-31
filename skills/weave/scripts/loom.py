@@ -1438,6 +1438,8 @@ class Loom:
         for tid, p in self.filed(feature).items():
             if tid not in out:   # the original stays until its Area has the filed copy here
                 out[tid] = Ticket(p, *tid.split("/"))
+        if self.change_now:      # the call is about one Change, so the Feature's others aren't its business
+            out = {i: t for i, t in out.items() if self.change_now.get(t.feature, t.change) == t.change}
         return out
 
     def filed(self, feature: str | None = None) -> dict[str, Path]:
@@ -2846,7 +2848,7 @@ def cmd_thread(loom: Loom, a) -> None:
         if not loom.tickets(feature):
             raise LoomError(f"no Tickets under .orchestrator/features/{feature}/issues/")
         fresh = not any(t.get("state") for t in loom.tickets(feature).values())
-        if wrong := CH.twice(loom, feature) + CH.place(loom, loom.tickets(feature)):
+        if wrong := CH.twice(loom, CH.feature_of(feature)) + CH.place(loom, loom.tickets(CH.feature_of(feature))):
             print("\n".join(["thread: fix these before approval:"] + [f"  - {p}" for p in wrong]))
             sys.exit(1)
         tix = motif.planned(loom, feature)         # a finished Change isn't checked or approved again (ADR-0045)
@@ -5540,8 +5542,8 @@ def places(loom: Loom) -> list[tuple[str, Ticket | None, Path]]:
     """Where a proposal can wait: this checkout, then each Feature branch's worktree, then each open Ticket's."""
     out: list[tuple[str, Ticket | None, Path]] = [("this checkout", None, loom.root)]
     tix = loom.tickets()
-    for f in loom.features():
-        for r in loom.feature_repos([t for t in tix.values() if t.feature == f]):
+    for f, ts in CH.groups(tix).items():
+        for r in loom.feature_repos(ts):
             iw = loom.integration_worktree(f, r)
             if iw.exists():
                 out.append((loom.feature_branch(f), None, iw))
@@ -5682,7 +5684,7 @@ def weft_answer(loom: Loom, wanted: list[str], yes: bool, note: str) -> None:
                 loom.move(t, "VERIFIED", "a person answered its Decisions")
                 said.append(f"{t.id} is VERIFIED: loom bind {t.id}")
         said += U.decided(loom, sys.modules[__name__])
-        for f in {t.feature for t in loom.tickets().values() if t.state == "INTEGRATED"}:
+        for f in sorted({t.change for t in loom.tickets().values() if t.state == "INTEGRATED"}):
             said += file_tickets(loom, f)
         loom.rebuild(promote=False)
     print("\n".join(said + [f"  {x}" for x in out]))
@@ -5694,7 +5696,7 @@ def file_tickets(loom: Loom, feature: str) -> list[str]:
     tix = loom.in_change(feature)
     if not tix or any(t.state not in {"INTEGRATED", "CANCELLED"} or t.get("provisional") for t in tix.values()) or loom.private:
         return []
-    have, out = loom.filed(feature), []
+    have, out = loom.filed(CH.feature_of(feature)), []
     by_repo: dict[str, list[Ticket]] = {}
     for t in tix.values():
         if t.id not in have:
@@ -6001,8 +6003,10 @@ def answer_provisional(loom: Loom, t: Ticket, a) -> None:
             out += file_tickets(loom, t.change)
         elif a.undo:
             loom.change_now = {t.feature: t.change}       # unattended.py names the branch by its Feature
-            out += U.undo(loom, api, t, note)
-            loom.change_now = {}
+            try:
+                out += U.undo(loom, api, t, note)
+            finally:
+                loom.change_now = {}
             if ks := CH.stop_above(loom, t.change, f"'{t.change}', from which the user took {t.id} out"):
                 out.append(f"stopped, since they rest on it: {', '.join(ks)}. What they ask: loom pattern")
         elif t.state == "VERIFIED":      # not merged yet: ordinary rework
@@ -8543,9 +8547,10 @@ def hub_facts(loom: Loom) -> dict:
         tix, ok = list(k.tickets().values()), k.approved_features()
         n = {s: sum(t.state == s for t in tix) for s in STATES}
         feats = [f for f in k.features() if any(t.feature == f for t in tix)]
-        waiting_plan = [f for f in feats if f not in ok and k.gate("plan_approval")]
+        rounds = CH.groups({t.id: t for t in tix})             # a yes is for one Change (ADR-0045)
+        waiting_plan = [f for f in rounds if f not in ok and k.gate("plan_approval")]
         no_yes = k.waits_for_yes({t.id: t for t in tix})
-        added = {f: x for f in feats if f in ok and (x := [t.id for t in tix if t.feature == f and t.id in no_yes])}
+        added = {f: x for f, ts in rounds.items() if f in ok and (x := [t.id for t in ts if t.id in no_yes])}
         p = k.paused()
         recs.append({"name": r.name, "path": r.prefix, "features": len(feats), "tickets": len(tix), "counts": n,
                      "unapproved": waiting_plan, "added": [i for x in added.values() for i in x], "paused": pause_line(p) if p else "", "seats": seat_facts(k),
@@ -8553,7 +8558,7 @@ def hub_facts(loom: Loom) -> dict:
         there = f"(cd {system.quote(r.path)})"
         nxt += [f"human: {r.name}: approve plan for '{f}' → loom thread {f} --approve  {there}" for f in waiting_plan]
         nxt += [f"human: {r.name}: approve {', '.join(x)}, added or changed after the approval of '{f}' → loom thread {f} --approve  {there}" for f, x in added.items()]
-        todo = [t.id for t in tix if t.state in DISPATCHABLE | {"VERIFIED", "AWAITING_VERIFICATION"} and t.id not in no_yes and not hubs.waits(k, t.feature)]
+        todo = [t.id for t in tix if t.state in DISPATCHABLE | {"VERIFIED", "AWAITING_VERIFICATION"} and t.id not in no_yes and not hubs.waits(k, t.change)]
         if todo and not p:
             nxt.append(f"{r.name}: {len(todo)} Ticket{'s' if len(todo) != 1 else ''} can go on → /weave-run {there}")
     tasks = task_facts(loom)

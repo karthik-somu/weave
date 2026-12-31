@@ -786,7 +786,7 @@ def step(loom, api) -> None:
         if why := orchestrator_active(loom):
             return print(f"{why}: nothing done")
         turn = Turn(loom, api, run)
-        if any(hubs.waits(r, t.feature) for r, t in turn.left()):     # an earlier part of a Hub task may be merged by now
+        if any(hubs.waits(r, t.change) for r, t in turn.left()):     # an earlier part of a Hub task may be merged by now
             for r in turn.records:
                 pulls.fetch(r)
         try:

@@ -283,7 +283,7 @@ def _named(loom, a) -> dict:
     ids = [x for x in [getattr(a, "id", None), *(getattr(a, "ids", None) or [])] if x]
     f = getattr(a, "feature", None)
     tix = loom.tickets() if ids or f else {}
-    return {i: t for i, t in tix.items() if i in ids or (f and t.feature == f)}
+    return {i: t for i, t in tix.items() if i in ids or (f and f in (t.feature, t.change))}
 
 
 def guard(loom, a, area_of) -> None:

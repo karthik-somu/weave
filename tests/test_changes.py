@@ -106,6 +106,7 @@ class LevelTests(ChangeCase):
         self.lm().ticket("auth/03").set_field("Change", "3")
         self.loom("thread", "auth", "--approve")
         self.assertEqual(sorted(self.lm().approved_features()), ["auth", "auth.2", "auth.3"])
+        self.assertIn("'auth.2': 1 Tickets valid", self.loom("thread", "auth.2"))
 
     def test_a_yes_to_one_change_is_no_yes_to_the_next(self):
         self.first_merged()
@@ -124,6 +125,19 @@ class LevelTests(ChangeCase):
         self.loom("inspect", "auth/02", "--human", "fail", "--undo", "--note", "-", stdin="not wanted")
         self.assertNotIn("src/login_by_mail.py", sh("git ls-tree -r --name-only weave/auth.2", self.repo))
         self.assertIn("src/login_form.py", sh("git ls-tree -r --name-only weave/auth", self.repo))
+
+
+    def test_undo_in_the_first_change_leaves_the_second_ones_tickets(self):
+        self.set_config("suite = []", 'suite = ["true"]')
+        self.add("auth", 1, "Login form")
+        self.build("auth/01")
+        self.add("auth", 2, "Login by mail")
+        self.build("auth/02")
+        self.lm().ticket("auth/01").set_field("Provisional", "your review (Risk: high)")
+        out = self.loom("inspect", "auth/01", "--human", "fail", "--undo", "--note", "-", stdin="not wanted")
+        self.assertIn("stopped, since they rest on it: auth.2", out)
+        self.assertEqual((self.state("auth/01")["state"], self.state("auth/02")["state"]), ("CANCELLED", "INTEGRATED"))
+        self.assertIn("src/login_by_mail.py", sh("git ls-tree -r --name-only weave/auth.2", self.repo))
 
 
 class PageTests(ChangeCase):
