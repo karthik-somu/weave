@@ -68,6 +68,7 @@ generated: weave
 | 0057-a-backup-on-another-computer-is-made-here-first-and.md | A backup on another computer is made here first, and checked there by backup.py's own code | human | proposed |
 | 0058-backup-schedule-state-lives-under-weave-backup-and-renewed-check.md | Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar | human | proposed |
 | 0059-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, not their dates | human | proposed |
+| 0059-which-computer-gets-a-kind-of-work.md | Which computer gets a kind of work | human | proposed |
 | 0060-a-restored-copy-keeps-its-worktrees-inside-its-own-folder.md | A restored copy keeps its worktrees inside its own folder | human | proposed |
 | 0061-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, also for ones made by hand | human | proposed |
 | 0062-backup-schedule-state-lives-under-weave-backup-with-sidecar-files.md | Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup | human | proposed |
@@ -141,6 +142,7 @@ generated: weave
 - ADR-0057 A backup on another computer is made here first, and checked there by backup.py's own code (proposed)
 - ADR-0058 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar (proposed)
 - ADR-0059 Which backups are the newest seven follows the order they were made, not their dates (proposed)
+- ADR-0059 Which computer gets a kind of work (proposed)
 - ADR-0060 A restored copy keeps its worktrees inside its own folder (proposed)
 - ADR-0061 Which backups are the newest seven follows the order they were made, also for ones made by hand (proposed)
 - ADR-0062 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup (proposed)

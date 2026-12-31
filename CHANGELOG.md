@@ -17,6 +17,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0057 A backup on another computer is made here first, and checked there by backup.py's own code · proposed
 - ADR-0058 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar · proposed
 - ADR-0059 Which backups are the newest seven follows the order they were made, not their dates · proposed
+- ADR-0059 Which computer gets a kind of work · proposed
 - ADR-0060 A restored copy keeps its worktrees inside its own folder · proposed
 - ADR-0061 Which backups are the newest seven follows the order they were made, also for ones made by hand · proposed · replaces ADR-0059
 - ADR-0062 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup · proposed · replaces ADR-0058
