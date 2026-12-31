@@ -80,7 +80,7 @@
    {"name": "--answer", "values": 1},
    {"name": "--clear", "values": 0}]},
  {"command": "cut", "words": [{"name": "id", "values": 1}], "options": [
-   {"name": "--reason", "values": 1}]},
+   {"name": "--reason", "values": 1, "required": true}]},
  {"command": "migrate", "words": [{"name": "feature", "values": "?"}], "options": [
    {"name": "--repo", "values": 1},
    {"name": "--areas", "values": "+"},
