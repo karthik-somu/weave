@@ -351,6 +351,7 @@ class UnattendedLimitTests(QueueCase):
         self.assertEqual(sum(self.state(f"auth/0{n}")["state"] == "IN_PROGRESS" for n in (1, 2)), 1)
         self.assertIn("this computer's limit", out)
         (self.ctl / "go").touch()
+        self.assertIn("the run is over", self.steps())          # or its Session goes on after the test
 
 
 def hold_suite_in_subprocess(home_dir: Path, what: str, log: Path, held: Path, go: Path) -> subprocess.Popen:
