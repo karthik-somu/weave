@@ -58,6 +58,36 @@ class Numbers(Case):
         self.assertIn("code\n  opus (claude-code): 4 finished, 3 right the first time (75%), usually 8 min", out)
         self.assertIn("doc\n  sonnet (claude-code): 3 finished, 1 right the first time (33%), usual time unknown", out)
 
+    def test_nine_and_ten(self):
+        self.made(9, 9, model="opus")
+        self.made(9, 0, model="sonnet")
+        out = self.shown()
+        self.assertEqual(2, out.count("too early to judge"))
+        self.assertNotIn("weave settings model", out)
+
+        self.rows.clear()
+        self.made(10, 8, model="opus")
+        self.made(10, 6, model="sonnet")
+        out = self.shown()
+        self.assertNotIn("too early", out)
+        self.assertIn("Consider opus for code work: it was right the first time 80% of the time (8 of 10), sonnet 60% (6 of 10).", out)
+        self.assertEqual(1, out.count("weave settings model claude-code sonnet opus"))
+
+        self.rows.clear()
+        self.made(20, 15, model="opus")           # 75% against 60%: too small a lead
+        self.made(10, 6, model="sonnet")
+        self.assertNotIn("Consider", self.shown())
+
+        self.rows.clear()
+        self.made(9, 9, model="opus")             # the better one has too few
+        self.made(10, 0, model="sonnet")
+        self.assertNotIn("Consider", self.shown())
+
+        self.rows.clear()
+        self.made(10, 10, model="gpt", agent="codex")   # another agent's model can't take the place of this one
+        self.made(10, 0, model="sonnet")
+        self.assertNotIn("Consider", self.shown())
+
 
 if __name__ == "__main__":
     unittest.main()
