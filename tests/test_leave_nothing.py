@@ -1,0 +1,206 @@
+"""The test runner leaves nothing behind (v0.34, section 6): it says what a run left, ends what a stopped run started, and keeps a failed
+test's files. Each test here runs parallel.py on a few sample tests in a throwaway folder.
+Run: python3 -m unittest discover -s tests -p "test_leave_nothing.py"
+"""
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+
+import quick
+import system
+
+RUNNER = Path(__file__).resolve().parent / "parallel.py"
+SLEEP = "import time; time.sleep(120)"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name).resolve()
+        self.tests, self.tmp, self.notes, self.claude = (self.dir / x for x in ("tests", "tmp", "notes", "claude"))
+        for d in (self.tests, self.tmp, self.notes, self.claude / "projects"):
+            d.mkdir(parents=True)
+        self.env = {**os.environ, "TMPDIR": str(self.tmp), "TMP": str(self.tmp), "TEMP": str(self.tmp),
+                    "CLAUDE_CONFIG_DIR": str(self.claude), "NOTES": str(self.notes)}
+        self.addCleanup(self.end_what_is_noted)
+
+    def sample(self, body: str, name: str = "test_sample") -> None:
+        head = ("import os, subprocess, sys, tempfile, time, unittest\nfrom pathlib import Path\n"
+                "NOTES = Path(os.environ['NOTES'])\n"
+                "def note(name, pid): (NOTES / name).write_text(str(pid))\n"
+                f"SLEEP = {SLEEP!r}\n"
+                "def sleeper(**kw):\n"
+                "    return subprocess.Popen([sys.executable, '-c', SLEEP], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)\n\n"
+                "class T(unittest.TestCase):\n")
+        (self.tests / f"{name}.py").write_text(head + textwrap.indent(textwrap.dedent(body), "    "), encoding="utf-8")
+
+    def command(self, *args: str) -> list[str]:
+        return [sys.executable, str(RUNNER), "--tests", str(self.tests), "-j", "2", *args]
+
+    def run_tests(self) -> subprocess.CompletedProcess:
+        return subprocess.run(self.command(), env=self.env, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+
+    def noted(self, name: str) -> int:
+        return int((self.notes / name).read_text())
+
+    def end_what_is_noted(self):
+        for f in self.notes.glob("*"):
+            # 0 would be this whole process group
+            if f.read_text().isdigit() and int(f.read_text()) > 1 and system.alive(int(f.read_text())):
+                try:
+                    os.kill(int(f.read_text()), 9)
+                except OSError:
+                    pass
+
+    def gone(self, pid: int, seconds: float = 10) -> bool:
+        end = time.time() + seconds
+        while system.born(pid):
+            table = system.table()
+            if "<defunct>" in table.get(pid, (0, "", ""))[1]:
+                return True
+            if time.time() > end:
+                return False
+            time.sleep(0.1)
+        return True
+
+
+LEAVES = """
+def test_leaves(self):
+    d = tempfile.mkdtemp(prefix='left-folder-')
+    Path(d, 'a file').write_text('x')
+    own = {} if os.name == 'nt' else {'start_new_session': True}
+    note('child', sleeper(**own).pid)
+    records = Path(os.environ['CLAUDE_CONFIG_DIR'], 'projects')
+    (records / __import__('re').sub(r'[^A-Za-z0-9]', '-', d)).mkdir()
+"""
+
+
+class LeftTests(Base):
+    def test_a_left_folder_and_process_fail_the_run(self):
+        self.sample(LEAVES)
+        r = self.run_tests()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"folder .*left-folder-.*test_sample\.T\.test_leaves")
+        self.assertRegex(r.stdout, rf"process {self.noted('child')} .*time\.sleep.*test_sample\.T\.test_leaves")
+        self.assertRegex(r.stdout, r"app record .*left-folder-")
+        self.assertIn("FAILED", r.stdout)
+        self.assertTrue(self.gone(self.noted("child")), "the run ends what it names")
+        self.assertEqual(list(self.tmp.glob("*")), [], "and removes its own folders")
+
+    def test_a_run_that_leaves_nothing_passes(self):
+        self.sample("""
+            def test_tidy(self):
+                with tempfile.TemporaryDirectory() as d:
+                    Path(d, 'a file').write_text('x')
+                p = sleeper()
+                p.kill()
+                p.wait()
+            """)
+        r = self.run_tests()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Left behind", r.stdout)
+        self.assertEqual(list(self.tmp.glob("*")), [])
+
+    def test_others_are_not_counted(self):
+        foreign = self.tmp / "weave-run-of-someone-else"
+        foreign.mkdir()
+        (foreign / "theirs").write_text("x")
+        (self.claude / "projects" / "-tmp-weave-run-of-someone-else").mkdir()
+        other = subprocess.Popen([sys.executable, "-c", SLEEP])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        self.sample("""
+            def test_waits_for_the_other_run(self):
+                with tempfile.TemporaryDirectory() as d:
+                    p = sleeper()
+                    (NOTES / f'here-{os.getpid()}').write_text('')
+                    end = time.time() + 60
+                    while len(list(NOTES.glob('here-*'))) < 2 and time.time() < end:
+                        time.sleep(0.05)
+                    self.assertEqual(len(list(NOTES.glob('here-*'))), 2)
+                    time.sleep(1)
+                    p.kill()
+                    p.wait()
+            """)
+        runs = [subprocess.Popen(self.command(), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8") for _ in range(2)]
+        said = [p.communicate(timeout=120)[0] for p in runs]
+        self.assertEqual([p.returncode for p in runs], [0, 0], said)
+        self.assertIsNone(other.poll())
+        self.assertTrue((foreign / "theirs").exists())
+
+
+STAYS = """
+def test_stays(self):
+    own = {} if os.name == 'nt' else {'start_new_session': True}
+    d = tempfile.mkdtemp()
+    note('child', sleeper(cwd=d, **own).pid)
+    code = ('import subprocess, sys, time; p = subprocess.Popen([sys.executable, "-c", sys.argv[1]]); '
+            'open(sys.argv[2], "w").write(str(p.pid)); time.sleep(120)')
+    note('middle', subprocess.Popen([sys.executable, '-c', code, SLEEP, str(NOTES / 'grandchild')]).pid)
+    note('worker', os.getpid())
+    while not (NOTES / 'grandchild').exists() or not (NOTES / 'grandchild').read_text():
+        time.sleep(0.05)
+    (NOTES / 'ready').write_text('')
+    time.sleep(120)
+"""
+
+
+class StopTests(Base):
+    def test_a_stopped_run_ends_its_workers(self):
+        ways = {"interrupt": signal.CTRL_BREAK_EVENT if system.WINDOWS else signal.SIGINT, "kill": signal.SIGTERM}
+        if not system.WINDOWS:
+            ways.update({"a closed terminal": signal.SIGHUP, "kill -9": signal.SIGKILL})
+        self.sample(STAYS)
+        for way, sig in ways.items():
+            with self.subTest(way):
+                for f in self.notes.glob("*"):
+                    f.unlink()
+                flags = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if system.WINDOWS else {}
+                p = subprocess.Popen(self.command(), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **flags)
+                self.addCleanup(p.wait)
+                self.addCleanup(p.kill)
+                end = time.time() + 60
+                while not (self.notes / "ready").exists():
+                    self.assertLess(time.time(), end, "the sample test didn't get going")
+                    time.sleep(0.05)
+                began = time.time()
+                p.send_signal(sig)
+                self.assertNotEqual(p.wait(10), 0)
+                for name in ("worker", "child", "middle", "grandchild"):
+                    self.assertTrue(self.gone(self.noted(name), max(0.0, began + 10 - time.time())), f"{way}: {name} is still alive")
+
+
+class FailedTests(Base):
+    def test_failed_tests_files_stay(self):
+        body = """
+            def test_files(self):
+                with tempfile.TemporaryDirectory() as d:
+                    Path(d, 'evidence.txt').write_text('what went wrong')
+                    self.assertFalse((NOTES / 'fail').exists())
+            """
+        self.sample(body)
+        (self.notes / "fail").write_text("")
+        r = self.run_tests()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        found = list(self.tmp.rglob("evidence.txt"))
+        self.assertEqual([f.read_text() for f in found], ["what went wrong"])
+        self.assertIn(str(found[0].parents[1]), r.stdout)
+        self.assertNotIn("Left behind", r.stdout)
+
+        (self.notes / "fail").unlink()
+        r = self.run_tests()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(list(self.tmp.rglob("evidence.txt")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
