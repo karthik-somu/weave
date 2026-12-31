@@ -107,7 +107,10 @@ def outside(d: dict) -> bool:
 def snapshot(checkout: Path, d: dict) -> str:
     """A commit of the checkout as it is now, with what isn't committed yet, and without the hidden files. No branch moves."""
     index = Path(_git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "index"))
-    away = [f":(top,exclude,literal){f}" for f in hidden_in(d, repo_of(d, checkout))]
+    secret = [f":(top,literal){f}" for f in hidden_in(d, repo_of(d, checkout))]
+    # git won't be told to leave out a file that it ignores already
+    seen = _git(checkout, "ls-files", "-z", "--full-name", "--cached", "--others", "--exclude-standard", "--", *secret).split("\0") if secret else []
+    away = [f":(top,exclude,literal){f}" for f in seen if f]
     with tempfile.TemporaryDirectory() as tmp:
         mine = Path(tmp) / "index"
         if index.exists():                      # git then looks only at files that changed

@@ -70,6 +70,14 @@ class RunTests(Case):
         E.run(self.wt, SHOW)
         self.assertEqual(look(), was)
 
+    def test_it_works_from_the_main_checkout_too_and_never_commits_a_hidden_file(self):
+        self.assertEqual(E.run(self.root, SHOW).rc, 0)
+        self.put("plain.secret", f"K={FAKE}")            # git doesn't ignore this one
+        d = self.approve(files=[".env", "plain.secret"], commands=[SHOW])
+        sha = E.snapshot(self.root, d)
+        self.assertEqual([f for f in sh(f"git ls-tree -r --name-only {sha}", self.root).split() if f in d["files"]], [])
+        self.assertEqual(E.run(self.root, SHOW).rc, 0)
+
     def test_the_exit_code_of_the_test_comes_back(self):
         self.assertEqual(E.run(self.wt, "exit 3").rc, 3)
 
