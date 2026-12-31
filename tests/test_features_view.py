@@ -279,12 +279,24 @@ class FeaturesViewTests(unittest.TestCase):
         old_auth["page"]["joined_to"] = "auth"
         old_search = make_feature("old-search", "Legacy search", tickets=["old-search/01"])
         old_search["page"]["joined_to"] = "search"
+        rejected_feat = make_feature(
+            "reject-me", "Rejected work", tickets=["reject-me/01"], done=True,
+            changes=[{"key": "reject-me", "title": "Rejected work", "tickets": ["reject-me/01"], "state": "rejected", "url": ""}],
+        )
+        stopped_feat = make_feature(
+            "stop-me", "Stopped work", tickets=["stop-me/01"], approved=True,
+            changes=[{"key": "stop-me", "title": "Stopped work", "tickets": ["stop-me/01"], "state": "stopped", "url": ""}],
+        )
+        ready_feat = make_feature("ready-one", "Ready work", tickets=["ready-one/01"], approved=True)
         state = sample_state(
             features=[
                 make_feature("auth", "User login", tickets=["auth/01"]),
                 make_feature("billing", "Card billing", tickets=["billing/01"]),
                 make_feature("search", "Fast search", tickets=["search/01"], done=True, merged=True),
                 make_feature("notes", "Team notes", tickets=["notes/01"], done=True, merged=True),
+                rejected_feat,
+                stopped_feat,
+                ready_feat,
                 old_auth,
                 old_search,
             ],
@@ -293,17 +305,32 @@ class FeaturesViewTests(unittest.TestCase):
                 "billing/01": {"id": "billing/01", "feature": "billing", "title": "Charge", "state": "BLOCKED", "deps": [], "owns": ["pay/b.py"]},
                 "search/01": {"id": "search/01", "feature": "search", "title": "Index", "state": "INTEGRATED", "deps": [], "owns": ["search/c.py"]},
                 "notes/01": {"id": "notes/01", "feature": "notes", "title": "Note", "state": "INTEGRATED", "deps": [], "owns": ["notes/n.py"]},
+                "reject-me/01": {"id": "reject-me/01", "feature": "reject-me", "title": "Rej", "state": "INTEGRATED", "deps": [], "owns": ["rej/r.py"]},
+                "stop-me/01": {"id": "stop-me/01", "feature": "stop-me", "title": "Stop", "state": "READY", "deps": [], "owns": ["stop/s.py"]},
+                "ready-one/01": {"id": "ready-one/01", "feature": "ready-one", "title": "Go", "state": "READY", "deps": [], "owns": ["go/g.py"]},
                 "old-auth/01": {"id": "old-auth/01", "feature": "old-auth", "title": "Old", "state": "INTEGRATED", "deps": [], "owns": ["auth/old.py"]},
                 "old-search/01": {"id": "old-search/01", "feature": "old-search", "title": "Old search", "state": "BLOCKED", "deps": [], "owns": ["search/old.py"]},
             },
         )
         fv = features_view.build(state)
-        self.assertEqual([f["slug"] for f in fv["features"]], ["auth", "billing", "notes", "search"])
+        self.assertEqual([f["slug"] for f in fv["features"]], ["auth", "billing", "notes", "ready-one", "reject-me", "search", "stop-me"])
         by_slug = {f["slug"]: f for f in fv["features"]}
         self.assertEqual(by_slug["auth"]["state_label"], "in progress")
         self.assertEqual(by_slug["billing"]["state_label"], "blocked")
         self.assertEqual(by_slug["notes"]["state_label"], "merged")
         self.assertEqual(by_slug["search"]["state_label"], "blocked")
+        self.assertEqual(by_slug["ready-one"]["state_label"], "ready")
+        self.assertEqual(by_slug["reject-me"]["state"], "rejected")
+        self.assertEqual(by_slug["reject-me"]["state_label"], "rejected")
+        self.assertEqual(by_slug["stop-me"]["state"], "stopped")
+        self.assertEqual(by_slug["stop-me"]["state_label"], "stopped, waiting for your answer")
+        # distinct colours aligned with dashboard --s-* palette
+        self.assertNotEqual(by_slug["ready-one"]["color"], by_slug["auth"]["color"])
+        self.assertEqual(by_slug["ready-one"]["color"], "#2f7fd1")
+        self.assertEqual(by_slug["auth"]["color"], "#d18a1f")
+        self.assertEqual(by_slug["billing"]["color"], "#b3261e")
+        all_colors = [c for _, c in features_view.STATE_STYLE.values()]
+        self.assertEqual(len(all_colors), len(set(all_colors)), "every state must have its own colour")
         for f in fv["features"]:
             self.assertTrue(f["color"])
             self.assertIn(f["title"], fv["dot"])

@@ -11,14 +11,16 @@ from collections import defaultdict
 import loom
 
 STATE_STYLE: dict[str, tuple[str, str]] = {
-    "blocked": ("blocked", "#c62f26"),
-    "rework": ("rework", "#d1493f"),
-    "attention": ("waiting for your review", "#d18a1f"),
+    "blocked": ("blocked", "#b3261e"),
+    "rework": ("rework", "#e0652b"),
+    "stopped": ("stopped, waiting for your answer", "#8f3f71"),
+    "rejected": ("rejected", "#6e473b"),
+    "attention": ("waiting for your review", "#1f9fa6"),
     "paused": ("paused", "#b07ad9"),
-    "in_progress": ("in progress", "#2f7fd1"),
+    "in_progress": ("in progress", "#d18a1f"),
     "ready": ("ready", "#2f7fd1"),
-    "planned": ("planned", "#9b6fe0"),
-    "done": ("ready for PR", "#2f8a4a"),
+    "planned": ("planned", "#9a968e"),
+    "done": ("ready for PR", "#3d9a50"),
     "merged": ("merged", "#24693a"),
     "cancelled": ("cancelled", "#b8b4ac"),
 }
@@ -106,8 +108,13 @@ def _feature_state(f: dict, tix: dict[str, dict], home: dict[str, str]) -> tuple
         key = "in_progress"
     else:
         page_changes = (f.get("page") or {}).get("changes") or []
-        all_merged = bool(page_changes) and all(c.get("state") == "merged" for c in page_changes)
-        if f.get("merged") or all_merged:
+        change_states = [c.get("state") for c in page_changes]
+        all_merged = bool(page_changes) and all(s == "merged" for s in change_states)
+        if "stopped" in change_states:
+            key = "stopped"
+        elif change_states and change_states[-1] == "rejected":
+            key = "rejected"
+        elif f.get("merged") or all_merged:
             key = "merged"
         elif f.get("done") or (states and all(s in ("INTEGRATED", "CANCELLED") for s in states) and "INTEGRATED" in states):
             key = "done"
