@@ -164,9 +164,12 @@ class NewsTests(unittest.TestCase):
             {"id": "x7", "kind": "stopped", "project": "shop", "title": "Load .env and keys.pem", "at": DAY + dt.timedelta(minutes=60)},
             {"id": "x8", "kind": "stopped", "project": "shop", "title": "Check ```def leaked_fn(): pass", "at": DAY + dt.timedelta(minutes=70)},
             {"id": "x9", "kind": "stopped", "project": "shop", "title": "Check `unclosed_secret_var", "at": DAY + dt.timedelta(minutes=80)},
+            {"id": "x10", "kind": "stopped", "project": "shop", "title": "Fix def secret(): return 42", "at": DAY + dt.timedelta(minutes=90)},
+            {"id": "x11", "kind": "stopped", "project": "shop", "title": "Debug x = os.environ['HOME']; print(x)", "at": DAY + dt.timedelta(minutes=100)},
+            {"id": "x12", "kind": "stopped", "project": "shop", "title": "Run check(token); send(data)", "at": DAY + dt.timedelta(minutes=110)},
         ]
-        xmsgs, _ = news.decide(extra_private, now=DAY + dt.timedelta(minutes=90), quiet="off")
-        self.assertEqual(len(xmsgs), 9)
+        xmsgs, _ = news.decide(extra_private, now=DAY + dt.timedelta(minutes=120), quiet="off")
+        self.assertEqual(len(xmsgs), 12)
         for forbidden in (
             "password =",
             "[redacted:",
@@ -182,6 +185,12 @@ class NewsTests(unittest.TestCase):
             "keys.pem",
             "leaked_fn",
             "unclosed_secret_var",
+            "def secret",
+            "return 42",
+            "os.environ",
+            "print(x)",
+            "check(token)",
+            "send(data)",
         ):
             for msg in xmsgs:
                 self.assertNotIn(forbidden, msg)

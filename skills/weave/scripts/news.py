@@ -24,6 +24,12 @@ _FENCED_CODE = re.compile(r"```.*?```", re.S)
 _UNCLOSED_FENCE = re.compile(r"```.*", re.S)
 _INLINE_CODE = re.compile(r"`[^`]*`")
 _UNCLOSED_TICK = re.compile(r"`.*", re.S)
+_BARE_DEF = re.compile(r"\b(?:async\s+)?(?:def|function)\s+[A-Za-z_]\w*\s*\(.*", re.S)
+_BARE_ASSIGN_SUBSCRIPT = re.compile(r"\b[A-Za-z_]\w*\s*=\s*[A-Za-z_][\w.]*\[[^\]]*\].*", re.S)
+_BARE_CALL_SEMI = re.compile(
+    r"(?:\b[A-Za-z_][\w.]*\s*\([^)]*\)\s*;.*|;\s*[A-Za-z_][\w.]*\s*\([^)]*\).*)",
+    re.S,
+)
 _TRACEBACK = re.compile(r"\bTraceback\s*\(most recent call last\).*", re.I | re.S)
 _FILE_LINE = re.compile(r'\bFile\s+"[^"]+",\s*line\s+\d+(?:,\s*in\s+\S+)?', re.I)
 _EXCEPTION_TEXT = re.compile(
@@ -204,6 +210,9 @@ def _clean_text(text: str, *, strip_filenames: bool) -> str:
     s = _UNCLOSED_FENCE.sub(" ", s)
     s = _INLINE_CODE.sub(" ", s)
     s = _UNCLOSED_TICK.sub(" ", s)
+    s = _BARE_DEF.sub(" ", s)
+    s = _BARE_ASSIGN_SUBSCRIPT.sub(" ", s)
+    s = _BARE_CALL_SEMI.sub(" ", s)
     s = _TRACEBACK.sub(" ", s)
     s = _FILE_LINE.sub(" ", s)
     s = _EXCEPTION_TEXT.sub(" ", s)
