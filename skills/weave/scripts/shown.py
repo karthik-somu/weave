@@ -114,7 +114,7 @@ def close(app: str, terminal: str) -> None:
 def in_orca(cmd: list[str], wt: Path, log: Path, title: str) -> dict:
     """weave's headless command in a terminal of Orca. Orca types it into a shell, so it is only a file's name."""
     exe = H.host_bin("orca") or "orca"
-    if not H.orca_sees(exe, wt):
+    if not H.orca_sees(exe, wt, 45):              # nobody waits for it, and on a busy computer it took more than 15 (Ubuntu, 2026-12-31)
         raise H.HarnessError("Orca doesn't show this project's worktrees (`loom host orca --allow` changes that)")
     f = log.with_suffix(".run")
     T.write(f, json.dumps([*cmd[2:cmd.index("--")], "--echo", *cmd[cmd.index("--"):]]))
