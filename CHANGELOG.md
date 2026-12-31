@@ -28,6 +28,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0067 A model suggestion is carried out with `weave settings model AGENT OLD NEW` · proposed
 - ADR-0068 weave suggests only a model of the same agent · proposed
 - ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it · proposed
+- ADR-0071 The Telegram token goes to the system's password store or a private file, and only straight to Telegram · proposed
 
 ## 2026-12-31
 
