@@ -1,0 +1,467 @@
+"""phone_orders: who may write to the user's Telegram bot, and what they may order (v0.34, docs/proposals/v0-34.md, section 1).
+
+  link()                 the user links their own account: a one-time code in their terminal, which that account sends to the bot
+  account()              the linked account's number, None without one
+  take(loom, api)        one look at what was written to the bot, and what follows from it: an answer, pause, resume or status
+  questions(loom)        {number: Ticket} for the questions that wait, as news.py writes them
+
+Whoever changes this keeps to the following:
+
+- Only a message that the linked account typed itself, in its private chat with the bot, counts. Any other gets no reply.
+- There are four orders and no fifth. What a message says is stored as an answer's text, and never becomes a command, an argument or a path.
+- Each message counts once. Before an order changes anything, `orders.json` says that its message is dealt with and what is about to
+  happen (`doing`). A step that breaks off leaves that there, and the next one compares it with the record: it does what is missing, or
+  only writes down that it was done.
+- `orders.json` and `numbers.json` lie beside the bot's token, outside of every project. The account's number is there and nowhere else: not
+  in an event, a printed line or an error.
+- One program at a time reads the bot's messages: while a linking waits for its code, `take` leaves them where they are.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import hmac
+import json
+import re
+import secrets
+import time
+from pathlib import Path
+
+import phone
+import system
+import textio as T
+import unattended as U
+import workspace
+
+MINUTE, DAY = 60, 24 * 60 * 60
+CODE_LASTS, TRIES = 10 * MINUTE, 5
+LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ"        # without I and O, which look like 1 and 0. No digit, so that no code reads as `2 Yes`
+PAGE, PAGES = 100, 10                       # updates Telegram gives at once, and how often one look asks for more
+FRESH = 5 * DAY                             # after a week without news Telegram starts its numbers anew, anywhere
+FROM_PHONE = "asked from the phone"         # the reason of a pause and of a resume, by which a broken-off one is found again
+WORD = re.compile(r"/?(pause|resume|status)(?:@\w+)?", re.I)
+NUMBERED = re.compile(r"#?([0-9]{1,9})(?:\s*:|\s|$)\s*(.*)", re.S)
+ASKED = re.compile(r"question #([0-9]{1,9})\b")
+
+
+class _Busy(Exception):
+    """Another program reads the bot's messages just now."""
+
+
+# ---------------------------------------------------------------- what is kept on this computer
+
+def _file() -> Path:
+    return phone._folder() / "orders.json"
+
+
+@contextlib.contextmanager
+def _lock(name: str, wait: bool):
+    phone._own_folder()
+    with open(system.lock_file(phone._folder() / name), "a+", encoding="utf-8") as fh:
+        if not system.lock(fh, wait):
+            raise _Busy
+        yield
+
+
+def _load() -> dict:
+    """What is known of the bot that is set up now. An account linked to another bot isn't linked to this one."""
+    try:
+        d = T.load_json(_file())
+    except FileNotFoundError:
+        d = {}
+    d = d if isinstance(d, dict) else {}
+    bot = phone._bot(phone._state())
+    if not bot or d.get("bot") != bot:
+        d = {"doing": d.get("doing") or {}}
+    return {"account": None, "last": 0, "at": 0, "seen": {}, "kept": [], "doing": {}, **d, "bot": bot}
+
+
+def _save(st: dict, now: float) -> None:
+    st["seen"] = {i: at for i, at in st["seen"].items() if now - at < 2 * DAY}      # an older one isn't acted on anyway
+    phone._own_folder()
+    workspace.put(_file(), json.dumps(st) + "\n")
+
+
+def _after(st: dict, now: float) -> int:
+    return st["last"] if now - st["at"] < FRESH else 0
+
+
+def _dealt_with(st: dict, number: int, now: float) -> None:
+    st["seen"][str(number)] = now
+    st["last"], st["at"] = number, now
+
+
+def account() -> int | None:
+    try:
+        return _load()["account"]
+    except T.BAD_FILE:
+        return None
+
+
+# ---------------------------------------------------------------- what a message is
+
+def _is_number(x) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def _typed_by(update: dict) -> tuple[int, dict] | None:
+    """(account, message) for what somebody typed to the bot in their private chat. None for groups, channels, what was forwarded or came
+    through another bot, and later changes of a message."""
+    m = update.get("message")
+    if not isinstance(m, dict) or not isinstance(who := m.get("from"), dict) or not isinstance(chat := m.get("chat"), dict):
+        return None
+    if chat.get("type") != "private" or not _is_number(who.get("id")) or chat.get("id") != who["id"] or who.get("is_bot"):
+        return None
+    if any(k.startswith("forward_") or k in ("is_automatic_forward", "via_bot", "sender_chat") for k in m):
+        return None
+    return who["id"], m
+
+
+def _text(message: dict) -> str:
+    x = message.get("text")
+    return x.encode("utf-8", "replace").decode("utf-8").strip() if isinstance(x, str) else ""
+
+
+def _replied_to(message: dict) -> int | None:
+    """The question in the bot's message that this one replies to, when it names exactly one. A title comes after a dash, and may hold anything."""
+    to = message.get("reply_to_message")
+    if not isinstance(to, dict) or not isinstance(who := to.get("from"), dict) or who.get("is_bot") is not True:
+        return None
+    text = _text(to)
+    found = list(ASKED.finditer(text))
+    return int(found[0][1]) if len(found) == 1 and " — " not in text[:found[0].start()] else None
+
+
+def _meant(message: dict) -> tuple[str, int | None, str]:
+    """(order, number of the question, the answer's text)"""
+    text = _text(message)
+    if m := WORD.fullmatch(text):
+        return m[1].lower(), None, ""
+    if n := _replied_to(message):
+        return "answer", n, text
+    if m := NUMBERED.fullmatch(text):
+        return "answer", int(m[1]), m[2]
+    return "answer", None, text
+
+
+# ---------------------------------------------------------------- the questions and their numbers
+
+def _turn(events: list[dict], tid: str) -> list | None:
+    """Which time a Ticket is blocked now, and since when: [2, "2027-01-01T…"]. None when its last move was another one."""
+    n, last = 0, None
+    for e in events:
+        if e.get("ev") == "transition" and e.get("ticket") == tid:
+            blocked = (e.get("data") or {}).get("to") == "BLOCKED"
+            n, last = n + blocked, e if blocked else None
+    return [n, last["ts"]] if last else None
+
+
+def _waiting(loom) -> dict[str, dict]:
+    """{what tells this question from every other: where it is} for the Parked Tickets of the project."""
+    out = {}
+    for rec in loom.top.every_record():
+        asking = [t for t in rec.tickets().values() if t.state == "BLOCKED" and (p := U.parked(t)) and p[0] != "away"]    # that one waits for a computer
+        events = rec.events()[0] if asking else []
+        for t in asking:
+            if turn := _turn(events, t.id):
+                ticket, snag = rec.mark(t.id), t.get("snag")
+                key = hashlib.sha256(json.dumps([ticket, turn, snag]).encode()).hexdigest()[:20]
+                out[key] = {"ticket": ticket, "turn": turn, "snag": snag, "scope": t.scope}
+    return out
+
+
+def _numbered(loom) -> dict[int, dict]:
+    """The questions that wait by their number. A number is given once on this computer, over all projects, since one bot serves them all."""
+    at, root = phone._folder() / "numbers.json", str(loom.top.root)
+    with _lock(".numbers.lock", True):
+        waiting = _waiting(loom)
+        try:
+            d = T.load_json(at)
+        except FileNotFoundError:
+            d = {"last": 0, "projects": {}}
+        had = d["projects"].get(root, {})
+        mine = {k: had[k] for k in waiting if k in had}
+        for k in waiting:
+            if k not in mine:
+                d["last"] += 1
+                mine[k] = d["last"]
+        if mine != had:
+            d["projects"][root] = mine
+            workspace.put(at, json.dumps({**d, "projects": {k: v for k, v in d["projects"].items() if v}}) + "\n")
+    return {mine[k]: q for k, q in waiting.items()}
+
+
+def questions(loom) -> dict[int, str]:
+    """{number: Ticket id as loom.mark gives it}. Empty when the numbers can't be read: a guessed one could reach the wrong question."""
+    try:
+        return {n: q["ticket"] for n, q in _numbered(loom).items()}
+    except (*T.BAD_FILE, KeyError, TypeError, AttributeError):
+        return {}
+
+
+# ---------------------------------------------------------------- linking the user's account
+
+def _new_code() -> str:
+    return "".join(secrets.choice(LETTERS) for _ in range(8))
+
+
+def link(address: str = phone.ADDRESS, now=time.time, sleep=time.sleep) -> str:
+    import creel
+    if not creel.is_person():
+        return "only the user links their account, in a terminal of their own. Nothing was changed"
+    if not phone._bot(phone._state()):
+        return f"no Telegram bot is set up; to set one up: {phone.ON}"
+    for left in range(30, -1, -1):              # a step may be reading just now
+        try:
+            with _lock(".orders.lock", False):
+                return _link(address, now, sleep)
+        except _Busy:
+            if left:
+                sleep(1)
+        except T.BAD_FILE as exc:
+            return f"{T.explain(exc)}. Nothing was linked"
+    return "weave reads the bot's messages just now, or another terminal waits for a code. Try again in a minute"
+
+
+def _link(address: str, now, sleep) -> str:
+    st, came = _load(), []          # the numbers of what came during this linking. It begins without one, wherever Telegram's numbers are now
+
+    def news() -> tuple[list[tuple[int, dict]], str]:
+        """What came since the last call. Orders of the account linked until now are kept for `take`, in case it stays the linked one."""
+        got, why = phone.read(came[-1] if came else 0, address)
+        new = []
+        for u in got:
+            if not _is_number(i := u.get("update_id")) or i in came:
+                continue
+            came.append(i)
+            typed = _typed_by(u)
+            if typed and typed[0] == st["account"] and _meant(typed[1])[:2] != ("answer", None):
+                if str(i) not in st["seen"]:
+                    st["kept"].append(u)
+                    st["last"], st["at"] = i, now()
+                continue
+            _dealt_with(st, i, now())
+            new += [typed] if typed else []
+        if got:
+            _save(st, now())
+        return new, why
+
+    for _ in range(PAGES):                      # what was written before there was a code is no try at it
+        had = len(came)
+        _, why = news()
+        if why:
+            return why
+        if len(came) == had:
+            break
+    code, end, tries = _new_code(), now() + CODE_LASTS, 0
+    print(f"In Telegram, open your bot @{st['bot']} and send it this code within {CODE_LASTS // MINUTE} minutes. The account that sends it is the only one\n"
+          f"weave takes orders from.\n\n    {code}\n\nWaiting for it. To stop, press Ctrl+C.", flush=True)
+    while now() < end:
+        sleep(min(2, max(end - now(), 0.1)))
+        new, why = news()
+        if now() >= end:                        # it may have come while Telegram was slow
+            break
+        for who, message in new:
+            text = _text(message)
+            if text.lower() == "/start":        # Telegram's own button sends it
+                continue
+            if hmac.compare_digest(text.upper().encode(), code.encode()):
+                st.update(account=who, kept=[], seen={str(i): now() for i in came})      # what was written before counts no more
+                _save(st, now())
+                return ""
+            tries += 1
+            if tries >= TRIES:
+                return f"{TRIES} wrong codes came, so this code is no longer valid. Nothing was linked"
+    return f"the code didn't come within {CODE_LASTS // MINUTE} minutes, so it is no longer valid. Nothing was linked" + (f" ({why})" if why else "")
+
+
+# ---------------------------------------------------------------- the orders
+
+def _many(numbers) -> str:
+    n = sorted(numbers)
+    return ", ".join(f"#{x}" for x in n[:20]) + (f" and {len(n) - 20} more" if len(n) > 20 else "")
+
+
+def _which(waiting) -> str:
+    if not waiting:
+        return "No question is waiting for your answer. You can also send: pause, resume, status."
+    return (f"Which question is that for? Put its number first, such as: #{min(waiting)} your answer. Or reply to the message that names it.\n"
+            f"Waiting: {_many(waiting)}")
+
+
+def _status(top) -> str:
+    """Counts and numbers only: Telegram can read it."""
+    recs = top.every_record()
+    states = [t.state for r in recs for t in r.tickets().values() if t.state != "CANCELLED"]
+    out = [f"{top.root.name}: " + ("paused" if top.paused() else "partly paused" if any(r.paused() for r in recs) else "not paused")
+           + (", an autorun is on" if U.active(top) else ", no autorun is on"),
+           f"{states.count('INTEGRATED')} of {len(states)} Tickets done, {states.count('IN_PROGRESS') + states.count('AWAITING_VERIFICATION')} under way"]
+    waiting = questions(top)
+    return "\n".join(out + [f"Waiting for your answer: {_many(waiting)}" if waiting else "No question is waiting for your answer"])
+
+
+def _since(top, d: dict, *kinds: str) -> list[dict]:
+    """The events of these kinds since the order was begun."""
+    return [e.get("data") or {} for e in top.events()[0][d["base"]:] if e.get("ev") in kinds]
+
+
+def _pause(top, api, d: dict, late: bool) -> tuple[str, str]:
+    if not any(e.get("reason") == FROM_PHONE for e in _since(top, d, "pause")):
+        if late:
+            return "older than a day", ""
+        if top.paused():
+            return "already paused", "It is paused already. To go on, send: resume"
+        api.start_pause(top, FROM_PHONE)
+    return "", "Paused: nothing new starts, and what runs now finishes. To go on, send: resume"
+
+
+def _resume(top, api, d: dict, late: bool) -> tuple[str, str]:
+    if not any(e.get("reason") == FROM_PHONE for e in _since(top, d, "resume")):
+        if late:
+            return "older than a day", ""
+        if not (pause := top.paused()):
+            return "not paused", "It isn't paused."
+        found = len(api.resume_checks(top, pause))      # may ask other computers, so before the lock
+        with top.lock():
+            if not (pause := top.paused()):
+                return "not paused", "It isn't paused."
+            top.event("resume", None, reason=FROM_PHONE, paused_since=pause["ts"], findings=found)
+            top.rebuild(promote=False)
+    seen = [e.get("findings") for e in _since(top, d, "resume") if e.get("reason") == FROM_PHONE][:1]
+    return "", "Going on." + (f" Changed during the pause: {seen[0]}. Look at it on the computer." if seen and seen[0] else "")
+
+
+def _answer(top, api, d: dict, late: bool) -> tuple[str, str]:
+    q, number = d["question"], d["number"]
+    gone = "not waiting", f"Question #{number} isn't waiting for an answer any more."
+    rec, tid = top.whose(q["ticket"])
+    with rec.lock():
+        t = rec.ticket(tid)
+        new = [p for p in rec.records("checkpoints", t) if p.name not in d["had"]]
+        if _turn(rec.events()[0], t.id) == q["turn"]:           # nobody has moved it since
+            if d["again"] and t.get("snag") in ("", q["snag"]):
+                # The step before may have broken off within unattended.answer: back to how the question was, and once more from the start
+                for p in new:
+                    if not (text := T.read(p, "replace")).strip() or "## The user's answer" in text:
+                        p.unlink()
+                t.set_field("Snag", q["snag"])
+                t.set_field("State", "BLOCKED")
+            if t.state != "BLOCKED" or t.get("snag") != q["snag"]:
+                return gone
+            if late:
+                return "older than a day", ""
+            U.answer(rec, api, t, d["text"])
+        else:
+            body = f"## The user's answer\n\nAsked: {(U.PARKED.match(q['snag']) or {'text': ''})['text']}\n\n{d['text'].strip()}\n"
+            mine = rec.clean(body, rec.ticket_worktree(t))
+            if not d["again"] or not any(mine in T.read(p, "replace") for p in new):
+                return gone                                     # answered at the computer
+            run = U.active(rec)
+            if run and q["ticket"] in run["tickets"] and t.scope == q["scope"] and not any(q["ticket"] in (e.get("tickets") or {}) for e in _since(top, d, "queue-add")):
+                U.queue(rec, [t])                               # it broke off just before this
+        rec.rebuild()
+    return "", f"Your answer to question #{number} is stored, and its work goes on."
+
+
+def _finish(top, api, st: dict, now: float, tell) -> None:
+    """Carry out the order that `doing` holds for this project, put it on record and tell the user."""
+    root = str(top.root)
+    d = st["doing"][root]
+    late = now - d["date"] > DAY
+    try:
+        why, say = {"pause": _pause, "resume": _resume, "answer": _answer}[d["order"]](top, api, d, late)
+    except api.LoomError as exc:                # its words may quote a file or a question, so Telegram doesn't get them
+        why, say = f"it didn't work: {exc}", "That didn't work. Look at it on the computer."
+    if not any(e.get("key") == d["key"] for e in _since(top, d, "phone-order")):
+        _record(top, d["order"], why, key=d["key"], **({"question": d["number"]} if d["order"] == "answer" else {}))
+    del st["doing"][root]
+    _save(st, now)
+    if say:
+        tell(say)
+
+
+def _record(top, order: str, why: str, **more) -> None:
+    top.event("phone-order", None, order=order, taken=not why, **({"why": why} if why else {}), **more)
+
+
+def _one(top, api, st: dict, number: int, message: dict, now: float, tell) -> None:
+    """One message of the linked account."""
+    order, n, text = _meant(message)
+    date = message.get("date")
+    old = not _is_number(date) or abs(now - date) > DAY         # far in the future: one of the clocks is wrong, so its age isn't known
+    waiting = _numbered(top) if order == "answer" and not old else {}
+    if old:
+        why, say = "older than a day", "That came more than a day ago, so nothing was done. Send it again if it still holds."
+    elif order == "status":
+        why, say = "", _status(top)
+    elif order == "answer" and n is None:
+        why, say = "no question named", _which(waiting) if text else "weave reads only text."
+    elif order == "answer" and n not in waiting:
+        why, say = "not waiting", f"No question #{n} is waiting.\n{_which(waiting)}"
+    elif order == "answer" and not text:
+        why, say = "no answer", f"There is no answer after the number. Such as: #{n} your answer"
+    else:
+        d = {"order": order, "key": secrets.token_hex(6), "date": date, "base": len(top.events()[0]), "again": True}
+        if order == "answer":
+            rec, tid = top.whose(waiting[n]["ticket"])
+            d.update(number=n, text=text, question=waiting[n], had=[p.name for p in rec.records("checkpoints", rec.ticket(tid))])
+        root = str(top.root)
+        st["doing"][root] = d
+        _dealt_with(st, number, now)
+        _save(st, now)                          # from here on the message counts, and only once
+        st["doing"][root] = {**d, "again": False}
+        return _finish(top, api, st, now, tell)
+    _dealt_with(st, number, now)
+    _save(st, now)
+    _record(top, order, why)
+    tell(say)
+
+
+def take(loom, api, address: str = phone.ADDRESS, now=time.time) -> str:
+    """"" when it looked, else why it couldn't, or not to the end; what is left comes with the next look."""
+    if account() is None:
+        return "no account is linked"
+    try:
+        with _lock(".orders.lock", False):
+            return _take(loom.top, api, address, now)
+    except _Busy:
+        return "another step reads the bot's messages just now"
+    except T.BAD_FILE as exc:
+        return T.explain(exc)
+
+
+def _take(top, api, address: str, now) -> str:
+    st, mute = _load(), []
+
+    def tell(text: str) -> None:
+        if not mute and phone.send(st["account"], text, address):       # when Telegram is away, one wait is enough
+            mute.append(True)
+
+    if st["account"] is None:
+        return "no account is linked"
+    if str(top.root) in st["doing"]:
+        _finish(top, api, st, now(), tell)
+    others: dict[str, int] = {}
+    why, got = "", st["kept"]
+    for page in range(PAGES + 1):               # first what a linking left for this
+        if page:
+            got, why = phone.read(_after(st, now()), address)
+        for u in got:
+            if not _is_number(i := u.get("update_id")) or str(i) in st["seen"]:
+                continue
+            typed = _typed_by(u)
+            if typed and typed[0] == st["account"]:
+                _one(top, api, st, i, typed[1], now(), tell)
+                continue
+            _dealt_with(st, i, now())
+            if isinstance(m := u.get("message"), dict):
+                order = _meant(m)[0]
+                others[order] = others.get(order, 0) + 1
+        if page and len(got) < PAGE:
+            break
+    for order, n in others.items():             # together, so that nobody can fill the record by writing to the bot
+        _record(top, order, "not typed by the linked account in its private chat", count=n)
+    if st["kept"] or others:
+        st["kept"] = []
+        _save(st, now())
+    return why
