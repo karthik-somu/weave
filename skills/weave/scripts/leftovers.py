@@ -1,0 +1,298 @@
+"""leftovers: the list of what weave made for a test, and removing it (v0.34, docs/proposals/v0-34.md, section 6).
+
+weave writes a thing down before it makes it, and removes only what is written down, whatever other files are called and however
+old they are. When it isn't sure, a thing stays and is named with the reason.
+
+  note(kind, what, why)      write one thing down: "folder" (its path), "process" (its number), "session" ("APP ID", for another app than
+                             Claude Code, whose records are found by the folder). `why`: what it is for, such as the name of a test
+  folder(path, why)          write a new folder down and make it, with the marker in it that lets weave remove it later
+  clear(why, passed=True)    remove what is listed for `why` → (gone, [(what stayed, the reason)])
+
+The list is `~/.weave/leftovers/list.jsonl`: one line for each thing, and one for each that is dealt with. Lines are only added, under a
+lock, so a program that is killed can break off its own last line and nothing else.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import time
+import uuid
+from pathlib import Path
+
+import system
+import textio as T
+import workspace
+
+MARKER = ".weave-made"          # in each folder weave made for a test: the id it has on the list
+KINDS = ("folder", "process", "session")
+Said = tuple[list[str], list[tuple[str, str]]]       # what went, and what stayed with the reason
+
+
+# ---------------------------------------------------------------- the list
+
+def _file() -> Path:
+    return Path.home() / ".weave" / "leftovers" / "list.jsonl"
+
+
+@contextlib.contextmanager
+def _held():
+    """No other program reads or changes the list meanwhile. Not to be taken twice."""
+    _file().parent.mkdir(parents=True, exist_ok=True)
+    with open(_file().with_name("list.lock"), "a+", encoding="utf-8") as fh:
+        system.lock(fh)
+        yield
+
+
+def _read() -> dict[str, dict]:
+    """{id: thing} of what is still listed, the oldest first. A line that broke off is left out: its thing was never made."""
+    out: dict[str, dict] = {}
+    try:
+        lines = T.read(_file(), "replace").split("\n")
+    except FileNotFoundError:
+        return out
+    for line in lines:
+        try:
+            d = json.loads(line)
+            if d.get("gone"):
+                out.pop(d["id"], None)
+            elif d.get("failed"):
+                out[d["id"]]["failed"] = True
+            elif d["kind"] in KINDS and isinstance(d["id"], str) and isinstance(d["at"], int | float) and d["what"]:
+                out[d["id"]] = d
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return out
+
+
+def _add(*lines: dict) -> None:
+    """On the disk when this returns, so also there after a power cut."""
+    T.append(_file(), *(json.dumps(x) for x in lines))
+    with open(_file(), "r+b") as f:
+        os.fsync(f.fileno())
+
+
+def _listed() -> dict[str, dict]:
+    with _held():
+        return _read()
+
+
+def _strike(e: dict) -> None:
+    with _held():
+        _add({"id": e["id"], "gone": True})
+        if not _read():
+            workspace.put(_file(), "")          # so that the file doesn't grow for good
+
+
+def _new(kind: str, what, why: str) -> dict:
+    return {"id": uuid.uuid4().hex, "kind": kind, "what": what, "why": why, "at": time.time()}
+
+
+def _place(path) -> Path:
+    """Where a folder is, with every link before its own name followed. Its own is not: a link there later isn't what weave made."""
+    p = Path(os.path.abspath(path))
+    if not p.name:
+        raise ValueError(f"{path} can't be made for a test")
+    return Path(os.path.realpath(p.parent)) / p.name
+
+
+def note(kind: str, what, why: str) -> None:
+    if kind == "folder":
+        e = _new(kind, str(_place(what)), why)
+    else:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
+    with _held():
+        _add(e)
+
+
+def _part(e: dict) -> Path:
+    """The folder's name while weave makes it or removes it. The id is in it, so it is known also when that broke off."""
+    return Path(e["what"]).with_name(f".weave-{e['id']}")
+
+
+def folder(path, why: str) -> Path:
+    """It gets its name only once the marker is in it, so no break leaves a folder that weave wouldn't know again."""
+    p = _place(path)
+    if os.path.lexists(p):
+        raise FileExistsError(17, "it is there already, so weave didn't make it for a test", str(p))
+    e = _new("folder", str(p), why)
+    with _held():
+        # one that was removed by hand since: its line would only stand in the way, but its Sessions' records still have to go
+        old = [x for x in _read().values() if x["kind"] == "folder" and x["what"] == str(p) and not os.path.lexists(_part(x))]
+        e["at"] = min([e["at"], *(x["at"] for x in old)])
+        _add(e, *({"id": x["id"], "gone": True} for x in old))
+        try:
+            _part(e).mkdir()
+            T.write(_part(e) / MARKER, e["id"] + "\n")
+            os.rename(_part(e), p)
+        except OSError:
+            shutil.rmtree(_part(e), ignore_errors=True)
+            if not os.path.lexists(_part(e)):
+                _add({"id": e["id"], "gone": True})
+            raise
+    return p
+
+
+# ---------------------------------------------------------------- a folder
+
+def _link(p) -> bool:
+    """A link of any kind, a junction on Windows too."""
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == 0xA0000003
+
+
+def _is_folder(p) -> bool:
+    return os.path.isdir(p) and not _link(p)
+
+
+def _marked(p: Path, e: dict) -> bool:
+    f = p / MARKER
+    try:
+        return _is_folder(p) and not _link(f) and T.read(f).strip() == e["id"]
+    except (OSError, ValueError):
+        return False
+
+
+def _inside(p, top) -> bool:
+    """By their names alone: no link is followed."""
+    a, b = (os.path.normcase(str(x)) for x in (p, top))
+    return a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def _raise(exc: OSError) -> None:
+    raise exc
+
+
+def _walk(top):
+    """os.walk that goes into no link and stops at a folder it can't read."""
+    for d, ds, fs in os.walk(top, onerror=_raise):
+        yield d, ds, fs
+        ds[:] = [x for x in ds if not _link(os.path.join(d, x))]
+
+
+def _drop(p: Path) -> None:
+    """Remove one thing, whatever it is; of a link only the link."""
+    if not _is_folder(p):
+        try:
+            p.unlink(missing_ok=True)
+        except PermissionError:             # Windows: a read-only file
+            if not system.WINDOWS or _link(p):
+                raise
+            os.chmod(p, stat.S_IWRITE)
+            p.unlink(missing_ok=True)
+        return
+    for left in ((3, 2, 1, 0) if system.WINDOWS else (0,)):
+        try:
+            return shutil.rmtree(p)
+        except OSError:
+            if not left:
+                raise
+            # git's own files are read-only there, and a scanner may hold one for a moment. system.rmtree would go through a junction here
+            for d, _, fs in _walk(p):
+                for f in fs:
+                    if not _link(q := os.path.join(d, f)):
+                        with contextlib.suppress(OSError):
+                            os.chmod(q, stat.S_IWRITE)
+            time.sleep(0.1)
+
+
+def _empty(p: Path) -> None:
+    """Remove a folder with weave's marker, the marker last: when this breaks off, the rest can still be told as weave's."""
+    for x in list(p.iterdir()):
+        if x.name != MARKER:
+            _drop(x)
+    _drop(p / MARKER)
+    p.rmdir()
+
+
+def _not_ours(p: Path, e: dict) -> str:
+    """Why this isn't, or may not be, the folder that weave made. "" when it is."""
+    if _link(p):
+        return "there is a link in its place now, and weave follows none"
+    if os.path.normcase(os.path.realpath(p.parent)) != os.path.normcase(p.parent):
+        return "the folder it was in is a link now, and weave follows none"
+    if not _marked(p, e):
+        return "it doesn't hold the marker weave put in the one it made, so it may be someone else's"
+    return ""
+
+
+def _keeps(p: Path, e: dict) -> str:
+    """Why a folder of weave's has to stay. "" when nothing in it is needed."""
+    if _inside(os.path.realpath(_file()), p):
+        return "weave's own list is in it"
+    for x in _listed().values():
+        if x["kind"] == "folder" and _inside(x["what"], p) and os.path.lexists(x["what"]):
+            return f"{x['what']} is in it, which stays"
+    return ""
+
+
+def _folder(e: dict) -> Said:
+    p, part, gone = Path(e["what"]), _part(e), []
+    if _is_folder(part):                        # an earlier making or removing broke off
+        if _marked(part, e):
+            _empty(part)
+        else:
+            part.rmdir()                        # only when it is empty
+        gone.append(str(p))
+    if os.path.lexists(p):
+        if reason := _not_ours(p, e) or _keeps(p, e):
+            return gone, [(str(p), reason)]
+        os.rename(p, part)                      # from here on nobody can put something else in its place
+        try:
+            if not _marked(part, e):
+                raise OSError("it changed while weave looked at it")
+            _empty(part)
+        except OSError:
+            if os.path.lexists(part) and not os.path.lexists(p):
+                os.rename(part, p)              # what is left has its own name, for whoever looks for it
+            raise
+        gone.append(str(p))
+    return gone, []
+
+
+# ---------------------------------------------------------------- removing
+
+REMOVE = {"folder": _folder}
+
+
+def _name(e: dict) -> str:
+    return str(e["what"])
+
+
+def _there(e: dict) -> bool:
+    return os.path.lexists(e["what"]) or os.path.lexists(_part(e))
+
+
+def _remove(things: list[dict]) -> Said:
+    """Processes before the folders they may write in, and the newest first: a worktree before its repo, an inner folder before the outer."""
+    gone, stayed = [], []
+    for e in sorted(reversed(things), key=lambda e: ("process", "session", "folder").index(e["kind"])):
+        try:
+            went, kept = REMOVE[e["kind"]](e)
+        except (OSError, subprocess.SubprocessError) as exc:
+            if not _there(e):                   # another program that clears the same was faster
+                went, kept = [], []
+            else:
+                went, kept = [], [(_name(e), f"it couldn't be removed: {getattr(exc, 'strerror', None) or exc}")]
+        gone += went
+        stayed += kept
+        if not kept:
+            _strike(e)
+    return gone, stayed
+
+
+def clear(why: str, passed: bool = True) -> Said:
+    """`passed=False`: the test failed, so what belongs to it stays until a later clear(why), or until the user removes it."""
+    with _held():
+        mine = [e for e in _read().values() if e["why"] == why]
+        if not passed:
+            _add(*({"id": e["id"], "failed": True} for e in mine if not e.get("failed")))
+    if passed:
+        return _remove(mine)
+    return [], [(_name(e), "its test failed, so it stays until that test passes") for e in mine if _there(e)]
