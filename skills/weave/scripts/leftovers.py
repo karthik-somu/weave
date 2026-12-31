@@ -222,6 +222,56 @@ def _not_ours(p: Path, e: dict) -> str:
     return ""
 
 
+def _git(d, *args: str) -> subprocess.CompletedProcess:
+    env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")}
+    return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(d), *args], capture_output=True, **T.TEXT,
+                          stdin=subprocess.DEVNULL, timeout=120, env={**env, "LC_ALL": "C"})
+
+
+def _told(d, *args: str) -> str:
+    r = _git(d, *args)
+    if r.returncode:
+        raise OSError(f"git can't read the repo {d}: {' '.join(r.stderr.split())[-200:]}")
+    return r.stdout
+
+
+def _unsaved(d: Path, top: Path, bare: bool) -> str:
+    """The work in one git repo that would be lost with it: "" when all is committed and merged."""
+    if not bare:
+        files = [x[3:] for x in _told(d, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all").split("\0") if x]
+        if files := [x for x in files if d != top or x != MARKER]:
+            return f"{d} has changes that aren't committed ({', '.join(files[:3])}{' and more' if len(files) > 3 else ''})"
+        if _told(d, "for-each-ref", "refs/stash"):
+            return f"{d} has changes that aren't committed: git stash holds them"
+        if _git(d, "symbolic-ref", "-q", "HEAD").returncode and _told(d, "rev-list", "-n1", "HEAD", "--not", "--branches"):
+            return f"{d} has commits that are on no branch"
+        shared = Path(_told(d, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        if not any(os.path.samefile(x, top) for x in shared.parents):
+            return ""                       # a worktree of a repo that stays, and its branches with it
+    tips = dict(x.split(" ", 1)[::-1] for x in _told(d, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads").splitlines())
+    main = next((b for b in ("main", "master") if b in tips), None)
+    if main:
+        apart = [b for b, tip in tips.items() if _told(d, "rev-list", "-n1", tip, "--not", tips[main])]
+    else:                                   # which one the others belong in isn't known, so they have to be the same
+        apart = list(tips) if len(set(tips.values())) > 1 else []
+    return f"{d} has a branch that isn't merged: {', '.join(apart[:3])}{' and more' if len(apart) > 3 else ''}" if apart else ""
+
+
+def _work(top: Path) -> str:
+    """The user's or a build's work in a folder. What can't be read stops the removing, since it may be work."""
+    for d, ds, fs in _walk(top):
+        at = Path(d)
+        parts = at.relative_to(top).parts
+        if at.name == "sessions" and (".orchestrator", "features") in zip(parts, parts[1:]) and (ds or fs):
+            return f"the record of a build Session is in it ({at})"
+        repo, bare = ".git" in ds or ".git" in fs, "HEAD" in fs and {"objects", "refs"} <= {*ds}
+        if (repo or bare) and (lost := _unsaved(at, top, not repo)):
+            return lost
+        if ".git" in ds:
+            ds.remove(".git")
+    return ""
+
+
 def _keeps(p: Path, e: dict) -> str:
     """Why a folder of weave's has to stay. "" when nothing in it is needed."""
     if _inside(os.path.realpath(_file()), p):
@@ -229,7 +279,7 @@ def _keeps(p: Path, e: dict) -> str:
     for x in _listed().values():
         if x["kind"] == "folder" and _inside(x["what"], p) and os.path.lexists(x["what"]):
             return f"{x['what']} is in it, which stays"
-    return ""
+    return _work(p)
 
 
 def _folder(e: dict) -> Said:
