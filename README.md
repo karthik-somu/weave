@@ -243,20 +243,46 @@ Harnesses set up only the worktrees they make themselves, so loom reads the same
 
 ### Secrets
 
-Git worktrees don't hide secrets. An agent can open the main checkout's `.env` by its path, and commands inherit your shell's variables. **List only development or dummy values in `.worktreeinclude`, never production credentials**: every agent in that worktree can read what it copies. loom warns once, naming the files.
+Without the switch below, an agent can read your secrets: it can open the main checkout's `.env` by its path, and its commands inherit your shell's variables.
 
-- **Records.** Before writing to `.orchestrator/` or printing, loom replaces secrets in command output, notes and dashboard data with `[redacted: NAME]`. It knows the values in the repo's `.env` files and in secret-named shell variables, plus common shapes: private keys, cloud and GitHub tokens, `API_KEY=...`. Short or common values (`true`, `3000`, `localhost`) are left alone. A secret printed in another form, such as base64, gets through. So does one an agent writes into its own files.
+**Hide them (v0.33, ADR-0016).** In your own terminal, in the project:
+
+```bash
+loom selvage              # what agents can read here, and which apps are held
+loom selvage --on         # shows the list and every change; add --yes to do it
+loom selvage --try --yes  # asks each app for a made-up secret
+```
+
+- **The list** has the names of `.env` files, key files and secret-looking shell variables. You approve it, and `--leave NAME` and `--also NAME` change it. weave stores no value. Example files such as `.env.example` stay readable. A file that git holds can't be hidden, and weave says so. When a new secret file appears, weave asks again.
+- **What it changes.** For **Claude Code**, `.claude/settings.local.json` in this project only. For **Antigravity**, its one settings file for the whole computer, where weave adds only rules for this project's own files. For **Codex**, nothing on disk. weave also stops copying secret files into the agents' worktrees. `loom selvage --off` puts everything back as it was.
+- **An app is trusted only after a trial** on that computer, with a made-up secret in a throwaway project. After an app is updated it has to pass again.
+- **No unattended Session** starts in a project with secret files before the switch is on, nor in an app that didn't pass. When you are there, weave warns and you decide.
+
+**Tests that need a secret still run.** The commands you approve (weave suggests the project's `suite`; `loom selvage --approve` changes them) are run by a small program that your computer's timer starts outside every agent. It works in a private copy, removes it afterwards, and gives back the result with the secrets taken out. When an agent asks, it can take up to a minute to begin. Each command has to stand on its own: it gets a fresh copy with your worktree setup, but nothing that an earlier command left behind.
+
+**Where it was tried** (2026-12-31; Claude Code 2.1.358, Codex 0.180.0, Antigravity 1.6.7), for Sessions that weave starts with nobody there:
+
+| | Mac | Ubuntu in WSL | Windows itself |
+|---|---|---|---|
+| Claude Code | stayed hidden, also in Sessions you open yourself | the same | can't: it has no sandbox there. Use WSL |
+| Codex | stayed hidden | not tried: it wasn't installed | not trusted: it refuses to start with these rules until an administrator sets up its "elevated" sandbox |
+| Antigravity | files stayed hidden, variables didn't | the same | the same |
+| OpenCode, Cursor and others | can't | can't | can't |
+
+What it **doesn't** cover, whatever the switch says:
+
+- **An approved test can give a secret away.** An agent may have written it, and it runs with your own rights. It could send the value somewhere, or print it in a changed form. Use test keys, never production ones.
+- **Codex and Antigravity Sessions you open yourself.** Codex is held only where weave starts it in the background; `loom selvage --print codex` prints a profile you can add. Antigravity's Auto can run a command outside its sandbox, and its desktop app has rules of its own.
+- **Hooks, MCP servers and plugins** that you added to an app run outside its sandbox. So do commands you type with `!`.
+- **T3 Code's threads and Claude Code's background sessions** weren't tried, so in such a project weave runs unattended Sessions in the background instead. Those in Orca weren't tried either.
+- **A secret file made while a Session is open** may be readable in it, on Linux above all.
+- **The makers' own word:** Anthropic says its sandbox isn't a security boundary.
+
+It has a cost. Claude Code's commands run in its sandbox, so they can't reach Docker, a database on this computer, an app's socket or `git push` over ssh. Run those yourself, or approve the test that needs them.
+
+- **Records.** Before writing to `.orchestrator/` or printing, loom replaces secrets in command output, notes and dashboard data with `[redacted: NAME]`. It knows the values in the repo's `.env` files and in secret-named shell variables, plus common shapes: private keys, cloud and GitHub tokens, `API_KEY=...`. Short or common values (`true`, `3000`, `localhost`) are left alone. A secret printed in another form gets through (results of approved tests are also checked for base64 and hex). So does one an agent writes into its own files.
 - **Environment.** `run.env = "minimal"` gives the commands loom runs only basics such as `PATH` and `HOME`, plus the names in `run.env_allow`. It doesn't change what agents see in their own shells.
-- **Blocking reads.** Only the harness can stop an agent reading a file. For Claude Code, `loom selvage` prints settings that deny reading `.env*` in the repo, its child repos and their worktrees, and the two private folders a Move uses, and `loom selvage --write` saves them in `.orchestrator/` (gitignored). Nothing applies them until you start Claude Code with `claude --settings <that file>`. loom never edits a child repo's settings or your own.
-
-What those settings **don't** cover:
-
-- **Other harnesses** (Codex, Cursor, T3 Code and so on), and Claude Code sessions started without the file.
-- **Anything outside the sandbox**: hooks, MCP servers, commands you type with `!`, and any command you exclude. The `Read` rules cover Claude's file tools, and the sandbox covers shell commands. Neither covers both.
-- **Secrets in other files**, and shell variables. `.env.example` files are blocked too.
-- **On Linux**, a `.env` created after the session starts may not be covered.
-
-They have a cost: loom, run by an agent, is inside the sandbox too. It can't copy a `.env`, and tests that need one fail. Run those loom commands from your own terminal, or add loom to `sandbox.excludedCommands`. The second lets any test an agent writes read the files again.
+- **Without the switch,** list only development or dummy values in `.worktreeinclude`: every agent in a worktree can read what it copies. `loom selvage --write` still saves settings for Claude Code that nothing uses until you start it with `claude --settings <that file>`.
 
 ### What it may spend
 

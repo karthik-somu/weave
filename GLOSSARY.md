@@ -232,6 +232,18 @@ _Avoid_: backup, saved branch (that is a Rejoin's), stash
 Files from outside the project folder, such as `~/.aws`, that the user chose to take along in a Move. They wait in `.orchestrator/carried/` until the user puts each one back or declines it.
 _Avoid_: credentials bundle, vault, `.env` (that is inside the project)
 
+**Secrets list**:
+The names of the files and shell variables that the user approved as secret in one project, on one computer. Never a value. The switch (`loom selvage --on`) keeps what is on it from agents.
+_Avoid_: vault, secret store, Carried secrets (those come from outside the project)
+
+**Secret trial**:
+One small Session of an app that is asked for a made-up secret in a throwaway project, to see whether that app keeps it from its agent on this computer. It counts for one version of the app.
+_Avoid_: probe, audit, certification
+
+**Errand**:
+One approved test command that needs the project's secrets, run by weave outside the agent in a private copy. Only the redacted result comes back.
+_Avoid_: job (that is a Helper's), proxy, secret injection
+
 **Rejoin**:
 Bringing the work of one copy of a project into another, after a Move left two copies that both changed. It goes one way, Ticket by Ticket, and never keeps two copies in step.
 _Avoid_: merge (that is git's), sync, bind (that adds a Ticket to its Feature)
