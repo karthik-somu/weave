@@ -739,7 +739,9 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertIn(".featwrap svg { max-width: none;", shell)
         self.assertIn("prefers-color-scheme: dark", shell)
         self.assertIn('data-theme="dark"', shell)
-        self.assertIn("@media (max-width: 640px)", shell)
+        narrow = re.search(r"@media \(max-width: 640px\) \{(.*?\})\s*\}", shell, re.S)
+        self.assertIsNotNone(narrow)
+        self.assertEqual(re.findall(r"([^{}]+)\{", narrow[1].replace("\n", "")), ["  .featwrap "], "other tabs keep their look")
 
         # 40 Features all owning one common file (e.g. loom.py) must not produce 780 lines
         shared_feats = []

@@ -157,8 +157,6 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .featwrap svg g.edge.shares-code path { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 3; }
 .featwrap svg g.edge.shares-code text { fill: var(--accent); }
 @media (max-width: 640px) {
-  main { padding: 10px; }
-  .card { padding: 10px; }
   .featwrap { max-height: 65vh; }
 }
 .btn { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
