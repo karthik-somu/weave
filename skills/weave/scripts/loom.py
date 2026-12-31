@@ -2960,7 +2960,7 @@ def cmd_thread(loom: Loom, a) -> None:
             changes = list(CH.groups(tix))
             loom.event("approve", None, feature=feature, **ids, **({"changes": changes} if changes != [feature] else {}), **({"by": by} if by else {}))
             loom.rebuild()
-            if U.active(loom):
+            if CH.running(loom):
                 print(f"  note: a run goes on. On the user's yes these can join it: loom treadle --add {feature}")
             print(f"approved '{feature}' ({len(tix)} Tickets)" + (f"; new in this yes: {'; '.join(new)}" if by and new else ""))
         else:

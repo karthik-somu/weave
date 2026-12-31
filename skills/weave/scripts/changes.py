@@ -234,9 +234,17 @@ def repos(loom) -> list:
 
 # ---------------------------------------------------------------- one Change at a time in a repo
 
+def running(loom) -> dict | None:
+    """The Unattended run that goes on. Every look at a plan asks this, so a half-written line in the events may not stop it."""
+    try:
+        return U.active(loom)
+    except UnicodeDecodeError:
+        return None
+
+
 def queue_order(loom) -> list[str]:
     """The Changes of the run that goes on, in the order of its Queue. Added ones go to the end, or next when they are urgent."""
-    if not U.active(loom):
+    if not running(loom):
         return []
     out: list[str] = []
     at = {loom.mark(i): of(t) for i, t in loom.tickets().items()}
@@ -260,7 +268,7 @@ class Turn:
         self.open = [k for k, ts in self.groups.items() if not over(ts) or k in self.late]
         self.begun = sorted((k for k in self.open if any(t["state"] in STARTED or t["id"] in lg.ids for t in self.groups[k])), key=lambda k: lg.began.get(k, -1))
         self.now: dict[str, str] = {}
-        run = U.active(loom)
+        run = running(loom)
         order = queue_order(loom)
 
         def rank(k: str) -> tuple:
