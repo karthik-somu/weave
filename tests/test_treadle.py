@@ -248,6 +248,7 @@ MAY_NAME = {
 MAY_SAY = {
     ("unattended", r"^Parked \("): "reads the Ticket's `Snag` field, which older versions write and read",
     ("unattended", "Parked ({}): {} (was {})"): "writes that field",
+    ("unattended", "parked: {}"): "the reason of the event that news.py reads",
     ("allowance", "allowances.json"): "a file's name",
 }
 OLD_WORDS = re.compile(r"\b(harness(es)?|hosts?|hubs?|unattended|provisional|parked|allowances?)\b", re.I)
@@ -354,6 +355,8 @@ class AnswerTests(QueueCase):
         self.once(self.loom("treadle", "--start", "now"), "autorun", "plan limit", "agent")
         self.start()
         self.once(self.loom("treadle"), "autorun", "plan limit", "agent")
+        self.steps()
+        self.once(self.loom("treadle"), "autorun")
 
 
 class RunTests(QueueCase):

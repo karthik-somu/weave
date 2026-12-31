@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 
+import allowance as AL
 import blocks as BL
 import creel
 import errand
@@ -97,7 +98,7 @@ def limits(d: dict, names: list[str]) -> list[str]:
                    "project with secrets; in one you start yourself, its agents can read them")
     if system.WINDOWS and "claude-code" in names:
         out.append("On Windows its settings still keep Claude Code's file tools from the files, but not its commands")
-    out += ["Hooks, MCP servers and plugins that you added to an app run outside its sandbox",
+    out += [f"Hooks, MCP servers and plugins that you added to an app ({AL.PLAIN['app']}) run outside its sandbox",
             "A test that an agent wrote runs with the secrets if its command is approved, and could send them away or print them in another form. Use test keys"]
     return out
 
@@ -105,15 +106,16 @@ def limits(d: dict, names: list[str]) -> list[str]:
 def show(loom) -> str:
     d, names = project(loom), _installed()
     s, out = _suggestion(d), []
+    agents = f"agents ({AL.PLAIN['agent']})"
     if d.get("was_at"):
         out.append(f"This project was moved from {d['was_at']}, and its secrets were hidden there. Here they aren't yet → weave settings secrets on, or `weave settings secrets off` to take weave's settings out")
     if d["on"]:
-        out.append(f"Secrets of {Path(d['root']).name}: hidden from agents on this computer")
+        out.append(f"Secrets of {Path(d['root']).name}: hidden from {agents} on this computer")
         out += [f"  file: {f}" for f in d["files"]] + [f"  variable: {v}" for v in d["vars"]]
         if new := HI.missing(d):
             out.append(f"  not on the list yet: {', '.join(new)} → weave settings secrets on")
     elif s.files or s.vars:
-        out.append(f"Secrets of {Path(d['root']).name}: agents can read them → weave settings secrets on, in your own terminal")
+        out.append(f"Secrets of {Path(d['root']).name}: {agents} can read them → weave settings secrets on, in your own terminal")
         out += [f"  file: {f}" for f in s.files] + [f"  variable: {v}" for v in s.vars]
     else:
         out.append(f"Nothing in {Path(d['root']).name} looks like a secret")

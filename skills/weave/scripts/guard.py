@@ -368,7 +368,7 @@ LIMIT_AT = {"claude-code": "claude.ai > Settings > Usage, and for a key at platf
 
 def lines(names: list[str], known: dict) -> list[str]:
     """What each guard does on this computer now. `names`: the Harnesses that are installed here."""
-    out = []
+    out, app = [], f"app ({AL.PLAIN['app']})"
     if "claude-code" in names:
         try:
             st = lock_state()
@@ -376,9 +376,9 @@ def lines(names: list[str], known: dict) -> list[str]:
             st, out = "", [f"lock: {exc}"]
         if st:
             out.append({"on": f"lock: on, in {settings_path()}" + (": full access is off; keys aren't blanked, since paid use is allowed" if allowed("claude-code") else
-                                                                      ": Claude Code uses no key and no full access, in any app"),
+                                                                      f": Claude Code uses no key and no full access, in any {app}"),
                         "part": f"lock: only partly there in {settings_path()} → `weave settings spending on` puts it right",
-                        "off": "lock: off, so a stray key could be used in any app, and an app may start Claude Code with full access → weave settings spending on"}[st])
+                        "off": f"lock: off, so a stray key could be used in any {app}, and an app may start Claude Code with full access → weave settings spending on"}[st])
     for n in names:
         if n not in CHECKED:
             continue

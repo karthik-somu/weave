@@ -2,6 +2,7 @@
 Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
+import datetime as dt
 import re
 import unittest
 
@@ -10,7 +11,8 @@ from quick import home
 from test_loom import sh
 from test_pause_runtime import Case
 
-import unattended as U  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import news  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import unattended as U  # noqa: E402
 
 
 class RunCase(Case):
@@ -208,6 +210,17 @@ class ParkTests(RunCase):
         self.assertIn("half", cp)           # with the Checkpoint before it
         self.assertTrue(U.covers(lm, t))
 
+    def test_a_parked_ticket_is_news_that_needs_you(self):
+        self.plan_three(risk="low")
+        self.begin()
+        self.start("auth/01")
+        self.note("auth/01", "NOT DONE\n\nQUESTION: which?\n")
+        self.loom("collect", "auth/01")
+        events = self.lm().events()[0]
+        later = dt.datetime.fromisoformat(events[-1]["ts"].replace("Z", "+00:00")) + dt.timedelta(minutes=10)
+        said = news.decide(events, later, quiet="off", project="demo")[0]
+        self.assertIn("needs you", "\n".join(said))
+
     def test_the_same_note_only_pauses_outside_a_run(self):
         self.plan_three(risk="low")
         self.start("auth/01")
@@ -252,7 +265,9 @@ class StopTests(RunCase):
         out = self.loom("thread", "auth", "--stops").splitlines()
         self.assertRegex(out[0], r"auth/01 .*your review \(Risk: high\) · 1 Ticket behind it")
         self.assertRegex(out[1], r"auth/03 .*kept out of a run: it sends the newsletter")
-        self.assertIn("0 of 3 Tickets can finish without you; in an autorun 2 can", "\n".join(out))
+        said = "\n".join(out)
+        self.assertEqual(said.count(U.AL.PLAIN["autorun"]), 1, said)
+        self.assertIn(f"0 of 3 Tickets can finish without you; in an autorun ({U.AL.PLAIN['autorun']}) 2 can", said)
 
     def test_rules_are_checked(self):
         self.assertEqual(U.check("builds", "2"), 2)

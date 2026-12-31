@@ -338,11 +338,14 @@ def latest_start(r: Reading, share: float | None, now: float, margin: float = 3,
 # ---------------------------------------------------------------- the words of an answer
 
 def explain(text: str, said: set[str]) -> str:
-    """`text` with the explanation beside each word of `PLAIN` that no earlier part of the answer had, which `said` collects.
+    """`text` with the explanation beside each word of `PLAIN` that no earlier part of the answer had, which `said` collects,
+    and without an explanation that an earlier part had.
     A word in a command, such as `weave autorun`, is left as it is. So are "agent" and "app": a Ticket's title may mean
     something else by them, so weave's own texts write their explanations out."""
     for word, why in PLAIN.items():
-        if why in text:
+        if word in said:
+            text = text.replace(f" ({why})", "")
+        elif why in text:
             said.add(word)
         if word in said or word in ("agent", "app"):
             continue
@@ -356,7 +359,7 @@ def explain(text: str, said: set[str]) -> str:
 
 def explained(lines: list[str]) -> list[str]:
     """The lines of one answer, each new word explained where it comes up first."""
-    said = {w for w, why in PLAIN.items() if any(why in x for x in lines)}
+    said: set[str] = set()
     return [explain(x, said) for x in lines]
 
 

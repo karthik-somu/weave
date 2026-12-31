@@ -13,7 +13,8 @@ from unittest import mock
 
 from quick import RUN_LOOM, home
 
-import guard as G  # noqa: E402  (quick put the scripts folder on sys.path)
+import allowance as AL  # noqa: E402  (quick put the scripts folder on sys.path)
+import guard as G  # noqa: E402
 
 FAKE = "sk-made-up-0000"
 
@@ -257,6 +258,13 @@ class WorkerTests(Case):
 class CommandTests(Case):
     def loom(self, *args, env=None, cwd=None):
         return subprocess.run([sys.executable, str(RUN_LOOM), "guard", *args], cwd=cwd or self.tmp, env={**os.environ, **(env or {})}, capture_output=True, encoding="utf-8")
+
+    def test_the_state_of_the_lock_explains_what_an_app_is(self):
+        for state in (None, "on"):
+            if state:
+                G.lock(True)
+            out = "\n".join(G.lines(["claude-code"], {}))
+            self.assertEqual(out.count(AL.PLAIN["app"]), 1, out)
 
     def test_nothing_changes_before_a_yes(self):
         text = self.write({"theme": "dark"})

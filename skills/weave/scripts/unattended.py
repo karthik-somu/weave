@@ -177,7 +177,7 @@ def park(loom, t, kind: str, text: str) -> None:
     """Set a Ticket aside with what it needs from the user. Call under the lock."""
     text = " ".join(loom.clean(text).split())[:600]
     t.set_field("Snag", f"Parked ({kind}): {text} (was {t.state})")
-    loom.move(t, "BLOCKED", f"waiting for your answer: {kind}")
+    loom.move(t, "BLOCKED", f"parked: {kind}")      # news.py reads this word
 
 
 def returned(loom, t, why: str) -> None:
@@ -493,10 +493,10 @@ def stops(loom, api, feature: str) -> list[str]:
             rows.append((-n, i, f"{i} {t.title}: {'; '.join(why)} · {n} Ticket{'' if n == 1 else 's'} behind it"))
     out_of |= behind(tix, out_of) & set(tix)
     free = len(tix) - len((waits | behind(tix, waits) | out_of) & set(tix))
-    return [r[2] for r in sorted(rows)] + \
+    return [r[2] for r in sorted(rows)] + AL.explained(         # not the rows: a Ticket's title is in them
         [f"{free} of {len(tix)} Tickets can finish without you; in an autorun {len(tix) - len(out_of)} can, "
          "with your reviews afterwards",
-         "Also ask: does any criterion read two ways, and is paid usage off in each subscription's settings?"]
+         "Also ask: does any criterion read two ways, and is paid usage off in each subscription's settings?"])
 
 
 # ---------------------------------------------------------------- coming back
