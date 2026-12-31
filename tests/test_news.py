@@ -40,10 +40,55 @@ class NewsTests(unittest.TestCase):
 
         # Duplicate event in the same batch is also not repeated.
         dup = [{"id": "e7", "kind": "finished", "project": "docs", "title": "Guide", "at": DAY + dt.timedelta(minutes=35)}] * 2
-        once, _ = news.decide(dup, now=DAY + dt.timedelta(minutes=36), state=state2, quiet="off")
+        once, state3 = news.decide(dup, now=DAY + dt.timedelta(minutes=40), state=state2, quiet="off")
         self.assertEqual(len(once), 1)
         self.assertIn("docs", once[0])
         self.assertIn("Guide", once[0])
+
+        # Raw loom records without an id: two queue-ends and two parks on the same Ticket
+        # both produce news when state is carried over, while re-reading the same record is deduped.
+        raw_state = None
+        end1 = {"ts": "2026-06-10T12:00:00Z", "ev": "queue-end", "ticket": None, "role": "orchestrator", "data": {"reason": "every Ticket in the Queue is done"}}
+        end2 = {"ts": "2026-06-10T13:00:00Z", "ev": "queue-end", "ticket": None, "role": "orchestrator", "data": {"reason": "every Ticket in the Queue is done"}}
+        m1, raw_state = news.decide([end1], now="2026-06-10T12:10:00Z", state=raw_state, project="shop", quiet="off")
+        self.assertEqual(m1, ["shop: finished"])
+        # Re-reading end1 is deduped.
+        m1_dup, raw_state = news.decide([end1], now="2026-06-10T12:15:00Z", state=raw_state, project="shop", quiet="off")
+        self.assertEqual(m1_dup, [])
+        # Second run ending later IS sent.
+        m2, raw_state = news.decide([end1, end2], now="2026-06-10T13:10:00Z", state=raw_state, project="shop", quiet="off")
+        self.assertEqual(m2, ["shop: finished"])
+
+        # Two parks on the same Ticket at different times both produce news with project & title from args.
+        park1 = {"ts": "2026-06-10T14:00:00Z", "ev": "transition", "ticket": "shop/01", "role": "orchestrator", "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "reason": "parked: question"}}
+        park2 = {"ts": "2026-06-10T15:00:00Z", "ev": "transition", "ticket": "shop/01", "role": "orchestrator", "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "reason": "parked: question"}}
+        titles = {"shop/01": "Choose payment"}
+        p1, raw_state = news.decide([park1], now="2026-06-10T14:10:00Z", state=raw_state, project="shop", titles=titles, quiet="off")
+        self.assertEqual(len(p1), 1)
+        self.assertIn("shop", p1[0])
+        self.assertIn("Choose payment", p1[0])
+        p1_dup, raw_state = news.decide([park1], now="2026-06-10T14:15:00Z", state=raw_state, project="shop", titles=titles, quiet="off")
+        self.assertEqual(p1_dup, [])
+        p2, raw_state = news.decide([park1, park2], now="2026-06-10T15:10:00Z", state=raw_state, project="shop", titles=titles, quiet="off")
+        self.assertEqual(len(p2), 1)
+        self.assertIn("shop", p2[0])
+        self.assertIn("Choose payment", p2[0])
+
+        # Real queue-end reasons: only finished ("every Ticket in the Queue is done") and problem ("couldn't", etc.) make news.
+        non_news_reasons = [
+            "you stopped it",
+            "its end time has passed",
+            "another copy becomes the Live copy",
+            "that run goes on in the Live copy",
+        ]
+        for idx, reason in enumerate(non_news_reasons):
+            ev = {"ts": f"2026-06-10T16:{idx:02d}:00Z", "ev": "queue-end", "ticket": None, "data": {"reason": reason}}
+            out, _ = news.decide([ev], now="2026-06-10T17:00:00Z", project="shop", quiet="off")
+            self.assertEqual(out, [], f"unexpected news for queue-end reason: {reason!r}")
+
+        problem_end = {"ts": "2026-06-10T16:30:00Z", "ev": "queue-end", "ticket": None, "data": {"reason": "its timer couldn't be installed"}}
+        out, _ = news.decide([problem_end], now="2026-06-10T17:00:00Z", project="shop", quiet="off")
+        self.assertEqual(out, ["shop: stopped"])
 
     def test_nothing_private(self):
         events = [
@@ -199,39 +244,35 @@ class NewsTests(unittest.TestCase):
     def test_question_has_its_number(self):
         # Explicit number on the question event
         ev_explicit = [
-            {"id": "qn1", "kind": "question", "project": "shop", "title": "Pick region", "number": 3, "at": DAY},
+            {"id": "qn1", "kind": "needs_you", "project": "shop", "title": "Pick region", "number": 3, "at": DAY},
         ]
-        msgs, _ = news.decide(ev_explicit, now=DAY, quiet="off")
+        msgs, _ = news.decide(ev_explicit, now=DAY + dt.timedelta(minutes=5), quiet="off")
         self.assertEqual(len(msgs), 1)
         self.assertIn("#3", msgs[0])
         self.assertIn("Pick region", msgs[0])
 
-        # Number matched from waiting questions mapping/list
+        # Number matched from waiting questions mapping ({number: ticket}) on a raw loom record
         waiting = {1: "shop/01", 2: "shop/02"}
         ev_lookup = [
             {
-                "id": "qn2",
                 "ev": "transition",
                 "ticket": "shop/02",
-                "project": "shop",
-                "title": "Choose cache",
-                "data": {"to": "BLOCKED", "note": "parked: question"},
+                "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "reason": "parked: question"},
                 "ts": DAY.isoformat(),
             },
         ]
-        msgs, _ = news.decide(ev_lookup, now=DAY, quiet="off", questions=waiting)
+        msgs, _ = news.decide(
+            ev_lookup,
+            now=DAY + dt.timedelta(minutes=5),
+            quiet="off",
+            questions=waiting,
+            project="shop",
+            titles={"shop/02": "Choose cache"},
+        )
         self.assertEqual(len(msgs), 1)
+        self.assertIn("shop", msgs[0])
         self.assertIn("#2", msgs[0])
         self.assertIn("Choose cache", msgs[0])
-
-        # Sequence of waiting question ids (1-based)
-        ev_seq = [
-            {"id": "qn3", "kind": "needs_you", "ticket": "shop/04", "project": "shop", "title": "Confirm port", "at": DAY},
-        ]
-        msgs, _ = news.decide(ev_seq, now=DAY, quiet="off", questions=["shop/03", "shop/04"])
-        self.assertEqual(len(msgs), 1)
-        self.assertIn("#2", msgs[0])
-        self.assertIn("Confirm port", msgs[0])
 
 
 if __name__ == "__main__":

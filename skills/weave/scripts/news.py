@@ -27,27 +27,14 @@ _UNIX_PATH = re.compile(r"(?<!\w)(?:~|\.\.?|)/(?:[\w.\-]+/)*[\w.\-]+")
 _REL_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+)+")
 _SPACE = re.compile(r"\s+")
 
-_KIND_ALIASES = {
-    "needs_you": "needs_you",
-    "needs": "needs_you",
-    "question": "needs_you",
-    "permission": "needs_you",
-    "scope": "needs_you",
-    "parked": "needs_you",
-    "stopped": "stopped",
-    "problem": "stopped",
-    "fault": "stopped",
-    "finished": "finished",
-    "done": "finished",
-}
-
 _KIND_LABEL = {
     "needs_you": "needs you",
     "stopped": "stopped",
     "finished": "finished",
 }
 
-_STOPPED_WORDS = ("fail", "error", "problem", "crash", "couldn't", "broke", "missing", "stopped because")
+_FINISHED_REASON = "every ticket in the queue is done"
+_STOPPED_WORDS = ("fail", "error", "problem", "crash", "couldn't", "could not", "broke", "missing", "stopped because")
 
 
 def _resolve_tz(tz) -> dt.tzinfo:
@@ -111,49 +98,43 @@ def in_quiet(now, quiet: str | bool | None = DEFAULT_QUIET, tz=None) -> bool:
     return cur >= start or cur < end
 
 
-def _timestamp(value, fallback: float = 0.0) -> float:
+def _timestamp(value, fallback: float = 0.0, tz=None) -> float:
     if value is None or value == "":
         return fallback
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, dt.datetime):
-        if value.tzinfo is None:
-            return value.replace(tzinfo=dt.timezone.utc).timestamp()
-        return value.timestamp()
-    if isinstance(value, str):
-        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=dt.timezone.utc)
-        return parsed.timestamp()
-    raise ValueError(f"unsupported time value: {value!r}")
+    return _to_datetime(value, tz=tz).timestamp()
 
 
 def _classify(event: dict) -> str | None:
     raw_kind = str(event.get("kind") or "").strip().lower()
     if raw_kind:
-        return _KIND_ALIASES.get(raw_kind)
+        return raw_kind if raw_kind in KINDS else None
 
     ev = str(event.get("ev") or "").strip().lower()
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     if ev == "transition":
         to_state = str(data.get("to") or "").upper()
-        note = str(data.get("note") or "").lower()
-        if to_state == "BLOCKED" and "parked" in note:
+        detail = str(data.get("reason") or data.get("note") or "").lower()
+        if to_state == "BLOCKED" and "parked" in detail:
             return "needs_you"
         return None
     if ev == "queue-end":
-        reason = str(data.get("reason") or "").lower()
+        reason = str(data.get("reason") or "").strip().lower()
+        if reason == _FINISHED_REASON:
+            return "finished"
         if any(word in reason for word in _STOPPED_WORDS):
             return "stopped"
-        return "finished"
+        return None
     return None
 
 
-def _item_key(event: dict, kind: str, project: str, title: str) -> str:
+def _item_key(event: dict, kind: str, project: str, title: str, at: float) -> str:
     if event.get("id") is not None and str(event.get("id")).strip():
         return str(event["id"]).strip()
+    ev = str(event.get("ev") or kind).strip().lower()
     ticket = str(event.get("ticket") or "").strip()
-    return f"{kind}:{project}:{ticket or title}"
+    data = event.get("data") if isinstance(event.get("data"), dict) else {}
+    detail = str(data.get("reason") or data.get("note") or event.get("reason") or "").strip()
+    return f"{kind}:{ev}:{at:.6f}:{project}:{ticket}:{detail or title}"
 
 
 def clean_title(text: str) -> str:
@@ -182,54 +163,50 @@ def _cut(text: str, limit: int) -> str:
     return text[: limit - 1].rstrip(" ,;:-") + "…"
 
 
-def _question_index(questions) -> dict[str, int]:
-    """Map ticket or event id -> 1-based question number."""
+def _question_index(questions: dict[int, str] | None) -> dict[str, int]:
+    """Invert {number: ticket_or_event_id} to {ticket_or_event_id: number}."""
     out: dict[str, int] = {}
-    if not questions:
+    if not isinstance(questions, dict):
         return out
-    if isinstance(questions, dict):
-        for k, v in questions.items():
-            if isinstance(k, int) and not isinstance(k, bool):
-                target = v.get("ticket") or v.get("id") if isinstance(v, dict) else v
-                if target:
-                    out[str(target).strip()] = k
-            elif isinstance(v, int) and not isinstance(v, bool):
-                out[str(k).strip()] = v
-        return out
-    for idx, entry in enumerate(questions, 1):
-        if isinstance(entry, dict):
-            num = entry.get("number")
-            n = int(num) if isinstance(num, int) and not isinstance(num, bool) else idx
-            for field in ("id", "ticket"):
-                if entry.get(field):
-                    out[str(entry[field]).strip()] = n
-        elif entry is not None and str(entry).strip():
-            out[str(entry).strip()] = idx
+    for num, target in questions.items():
+        if isinstance(num, int) and not isinstance(num, bool) and num > 0 and target:
+            out[str(target).strip()] = num
     return out
 
 
 def _question_number(event: dict, qmap: dict[str, int], key: str, ticket: str) -> int | None:
-    for field in ("number", "question_number", "num"):
-        val = event.get(field)
-        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
-            return val
+    val = event.get("number")
+    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+        return val
     for candidate in (ticket, key):
         if candidate and candidate in qmap:
             return qmap[candidate]
     return None
 
 
-def _normalize(event: dict, default_at: float, qmap: dict[str, int] | None = None) -> dict | None:
+def _normalize(
+    event: dict,
+    default_at: float,
+    *,
+    tz=None,
+    qmap: dict[str, int] | None = None,
+    default_project: str | None = None,
+    titles: dict[str, str] | None = None,
+) -> dict | None:
     if not isinstance(event, dict):
         return None
     kind = _classify(event)
     if kind not in KINDS:
         return None
-    project = clean_title(str(event.get("project") or "")) or "weave"
-    title = clean_title(str(event.get("title") or ""))
-    at = _timestamp(event.get("at", event.get("ts")), default_at)
+    raw_project = event.get("project") if event.get("project") else default_project
+    project = clean_title(str(raw_project or "")) or "weave"
     ticket = str(event.get("ticket") or "").strip()
-    key = _item_key(event, kind, project, title)
+    raw_title = event.get("title")
+    if not raw_title and ticket and isinstance(titles, dict):
+        raw_title = titles.get(ticket)
+    title = clean_title(str(raw_title or ""))
+    at = _timestamp(event.get("at", event.get("ts")), default_at, tz=tz)
+    key = _item_key(event, kind, project, title, at)
     number = _question_number(event, qmap or {}, key, ticket) if kind == "needs_you" else None
     return {
         "id": key,
@@ -339,10 +316,12 @@ def decide(
     quiet: str | bool | None = DEFAULT_QUIET,
     tz=None,
     settled=None,
-    questions=None,
+    questions: dict[int, str] | None = None,
+    project: str | None = None,
+    titles: dict[str, str] | None = None,
 ) -> tuple[list[str], dict]:
     """Work out which Telegram messages to send now from recorded run events."""
-    now_ts = _timestamp(now)
+    now_ts = _timestamp(now, tz=tz)
     prev = state if isinstance(state, dict) else {}
     sent = list(prev.get("sent") or [])
     sent_set = set(sent)
@@ -363,7 +342,7 @@ def decide(
     fresh: list[dict] = []
     seen_batch: set[str] = set()
     for raw in events or ():
-        item = _normalize(raw, now_ts, qmap=qmap)
+        item = _normalize(raw, now_ts, tz=tz, qmap=qmap, default_project=project, titles=titles)
         if not item:
             continue
         if item["id"] in sent_set or item["id"] in seen_batch:
