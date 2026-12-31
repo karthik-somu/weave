@@ -17,6 +17,7 @@ from pathlib import Path
 import areas
 import changes
 import hubs
+import limits
 import rejoin_diff as D
 import spool_far as F
 import system
@@ -590,12 +591,16 @@ class Build:
         if lm and key not in self.ready:
             lm.setup_worktree(Path(wt), repo)
             self.ready.add(key)
-        for cmd in cmds:
-            if (at, cmd) not in self.checked:
-                rc, text = lm.sh(cmd, Path(wt), repo)[:2]
-                self.checked[at, cmd] = "" if rc == 0 else text or f"exit {rc}"
-            if self.checked[at, cmd]:
-                out[cmd] = self.checked[at, cmd]
+        suite = set(lm.suite_of(repo) or []) if lm else set()
+        todo = [cmd for cmd in cmds if (at, cmd) not in self.checked]
+        turn = limits.suite_turn(what=lm.repo_label(repo)) if lm and any(c in suite for c in todo) else contextlib.nullcontext()
+        with turn:
+            for cmd in cmds:
+                if (at, cmd) not in self.checked:
+                    rc, text = lm.sh(cmd, Path(wt), repo)[:2]
+                    self.checked[at, cmd] = "" if rc == 0 else text or f"exit {rc}"
+                if self.checked[at, cmd]:
+                    out[cmd] = self.checked[at, cmd]
         return out
 
     def make(self, r: dict) -> str:

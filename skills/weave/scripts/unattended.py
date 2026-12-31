@@ -15,6 +15,7 @@ import re
 import areas
 import breaking
 import hubs
+import limits
 import system
 import textio as T
 import workspace
@@ -395,10 +396,13 @@ def undo(loom, api, t, note: str) -> list[str]:
         new = git(tmp, "rev-parse", "HEAD")
         keep = [x for x in tix.values() if x.id not in gone and x.state == "INTEGRATED" and x.change == t.change and loom.repo_of(x) == repo]
         loom.setup_worktree(tmp, repo)
-        for cmd in loom.suite_of(repo) or list(dict.fromkeys(c for x in keep for c in x.verify)):
-            rc, out, _ = loom.sh(cmd, tmp, repo)
-            if rc != 0:
-                raise api.LoomError(f"without {t.id} the suite fails on `{cmd}`, so nothing was undone:\n{out}")
+        repo_suite = loom.suite_of(repo)
+        turn = limits.suite_turn(what=f"{loom.repo_label(repo)} {t.id}", say=loom.queue.say if loom.queue else None) if repo_suite else contextlib.nullcontext()
+        with turn:
+            for cmd in repo_suite or list(dict.fromkeys(c for x in keep for c in x.verify)):
+                rc, out, _ = loom.sh(cmd, tmp, repo)
+                if rc != 0:
+                    raise api.LoomError(f"without {t.id} the suite fails on `{cmd}`, so nothing was undone:\n{out}")
         for x in tix.values():     # an unfinished branch that already holds the removed work would bring it back
             b = loom.ticket_branch(x)
             if x.id in gone or x.state in FINAL or x.change != t.change or not loom.branch_exists(b, repo) or \

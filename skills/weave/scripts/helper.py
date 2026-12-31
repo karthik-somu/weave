@@ -31,6 +31,7 @@ from pathlib import Path
 import allowance as AL
 import guard as G
 import harness as H
+import limits
 import machines as MA
 import mail
 import redact
@@ -378,6 +379,10 @@ class Step:
         c, wt = clone_of(j["project"]), worktree_of(j["project"], name)
         self.remove(c, wt)
         out = []
+        suite = set(self.known(j).get("commands") or [])
+        def wait_say(msg: str) -> None:
+            self.busy = msg
+            self.say(msg)
         try:
             self.worktree(j, name, ref)
             if files[1]:
@@ -385,11 +390,14 @@ class Step:
                                    cwd=wt, input="\0".join(files[1]).encode(), capture_output=True)
                 if r.returncode != 0:
                     raise HelperError(f"its tests can't be checked out: {r.stderr.decode(errors='replace').strip()[-200:]}")
-            for cmd in cmds:
-                self.on()
-                self.busy = f"runs `{cmd[:80]}`"
-                rc, text, hidden = self.sh(cmd, wt, j)
-                out.append({"cmd": cmd, "rc": rc, "tail": text, "on": self.p["name"], **({"redacted": hidden} if hidden else {})})
+            what = f"{self.known(j).get('title') or j['project']} {j.get('ticket', '')}".strip()
+            turn = limits.suite_turn(what=what, say=wait_say) if any(c in suite for c in cmds) else contextlib.nullcontext()
+            with turn:
+                for cmd in cmds:
+                    self.on()
+                    self.busy = f"runs `{cmd[:80]}`"
+                    rc, text, hidden = self.sh(cmd, wt, j)
+                    out.append({"cmd": cmd, "rc": rc, "tail": text, "on": self.p["name"], **({"redacted": hidden} if hidden else {})})
         finally:
             self.busy = ""
             self.stack_down(j, wt)

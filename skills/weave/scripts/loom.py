@@ -6350,26 +6350,34 @@ def cmd_bind(loom: Loom, a) -> None:
         if areas.has_any(iw):   # Ticket branches leave indexes alone, so parallel ones never conflict there
             if (wrote := areas.write(iw, areas.load(loom.root))):
                 git(iw, "add", "--", *wrote)
-        suite, far = loom.suite_of(repo) or t.verify, {}
+        repo_suite = loom.suite_of(repo)
+        suite, far = repo_suite or t.verify, {}
         try:   # with no suite of the repo's own, a Ticket that needs Windows is checked there once more, merged
-            if not loom.suite_of(repo) and suite and (m := checker(loom, t)):
+            if not repo_suite and suite and (m := checker(loom, t)):
                 merged = git(iw, "commit-tree", git(iw, "write-tree"), "-p", "HEAD", "-p", branch, "-m", f"weave: check {t.id}")
                 far = {c["cmd"]: c for c in run_there(loom, m, suite, iw, repo, merged, "merged", t=t)}
         except (LoomError, MA.MachineError):
             run(["git", "merge", "--abort"], iw, check=False)
             raise
         again = [c for c in U.recheck(loom, t) if c not in suite]    # a fix: what was built on the rejected work
-        for cmd in [*suite, *again]:
-            rc, out = (far[cmd]["rc"], far[cmd]["tail"]) if cmd in far else loom.sh(cmd, iw, repo)[:2]
-            if rc != 0:
-                run(["git", "merge", "--abort"], iw, check=False)
-                loom.stack_down(iw, repo, t.id)
-                note = (f"After merging into `{loom.feature_branch(t.change)}`, {'the suite' if cmd in suite else 'what was built on ' + t.get('fixes')} fails on `{cmd}`:\n\n"
-                        f"```\n{out}\n```")
-                rework_without_penalty(loom, t, note)
-                loom.rebuild()
-                print(loom.clean(f"{t.id}: suite failed after merge on `{cmd}` → REWORK"))
-                return
+        turn = limits.suite_turn(what=f"{loom.repo_label(repo)} {t.id}", say=loom.queue.say if loom.queue else None) if repo_suite else contextlib.nullcontext()
+        failed = None
+        with turn:
+            for cmd in [*suite, *again]:
+                rc, out = (far[cmd]["rc"], far[cmd]["tail"]) if cmd in far else loom.sh(cmd, iw, repo)[:2]
+                if rc != 0:
+                    failed = (cmd, out)
+                    break
+        if failed:
+            cmd, out = failed
+            run(["git", "merge", "--abort"], iw, check=False)
+            loom.stack_down(iw, repo, t.id)
+            note = (f"After merging into `{loom.feature_branch(t.change)}`, {'the suite' if cmd in suite else 'what was built on ' + t.get('fixes')} fails on `{cmd}`:\n\n"
+                    f"```\n{out}\n```")
+            rework_without_penalty(loom, t, note)
+            loom.rebuild()
+            print(loom.clean(f"{t.id}: suite failed after merge on `{cmd}` → REWORK"))
+            return
         msg = f"weave: integrate {t.id} {t.title}"
         r = run(["git", "commit", "--no-verify", "-m", msg], iw, check=False)
         if r.returncode != 0 and "nothing to commit" not in (r.stdout + r.stderr):
@@ -7490,10 +7498,13 @@ def run_group(cmd: str, cwd: Path, env: dict, timeout: float) -> subprocess.Comp
 
 def run_cmds(loom: Loom, cmds: list[str], cwd: Path, repo: Repo) -> list[dict]:
     """Run commands as Verify does. `$WEAVE_LOOM` is loom's own path, for `python3 "$WEAVE_LOOM" compare`."""
+    suite = set(loom.suite_of(repo) or [])
+    turn = limits.suite_turn(what=loom.repo_label(repo), say=loom.queue.say if loom.queue else None) if any(c in suite for c in cmds) else contextlib.nullcontext()
     out = []
-    for cmd in cmds:
-        rc, text, hidden = loom.sh(cmd, cwd, repo)
-        out.append({"cmd": cmd, "rc": rc, "tail": text, **({"redacted": hidden} if hidden else {})})
+    with turn:
+        for cmd in cmds:
+            rc, text, hidden = loom.sh(cmd, cwd, repo)
+            out.append({"cmd": cmd, "rc": rc, "tail": text, **({"redacted": hidden} if hidden else {})})
     return out
 
 

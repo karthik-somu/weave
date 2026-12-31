@@ -15,6 +15,7 @@ from unittest import mock
 
 import quick
 from quick import RUN_LOOM, home, system
+from test_helper import Pair
 from test_loom import L, LoomTestCase
 from test_treadle import QueueCase
 
@@ -328,6 +329,138 @@ class UnattendedLimitTests(QueueCase):
         self.assertEqual(sum(self.state(f"auth/0{n}")["state"] == "IN_PROGRESS" for n in (1, 2)), 1)
         self.assertIn("this computer's limit", out)
         (self.ctl / "go").touch()
+
+
+def hold_suite_in_subprocess(home_dir: Path, what: str, log: Path, held: Path, go: Path) -> subprocess.Popen:
+    code = (
+        "import pathlib, sys, time\n"
+        f"sys.path.insert(0, {str(SCRIPTS)!r})\n"
+        "import limits\n"
+        "what, log, held, go = sys.argv[1:5]\n"
+        "with limits.suite_turn(wait=True, what=what):\n"
+        "    with open(log, 'a', encoding='utf-8') as f: f.write('other:in\\n')\n"
+        "    pathlib.Path(held).touch()\n"
+        "    while not pathlib.Path(go).exists(): time.sleep(0.02)\n"
+        "    with open(log, 'a', encoding='utf-8') as f: f.write('other:out\\n')\n"
+    )
+    env = {**os.environ, **home(home_dir)}
+    p = subprocess.Popen([sys.executable, "-c", code, what, str(log), str(held), str(go)], env=env)
+    end = time.time() + 10
+    while not held.exists() and time.time() < end:
+        time.sleep(0.02)
+    return p
+
+
+def wait_for_text(path: Path, needle: str, timeout: float = 15.0) -> str:
+    end = time.time() + timeout
+    while time.time() < end:
+        if path.exists():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if needle in text:
+                return text
+        time.sleep(0.05)
+    return path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+
+
+class SuiteSerializationTests(LoomTestCase):
+    def test_interactive_bind_waits_for_suite_turn(self):
+        log, held, go, out_file = self.base / "suite.log", self.base / "held", self.base / "go", self.base / "bind.out"
+        suite_cmd = f'python3 -c "open({str(log)!r}, \'a\', encoding=\'utf-8\').write(\'bind:in\\nbind:out\\n\')"'
+        self.set_config("suite = []", f"suite = [{json.dumps(suite_cmd)}]")
+        self.ticket("auth", 1, "Login form", owns="src/login_form.py")
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "ok = True\n"})
+        self.loom("inspect", "auth/01")
+        self.loom("inspect", "auth/01", "--review", "pass")
+
+        p = hold_suite_in_subprocess(self.base / "a home", "other-proj main", log, held, go)
+        self.addCleanup(lambda: (p.kill(), p.wait()) if p.poll() is None else None)
+        self.assertTrue(held.exists())
+
+        env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator")
+        with open(out_file, "w", encoding="utf-8") as fh:
+            b = subprocess.Popen([sys.executable, str(RUN_LOOM), "bind", "auth/01"], cwd=self.repo, env=env,
+                                 stdout=fh, stderr=subprocess.STDOUT)
+            self.addCleanup(lambda: (b.kill(), b.wait()) if b.poll() is None else None)
+            seen = wait_for_text(out_file, "waiting for another full test run")
+            self.assertIn("other-proj main", seen)
+            self.assertIsNone(b.poll())
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["other:in"])
+            go.touch()
+            p.wait(timeout=10)
+            self.assertEqual(b.wait(timeout=20), 0, out_file.read_text(encoding="utf-8"))
+        text = out_file.read_text(encoding="utf-8")
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["other:in", "other:out", "bind:in", "bind:out"])
+        self.assertEqual(text.count("waiting for another full test run"), 1, text)
+
+
+class UnattendedSuiteSerializationTests(QueueCase):
+    def test_unattended_verified_merge_waits_for_suite_turn(self):
+        log, held, go, out_file = self.base / "suite.log", self.base / "held", self.base / "go", self.base / "run.out"
+        suite_cmd = f'python3 -c "open({str(log)!r}, \'a\', encoding=\'utf-8\').write(\'run:in\\nrun:out\\n\')"'
+        self.set_config('suite = ["true"]', f"suite = [{json.dumps(suite_cmd)}]")
+        self.plan("Login form")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "ok = True\n"})
+        self.loom("inspect", "auth/01")
+        self.loom("inspect", "auth/01", "--review", "pass")
+        self.assertEqual(self.state("auth/01")["state"], "VERIFIED")
+        self.start()
+
+        p = hold_suite_in_subprocess(self.home, "other-proj run", log, held, go)
+        self.addCleanup(lambda: (p.kill(), p.wait()) if p.poll() is None else None)
+        self.assertTrue(held.exists())
+
+        env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator")
+        with open(out_file, "w", encoding="utf-8") as fh:
+            q = subprocess.Popen([sys.executable, str(RUN_LOOM), "treadle", "--step"], cwd=self.repo, env=env,
+                                 stdout=fh, stderr=subprocess.STDOUT)
+            self.addCleanup(lambda: (q.kill(), q.wait()) if q.poll() is None else None)
+            time.sleep(0.5)
+            self.assertIsNone(q.poll())
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["other:in"])
+            go.touch()
+            p.wait(timeout=10)
+            self.assertEqual(q.wait(timeout=20), 0, out_file.read_text(encoding="utf-8"))
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["other:in", "other:out", "run:in", "run:out"])
+        text = out_file.read_text(encoding="utf-8")
+        self.assertEqual(text.count("waiting for another full test run"), 1, text)
+        self.assertIn("other-proj run", text)
+
+
+class HelperSuiteSerializationTests(Pair):
+    def test_helper_suite_run_waits_for_suite_turn(self):
+        log, held, go, out_file = self.base / "suite.log", self.base / "held", self.base / "go", self.base / "helper.out"
+        suite_cmd = f'python3 -c "open({str(log)!r}, \'a\', encoding=\'utf-8\').write(\'helper:in\\nhelper:out\\n\')"'
+        self.set_config('suite = ["true"]', f"suite = [{json.dumps(suite_cmd)}]")
+        self.pair()
+        self.ticket("auth", 1, "Login form", verify=suite_cmd)
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        # Step 1: start the session on the Helper (fake app completes immediately, phase becomes "running")
+        self.beat()
+
+        # Now hold suite_turn on the Helper's home before step 2 watches & finishes (runs checks)
+        p = hold_suite_in_subprocess(self.far, "other-proj helper", log, held, go)
+        self.addCleanup(lambda: (p.kill(), p.wait()) if p.poll() is None else None)
+        self.assertTrue(held.exists())
+
+        with open(out_file, "w", encoding="utf-8") as fh:
+            h = subprocess.Popen([sys.executable, str(RUN_LOOM), "heddle", "--step"], cwd=self.far, env=self.far_env,
+                                 stdout=fh, stderr=subprocess.STDOUT)
+            self.addCleanup(lambda: (h.kill(), h.wait()) if h.poll() is None else None)
+            seen = wait_for_text(out_file, "waiting for another full test run")
+            self.assertIn("other-proj helper", seen)
+            self.assertIsNone(h.poll())
+            self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["other:in"])
+            go.touch()
+            p.wait(timeout=10)
+            self.assertEqual(h.wait(timeout=20), 0, out_file.read_text(encoding="utf-8"))
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["other:in", "other:out", "helper:in", "helper:out"])
+        text = out_file.read_text(encoding="utf-8")
+        self.assertEqual(text.count("waiting for another full test run"), 1, text)
 
 
 if __name__ == "__main__":
