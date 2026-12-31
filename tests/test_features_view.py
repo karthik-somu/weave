@@ -203,6 +203,26 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertIn("featpage", html)
         self.assertIn("lightFeature", html)
 
+    def test_same_input_same_picture(self):
+        fa = make_feature("alpha", "Alpha", tickets=["alpha/01"])
+        fb = make_feature("beta", "Beta", tickets=["beta/01"])
+        ta = {"id": "alpha/01", "feature": "alpha", "title": "A", "state": "READY", "deps": [], "owns": ["shared.py"]}
+        tb = {"id": "beta/01", "feature": "beta", "title": "B", "state": "IN_PROGRESS", "deps": ["alpha/01"], "owns": ["shared.py"]}
+        s1 = sample_state(features=[fa, fb], tickets={"alpha/01": ta, "beta/01": tb})
+        s2 = sample_state(features=[fb, fa], tickets={"beta/01": tb, "alpha/01": ta})
+
+        fv1 = features_view.build(s1)
+        fv2 = features_view.build(s2)
+        self.assertEqual(fv1, fv2)
+        self.assertEqual(tapestry.render_state(s1), tapestry.render_state(s1))
+
+        page = tapestry.render(s1, viz=True)
+        shell = tapestry.render_shell(viz=False)
+        self.assertNotIn("fetch(", shell)
+        self.assertNotRegex(shell, r'<script[^>]+src=["\']https?://')
+        self.assertNotRegex(shell, r'<link[^>]+href=["\']https?://')
+        self.assertIn("Viz", page)
+
 
 if __name__ == "__main__":
     unittest.main()
