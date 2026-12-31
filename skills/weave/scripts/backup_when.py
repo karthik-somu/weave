@@ -37,6 +37,7 @@ HOUR = 3600
 DAY = 86400
 KEEP = 7
 CHECKED = "checked.txt"
+UNSAVED = "unsaved.txt"         # a backup's project fingerprint, kept beside it when the schedule couldn't be saved
 _CHUNK = 1 << 20
 _LOCKS_GUARD = threading.Lock()
 _LOCKS: dict[str, threading.Lock] = {}
@@ -120,32 +121,40 @@ def state(loom) -> dict:
     return _load_state(Path(loom.root))
 
 
-def _write_checked(folder: Path, iso_str: str) -> None:
-    """Store the renewed UTC check date beside `backup.json` without touching checksummed files."""
+def _write_beside(folder: Path, name: str, text: str) -> None:
+    """Keep a line of text beside `backup.json` without touching checksummed files. Best effort."""
     if not folder.is_dir():
         return
-    tmp = folder / f".{CHECKED}.{os.getpid()}.tmp"
+    tmp = folder / f".{name}.{os.getpid()}.tmp"
     try:
-        T.write(tmp, iso_str + "\n")
+        T.write(tmp, text + "\n")
         if not system.WINDOWS:
             with contextlib.suppress(OSError):
                 os.chmod(tmp, 0o600)
-        os.replace(tmp, folder / CHECKED)
+        os.replace(tmp, folder / name)
     except OSError:
         with contextlib.suppress(OSError):
             if tmp.exists():
                 os.unlink(tmp)
 
 
+def _read_beside(folder: Path, name: str) -> str:
+    with contextlib.suppress(T.BAD_FILE, OSError):
+        return T.read(folder / name).strip()
+    return ""
+
+
+def _write_checked(folder: Path, iso_str: str) -> None:
+    """Store the renewed UTC check date."""
+    _write_beside(folder, CHECKED, iso_str)
+
+
 def checked_at(b: backup.Backup | Path) -> str:
     """The UTC ISO timestamp when `b` was made or last verified unchanged."""
     folder = b.folder if isinstance(b, backup.Backup) else Path(b)
-    p = folder / CHECKED
-    if p.is_file():
-        with contextlib.suppress(T.BAD_FILE):
-            text = T.read(p).strip()
-            if text:
-                return text
+    text = _read_beside(folder, CHECKED)
+    if text:
+        return text
     if isinstance(b, backup.Backup):
         return b.at
     with contextlib.suppress(T.BAD_FILE):
@@ -350,6 +359,28 @@ def _project_backups(listed_fn, target: Path, root: Path) -> list[backup.Backup]
     return [b for b in listed_fn(target) if _belongs_to_project(b, key, root.name)]
 
 
+def _newest_first(complete: list[backup.Backup], history: Iterable[str], now_iso: str) -> list[backup.Backup]:
+    """`complete` in the order they were made, the newest first.
+
+    `history` holds that order for the ones the schedule has seen. Any other (made by hand, say) is newer than
+    those, unless its date is before one of theirs that isn't ahead of the clock. With no history, dates
+    decide, and dates ahead of the clock go last.
+    """
+    by_id = {b.id: b for b in complete}
+    known = [by_id.pop(bid) for bid in history if bid in by_id]
+    others = sorted(by_id.values(), key=lambda b: (b.at, b.id), reverse=True)
+    if not known:
+        return sorted(others, key=lambda b: b.at <= now_iso, reverse=True)
+    before: list[list[backup.Backup]] = [[] for _ in range(len(known) + 1)]
+    for b in others:
+        pos = next((i for i, k in enumerate(known) if not b.at < k.at <= now_iso), len(known))
+        before[pos].append(b)
+    out: list[backup.Backup] = []
+    for i, k in enumerate(known):
+        out += [*before[i], k]
+    return out + before[-1]
+
+
 def _trim(
     target: Path,
     root: Path,
@@ -361,16 +392,11 @@ def _trim(
     keep: int = KEEP,
 ) -> tuple[list[Path], list[str]]:
     """Keep the newest `keep` complete backups of this project by creation order; drop the rest via `backup.drop`."""
-    complete = _project_backups(listed_fn, target, root)
-    order = [newest.id] + [bid for bid in history if bid != newest.id]
-    rank = {bid: i for i, bid in enumerate(order)}
-    known = sorted((b for b in complete if b.id in rank), key=lambda b: rank[b.id])
-    unknown = sorted((b for b in complete if b.id not in rank), key=lambda b: (b.at <= now_iso, b.at, b.id), reverse=True)
-    ranked = known + unknown
-    stale = ranked[max(0, keep):]
+    others = [b for b in _project_backups(listed_fn, target, root) if b.id != newest.id]
+    ranked = [newest, *_newest_first(others, history, now_iso)]
     dropped: list[Path] = []
     dropped_ids: set[str] = set()
-    for old in stale:
+    for old in ranked[max(0, keep):]:
         try:
             drop_fn(target, old)
             dropped.append(old.folder)
@@ -411,65 +437,81 @@ def run(
     mono = time.monotonic() if mono is None else float(mono)
     root = Path(loom.root)
 
-    st: dict = {}
     try:
         with _hold_lock(root) as acquired:
             if not acquired:
                 return Outcome("busy")
-            st = _load_state(root)
-            if not _is_due(st, occasion, now, mono):
-                return Outcome("skipped", checked_at=st.get("checked_at", ""))
+            st: dict = {}
+            try:
+                st = _load_state(root)
+                if not _is_due(st, occasion, now, mono):
+                    return Outcome("skipped", checked_at=st.get("checked_at", ""))
+                return _back_up(
+                    loom, target, st, now, mono,
+                    backup.make if make is None else make,
+                    backup.listed if listed is None else listed,
+                    backup.drop if drop is None else drop,
+                )
+            except Exception as exc:
+                return _failed(root, st, now, mono, exc)        # saved while the lock is still held
+    except Exception as exc:                                    # the lock itself failed
+        return _failed(root, _load_state(root), now, mono, exc)
 
-            make_fn = backup.make if make is None else make
-            listed_fn = backup.listed if listed is None else listed
-            drop_fn = backup.drop if drop is None else drop
 
-            existing = _project_backups(listed_fn, target, root)
-            by_id = {b.id: b for b in existing}
-            last_id = st.get("last_id")
-            last_backup = by_id.get(last_id) if isinstance(last_id, str) else None
-            chosen = last_backup.chosen if last_backup is not None else (existing[0].chosen if existing else ())
-            fp = _fingerprint_project(loom, chosen)
-            checked_iso = _iso(now)
+def _back_up(loom, target: Path, st: dict, now: float, mono: float, make_fn, listed_fn, drop_fn) -> Outcome:
+    """Make a backup, or renew the check date of the newest one when nothing changed since. The lock is held."""
+    root = Path(loom.root)
+    checked_iso = _iso(now)
+    history = st.get("history") if isinstance(st.get("history"), list) else []
+    order = _newest_first(_project_backups(listed_fn, target, root), history, checked_iso)
+    newest = order[0] if order else None
+    fp = _fingerprint_project(loom, newest.chosen if newest else ())
 
-            if last_backup is not None and st.get("fingerprint") == fp:
-                _write_checked(last_backup.folder, checked_iso)
-                _clear_failure(st)
-                st.update({
-                    "last_ok_at": now,
-                    "last_ok_mono": mono,
-                    "checked_at": checked_iso,
-                })
-                _save_state(root, st)
-                return Outcome("unchanged", backup=last_backup, checked_at=checked_iso)
+    # A backup the schedule didn't record proves nothing, unless its own fingerprint was kept beside it
+    saved = ""
+    if newest is not None:
+        saved = st.get("fingerprint") if newest.id == st.get("last_id") else _read_beside(newest.folder, UNSAVED)
 
-            made = make_fn(loom, target)
-            _write_checked(made.folder, checked_iso)
-            history = st.get("history") if isinstance(st.get("history"), list) else []
-            dropped, kept_history = _trim(target, root, made, history, checked_iso, listed_fn, drop_fn)
-            _clear_failure(st)
-            st.update({
-                "last_id": made.id,
-                "history": kept_history,
-                "fingerprint": fp,
-                "last_ok_at": now,
-                "last_ok_mono": mono,
-                "checked_at": checked_iso,
-            })
-            _save_state(root, st)
-            return Outcome("made", backup=made, checked_at=checked_iso, dropped=tuple(dropped))
-    except Exception as exc:
-        reason = str(exc) or type(exc).__name__
-        st = st or _load_state(root)        # the lock can fail before the state was read
-        should_say = _elapsed(now, mono, st.get("said_at"), st.get("said_mono")) >= DAY
-        st["pending_retry"] = True
-        st["failed_at"] = now
-        st["last_error"] = reason
-        note = ""
-        if should_say:
-            st["said_at"] = now
-            st["said_mono"] = mono
-            note = f"Backup didn't finish: {reason}. Work goes on; weave will try again at the next occasion"
-        with contextlib.suppress(OSError):
-            _save_state(root, st)
-        return Outcome("failed", checked_at=st.get("checked_at", ""), note=note, error=reason)
+    dropped: list[Path] = []
+    if newest is not None and saved == fp:
+        status, last = "unchanged", newest
+        _write_checked(last.folder, checked_iso)
+        kept_history = [b.id for b in order]
+    else:
+        status, last = "made", make_fn(loom, target)
+        _write_checked(last.folder, checked_iso)
+        dropped, kept_history = _trim(target, root, last, history, checked_iso, listed_fn, drop_fn)
+
+    _clear_failure(st)
+    st.update({
+        "last_id": last.id,
+        "history": kept_history,
+        "fingerprint": fp,
+        "last_ok_at": now,
+        "last_ok_mono": mono,
+        "checked_at": checked_iso,
+    })
+    note = ""
+    try:
+        _save_state(root, st)
+    except OSError as exc:
+        _write_beside(last.folder, UNSAVED, fp)
+        note = f"The backup is up to date, but weave couldn't save its schedule: {exc}"
+    return Outcome(status, backup=last, checked_at=checked_iso, dropped=tuple(dropped), note=note)
+
+
+def _failed(root: Path, st: dict, now: float, mono: float, exc: Exception) -> Outcome:
+    """Remember a failure for the next occasion, and say it at most once a day."""
+    reason = str(exc) or type(exc).__name__
+    should_say = _elapsed(now, mono, st.get("said_at"), st.get("said_mono")) >= DAY
+    st["pending_retry"] = True
+    st["failed_at"] = now
+    st["last_error"] = reason
+    note = ""
+    if should_say:
+        st["said_at"] = now
+        st["said_mono"] = mono
+        note = f"Backup didn't finish: {reason}. Work goes on; weave will try again at the next occasion"
+    with contextlib.suppress(OSError):
+        _save_state(root, st)
+    return Outcome("failed", checked_at=st.get("checked_at", ""), note=note, error=reason)

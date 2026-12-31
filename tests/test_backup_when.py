@@ -324,6 +324,133 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(after_hour.status, "made")
         self.assertEqual(len(backup.listed(self.place)), 2)
 
+    def test_direct_backup_keeps_its_place(self):
+        """A backup made outside the schedule counts among the seven by when it was made, and goes in its turn."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+
+        def scheduled(text: str):
+            self.put("step.txt", text)
+            out = W.run(lm, W.END)
+            self.assertEqual(out.status, "made")
+            return out
+
+        older = [scheduled(f"step {i}\n").backup for i in range(7)]
+        self.put("step.txt", "by hand\n")
+        direct = backup.make(lm, self.place)
+
+        out = scheduled("after the one by hand\n")
+        self.assertEqual(set(out.dropped), {older[0].folder, older[1].folder})
+        self.assertIn(direct.id, {b.id for b in backup.listed(self.place)})
+
+        # Five more: all older scheduled ones go first, then the one by hand is still the seventh
+        for i in range(5):
+            scheduled(f"later {i}\n")
+        self.assertIn(direct.id, {b.id for b in backup.listed(self.place)})
+        self.assertEqual(scheduled("last\n").dropped, (direct.folder,))
+
+    def test_direct_backup_after_clock_correction(self):
+        """A backup made by hand after the clock was set back is not taken for older than the ones dated ahead."""
+        import datetime as dt
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        clock = [0.0]
+
+        class FakeDateTime(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return dt.datetime.fromtimestamp(clock[0], tz=tz)
+
+        with mock.patch.object(backup.dt, "datetime", FakeDateTime):
+            ahead = []
+            for i in range(7):
+                clock[0] = 1_900_000_000.0 + i * 60.0
+                self.put("step.txt", f"ahead {i}\n")
+                ahead.append(W.run(lm, W.END, now=clock[0]).backup)
+
+            clock[0] = 1_800_000_000.0
+            self.put("step.txt", "by hand\n")
+            direct = backup.make(lm, self.place)
+
+            clock[0] += 60.0
+            self.put("step.txt", "scheduled\n")
+            out = W.run(lm, W.END, now=clock[0])
+
+        self.assertEqual(set(out.dropped), {ahead[0].folder, ahead[1].folder})
+        self.assertIn(direct.id, {b.id for b in backup.listed(self.place)})
+
+    def test_secret_added_by_hand_is_followed(self):
+        """An edit of a secret file that the user added by hand is a change, and it goes along in the next backup."""
+        import backup_when as W
+
+        self.put(".gitignore", ".env\n")
+        self.put(".env", "TOKEN=made-up-one\n")
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+
+        self.assertEqual(W.run(lm, W.END).status, "made")
+        with mock.patch.object(backup, "_is_user", lambda: True):
+            direct = backup.make(lm, self.place, add=[".env"])
+        self.put(".env", "TOKEN=made-up-two\n")
+
+        out = W.run(lm, W.END)
+        self.assertEqual(out.status, "made")
+        self.assertNotEqual(out.backup.id, direct.id)
+        self.assertEqual(out.backup.chosen, (".env",))
+        self.assertEqual(W.run(lm, W.END).status, "unchanged")
+
+    def test_schedule_that_cannot_be_saved(self):
+        """A complete backup is reported as made when only the schedule can't be saved, and it isn't made again."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        self.assertEqual(W.run(lm, W.END).status, "made")
+        self.put("work.txt", "change\n")
+
+        with mock.patch.object(W, "_save_state", side_effect=OSError("home disk full")):
+            first = W.run(lm, W.END)
+            second = W.run(lm, W.END)
+        self.assertEqual(first.status, "made")
+        self.assertIn("home disk full", first.note)
+        self.assertNotIn("didn't finish", first.note)
+        self.assertEqual(second.status, "unchanged")
+        self.assertEqual(second.backup.id, first.backup.id)
+        self.assertEqual(len(backup.listed(self.place)), 2)
+
+        # Saved again once it can be
+        third = W.run(lm, W.END)
+        self.assertEqual((third.status, third.note), ("unchanged", ""))
+        self.assertEqual(W.state(lm)["last_id"], first.backup.id)
+
+    def test_failure_is_saved_under_the_lock(self):
+        """While a failure is being saved, another start still finds the schedule taken."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        save = W._save_state
+        others = []
+
+        def watched_save(root, data):
+            t = threading.Thread(target=lambda: others.append(W.run(lm, W.END, make=fail_make).status))
+            if not others:
+                others.append("starting")
+                t.start()
+                t.join(timeout=10)
+            save(root, data)
+
+        def fail_make(loom_obj, place_obj):
+            raise backup.BackupError("disk full")
+
+        with mock.patch.object(W, "_save_state", watched_save):
+            self.assertEqual(W.run(lm, W.END, make=fail_make).status, "failed")
+        self.assertEqual(others, ["starting", "busy"])
+
     def test_nested_untracked_repo_change_triggers_backup(self):
         """Edits in an untracked nested git repo (and a repo nested inside it) count as changes."""
         import backup_when as W
