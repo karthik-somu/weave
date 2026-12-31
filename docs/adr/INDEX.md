@@ -88,7 +88,6 @@ generated: weave
 | 0077-a-line-that-weave-itself-reads-keeps-the-old-command.md | A line that weave itself reads keeps the old command name | human | proposed |
 | 0078-an-order-from-the-phone-is-written-down-before-it.md | An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders | human | proposed |
 | 0079-weave-map-full-states-its-estimate-as-a-rough-range.md | /weave-map full states its estimate as a rough range in the skill | human | proposed |
-| 0080-new-words-are-explained-in-closing-lines-and-generated-file.md | New words are explained in closing lines, and generated-file text keeps the old words | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -172,4 +171,3 @@ generated: weave
 - ADR-0077 A line that weave itself reads keeps the old command name (proposed)
 - ADR-0078 An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders (proposed)
 - ADR-0079 /weave-map full states its estimate as a rough range in the skill (proposed)
-- ADR-0080 New words are explained in closing lines, and generated-file text keeps the old words (proposed)
