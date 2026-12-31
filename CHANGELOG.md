@@ -35,6 +35,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0075 Which computer gets a kind of work · proposed
 - ADR-0076 New words are explained by code, except "agent" and "app" · proposed
 - ADR-0077 A line that weave itself reads keeps the old command name · proposed
+- ADR-0078 An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders · proposed
 - ADR-0079 /weave-map full states its estimate as a rough range in the skill · proposed
 
 ## 2026-12-31

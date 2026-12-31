@@ -86,6 +86,7 @@ generated: weave
 | 0075-which-computer-gets-a-kind-of-work.md | Which computer gets a kind of work | human | proposed |
 | 0076-new-words-are-explained-by-code-except-agent-and-app.md | New words are explained by code, except "agent" and "app" | human | proposed |
 | 0077-a-line-that-weave-itself-reads-keeps-the-old-command.md | A line that weave itself reads keeps the old command name | human | proposed |
+| 0078-an-order-from-the-phone-is-written-down-before-it.md | An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders | human | proposed |
 | 0079-weave-map-full-states-its-estimate-as-a-rough-range.md | /weave-map full states its estimate as a rough range in the skill | human | proposed |
 
 ## Current decisions
@@ -168,4 +169,5 @@ generated: weave
 - ADR-0075 Which computer gets a kind of work (proposed)
 - ADR-0076 New words are explained by code, except "agent" and "app" (proposed)
 - ADR-0077 A line that weave itself reads keeps the old command name (proposed)
+- ADR-0078 An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders (proposed)
 - ADR-0079 /weave-map full states its estimate as a rough range in the skill (proposed)
