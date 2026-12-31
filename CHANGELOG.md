@@ -35,6 +35,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0075 Which computer gets a kind of work · proposed
 - ADR-0077 A line that weave itself reads keeps the old command name · proposed
 - ADR-0079 /weave-map full states its estimate as a rough range in the skill · proposed
+- ADR-0080 New words are explained in closing lines, and generated-file text keeps the old words · proposed
 
 ## 2026-12-31
 
