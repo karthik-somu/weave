@@ -3,7 +3,6 @@ No model runs here: `claude`, `codex`, `hc`, `gh` and this computer's scheduler 
 Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
-import datetime as dt
 import json
 import os
 import plistlib
@@ -27,9 +26,8 @@ import harness as H  # noqa: E402  (test_loom put the scripts folder on sys.path
 import system  # noqa: E402
 import treadle as Q  # noqa: E402
 
-WEEK = dt.datetime.now() + dt.timedelta(days=5)      # from today, or these tests would stop working on a date
-USAGE = ("Current session: {short}% used · resets in 3h 0m\nCurrent week (all models): {week}% used · resets "
-         + f"{'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[WEEK.month - 1]} {WEEK.day}, {WEEK.year} at 2pm\n")
+# As a span: with a date and an hour, the time of day decided which of the two agents a run takes first
+USAGE = "Current session: {short}% used · resets in 3h 0m\nCurrent week (all models): {week}% used · resets in 4d 22h\n"
 
 # Stands for a Harness: answers /usage, a judgement, or works one brief as its role would. `ctl` holds what it should do.
 AGENT = r'''

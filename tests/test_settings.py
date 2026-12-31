@@ -122,8 +122,8 @@ class TopicTests(SettingsCase):
     def test_a_modules_own_row_wins(self):
         scripts = self.base / "app" / "skills" / "weave" / "scripts"
         shutil.copytree(LOOM.parent, scripts, ignore=shutil.ignore_patterns("__pycache__"))
-        (scripts / "phone.py").write_text('ROWS = [("settings phone", "", "news on your phone", 3, False), ("settings leftovers", "", "x", 3, False)]\n'
-                                          'def command(loom, args):\n    print("own:", args)\n')
+        for topic in ("phone", "leftovers"):                    # also where weave has a module of that name itself
+            (scripts / f"{topic}.py").write_text(f'ROWS = [("settings {topic}", "", "x", 3, False)]\ndef command(loom, args):\n    print("own:", args)\n')
         (scripts / "settings.py").write_text((scripts / "settings.py").read_text() + "\n\ndef command(loom, args):\n    print('settings.py:', args)\n")
         self.SCRIPT = scripts / "loom.py"
         for words in (["settings", "phone"], ["settings", "leftovers"]):
