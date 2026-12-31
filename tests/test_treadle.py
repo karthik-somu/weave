@@ -241,14 +241,8 @@ class QueueCase(Fakes, Case):
 # ---------------------------------------------------------------- what a person reads (v0.34, section 5)
 
 OWNED = "treadle unattended allowance shown breaking pulls creel limits guard hidden blocks probe errand selvage".split()
-ASKED = "names.Offer finds its question by the old command words on this line, and names.py isn't part of this change"
 # (module, part of the text): why it may still name what it names
 MAY_NAME = {
-    ("treadle", "On the user's yes: loom treadle --start "): ASKED,
-    ("treadle", "On the user's yes: loom treadle --rule "): ASKED,
-    ("guard", "On the user's yes: loom guard --"): ASKED,
-    ("guard", "Only when the user asked for this in the conversation: loom guard --paid "): ASKED,
-    ("selvage", "To do it: loom selvage "): ASKED,
     ("unattended", "loom {}"): "the Ticket's `Planned with` field, which older versions read",
 }
 MAY_SAY = {

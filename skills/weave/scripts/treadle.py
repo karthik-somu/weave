@@ -1122,7 +1122,7 @@ def begin(loom, api, a) -> None:
               + system.join(step_argv(loom)))
     if not a.yes:
         creel.before_a_run(loom, tickets)
-        return print(f"\nNothing has started. On the user's yes: loom treadle --start {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
+        return print(f"\nNothing has started. On the user's yes: weave autorun {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
                      + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():
         loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}))
@@ -1216,7 +1216,7 @@ def rule(loom, api, a) -> None:
         raise api.LoomError(f"no agent profile for {', '.join(bad)}; there are {', '.join(loom.profiles)}")
     print(f"{key}: {U.shown(old)} → {U.shown(value)}" + (" · from the Queue script's next start" if run else ""))
     if not a.yes:
-        return print(f"Nothing has changed. On the user's yes: loom treadle --rule {system.quote(a.rule)} --yes")
+        return print(f"Nothing has changed. On the user's yes: weave autorun rule {system.quote(a.rule)} --yes")
     with loom.lock():
         p = loom.orch / "config.toml"
         name = kind or key

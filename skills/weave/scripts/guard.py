@@ -436,7 +436,7 @@ def command(a, names: list[str], known: dict, busy: str = "") -> None:
                       + (f", and a copy of the file as it is now goes to {backup_path()}." if settings_path().exists() and not load().get("lock") else "."))
                 if x := project_line(Path.cwd()):
                     print(x + ".")
-            return print(f"Nothing has changed. On the user's yes: loom guard --{'on' if a.on else 'off'} --yes")
+            return print(f"Nothing has changed. On the user's yes: weave settings spending {'on' if a.on else 'off'} --yes")
         done = lock(bool(a.on))
         return print("\n".join([f"The lock is {'on' if a.on else 'off'}, in {settings_path()}:", *(f"  {x}" for x in done)]))
     if a.paid or a.unpaid:
@@ -450,7 +450,7 @@ def command(a, names: list[str], known: dict, busy: str = "") -> None:
                   "weave never stores a key, and full access stays off. In a run, and in terminals that weave opens, the subscription goes first. Anywhere else Claude Code uses a key it finds before the subscription. An autorun (weave works through approved work with nobody there) spends nothing until it gets "
                   "an amount of its own (`weave autorun now … --spend USD`).")
             print(f"Set a limit with the provider too, since only that one holds in every app: {LIMIT_AT.get(name, 'in its own account settings')}.")
-            return print(f"Nothing has changed. Only when the user asked for this in the conversation: loom guard --paid {name} --yes")
+            return print(f"Nothing has changed. Only when the user asked for this in the conversation: weave settings spending allow {name} --yes")
         allow(name, bool(a.paid))
         return print(f"Paid use of {name} is {'allowed' if a.paid else 'off'} on this computer." + (f" Set a limit with the provider too: {LIMIT_AT.get(name, 'in its own account settings')}." if a.paid else ""))
     print("\n".join(lines(names, known)) or "no agent is installed here")

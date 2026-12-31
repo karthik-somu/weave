@@ -263,7 +263,7 @@ class CommandTests(Case):
         r = self.loom("--on")
         self.assertEqual((r.returncode, self.file.read_text()), (0, text), r.stderr)
         self.assertIn("env.ANTHROPIC_API_KEY: not there", r.stdout)
-        self.assertIn("--on --yes", r.stdout)
+        self.assertIn("spending on --yes", r.stdout)
         self.assertIn("The lock is on", self.loom("--on", "--yes").stdout)
         self.assertIn("nothing to change", self.loom("--on").stdout)
         self.loom("--off", "--yes")
