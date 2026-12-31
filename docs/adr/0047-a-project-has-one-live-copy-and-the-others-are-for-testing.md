@@ -11,7 +11,7 @@ A Move is made for going on elsewhere: it copies everything and locks the copy i
 - **Switching brings everything together first.** What can't be joined, such as a second version of a database, goes into a dated folder in the new Live copy. "Safe to delete" is said only after every file has been checked. Nothing is pushed.
 - **The Live copy belongs on the computer the user mainly works on.** weave reminds them. When it is out of reach, only the user can make another copy live, and the old one becomes a Test copy as soon as the two connect.
 - **Every copy holds a note that says which kind it is.** A script writes it, git ignores it, and it is never copied along. A line in weave's block in `AGENTS.md` sends every Session to it. loom's own refusals don't depend on anyone reading it.
-- **Agents never work in a copy that holds secrets.** They may make copies without secrets by themselves. Secret files go over by script, from a list that the user approved, and agents only start approved test commands there, through weave.
+- **Agents never work in a Test copy that holds secrets.** In the Live copy they work as before. They may make copies without secrets by themselves. Secret files go over by script, from a list that the user approved, and agents only start approved test commands there, through weave.
 - **Copies aren't kept in step in the background.** weave shows how old each is and offers a refresh when the user pauses or a run ends.
 - **There are no Locked copies any more.** Those from earlier Moves become Test copies when the new weave first runs in them.
 
