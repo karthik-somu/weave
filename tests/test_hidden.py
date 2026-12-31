@@ -92,6 +92,11 @@ class ListTests(Case):
 
 
 class WhyNotTests(Case):
+    def setUp(self):
+        super().setUp()
+        real = HI.cannot                # on Windows itself Claude Code is never trusted, which has a test of its own
+        self.enterContext(mock.patch.object(HI, "cannot", side_effect=lambda n: "" if n == "claude-code" else real(n)))
+
     def passed(self, name="claude-code", version="1.0", **kw):
         HI.note_trial(name, {"version": version, "system": system.NAME, "ok": True, "what": {"file": "blocked"}, "at": 1, **kw})
         self.enterContext(mock.patch.object(HI, "version_of", lambda n, exe="": "1.0"))

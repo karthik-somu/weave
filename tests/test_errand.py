@@ -127,6 +127,7 @@ class RunTests(Case):
         was = (self.wt / ".git").read_text()
         (self.wt / ".gitattributes").write_text("*.py filter=x\n")
         (self.wt / "app.py").write_text("y = 1\n")
+        (self.wt / ".git").unlink()                  # git hides it on Windows, and then it can't be written over
         (self.wt / ".git").write_text(f"gitdir: {(fake / 'worktrees' / name).as_posix()}\n")
         for go in (lambda: E.run(self.wt, SHOW), lambda: L.git(self.wt, "status", "--porcelain"),
                    lambda: E.runtime.facts(self.wt), lambda: HI.workspace._git(self.wt, "ls-files", "--others")):

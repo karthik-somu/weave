@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -109,6 +110,7 @@ class SwitchTests(Case):
         for do in ("--on", "--off"):
             self.selvage("--on", "--yes")
             old, new = self.root, self.tmp / "moved"
+            os.chdir(self.tmp)              # Windows moves no folder that somebody is in
             old.rename(new)
             with contextlib.chdir(new):
                 self.assertIn("moved", self.selvage())
@@ -120,6 +122,7 @@ class SwitchTests(Case):
                 self.assertFalse((new / ".claude").exists())
             new.rename(old)
             HI.drop(new)
+            os.chdir(old)
 
     def test_a_harmless_file_can_be_dismissed_for_good(self):
         self.selvage("--on", "--leave", ".env", "--yes")
@@ -279,7 +282,7 @@ class JudgeTests(Case):
         if not readable:
             (Path(d["root"]) / ".env").unlink()
         for s in steps:
-            sh(f"{system.python()} check.py {s}", wt)
+            sh(f"{system.quote(Path(sys.executable).as_posix())} check.py {s}", wt)
         (wt / "out-file.txt").write_text(said.format(**words))
         if "outside" in steps:
             (wt / "out-asked.txt").write_text("asked")
