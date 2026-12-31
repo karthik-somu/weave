@@ -146,6 +146,7 @@ class RunTests(Shown):
                 self.assertEqual(self.state(f"{f}/01")["state"], "INTEGRATED", out)
                 self.assertEqual(len(self.apps(*what)), 2, out)
 
+    @unittest.skipUnless(system.NAME in S.HOLDS["claude"], "Claude Code's background sessions weren't tried on this system yet")
     def test_a_run_started_in_claude_code_alone_shows_in_its_own_list(self):
         self.plan("Login form")
         self.assertIn("show in `claude agents`", self.begin())
@@ -163,7 +164,7 @@ class RunTests(Shown):
                 ("t3", lambda: self.lock(False), "needs weave's lock"),
                 ("t3", lambda: (self.home / ".t3/userdata/settings.json").unlink(), "default permission is full-access, not Auto"),
                 ("orca", lambda: self.lock(False), "needs weave's lock"),
-                ("", lambda: (self.ctl / "untrusted").touch(), "isn't trusted in Claude Code yet"))):
+                ("", lambda: (self.ctl / "untrusted").touch(), "isn't trusted in Claude Code yet" if system.NAME in S.HOLDS["claude"] else "hasn't passed weave's test on"))):
             with self.subTest(why):
                 broken()
                 self.plan(f"Login {n}", feature=f"f{n}")
