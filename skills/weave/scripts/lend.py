@@ -248,7 +248,9 @@ def fetch(top, ssh, e: dict) -> dict | None:
     for key, heads in p["heads"].items():
         repo = F.at(tops, key)
         if f := next((n for n, k in packs.items() if k == key), ""):
-            F.git(repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", str(new / f.rpartition("/")[2]), *(f"+{r}:{ref(loan, r)}" for r in heads))
+            pack = str(new / f.rpartition("/")[2])
+            sent = [x.split()[1] for x in F.git(repo, "bundle", "list-heads", pack).splitlines()]            # not a branch without a commit of its own
+            F.git(repo, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", pack, *(f"+{r}:{ref(loan, r)}" for r in heads if r in sent))
         for r, s in heads.items():
             F.git(repo, "update-ref", ref(loan, r), s)
     T.write(new / "events.jsonl", "".join(x + "\n" for x in p["events"]))

@@ -93,6 +93,14 @@ class LendTests(LendCase):
         self.assertNotIn("weave/auth\n", sh("git branch --format='%(refname:short)'", self.repo) + "\n")
         self.assertIn("isn't finished", self.loom("lend", "--back", "mini", ok=False))
 
+    def test_work_that_has_only_begun_can_be_looked_at(self):
+        self.lend()
+        with self.there_now():
+            self.loom("shuttle", "auth/01")
+            self.implement("auth/01", {"src/login_form.py": "x = 1\n"})         # weave/auth is there, without a commit of its own
+        self.assertIn("0 of 2", self.loom("lend"))
+        self.assertIn("refs/weave/lent", sh("git for-each-ref", self.repo))
+
     def test_an_idea_keeps_its_components_free(self):
         self.make()
         self.assertIn("name the Components", self.loom("lend", "--idea", "pay", "--to", "mini", ok=False))
