@@ -1,0 +1,4 @@
+# Codex reads this beside SKILL.md. It ignores `disable-model-invocation`, so this keeps the skill
+# out of context until the user types it, as in Claude Code and OpenCode.
+policy:
+  allow_implicit_invocation: false

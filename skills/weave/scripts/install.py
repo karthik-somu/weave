@@ -32,7 +32,7 @@ except ModuleNotFoundError as exc:
 import textio as T
 
 REPO = "karthik-somu/weave"
-SKILLS = ("weave", "weave-run", "weave-pause", "weave-move", "unravel", "weave-help")
+SKILLS = ("weave", "weave-run", "weave-autorun", "weave-pause", "weave-move", "unravel", "weave-map", "weave-settings", "weave-help")
 GONE = ("weave-status",)       # replaced by /unravel and /weave-run in v0.5.0
 RECORD = "install.json"        # in the copy: its version, and where its links are
 PARTS = {"mac": ("on_unix.py", "on_mac.py"), "linux": ("on_unix.py", "on_linux.py"), "windows": ("on_windows.py",)}
