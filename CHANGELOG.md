@@ -7,6 +7,11 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
 - ADR-0048 A backup is a folder of contents under their fingerprints, and gets its name only when it is whole · proposed
 - ADR-0049 A backup on another computer is made here first, and checked there by backup.py's own code · proposed
+- ADR-0050 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar · proposed
+- ADR-0051 Which backups are the newest seven follows the order they were made, not their dates · proposed
+- ADR-0053 Which backups are the newest seven follows the order they were made, also for ones made by hand · proposed · replaces ADR-0051
+- ADR-0054 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup · proposed · replaces ADR-0050
+- ADR-0055 Backup schedule state lives under ~/.weave/backup, and a backup's sidecar files stand in when it can't be saved · proposed · replaces ADR-0054
 
 ## 2026-12-31
 

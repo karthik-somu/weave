@@ -58,6 +58,11 @@ generated: weave
 | 0047-a-project-has-one-live-copy-and-the-others-are-for-testing.md | A project has one Live copy, and its other copies are for testing | human | accepted |
 | 0048-a-backup-is-a-folder-of-contents-under-their-fingerprints.md | A backup is a folder of contents under their fingerprints, and gets its name only when it is whole | human | proposed |
 | 0049-a-backup-on-another-computer-is-made-here-first-and.md | A backup on another computer is made here first, and checked there by backup.py's own code | human | proposed |
+| 0050-backup-schedule-state-lives-under-weave-backup-and-renewed-check.md | Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar | human | proposed |
+| 0051-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, not their dates | human | proposed |
+| 0053-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, also for ones made by hand | human | proposed |
+| 0054-backup-schedule-state-lives-under-weave-backup-with-sidecar-files.md | Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup | human | proposed |
+| 0055-backup-schedule-state-lives-under-weave-backup-and-a-backup.md | Backup schedule state lives under ~/.weave/backup, and a backup's sidecar files stand in when it can't be saved | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -111,3 +116,8 @@ generated: weave
 **Still open:**
 - ADR-0048 A backup is a folder of contents under their fingerprints, and gets its name only when it is whole (proposed)
 - ADR-0049 A backup on another computer is made here first, and checked there by backup.py's own code (proposed)
+- ADR-0050 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar (proposed)
+- ADR-0051 Which backups are the newest seven follows the order they were made, not their dates (proposed)
+- ADR-0053 Which backups are the newest seven follows the order they were made, also for ones made by hand (proposed)
+- ADR-0054 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup (proposed)
+- ADR-0055 Backup schedule state lives under ~/.weave/backup, and a backup's sidecar files stand in when it can't be saved (proposed)
