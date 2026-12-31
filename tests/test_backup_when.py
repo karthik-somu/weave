@@ -398,6 +398,60 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(third.status, "made")
         self.assertEqual(len(backup.listed(self.place)), 3)
 
+    def test_clock_ahead_then_corrected(self):
+        """After the clock was ahead and then corrected, retention, latest lookup, and checked_at still work."""
+        import datetime as dt
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        clock = [dt.datetime(2030, 6, 1, 0, 0, 0, tzinfo=dt.timezone.utc).timestamp()]
+
+        class FakeDateTime(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return dt.datetime.fromtimestamp(clock[0], tz=tz)
+
+        with mock.patch.object(backup.dt, "datetime", FakeDateTime):
+            future_made = []
+            for i in range(7):
+                clock[0] = dt.datetime(2030, 6, 1, 0, i, 0, tzinfo=dt.timezone.utc).timestamp()
+                self.put("step.txt", f"future {i}\n")
+                out = W.run(lm, W.END, now=clock[0], mono=1000.0 + i * 60.0)
+                self.assertEqual(out.status, "made")
+                future_made.append(out.backup)
+
+            # Clock is corrected back to 2027
+            t2027 = dt.datetime(2027, 1, 1, 12, 0, 0, tzinfo=dt.timezone.utc).timestamp()
+            clock[0] = t2027
+            self.put("step.txt", "real 1\n")
+            r1 = W.run(lm, W.END, now=clock[0], mono=2000.0)
+            self.assertEqual(r1.status, "made")
+            self.assertEqual(r1.dropped, (future_made[0].folder,))
+            self.assertTrue(r1.checked_at.startswith("2027-"))
+
+            clock[0] = t2027 + 60.0
+            self.put("step.txt", "real 2\n")
+            r2 = W.run(lm, W.END, now=clock[0], mono=2060.0)
+            self.assertEqual(r2.status, "made")
+            self.assertEqual(r2.dropped, (future_made[1].folder,))
+            self.assertTrue(r2.checked_at.startswith("2027-"))
+            self.assertGreater(r2.checked_at, r1.checked_at)
+
+            # Both 2027 backups survive alongside the newest 5 of the 2030 ones
+            ids = {b.id for b in backup.listed(self.place)}
+            self.assertIn(r1.backup.id, ids)
+            self.assertIn(r2.backup.id, ids)
+            self.assertEqual(len(ids), 7)
+
+            # Unchanged project renews r2's check date instead of making a duplicate backup
+            clock[0] = t2027 + 300.0
+            unch = W.run(lm, W.END, now=clock[0], mono=2300.0)
+            self.assertEqual(unch.status, "unchanged")
+            self.assertEqual(unch.backup.id, r2.backup.id)
+            self.assertGreater(unch.checked_at, r2.checked_at)
+            self.assertEqual(W.checked_at(r2.backup), unch.checked_at)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -354,19 +354,35 @@ def _project_backups(listed_fn, target: Path, root: Path) -> list[backup.Backup]
     return [b for b in listed_fn(target) if _belongs_to_project(b, key, root.name)]
 
 
-def _trim(target: Path, root: Path, newest: backup.Backup, listed_fn, drop_fn, keep: int = KEEP) -> list[Path]:
-    """Keep `newest` plus the newest `keep - 1` other complete backups of this project; drop the rest via `backup.drop`."""
+def _trim(
+    target: Path,
+    root: Path,
+    newest: backup.Backup,
+    history: Iterable[str],
+    now_iso: str,
+    listed_fn,
+    drop_fn,
+    keep: int = KEEP,
+) -> tuple[list[Path], list[str]]:
+    """Keep the newest `keep` complete backups of this project by creation order; drop the rest via `backup.drop`."""
     complete = _project_backups(listed_fn, target, root)
-    others = [b for b in complete if b.id != newest.id]
-    stale = others[max(0, keep - 1):]
+    order = [newest.id] + [bid for bid in history if bid != newest.id]
+    rank = {bid: i for i, bid in enumerate(order)}
+    known = sorted((b for b in complete if b.id in rank), key=lambda b: rank[b.id])
+    unknown = sorted((b for b in complete if b.id not in rank), key=lambda b: (b.at <= now_iso, b.at, b.id), reverse=True)
+    ranked = known + unknown
+    stale = ranked[max(0, keep):]
     dropped: list[Path] = []
+    dropped_ids: set[str] = set()
     for old in stale:
         try:
             drop_fn(target, old)
             dropped.append(old.folder)
+            dropped_ids.add(old.id)
         except (backup.BackupError, OSError):
             continue
-    return dropped
+    kept_history = [b.id for b in ranked if b.id not in dropped_ids]
+    return dropped, kept_history
 
 
 def due(loom, occasion: str, *, place: Path | str | None = None, now: float | None = None, mono: float | None = None) -> bool:
@@ -412,17 +428,15 @@ def run(
 
         try:
             existing = _project_backups(listed_fn, target, root)
-            latest = existing[0] if existing else None
-            chosen = latest.chosen if latest else ()
+            by_id = {b.id: b for b in existing}
+            last_id = st.get("last_id")
+            last_backup = by_id.get(last_id) if isinstance(last_id, str) else None
+            chosen = last_backup.chosen if last_backup is not None else (existing[0].chosen if existing else ())
             fp = _fingerprint_project(loom, chosen)
-
             checked_iso = _iso(now)
-            prev_checked = st.get("checked_at", "")
-            if prev_checked and checked_iso < prev_checked:
-                checked_iso = prev_checked
 
-            if latest is not None and st.get("last_id") == latest.id and st.get("fingerprint") == fp:
-                _write_checked(latest.folder, checked_iso)
+            if last_backup is not None and st.get("fingerprint") == fp:
+                _write_checked(last_backup.folder, checked_iso)
                 _clear_failure(st)
                 st.update({
                     "last_ok_at": now,
@@ -430,14 +444,16 @@ def run(
                     "checked_at": checked_iso,
                 })
                 _save_state(root, st)
-                return Outcome("unchanged", backup=latest, checked_at=checked_iso)
+                return Outcome("unchanged", backup=last_backup, checked_at=checked_iso)
 
             made = make_fn(loom, target)
             _write_checked(made.folder, checked_iso)
-            dropped = _trim(target, root, made, listed_fn, drop_fn)
+            history = st.get("history") if isinstance(st.get("history"), list) else []
+            dropped, kept_history = _trim(target, root, made, history, checked_iso, listed_fn, drop_fn)
             _clear_failure(st)
             st.update({
                 "last_id": made.id,
+                "history": kept_history,
                 "fingerprint": fp,
                 "last_ok_at": now,
                 "last_ok_mono": mono,
