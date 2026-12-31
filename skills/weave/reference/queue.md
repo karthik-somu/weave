@@ -22,6 +22,14 @@ Once the stops are cleared, tell the user that one Session of another agent will
 2. For the first two, run `loom treadle --start now` or `loom treadle --start week`. It starts nothing yet. Show the user everything it prints: Tickets in and out, Allowances, start and end, and the rules, enforced and told. With more than one subscription, offer once to set which takes which kind of work first: `loom treadle --rule prefer.code=codex,claude-code` (also `infra`, `data`, `doc`, `review`).
 3. On their yes, run the command it prints, with `--yes`. Say that the computer must stay awake, a laptop with its lid open, and that they get one notification, when it ends or needs them.
 
+One Change at a time is built in each repo, in the order of the Queue. The next one starts when the one before is built and its pull request is open. A Change that touches the same Feature or files as an unmerged one starts from its branch, and its pull request says which to merge first.
+
+## Add to a run that goes on
+
+New Tickets join only on the user's yes. Plan and approve them as always, then run `loom treadle --add <feature or Ticket>…`, with `--next` when the user calls them urgent. Show what it prints; on their yes, run it again with `--yes`. They go to the end of the Queue, or next with `--next`. The Change that is being built is finished first, and the run's rules, end time and limits stay.
+
+## Change a rule
+
 A rule changes only when the user asks: run `loom treadle --rule <key>=<value>`, show the change it prints, and on their yes run it again with `--yes`. Merging into the base branch is off. Only the user can switch it on, in their own terminal, with `loom bind --base-merge on`: give them the command, never run it.
 
 ## Coming back

@@ -171,6 +171,15 @@ class PageTests(ChangeCase):
         f = json.loads((self.repo / ".orchestrator/STATE.json").read_text())["features"][0]["page"]
         self.assertEqual((f["components"], f["confirmed"]), (["Accounts"], True))
 
+    def test_the_map_has_a_features_lens(self):
+        self.map()
+        self.add("auth", 1, "Login form")
+        self.loom("tapestry", "--no-launch")
+        page = (self.repo / ".orchestrator/dashboard.html").read_text(encoding="utf-8")
+        self.assertIn('features: ["Features",', page)
+        self.assertIn("function featurePage()", page)
+        self.assertEqual(self.lm().snapshot()["features"][0]["page"]["components"], ["Accounts"])
+
     def test_the_feature_is_found_first(self):
         self.map()
         self.first_merged()
@@ -424,7 +433,7 @@ class PullChangeTests(PullCase):
         self.steps(20)
         self.on_github("squash", 0)
         self.loom("rethread")
-        sh("git push -q origin weave/auth.2", self.repo)
+        sh(f"git push -q '{self.bare}' weave/auth.2", self.repo)
         self.assertTrue(self.merges_clean(1))
         page = (self.repo / ".orchestrator/features/auth/feature.md").read_text()
         self.assertIn("| auth/01 | https://github.com/acme/app/pull/1 |", page)
