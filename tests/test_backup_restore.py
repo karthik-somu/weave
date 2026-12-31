@@ -336,6 +336,57 @@ class BackupRestoreTests(LoomTestCase):
             self.restore_mod.restore(bad_abs, dest4)
         self.assertFalse(dest4.exists())
 
+        # 5. Tampered remote name with git option injection executes nothing and is refused before writing
+        marker = self.base / "pwn-marker"
+        bad_remote = self.base / "bad-remote"
+        shutil.copytree(bk.folder, bad_remote)
+        m5 = json.loads((bad_remote / backup.LIST).read_text(encoding="utf-8"))
+        m5["repos"][0]["remotes"][f"--upload-pack=touch {marker}; git-upload-pack"] = str(self.origin)
+        self._resign(bad_remote, m5)
+
+        dest5 = self.base / "dest5"
+        with self.assertRaises(self.restore_mod.RestoreError):
+            self.restore_mod.restore(bad_remote, dest5)
+        self.assertFalse(dest5.exists())
+        self.assertFalse(marker.exists())
+
+        # 6. Tampered remote URL using <helper>:: or leading '-' is refused before writing
+        for label, bad_url in (("helper", f"ext::sh -c 'touch {marker}'"), ("dash", "-u/tmp/evil")):
+            bad_url_bk = self.base / f"bad-url-{label}"
+            shutil.copytree(bk.folder, bad_url_bk)
+            m6 = json.loads((bad_url_bk / backup.LIST).read_text(encoding="utf-8"))
+            m6["repos"][0]["remotes"]["evil"] = bad_url
+            self._resign(bad_url_bk, m6)
+
+            dest6 = self.base / f"dest-url-{label}"
+            with self.assertRaises(self.restore_mod.RestoreError):
+                self.restore_mod.restore(bad_url_bk, dest6)
+            self.assertFalse(dest6.exists())
+            self.assertFalse(marker.exists())
+
+        # 7. Missing required fields in backup.json (e.g. id, project, checkout path) are refused before writing
+        for field in ("id", "project"):
+            bad_schema = self.base / f"bad-schema-{field}"
+            shutil.copytree(bk.folder, bad_schema)
+            m7 = json.loads((bad_schema / backup.LIST).read_text(encoding="utf-8"))
+            del m7[field]
+            self._resign(bad_schema, m7)
+
+            dest7 = self.base / f"dest-schema-{field}"
+            with self.assertRaises(self.restore_mod.RestoreError):
+                self.restore_mod.restore(bad_schema, dest7)
+            self.assertFalse(dest7.exists())
+
+        bad_co = self.base / "bad-schema-co"
+        shutil.copytree(bk.folder, bad_co)
+        m8 = json.loads((bad_co / backup.LIST).read_text(encoding="utf-8"))
+        del m8["checkouts"][0]["path"]
+        self._resign(bad_co, m8)
+        dest8 = self.base / "dest-schema-co"
+        with self.assertRaises(self.restore_mod.RestoreError):
+            self.restore_mod.restore(bad_co, dest8)
+        self.assertFalse(dest8.exists())
+
     def test_from_another_system(self):
         self.pushed()
         pushed_sha = sh("git rev-parse HEAD", self.repo).strip()

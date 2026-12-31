@@ -109,6 +109,40 @@ def _is_safe_link(file_path: str, target: str) -> bool:
     return resolved != ".." and not resolved.startswith("../")
 
 
+def _is_safe_remote_name(name: str) -> bool:
+    if not isinstance(name, str) or not name or name.startswith("-") or name == "@":
+        return False
+    if name.startswith("/") or name.endswith("/") or name.endswith("."):
+        return False
+    if "//" in name or ".." in name or "@{" in name:
+        return False
+    if any(ord(c) < 0x20 or ord(c) == 0x7F or c in " ~^:?*[\\" for c in name):
+        return False
+    return all(part and not part.startswith(".") and not part.endswith(".lock") for part in name.split("/"))
+
+
+def _is_safe_remote_url(url: str) -> bool:
+    if not isinstance(url, str) or not url or url.startswith("-"):
+        return False
+    if any(c in url for c in ("\0", "\r", "\n")):
+        return False
+    head = url.split("://", 1)[0].split("/", 1)[0]
+    if "::" in head:
+        return False
+    return True
+
+
+def _is_str_list(val) -> bool:
+    return val is None or (isinstance(val, list) and all(isinstance(x, str) for x in val))
+
+
+def _is_str_tuple_list(val, width: int) -> bool:
+    return val is None or (
+        isinstance(val, list)
+        and all(isinstance(x, list) and len(x) == width and all(isinstance(s, str) for s in x) for x in val)
+    )
+
+
 def _no_symlinks_under(base: Path, rel: str) -> bool:
     cur = base
     parts = rel.split("/")
@@ -155,9 +189,19 @@ def _validate_backup(src: Path) -> dict:
         not isinstance(m, dict)
         or m.get("weave") != "backup"
         or m.get("format") != backup.FORMAT
+        or not isinstance(m.get("id"), str)
+        or not m.get("id")
+        or not isinstance(m.get("project"), str)
+        or not m.get("project")
+        or (m.get("at") is not None and not isinstance(m.get("at"), str))
         or not isinstance(m.get("repos"), list)
         or not isinstance(m.get("checkouts"), list)
         or not isinstance(m.get("files"), dict)
+        or not _is_str_list(m.get("chosen"))
+        or not _is_str_list(m.get("uncertain"))
+        or not _is_str_list(m.get("in_commits"))
+        or not _is_str_tuple_list(m.get("left_out"), 2)
+        or not _is_str_tuple_list(m.get("missed"), 2)
     ):
         raise RestoreError("this folder isn't a valid weave backup. Nothing was written")
 
@@ -178,39 +222,68 @@ def _validate_backup(src: Path) -> dict:
 
     repos = m["repos"]
     for r in repos:
-        rname = _norm_slash(r.get("name") or "")
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str):
+            raise RestoreError("this backup has an invalid repo entry. Nothing was written")
+        rname = _norm_slash(r["name"])
         if rname != "." and not _is_safe_rel(rname):
             raise RestoreError(f"this backup has a repo path that leads outside ({backup._text(rname)}). Nothing was written")
-        if (bsha := r.get("bundle")) and backup._at(bsha) not in m["files"]:
+        objects = r.get("objects")
+        if objects is not None and objects not in ("sha1", "sha256"):
+            raise RestoreError("this backup has an unsupported git object format. Nothing was written")
+        remotes = r.get("remotes")
+        if remotes is not None:
+            if not isinstance(remotes, dict):
+                raise RestoreError("this backup has an invalid remotes table. Nothing was written")
+            for name, url in remotes.items():
+                if not _is_safe_remote_name(name):
+                    raise RestoreError(f"this backup has an unsafe remote name ({backup._text(name)}). Nothing was written")
+                if not _is_safe_remote_url(url):
+                    raise RestoreError(f"this backup has an unsafe remote address ({backup._text(url)}). Nothing was written")
+        if not _is_str_tuple_list(r.get("refs"), 3) or not _is_str_tuple_list(r.get("heads"), 2) or not _is_str_tuple_list(r.get("stashes"), 2):
+            raise RestoreError("this backup has invalid git metadata. Nothing was written")
+        bsha = r.get("bundle")
+        if bsha is not None and (not isinstance(bsha, str) or backup._at(bsha) not in m["files"]):
             raise RestoreError("this backup is missing a repo bundle. Nothing was written")
 
     for c in m["checkouts"]:
+        if not isinstance(c, dict) or not isinstance(c.get("path"), str) or not c["path"]:
+            raise RestoreError("this backup has an invalid checkout entry. Nothing was written")
         ridx = c.get("repo")
-        if not isinstance(ridx, int) or ridx < 0 or ridx >= len(repos):
+        if isinstance(ridx, bool) or not isinstance(ridx, int) or ridx < 0 or ridx >= len(repos):
             raise RestoreError("this backup has an invalid checkout reference. Nothing was written")
+        if (c.get("head") is not None and not isinstance(c.get("head"), str)) or (c.get("branch") is not None and not isinstance(c.get("branch"), str)):
+            raise RestoreError("this backup has an invalid checkout head or branch. Nothing was written")
+        c_files = c.get("files")
+        c_staged = c.get("staged")
+        if (c_files is not None and not isinstance(c_files, list)) or (c_staged is not None and not isinstance(c_staged, list)):
+            raise RestoreError("this backup has an invalid checkout file list. Nothing was written")
         link_paths: set[str] = set()
-        for entry in c.get("files") or []:
-            fpath = entry.get("path") or ""
+        for entry in c_files or []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                raise RestoreError("this backup has an invalid file entry. Nothing was written")
+            fpath = entry["path"]
             if not _is_safe_rel(fpath):
                 raise RestoreError(f"this backup has a file path that leads outside ({backup._text(fpath)}). Nothing was written")
             norm_f = _norm_slash(fpath)
             if "link" in entry:
-                if not _is_safe_link(norm_f, entry["link"]):
-                    raise RestoreError(f"this backup has a link that points outside ({backup._text(fpath)} -> {backup._text(entry['link'])}). Nothing was written")
+                if not isinstance(entry["link"], str) or not _is_safe_link(norm_f, entry["link"]):
+                    raise RestoreError(f"this backup has a link that points outside ({backup._text(fpath)} -> {backup._text(entry.get('link', ''))}). Nothing was written")
                 link_paths.add(norm_f)
-            elif "sha256" in entry and backup._at(entry["sha256"]) not in m["files"]:
+            elif "sha256" in entry and (not isinstance(entry["sha256"], str) or backup._at(entry["sha256"]) not in m["files"]):
                 raise RestoreError("this backup is missing a stored file. Nothing was written")
-        for entry in c.get("files") or []:
-            norm_f = _norm_slash(entry.get("path") or "")
+        for entry in c_files or []:
+            norm_f = _norm_slash(entry["path"])
             parts = norm_f.split("/")
             for i in range(1, len(parts)):
                 if "/".join(parts[:i]) in link_paths:
                     raise RestoreError(f"this backup writes through a link ({backup._text(norm_f)}). Nothing was written")
-        for entry in c.get("staged") or []:
-            fpath = entry.get("path") or ""
+        for entry in c_staged or []:
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                raise RestoreError("this backup has an invalid staged entry. Nothing was written")
+            fpath = entry["path"]
             if not _is_safe_rel(fpath):
                 raise RestoreError(f"this backup has a staged path that leads outside ({backup._text(fpath)}). Nothing was written")
-            if "sha256" in entry and backup._at(entry["sha256"]) not in m["files"]:
+            if "sha256" in entry and (not isinstance(entry["sha256"], str) or backup._at(entry["sha256"]) not in m["files"]):
                 raise RestoreError("this backup is missing a staged file. Nothing was written")
 
     return m
@@ -291,13 +364,13 @@ def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
     cloned = False
     if fetch and remotes:
         primary = "origin" if "origin" in remotes else next(iter(remotes))
-        res = _run_git(repo_dir.parent, "clone", "--quiet", "--no-checkout", "-o", primary, remotes[primary], str(repo_dir))
+        res = _run_git(repo_dir.parent, "clone", "--quiet", "--no-checkout", "-o", primary, "--", remotes[primary], str(repo_dir))
         if res.returncode == 0:
             cloned = True
             for name, url in remotes.items():
                 if name != primary:
-                    _run_git(repo_dir, "remote", "add", name, url)
-                    if _run_git(repo_dir, "fetch", "--quiet", name).returncode != 0:
+                    _run_git(repo_dir, "remote", "add", "--", name, url)
+                    if _run_git(repo_dir, "fetch", "--quiet", "--", name).returncode != 0:
                         missing.append(f"commits only on remote '{name}' ({url})")
         else:
             if existed:
@@ -316,7 +389,7 @@ def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
             init_args.append(f"--object-format={objects}")
         _git(repo_dir, *init_args)
         for name, url in remotes.items():
-            _run_git(repo_dir, "remote", "add", name, url)
+            _run_git(repo_dir, "remote", "add", "--", name, url)
         if remotes:
             names_str = ", ".join(f"'{n}' ({u})" for n, u in remotes.items())
             missing.append(f"remote {names_str} couldn't be reached; fetch from it when you have a connection")
