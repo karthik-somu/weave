@@ -5,7 +5,9 @@ that a teammate's copies of the same repo have a mark of their own. Its message 
 its computers. It shows in no branch list and starts no Actions. Without it, two copies learn of each other only when they connect.
 A private repo gets it by itself; for any other place weave asks the user once. The Live copy keeps in copy.json which mark it left:
 
-  mark   {<repo folder>: {"now": commit, "was": the one before, "unasked": GitHub couldn't be reached then}}        mark_ok   what the user answered
+  mark   {<repo folder>: {"now": commit, "was": the one before, "before": the marks it knew of when GitHub couldn't be reached}}        mark_ok   what the user answered
+
+A Test copy keeps the marks of its Live copy in live.marks. Which mark is older is never read from its date: that is the clock of the computer that made it.
 """
 from __future__ import annotations
 
@@ -68,6 +70,11 @@ def may(loom, c: dict, quiet: bool = False) -> bool:
     return yes
 
 
+def marks_of(c: dict) -> dict:
+    """{repo folder: commit}: the marks of a Live copy, for its Test copies to know."""
+    return {k: m["now"] for k, m in (c.get("mark") or {}).items()}
+
+
 def make(loom, new: dict, old: dict, quiet: bool = False) -> None:
     """Prepare the marks of a copy that is becoming live, in `new`. `leave` puts them there. `quiet`: a Move reaches both copies, so it needs no
     question; it only replaces a mark that is allowed already."""
@@ -79,24 +86,18 @@ def make(loom, new: dict, old: dict, quiet: bool = False) -> None:
     new["mark"] = {}
     for r in marked(loom):
         was = there(r, new)
-        unasked = was is None
-        if unasked:
+        before = None
+        if was is None:
             say(f"  {called(loom, r)}'s repo can't be reached now, so it gets no mark of the new Live copy yet; weave tries again before the next push")
-            was = ((old.get("mark") or {}).get(r.prefix) or {}).get("now", "")
+            own, heard = (old.get("mark") or {}).get(r.prefix) or {}, ((old.get("live") or {}).get("marks") or {}).get(r.prefix, "")
+            before = [x for x in (own.get("now"), own.get("was"), *own.get("before", []), heard) if x]
+            was = before[0] if before else ""
         n = 0
         if was and git(r, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", workspace.origin(r), was) is not None:
             n = int(((git(r, "show", "-s", "--format=%B", was) or "").split() or ["0"])[-1])
         tree = F.git(r.path, "mktree", stdin="").strip()
         new["mark"][r.prefix] = {"now": F.git(r.path, "commit-tree", tree, "-m", f"weave: live {new['id']} {n + 1}", env=SIGN).strip(), "was": was,
-                                 **({"unasked": True} if unasked else {})}
-
-
-def older(r, a: str, b: str) -> bool:
-    """Was mark `a` made before mark `b`?"""
-    if git(r, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", workspace.origin(r), a) is None:
-        return False
-    at = [int((git(r, "show", "-s", "--format=%ct", x) or "0").strip() or 0) for x in (a, b)]
-    return 0 < at[0] < at[1]
+                                 **({} if before is None else {"before": before})}
 
 
 def leave(loom, c: dict) -> None:
@@ -114,12 +115,12 @@ def other_is_live(loom) -> bool:
     for r in marked(loom):
         m, now = (c.get("mark") or {}).get(r.prefix) or {}, there(r, c)
         if not now or now == m.get("now"):
-            if m and now == "" and m["was"] == "":
+            if m and now == "" and (m["was"] == "" or "before" in m):          # none ever got there
+                m["was"] = ""
                 leave(loom, c)
             continue
-        if m.get("unasked") and older(r, now, m["now"]):         # the mark of the copy that this one took over from
+        if now in m.pop("before", []):         # the mark of the copy that this one took over from
             m["was"] = now
-            m.pop("unasked")
             F.save(F.copy_file(str(loom.root)), c)
         if m and now == m["was"]:           # its own mark never got there
             leave(loom, c)
@@ -140,4 +141,5 @@ def check(loom) -> None:
     F.set_copy(str(top.root), [str(r.path) for r in top.repos()], {**{k: v for k, v in c.items() if k != "mark"}, "kind": C.TEST, "secrets": bool(held),
                "refreshed": c.get("at", ""), "live": {"name": "another computer", "to": "", "folder": "?"}, "others": known})
     raise SpoolError("another copy of this project has become the Live copy while this computer didn't hear of it, so this one is a Test copy now and nothing was "
-                     "pushed. Nothing here is lost: in the Live copy, `loom spool --bring " + c.get("name", "first") + "` brings in what was only done here")
+                     "pushed. Nothing here is lost: in the Live copy, `loom spool --bring " + c.get("name", "first") + "` brings in what was only done here. "
+                     "If that is the copy you lost, run `loom spool --live --lost` here once more, now that the repo can be reached")

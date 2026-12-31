@@ -83,7 +83,7 @@ def own(loom) -> dict:
 def live_here(loom) -> dict:
     """The Live copy as the note of a Test copy names it."""
     c = own(loom)
-    return {"name": F.platform.node(), "called": c["name"], "id": c["id"], "to": "", "folder": F.slash(str(loom.root))}
+    return {"name": F.platform.node(), "called": c["name"], "id": c["id"], "to": "", "folder": F.slash(str(loom.root)), "marks": mark.marks_of(c)}
 
 
 def tell(loom, ssh, e: dict) -> None:

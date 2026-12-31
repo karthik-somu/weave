@@ -42,6 +42,7 @@ The whole automatic test suite ran on Ubuntu, and once more with weave believing
 
 ## Not tried on real computers
 
+- Computers whose clocks are hours apart. Automatic tests refresh, switch and lend with the other clock 7 hours ahead and behind, in another time zone. What is newer never follows from a clock. The time shown for a refresh is that of the computer which made it.
 - A switch straight between Windows and Ubuntu, and one started from a Test copy on the PC. The Mac was one side each time.
 - A project with Docker volumes. A switch leaves them and names them as missing.
 - An Unattended run in a copy that holds a lent Change, and `--auto on` over a night. Both have automatic tests only.

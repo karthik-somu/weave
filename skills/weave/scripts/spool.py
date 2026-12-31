@@ -1489,7 +1489,8 @@ def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], e
                                   "wts": here.specs, "volumes": volumes})      # an older weave sees a Locked copy, and accepts no work here
     F.set_copy(str(loom.root), [F.at(here.tops, k) for k in here.repos], {
         "kind": copies.TEST, "id": switch.own(loom)["id"], "name": switch.own(loom)["name"], "at": today(), "refreshed": today(),
-        "live": {"name": split_target(to)[0], "to": split_target(to)[0], "folder": folder, "id": (new or {}).get("id", ""), "called": (new or {}).get("name", "")},
+        "live": {"name": split_target(to)[0], "to": split_target(to)[0], "folder": folder, "id": (new or {}).get("id", ""), "called": (new or {}).get("name", ""),
+                 "marks": switch.mark.marks_of(new or {})},
         "secrets": True, "base": mid, "others": switch.listed(loom)})
     with contextlib.suppress(Exception):       # STATUS.md and the dashboard say it moved; the lock doesn't depend on them
         loom.rebuild(promote=False)

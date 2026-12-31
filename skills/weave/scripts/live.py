@@ -246,7 +246,7 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
     where = {"name": F.platform.node() if mirrored else e["to"], "to": "" if mirrored else e["to"], "folder": e["folder"]}
     done = {"e": {"name": e["name"], "to": "" if mirrored else e["to"], "folder": e["folder"]}, "turn": turn, "missing": missing(loom, here, sorted({*out, *only_there})), "closing": closing,
             "before": got["before"], "tops": [t for t in here.tops if os.path.isdir(t)] if not mirrored else [], "at": old.folder}
-    test = {"kind": C.TEST, "id": old.c["id"], "name": listed["name"], "docker": old.c.get("docker", ""), "at": old.c["at"], "refreshed": W.now(), "base": mid, "secrets": bool(held or only_there), "live": {**where, "called": e["name"], "id": e["id"]}, "others": known}
+    test = {"kind": C.TEST, "id": old.c["id"], "name": listed["name"], "docker": old.c.get("docker", ""), "at": old.c["at"], "refreshed": W.now(), "base": mid, "secrets": bool(held or only_there), "live": {**where, "called": e["name"], "id": e["id"], "marks": mark.marks_of(new)}, "others": known}
     move = {"id": mid, "role": "old", "locked": True, "at": today(), "to": where["name"], "folder": e["folder"], "wts": here.specs, "volumes": []}
     old.turn(copy={**test, "handed": done}, move=move, ends=ends, record=F.record_of(str(loom.root), mid))
     try:
@@ -354,9 +354,12 @@ def lost(loom, a, api, work: str) -> None:
     called = live.get("called") or "first"
     row = {"name": called if called != c["name"] else "old", "id": live.get("id", ""), "to": e["to"], "folder": e["folder"], "wts": here.specs, "base": c.get("base", ""), "at": today(),
            "refreshed": c.get("refreshed", "?"), "secrets": W.split_files(loom, here)[1], "lost": True, "live": F.slash(str(loom.root))}
+    if again := next((x for x in c.get("others", []) if x.get("lost")), None) if not row["id"] else None:         # said before; its mark undid it
+        row = again
+    known = [x for x in c.get("others", []) if x is not again]
     new = {"kind": C.LIVE, "id": c["id"], "name": c["name"], "docker": c.get("docker", ""), "at": today()}
     mark.make(loom, new, c)
-    F.op_turn({"folder": str(loom.root), "wts": here.specs, "repos": list(here.repos), "ends": [], "copy": new, "copies": [*c.get("others", []), row],
+    F.op_turn({"folder": str(loom.root), "wts": here.specs, "repos": list(here.repos), "ends": [], "copy": new, "copies": [*known, row],
                "move": {"id": c.get("base", ""), "role": "new", "at": today(), "checked": True, "from": e["name"]}}, None)
     mark.leave(loom, new)
     say(f"done: this is the Live copy now. When the other computer is back: `loom spool --bring {row['name']}` brings in what was only done there. Until then don't work there")

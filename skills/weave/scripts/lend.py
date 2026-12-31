@@ -344,7 +344,7 @@ def look_at_all(top, quiet: bool = False) -> None:
             continue
         if quiet and not e.get("loan"):
             continue
-        if quiet and time.time() - ((e.get("loan") or {}).get("got") or {}).get("looked", 0) < LOOK:
+        if quiet and 0 <= time.time() - ((e.get("loan") or {}).get("got") or {}).get("looked", 0) < LOOK:       # ahead: another computer's clock
             continue
         try:
             with contextlib.closing(S.connect(e["to"], batch=quiet or not S.terminal())) as ssh:
