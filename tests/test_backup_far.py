@@ -104,6 +104,13 @@ class BreakTests(FarCase):
         new = self.make("mini:backups")
         self.assertEqual([x.id for x in backup_far.listed("mini:backups")], [new.id, old.id])
         self.assertFalse(left.exists())
+        # the answer is lost after it all arrived: the backup is whole, and the message doesn't say there is none
+        self.trouble("put", "after")
+        with self.assertRaisesRegex(backup.BackupError, "may not be there"):
+            self.make("mini:backups")
+        last, *rest = backup_far.listed("mini:backups")
+        self.assertEqual(([x.id for x in rest], last.size > 2_000_000), ([new.id, old.id], True))
+        backup_far.drop("mini:backups", last)
         for how in ("before", "after"):
             self.trouble("drop", how)
             with self.assertRaises(backup.BackupError):
@@ -113,8 +120,8 @@ class BreakTests(FarCase):
 
 FLIP = '''if want == op and how == "flip":
     os.unlink(plan)
-    data = sys.stdin.buffer.read()          # the last byte of the last file stands before `end\\n`
-    data = data[:-5] + bytes([data[-5] ^ 1]) + data[-4:]
+    data = sys.stdin.buffer.read()          # the last byte of the last file
+    data = data[:-1] + bytes([data[-1] ^ 1])
     p = start(command, stdin=subprocess.PIPE)
     p.communicate(data); sys.exit(p.returncode)
 '''

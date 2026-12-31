@@ -43,7 +43,7 @@ def make(loom, place: Path | str, add: Iterable[str] = (), remove: Iterable[str]
             raise BackupError(why)
         return backup.make(loom, place, add, remove)
     target, folder = far
-    with _reached(target, "there is no new backup") as there, _staging() as staging:
+    with _writing(), _reached(target, "there is no new backup") as there, _staging() as staging:
         for name, m in there.ask("list", folder=folder, making=True):
             _stub(staging, m)               # `backup.make` reads from it what was chosen and told before
         made = backup.make(loom, staging, add, remove)
@@ -54,8 +54,10 @@ def make(loom, place: Path | str, add: Iterable[str] = (), remove: Iterable[str]
                 with open(made.folder / rel, "rb") as fh:
                     while b := fh.read(CHUNK):
                         w.write(b)
-            w.write(b"end\n")
-        where, m = there.ask("put", send, folder=folder, name=made.folder.name, manifest=m)
+        try:
+            where, m = there.ask("put", send, folder=folder, name=made.folder.name, manifest=m)
+        except spool.SpoolError as exc:             # the answer can be lost after all of it arrived
+            raise BackupError(_sentence(exc, "the new backup may not be there")) from None
     return _shown(Path(where), m)
 
 
@@ -160,13 +162,26 @@ class _Far(spool.Ssh):
         return answer["ok"]
 
 
+def _sentence(exc: Exception, then: str) -> str:
+    """Of what ssh said, the first sentence, and what that means here."""
+    return f"{str(exc).split('. ')[0].rstrip('.?')}, so {then}"
+
+
+@contextlib.contextmanager
+def _writing():
+    try:
+        yield
+    except OSError as exc:
+        raise BackupError(f"the backup couldn't be made: {T.explain(exc)}") from None
+
+
 @contextlib.contextmanager
 def _reached(target: str, then: str):
     there = _Far(target)
     try:
         yield there
-    except spool.SpoolError as exc:                 # of what ssh said, the first sentence
-        raise BackupError(f"{str(exc).split('. ')[0].rstrip('.?')}, so {then}") from None
+    except spool.SpoolError as exc:
+        raise BackupError(_sentence(exc, then)) from None
     finally:
         there.close()
 
@@ -244,8 +259,8 @@ def _far_put(q: dict, src) -> list:
                         fh.write(b)
                         left -= len(b)
                     keep(fh)
-            if src.readline() != b"end\n":
-                raise BackupError("the backup didn't arrive whole. There is no new backup")
+                if left:
+                    raise BackupError("the backup didn't arrive whole. There is no new backup")
             for rel, x in m["files"].items():
                 if _fingerprint(part / rel) != x["sha256"]:
                     raise BackupError("what arrived isn't what was sent. There is no new backup")
