@@ -666,6 +666,22 @@ class BackupTests(LoomTestCase):
                 self.assertIn("REFUSED BackupError only you can add", said)
                 self.assertEqual(self.listed(), [])
 
+    def test_antigravity_agent_cannot_add_secret(self):
+        self.put(".gitignore", ".env*\n")
+        self.pushed()
+        self.put(".env", f"API_KEY={VALUE}\n")
+        rc, said = self.drive(
+            "plain",
+            terminal=True,
+            above=[],
+            env={"ANTIGRAVITY_AGENT": "1", "ANTIGRAVITY_CONVERSATION_ID": "conv-1"},
+            more={"add": [".env"]},
+        )
+        self.assertEqual(rc, 3, said)
+        self.assertIn("REFUSED", said)
+        self.assertNotIn(VALUE, said)
+        self.assertFalse(self.inside().has(VALUE), "the Antigravity agent added .env to the backup")
+
     def test_a_merge_names_only_its_own_secrets(self):
         self.pushed()
         sh("git checkout -qb theirs", self.repo)
@@ -728,6 +744,18 @@ class BackupTests(LoomTestCase):
         self.assertNotIn("x9k2m8p4q7r1w3z5", said)
         self.assertIn("notes.txt", said)
         self.assertTrue(got.has("true in development"), "a common word isn't a secret")
+
+    def test_env_value_without_secret_key_name_is_left_out(self):
+        val = "x9k2m8p4q7r1w3z5"
+        self.put(".gitignore", ".env\n")
+        self.pushed()
+        self.put(".env", f"STRIPE_LIVE={val}\n")
+        self.put("notes.txt", f"prod value: {val}\n")
+        folder, said = self.new()
+        got = self.inside(folder)
+        self.assertFalse(got.has(val), "a secret value from .env leaked into the backup through notes.txt")
+        self.assertIn("notes.txt", said)
+        self.assertNotIn(val, said)
 
     def test_a_chosen_secret_stays_chosen_until_the_user_removes_it(self):
         self.put(".gitignore", ".env\n")
