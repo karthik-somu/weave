@@ -179,6 +179,9 @@ class ChangeTests(SettingsCase):
                 r = self.person("settings", key, value)
                 self.assertEqual((r.returncode, r.stdout), (2, ""), r.stdout)
                 self.assertIn(allowed, r.stderr)
+        self.assertIn("quotes", self.person("settings", "verify.suite", "make", "test").stderr)
+        worker = self.person("settings", "gates.plan_approval", "off", WEAVE_ROLE="implementer")
+        self.assertEqual(worker.returncode, 2, worker.stdout)
         self.assertEqual(self.files(), before)
         self.assertEqual(self.person("settings", "run.concurrencyy", "5").returncode, 2)
 

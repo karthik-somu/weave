@@ -451,7 +451,19 @@ def edited(api, text: str, key: str, value) -> str:
     return out
 
 
+def _may_write(api, loom) -> None:
+    """loom's checks for a command that changes a project's record, which don't run by themselves for a module (names.py)."""
+    loom.require_role("orchestrator")
+    a = api.build_parser().parse_args(["treadle", "--rule", "builds=1"])      # the old command that writes config.toml
+    api.spool.refuse_in_test_copy(loom.top, a)
+    api.lend.refuse(loom, a)
+    api.spool.rejoin.refuse_if_half(loom.top, a)
+    api.rehome.refuse_if_moving(loom, a)
+    api.leads.guard(loom, a, api.area_now)
+
+
 def _write(api, loom, key: str, value) -> None:
+    _may_write(api, loom)
     p = loom.orch / "config.toml"
     with loom.lock():
         crlf = b"\r\n" in p.read_bytes()
@@ -478,6 +490,8 @@ def change(key: str, value: str, loom=None, more: tuple = ()) -> None:
         raise N.Problem(f"there is no setting `{key}`; `weave settings advanced` lists them")
     if s.how and not s.key.startswith("paid.") and s.key not in ("lock", "secrets.hidden", "sessions"):
         raise N.Problem(f"{key} is changed with: {s.how}")
+    if extra := [x for x in more if x != "--yes"]:
+        raise N.Problem(f"{key} takes one value, so put quotes around one with spaces; also typed: {' '.join(extra)}. Nothing was changed")
     got = _checked(api, loom, s if s.kind else s._replace(kind=("choice", ("on", "off"))), value)
     word = ("on" if got else "off") if isinstance(got, bool) else str(got)
     if key == "lock":
