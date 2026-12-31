@@ -784,6 +784,45 @@ class BackupWhenTests(LoomTestCase):
         schedule.write_bytes(b"")
         self.assertEqual(W.run(lm, W.END, now=t0 + 900.0, mono=m0 + 900.0).status, "failed")
 
+    def test_hour_holds_when_the_schedule_cannot_be_saved(self):
+        """Without a schedule that can be saved, work still gets one backup an hour, and a failure is still tried again."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0, m0 = 1_800_000_000.0, 50_000.0
+
+        def fail_make(loom_obj, place_obj):
+            raise backup.BackupError("disk full")
+
+        def work(seconds: float, text: str) -> str:
+            self.put("step.txt", text)
+            is_due = W.due(lm, W.WORK, now=t0 + seconds, mono=m0 + seconds)
+            status = W.run(lm, W.WORK, now=t0 + seconds, mono=m0 + seconds).status
+            self.assertEqual(is_due, status != "skipped")
+            return status
+
+        # The last thing the schedule could save is a failure, so on its own it says "try again" every time
+        self.assertEqual(W.run(lm, W.END, now=t0 - 60.0, mono=m0 - 60.0, make=fail_make).status, "failed")
+        save = mock.patch.object(W, "_save_state", side_effect=OSError("home disk full"))
+        with save:
+            self.assertEqual([work(i * 60.0, f"step {i}\n") for i in range(4)], ["made", "skipped", "skipped", "skipped"])
+            self.assertEqual(len(backup.listed(self.place)), 1)
+            self.assertEqual(work(W.HOUR, "an hour later\n"), "made")
+
+            # A pause doesn't wait for the hour, and one that fails is tried again at the next occasion
+            self.put("step.txt", "before the pause\n")
+            t, m = t0 + W.HOUR + 60.0, m0 + W.HOUR + 60.0
+            self.assertEqual(W.run(lm, W.PAUSE, now=t, mono=m, make=fail_make).status, "failed")
+            self.assertEqual(work(W.HOUR + 120.0, "after the pause\n"), "made")
+            self.assertEqual(work(W.HOUR + 180.0, "and more\n"), "skipped")
+
+            # A clock that was set back doesn't hold it up
+            self.assertEqual(work(-7200.0, "clock set back\n"), "made")
+
+            # Without its disk the place can't be asked: that is a failed backup, not a stop
+            self.assertTrue(W.due(lm, W.WORK, place=self.base / "not-connected", now=t))
+
 
 if __name__ == "__main__":
     unittest.main()

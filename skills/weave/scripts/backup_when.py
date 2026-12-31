@@ -38,7 +38,8 @@ HOUR = 3600
 DAY = 86400
 KEEP = 7
 CHECKED = "checked.txt"
-UNSAVED = "unsaved.txt"         # a backup's project fingerprint, kept beside it when the schedule couldn't be saved
+UNSAVED = "unsaved.txt"         # a backup's project fingerprint, kept beside it when the schedule couldn't be saved.
+                                # While it is there, the backup's check date counts for the hour too
 _TIMES = ("last_ok_at", "last_ok_mono", "failed_at", "said_at", "said_mono")      # numbers in the schedule file
 _TEXTS = ("last_id", "fingerprint", "checked_at", "last_error")
 _CHUNK = 1 << 20
@@ -207,6 +208,23 @@ def _is_due(st: dict, occasion: str, now: float, mono: float) -> bool:
     if occasion in (END, PAUSE) or st.get("pending_retry"):
         return True
     return _elapsed(now, mono, st.get("last_ok_at"), st.get("last_ok_mono")) >= HOUR
+
+
+def _last_ok_beside(target: Path, root: Path, st: dict, now: float, listed_fn) -> float | None:
+    """When the newest backup was last found up to date, if the schedule couldn't save that. Else None."""
+    with contextlib.suppress(backup.BackupError, ValueError, *T.BAD_FILE):
+        order = _newest_first(_project_backups(listed_fn, target, root), st.get("history", []), _iso(now))
+        if order and _read_beside(order[0].folder, UNSAVED):
+            at = dt.datetime.fromisoformat(checked_at(order[0])).timestamp()
+            if at > st.get("failed_at", float("-inf")):         # a failure after it is tried again
+                return at
+    return None
+
+
+def _due_now(target: Path, root: Path, st: dict, occasion: str, now: float, mono: float, listed_fn) -> bool:
+    if not _is_due(st, occasion, now, mono):
+        return False
+    return occasion != WORK or _elapsed(now, mono, _last_ok_beside(target, root, st, now, listed_fn), None) >= HOUR
 
 
 def _clear_failure(st: dict) -> None:
@@ -421,11 +439,13 @@ def _trim(
 def due(loom, occasion: str, *, place: Path | str | None = None, now: float | None = None, mono: float | None = None) -> bool:
     """Whether a backup is due now for `occasion`."""
     _check_occasion(occasion)
-    if place_of(loom, place) is None:
+    target = place_of(loom, place)
+    if target is None:
         return False
     now = time.time() if now is None else float(now)
     mono = time.monotonic() if mono is None else float(mono)
-    return _is_due(_load_state(Path(loom.root)), occasion, now, mono)
+    root = Path(loom.root)
+    return _due_now(target, root, _load_state(root), occasion, now, mono, backup.listed)
 
 
 def run(
@@ -447,6 +467,7 @@ def run(
     now = time.time() if now is None else float(now)
     mono = time.monotonic() if mono is None else float(mono)
     root = Path(loom.root)
+    listed = backup.listed if listed is None else listed
 
     try:
         with _hold_lock(root) as acquired:
@@ -455,12 +476,12 @@ def run(
             st: dict = {}
             try:
                 st = _load_state(root)
-                if not _is_due(st, occasion, now, mono):
+                if not _due_now(target, root, st, occasion, now, mono, listed):
                     return Outcome("skipped", checked_at=st.get("checked_at", ""))
                 return _back_up(
                     loom, target, st, now, mono,
                     backup.make if make is None else make,
-                    backup.listed if listed is None else listed,
+                    listed,
                     backup.drop if drop is None else drop,
                 )
             except Exception as exc:
@@ -489,6 +510,9 @@ def _back_up(loom, target: Path, st: dict, now: float, mono: float, make_fn, lis
         _write_checked(last.folder, checked_iso)
         kept_history = [b.id for b in order]
     else:
+        if newest is not None:              # out of date from here on, so it no longer holds back the next occasion
+            with contextlib.suppress(OSError):
+                os.unlink(newest.folder / UNSAVED)
         status, last = "made", make_fn(loom, target)
         _write_checked(last.folder, checked_iso)
         dropped, kept_history = _trim(target, root, last, history, checked_iso, listed_fn, drop_fn)
