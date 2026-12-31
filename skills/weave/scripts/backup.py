@@ -894,8 +894,9 @@ class _Taking:
         seen = self.seen.setdefault(k, {})
         if not tips:
             return
+        # `-c`: of a merge only what differs from both sides. The rest is in their own commits, or a remote has it
         shas = _git(c.path, "rev-list", "--stdin", stdin="\n".join([*sorted(set(tips.values())), *(f"^{x}" for x in sorted(known))]).encode() + b"\n")
-        rows = _git(c.path, "diff-tree", "--stdin", "--root", "-r", "-m", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff",
+        rows = _git(c.path, "diff-tree", "--stdin", "--root", "-r", "-c", "--raw", "-z", "--no-renames", "--no-abbrev", "--no-ext-diff",
                     "--diff-filter=d", stdin=shas.encode()).split("\0")
         prefix = c.path if c.git == c.common else k.parent
         commit, i = "", 0
@@ -910,10 +911,11 @@ class _Taking:
                     commit = rows[i].split(" ", 1)[0].strip() or commit
                     i += 1
                     continue
-                _, mode, _, oid, _ = rows[i].split(" ")
+                meta = rows[i].lstrip(":").split(" ")       # a mode and an object for each parent, then the file's own
+                mode, oid = meta[len(meta) // 2 - 1], meta[-2]
                 rel, i = rows[i + 1], i + 2
                 name = _name(self.root, prefix / rel)
-                if mode == "160000" or name in self.in_commits:
+                if mode == "160000" or ZERO.fullmatch(oid) or name in self.in_commits:
                     continue
                 if oid not in seen:
                     b = objects.get(oid) or b""

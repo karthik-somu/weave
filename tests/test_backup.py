@@ -651,6 +651,77 @@ class BackupTests(LoomTestCase):
         self.assertTrue(got.has("text-on-a-branch"))
         self.assertFalse(got.has("text-of-long-ago"), "what the remote has is in the backup")
 
+    # ------------------------------------------------ beside the contract
+
+    def test_a_merge_names_only_its_own_secrets(self):
+        self.pushed()
+        sh("git checkout -qb theirs", self.repo)
+        self.commit("from-the-remote.txt", f"key: {AWS}\n")
+        sh("git push -q origin theirs && git checkout -q main", self.repo)
+        self.commit("mine.txt", f"key: {AWS}\n")
+        self.commit("both.txt", "ours\n")
+        sh("git merge -q --no-commit theirs", self.repo)
+        self.commit("in-the-merge.txt", f"key: {AWS}\n")
+        said = self.make()
+        self.assertIn("mine.txt", said)
+        self.assertIn("in-the-merge.txt", said)
+        self.assertNotIn("from-the-remote.txt", said)
+
+    def test_work_that_git_status_hides(self):
+        """A submodule's own commits, a repo inside the project, edits git was told to look away from, and a worktree on no branch."""
+        lib = self.base / "lib"
+        shutil.copytree(self.repo, lib)
+        sh(f"git -c protocol.file.allow=always submodule add -q {system.quote(lib.as_uri())} sub", self.repo)
+        self.pushed()
+        sh("git config user.email t@t && git config user.name t", self.repo / "sub")
+        commits = [self.commit("in-a-submodule.txt", "text-in-a-submodule\n", self.repo / "sub")]
+        sh("git add sub && git commit -qm sub", self.repo)
+        shutil.copytree(lib, self.repo / "inner")
+        commits.append(self.commit("inner.txt", "text-in-an-inner-repo\n", self.repo / "inner"))
+        self.put("README.md", "text-git-looks-away-from\n")
+        sh(f"git update-index --assume-unchanged README.md && git worktree add -q --detach {system.quote(self.wt1)}", self.repo)
+        commits.append(self.commit("loose.txt", "text-on-no-branch\n", self.wt1))
+        system.rmtree(self.wt1)
+        got = Inside(self.new()[0], self.base / "looked", self.origin)
+        for text in ("text-in-a-submodule", "text-in-an-inner-repo", "text-git-looks-away-from", "text-on-no-branch"):
+            with self.subTest(text):
+                self.assertTrue(got.has(text))
+        self.assertEqual([c for c in commits if c not in got.oids], [])
+
+    def test_a_remotes_login_stays_here(self):
+        self.pushed()
+        sh(f"git remote set-url origin https://me:{VALUE}@example.invalid/proj.git", self.repo)
+        self.assertNotIn(VALUE, self.make())
+        self.assertFalse(self.inside().has(VALUE))
+
+    def test_a_chosen_secret_stays_chosen_until_the_user_removes_it(self):
+        self.put(".gitignore", ".env\n")
+        self.pushed()
+        self.put(".env", f"API_KEY={VALUE}\n")
+        with mock.patch.object(self.backup, "_is_user", lambda: True):
+            self.make(add=[".env"])
+            for no in (".", "*.env", ".git/config", "../origin.git/config"):
+                with self.subTest(no), self.assertRaises(self.backup.BackupError):
+                    self.make(add=[no])
+        later, _ = self.new()               # by itself, with nobody there
+        self.assertTrue(self.inside(later).has(VALUE))
+        without, said = self.new(lambda: self.make(remove=[".env"]))
+        self.assertFalse(self.inside(without).has(VALUE))
+        self.assertIn(".env", said)
+
+    def test_a_broken_drop_leaves_nothing_that_looks_whole(self):
+        self.pushed()
+        self.put("one.txt", "text-one\n")
+        self.make()
+        (b,) = self.listed()
+        with mock.patch.object(self.backup.shutil, "rmtree", side_effect=OSError("the disk is gone")), self.assertRaises(self.backup.BackupError):
+            self.backup.drop(self.place, b)
+        self.assertEqual(self.listed(), [])
+        for p in self.place.iterdir():
+            os.utime(p, (1, 1))             # long ago
+        self.make()
+        self.assertEqual(len(list(self.place.iterdir())), 1, "what a break left is cleared away by the next backup")
+
 
 if __name__ == "__main__":
     unittest.main()
