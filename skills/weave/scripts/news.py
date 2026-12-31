@@ -37,10 +37,29 @@ _TOKEN_PREFIX = re.compile(
     r"(?<![A-Za-z0-9_-])(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|AIza|AKIA|ASIA|npm_|pypi-|hf_|dop_v1_|eyJ)[A-Za-z0-9_.\-…]+",
 )
 _REDACTED_MARK = re.compile(r"\[redacted:[^\]]*\]", re.I)
-_WIN_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^\s,;)\"']+")
-_UNIX_PATH = re.compile(r"(?<!\w)(?:~|\.\.?|)/(?:[\w.\-]+/)*[\w.\-]+")
+_WIN_PATH = re.compile(
+    r"(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|(?<![A-Za-z0-9_:])(?:\\\\|//)[A-Za-z0-9_.-]+[\\/])[^\"'()\[\]{}\r\n]*"
+)
+_UNIX_ROOTS = (
+    r"Users|home|etc|var|tmp|usr|opt|root|Volumes|private|Applications|Library|System|"
+    r"mnt|media|srv|proc|sys|dev|bin|sbin|lib|boot|run"
+)
+_UNIX_PATH = re.compile(
+    r"(?<![A-Za-z0-9_./\\:-])"
+    r"(?:~[A-Za-z0-9_.-]*[\\/]|(?:\.\.?)[\\/]|/(?:(?:" + _UNIX_ROOTS + r")\b|[^/\s\"'()\[\]{}]+/))"
+    r"[^\"'()\[\]{}\r\n]*"
+)
+_REL_BACKSLASH_PATH = re.compile(r"\b[\w.\-]+\\[\w.\-]+(?:\\[\w.\-]+)*")
 _REL_MULTI_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+){2,}")
 _REL_EXT_PATH = re.compile(r"\b[\w.\-]+/[\w.\-]+\.[A-Za-z0-9]{1,8}\b")
+_SOURCE_ROOTS = (
+    r"src|tests?|apps?|libs?|pkgs?|cmd|internal|configs?|scripts|skills|docs?|bin|etc|var|tmp|"
+    r"home|users|public|static|assets|templates|views|models|controllers|services|routes|"
+    r"components|pages|utils|helpers|core|api|web|client|server|backend|frontend|packages|"
+    r"modules|include|build|dist|out|vendor|node_modules|migrations|fixtures|data|db|infra|"
+    r"deploy|ops|tools|examples|samples|bench(?:marks)?|crates"
+)
+_SOURCE_ROOT_PATH = re.compile(r"\b(?:" + _SOURCE_ROOTS + r")/[\w.\-]+(?:/[\w.\-]+)*")
 _DOTFILE = re.compile(r"(?<!\w)\.[A-Za-z][A-Za-z0-9_.-]*\b")
 _BARE_FILE = re.compile(
     r"\b[\w\-]+\.(?:py|js|ts|tsx|jsx|go|rs|rb|java|kt|c|cc|cpp|h|hpp|cs|php|sh|bash|zsh|ps1|bat|cmd|sql|"
@@ -178,8 +197,10 @@ def clean_title(text: str) -> str:
     s = _REDACTED_MARK.sub(" ", s)
     s = _WIN_PATH.sub(" ", s)
     s = _UNIX_PATH.sub(" ", s)
+    s = _REL_BACKSLASH_PATH.sub(" ", s)
     s = _REL_MULTI_PATH.sub(" ", s)
     s = _REL_EXT_PATH.sub(" ", s)
+    s = _SOURCE_ROOT_PATH.sub(" ", s)
     s = _DOTFILE.sub(" ", s)
     s = _BARE_FILE.sub(" ", s)
     s = _SPACE.sub(" ", s).strip(" \t\r\n-:;,")

@@ -196,6 +196,25 @@ class NewsTests(unittest.TestCase):
         self.assertIn("Add CI/CD and read/write mode", nmsgs[0])
         self.assertIn("Show Warning: banner on top", nmsgs[1])
 
+        # Paths with spaces, UNC paths, backslash relative paths, and known source roots.
+        path_cases = [
+            ("Delete /Users/Jane Doe/My Project/secret plan", "Delete", ("Jane", "Doe", "My Project", "secret plan")),
+            ("Delete /home/jdoe/client work/notes", "Delete", ("jdoe", "client", "work/notes")),
+            (r"Fix C:\Program Files\Acme Corp\keys", "Fix", ("Program", "Files", "Acme", "keys")),
+            (r"Fix app\models\user.py", "Fix", ("app", "models", "user.py")),
+            (r"Fix src\auth\login", "Fix", ("src", "auth", "login")),
+            ("Fix src/auth", "Fix", ("src/auth", "auth")),
+            ("Makefile at src/Makefile", "Makefile at", ("src/Makefile",)),
+            ("Edit //server/share/My Docs/x", "Edit", ("server", "share", "Docs")),
+        ]
+        for idx, (raw_title, expected_keep, forbidden_parts) in enumerate(path_cases):
+            ev = [{"id": f"path-{idx}", "kind": "stopped", "project": "shop", "title": raw_title, "at": DAY}]
+            pmsgs, _ = news.decide(ev, now=DAY + dt.timedelta(minutes=5), quiet="off")
+            self.assertEqual(len(pmsgs), 1)
+            self.assertIn(expected_keep, pmsgs[0], f"expected {expected_keep!r} in {pmsgs[0]!r}")
+            for part in forbidden_parts:
+                self.assertNotIn(part, pmsgs[0], f"leaked {part!r} from {raw_title!r} into {pmsgs[0]!r}")
+
     def test_short_messages(self):
         all_msgs: list[str] = []
 
