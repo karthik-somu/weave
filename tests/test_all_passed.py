@@ -1,0 +1,75 @@
+"""Tests for the All checks PR gate (tests/all_passed.py and .github/workflows/all-checks.yml)."""
+from __future__ import annotations
+
+import io
+import json
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+import all_passed
+import quick  # noqa: F401  (no background git)
+
+HERE = Path(__file__).resolve().parent
+WORKFLOW = HERE.parent / ".github" / "workflows" / "all-checks.yml"
+
+
+def _fake_urlopen(routes):
+    """Return a fake urlopen that dispatches GET requests by URL path + query to `routes`."""
+    def urlopen(req, timeout=20):
+        url = req.full_url
+        data = routes(url)
+        return io.BytesIO(json.dumps(data).encode("utf-8"))
+    return urlopen
+
+
+class AllPassedTests(unittest.TestCase):
+    ENV = {
+        "GITHUB_API_URL": "https://api.invalid",
+        "GITHUB_TOKEN": "test-token",
+    }
+
+    def setUp(self):
+        for p in (mock.patch.dict("os.environ", self.ENV), redirect_stderr(io.StringIO())):
+            p.__enter__()
+            self.addCleanup(p.__exit__, None, None, None)
+
+    def test_docs_only(self):
+        seen_urls = []
+
+        def routes(url):
+            seen_urls.append(url)
+            if "/pulls/42/files" in url:
+                return [{"filename": "docs/adr/0001.md"}, {"filename": "README.md"}]
+            if "/actions/workflows/docs.yml/runs" in url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 101,
+                            "run_number": 1,
+                            "run_attempt": 1,
+                            "head_sha": "sha-docs",
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "success",
+                        }
+                    ]
+                }
+            if "/actions/runs/101/jobs" in url:
+                return {
+                    "jobs": [
+                        {"name": "Docs check", "status": "completed", "conclusion": "success"}
+                    ]
+                }
+            raise AssertionError(f"unexpected request: {url}")
+
+        with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
+            ok, message = all_passed.check_pr("owner/repo", 42, "sha-docs", sleep=lambda _: None)
+
+        self.assertTrue(ok, message)
+        self.assertFalse(any("tests.yml" in u for u in seen_urls), seen_urls)
+
+
+if __name__ == "__main__":
+    unittest.main()

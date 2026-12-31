@@ -1,0 +1,106 @@
+"""For CI: wait for every workflow that had to run on a pull request and report one result.
+
+    python3 tests/all_passed.py --repo owner/name --pr 42 --sha <commit>
+
+Uses GitHub's own read-only token (GITHUB_TOKEN) and standard library only.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.parse
+import urllib.request
+
+import passed
+
+DOCS_WORKFLOW = "docs.yml"
+TESTS_WORKFLOW = "tests.yml"
+GOOD_CONCLUSIONS = {"success"}
+
+
+def _api_get(path: str) -> object:
+    base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+    token = os.environ["GITHUB_TOKEN"]
+    req = urllib.request.Request(
+        f"{base}{path}",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return json.load(resp)
+
+
+def pr_files(repo: str, pr: int) -> list[str]:
+    """Return every changed file path in the pull request."""
+    files: list[str] = []
+    page = 1
+    while True:
+        batch = _api_get(f"/repos/{repo}/pulls/{pr}/files?per_page=100&page={page}")
+        if not batch:
+            break
+        files.extend(item["filename"] for item in batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    return files
+
+
+def required_workflows(files: list[str]) -> list[str]:
+    """Which workflows had to run for these changed files."""
+    workflows: list[str] = []
+    if any(passed.is_docs(f) for f in files):
+        workflows.append(DOCS_WORKFLOW)
+    if any(not passed.is_docs(f) for f in files):
+        workflows.append(TESTS_WORKFLOW)
+    return workflows
+
+
+def _workflow_runs(repo: str, workflow: str, sha: str) -> list[dict]:
+    q = urllib.parse.urlencode({"head_sha": sha, "event": "pull_request", "per_page": 100})
+    data = _api_get(f"/repos/{repo}/actions/workflows/{workflow}/runs?{q}")
+    return list(data.get("workflow_runs", []))
+
+
+def _run_jobs(repo: str, run_id: int) -> list[dict]:
+    jobs: list[dict] = []
+    page = 1
+    while True:
+        data = _api_get(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&page={page}")
+        batch = data.get("jobs", [])
+        if not batch:
+            break
+        jobs.extend(batch)
+        if len(batch) < 100:
+            break
+        page += 1
+    return jobs
+
+
+def check_pr(
+    repo: str,
+    pr: int,
+    sha: str,
+    *,
+    start_timeout: float = 600.0,
+    poll_interval: float = 15.0,
+    sleep=time.sleep,
+    now=time.monotonic,
+) -> tuple[bool, str]:
+    """Wait for every workflow required by the PR's changed files on `sha`."""
+    workflows = required_workflows(pr_files(repo, pr))
+    if not workflows:
+        return True, "no workflows required"
+
+    for workflow in workflows:
+        runs = _workflow_runs(repo, workflow, sha)
+        run = runs[-1]
+        jobs = _run_jobs(repo, run["id"])
+        for job in jobs:
+            if job.get("conclusion") not in GOOD_CONCLUSIONS:
+                return False, f"{workflow}: job {job.get('name')} ended {job.get('conclusion')}"
+
+    return True, f"passed: {', '.join(workflows)}"
