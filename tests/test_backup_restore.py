@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -14,8 +15,10 @@ from test_loom import LoomTestCase, sh
 
 import allowance  # noqa: E402
 import backup  # noqa: E402
+import copies  # noqa: E402
 import hidden  # noqa: E402
 import loom as L  # noqa: E402
+import spool_far as F  # noqa: E402
 import system  # noqa: E402
 
 
@@ -154,6 +157,38 @@ class BackupRestoreTests(LoomTestCase):
         self.assertEqual((wt / "ticket.txt").read_text(encoding="utf-8"), "text-of-a-ticket\n")
         self.assertEqual((wt / "README.md").read_text(encoding="utf-8"), "text-edited-in-the-worktree\n")
         self.assertEqual((wt / "notes.txt").read_text(encoding="utf-8"), "text-untracked-in-the-worktree\n")
+
+    def test_it_is_a_test_copy(self):
+        self.pushed()
+        bk = self.make_backup()
+        dest = self.base / "restored"
+        self.restore_mod.restore(bk, dest)
+
+        restored_loom = L.Loom(root=dest)
+        self.assertIsNotNone(copies.test_copy(restored_loom))
+        self.assertIn("This is a Test copy", (dest / ".orchestrator" / "COPY.md").read_text(encoding="utf-8"))
+
+        # git push is refused by weave's Test copy push block, while fetch still works
+        push = subprocess.run(
+            ["git", "push", "-q", "origin", "HEAD:refs/heads/tried"],
+            cwd=dest,
+            env=self.env,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertNotEqual(push.returncode, 0)
+        self.assertIn(F.NO_PUSH.partition(":")[0], push.stderr)
+        sh("git fetch -q origin", dest)
+
+        # loom bind (merge) is refused because this is a Test copy
+        said = self.loom("bind", "auth/01", cwd=dest, ok=False)
+        self.assertIn("Test copy", said)
+
+        # copy.json and COPY.md do not pollute git status
+        status = sh("git status --porcelain", dest)
+        self.assertNotIn("copy.json", status)
+        self.assertNotIn("COPY.md", status)
 
 
 if __name__ == "__main__":

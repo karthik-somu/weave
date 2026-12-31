@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import backup
+import copies as C
 import spool_far as F
 import system
 import textio as T
@@ -298,6 +299,24 @@ def restore(
         if (co_dir / ".git").exists() and (not head or _has_object(co_dir, head)):
             _apply_staged(src, co_dir, c.get("staged") or [])
         _apply_files(src, co_dir, c.get("files") or [], chosen, dest_path)
+
+    (dest_path / ".orchestrator").mkdir(parents=True, exist_ok=True)
+    for pat in (".orchestrator/copy.json", ".orchestrator/COPY.md"):
+        _add_exclude(dest_path, pat)
+    at_str = m.get("at") or ""
+    F.set_copy(
+        str(dest_path),
+        [str(d) for d in repo_dirs.values()],
+        {
+            "kind": C.TEST,
+            "id": C.new_id(),
+            "name": "restored",
+            "at": at_str[:10],
+            "refreshed": at_str[:16].replace("T", " "),
+            "secrets": bool(chosen),
+            "live": {"name": "the backed-up computer", "to": "", "folder": m.get("project") or ""},
+        },
+    )
 
     return Restored(
         folder=dest_path,
