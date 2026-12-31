@@ -810,6 +810,8 @@ def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, c
     may cost at most. `pay`: it may use the user's own key; without it, only the subscription."""
     follow = f"Follow the brief in {brief_file} from start to end."
     if d := hidden.on(wt):        # agents may not read this project's secrets here (ADR-0016)
+        if gaps := blocks.holes(name, [wt]):        # an agent of another Harness may have written them into this branch
+            raise HarnessError(f"{hidden.title(name)} isn't started, since these settings let its commands past the block on this project's secrets: {'; '.join(gaps[:3])}")
         return _hidden_argv(name, exe, model, wt, follow, common, budget, blocks.flags(name, d, wt, common, str(git_dir(wt)) if common else "", pay, brief_file))
     if name == "claude-code":     # no MCP servers: a Session nobody watches doesn't reach mail, chat or trackers
         return [exe, "-p", *(["--model", model] if model else []), "--permission-mode", "auto", "--permission-prompts", "none",

@@ -129,7 +129,7 @@ class AttackTests(Case):
 
     def test_a_request_that_asks_for_more_is_refused(self):
         for kw in ({"cmd": "cat .env"}, {"root": "/"}, {"repo": "other"}, {"sha": "HEAD"}, {"sha": "--upload-pack=x"}, {"cwd": "../.."}, {"cmd": ["x"]},
-                   {"env": {"LD_PRELOAD": "x"}}, {"env": {"COMPOSE_PROJECT_NAME": "a; b"}}, {"env": ["x"]}, {"timeout": "x"}):
+                   {"env": {"LD_PRELOAD": "x"}}, {"env": {"COMPOSE_PROJECT_NAME": "the-users-own"}}, {"env": {"WEAVE_PORT_80": "80; x"}}, {"env": ["x"]}, {"timeout": "x"}):
             with self.subTest(kw):
                 r = self.ask(**kw)
                 self.assertEqual(r.rc, E.FAILED, r.out)
@@ -152,7 +152,9 @@ class AttackTests(Case):
         hook.parent.mkdir(exist_ok=True)
         hook.write_text(f"#!/bin/sh\ntouch '{(self.tmp / 'ran').as_posix()}'\n")
         hook.chmod(0o755)
+        sh(f"git config core.fsmonitor \"touch '{(self.tmp / 'ran').as_posix()}'\"", self.root)
         self.assertEqual(self.ask().rc, 0)
+        self.assertEqual(E.run(self.wt, SHOW).rc, 0)
         self.assertFalse((self.tmp / "ran").exists())
 
 

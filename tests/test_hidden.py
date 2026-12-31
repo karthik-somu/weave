@@ -271,6 +271,22 @@ class ArgvTests(Case):
         self.assertEqual(d["shell_environment_policy"]["exclude"], ["SHOP_API_KEY"])
         self.assertEqual(argv[-1], "-")
 
+    def test_no_app_may_write_weaves_own_code_or_what_git_runs(self):
+        self.put(".env")
+        d = self.approve(commands=["x"])
+        if not system.WINDOWS:
+            self.assertNotIn(str(Path.home() / ".weave"), BL.claude(d)["sandbox"]["filesystem"]["allowWrite"])
+        for x in ("hooks", "config"):
+            self.assertIn(f"write_file({system.slash(self.root / '.git' / x)})", self.argv("antigravity")[self.argv("antigravity").index("--settings") + 1])
+
+    def test_a_branch_that_brings_hooks_for_claude_code_is_not_started(self):
+        import harness as H
+        self.put(".env")
+        self.approve()
+        self.put(".claude/settings.json", '{"hooks": {"Stop": []}}')
+        with self.assertRaisesRegex(H.HarnessError, "hooks in"):
+            self.argv("claude-code")
+
     def test_antigravity_stays_in_its_sandbox_and_keeps_the_users_own_rules(self):
         self.put(".env")
         p = BL.G.antigravity_settings()

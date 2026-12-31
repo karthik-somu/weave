@@ -46,8 +46,8 @@ QUIET = 200              # seconds without a sign of life after which callers st
 LONGEST = 3600
 KEY = re.compile(r"[0-9a-f]{32}")
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-ENV_NAMES = re.compile(r"COMPOSE_PROJECT_NAME|WEAVE_PORT_\d{1,5}")
-ENV_VALUES = re.compile(r"[A-Za-z0-9_-]{1,100}")
+ENV_NAMES = re.compile(r"WEAVE_PORT_\d{1,5}")
+ENV_VALUES = re.compile(r"\d{1,5}")
 FAILED = 126             # the exit code when the command never ran
 
 
@@ -74,9 +74,26 @@ def work_dir() -> Path:
     return BL.errands() / "work"
 
 
+@contextlib.contextmanager
+def _plain_git():
+    """git runs no program that a repo names: an agent may have written its hooks and settings. For every git started meanwhile."""
+    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    more = {"GIT_CONFIG_COUNT": str(n + 2), f"GIT_CONFIG_KEY_{n}": "core.hooksPath", f"GIT_CONFIG_VALUE_{n}": os.devnull,
+            f"GIT_CONFIG_KEY_{n + 1}": "core.fsmonitor", f"GIT_CONFIG_VALUE_{n + 1}": "false"}
+    was = {k: os.environ.get(k) for k in more}
+    os.environ.update(more)
+    try:
+        yield
+    finally:
+        for k, v in was.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 def _git(cwd: Path | str, *args: str, env: dict | None = None) -> str:
-    # the hooks of a repo never run here: an agent may have written them
-    r = subprocess.run(["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", *args], cwd=cwd, capture_output=True, **T.TEXT,
+    r = subprocess.run(["git", *args], cwd=cwd, capture_output=True, **T.TEXT,
                        env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL)
     if r.returncode:
         raise ErrandError(f"git {args[0]} failed in {cwd}: {r.stderr.strip()[-300:]}")
@@ -158,8 +175,10 @@ def run(checkout: Path | str, cmd: str, env: dict | None = None, timeout: float 
     if not covers(d, cmd):
         raise ErrandError(f"`{redact.Redactor({}).clean(cmd)}` isn't approved to run with this project's secrets. The user can approve it in their own "
                           "terminal: loom selvage --approve")
-    top = Path(os.path.realpath(_git(checkout, "rev-parse", "--show-toplevel")))
-    q = {"root": d["root"], "repo": repo_of(d, checkout), "sha": snapshot(checkout, d), "cwd": Path(os.path.relpath(checkout, top)).as_posix(), "cmd": cmd,
+    with _plain_git():
+        top = Path(os.path.realpath(_git(checkout, "rev-parse", "--show-toplevel")))
+        sha = snapshot(checkout, d)
+    q = {"root": d["root"], "repo": repo_of(d, checkout), "sha": sha, "cwd": Path(os.path.relpath(checkout, top)).as_posix(), "cmd": cmd,
          "env": {k: v for k, v in (env or {}).items() if ENV_NAMES.fullmatch(k)}, "timeout": timeout}
     if outside(d):
         return perform(q)
@@ -244,18 +263,20 @@ def _in_copy(d: dict, repo: str, sha: str, cwd: str, cmd: str, env: dict, timeou
     system.rmtree(top, ignore_errors=True)           # one that a crash left
     top.mkdir(parents=True)
     try:
-        # its own git folder, which only borrows the objects: no hook, setting or branch of the agent's repo is used here
-        _git(top, "init", "-q", "--bare", str(bare))
-        objects = Path(_git(r["path"], "rev-parse", "--path-format=absolute", "--git-path", "objects"))
-        T.write(bare / "objects" / "info" / "alternates", objects.as_posix() + "\n")
-        _git(bare, "worktree", "add", "-q", "--detach", str(wt), sha)
-        here = Path(os.path.realpath(wt / cwd))
-        if not system.inside(here, os.path.realpath(wt)) or not here.is_dir():
-            raise ErrandError("the request names a folder outside the checkout")
-        _bring(d, repo, Path(r["path"]), wt)
+        with _plain_git():
+            # its own git folder, which only borrows the objects: no hook, setting or branch of the agent's repo is used here
+            _git(top, "init", "-q", "--bare", str(bare))
+            objects = Path(_git(r["path"], "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+            T.write(bare / "objects" / "info" / "alternates", objects.as_posix() + "\n")
+            _git(bare, "worktree", "add", "-q", "--detach", str(wt), sha)
+            here = Path(os.path.realpath(wt / cwd))
+            if not system.inside(here, os.path.realpath(wt)) or not here.is_dir():
+                raise ErrandError("the request names a folder outside the checkout")
+            _bring(d, repo, Path(r["path"]), wt)
+        stack = f"weave-errand-{top.name}"          # never a name from the request: its containers are stopped below
         own = login_vars(d.get("vars", []))
         red = _redactor(d, own)
-        full = {**system.tools({k: v for k, v in os.environ.items() if k != G.NOBODY}), **own, **env}
+        full = {**system.tools({k: v for k, v in os.environ.items() if k != G.NOBODY}), **own, **env, "COMPOSE_PROJECT_NAME": stack}
         for s in d.get("setup", []):
             rc, out = _sh(s, wt, full, timeout)
             if rc:
@@ -267,8 +288,8 @@ def _in_copy(d: dict, repo: str, sha: str, cwd: str, cmd: str, env: dict, timeou
         out = out.replace(str(here), ".")        # the copy is gone when someone reads this
         return Result(rc, *red.scan(out))
     finally:
-        if (name := env.get("COMPOSE_PROJECT_NAME")) and runtime.docker() and runtime.facts(wt):
-            runtime.down(name, wt)
+        if wt.is_dir() and runtime.docker() and runtime.facts(wt):
+            runtime.down(f"weave-errand-{top.name}", wt)
         system.rmtree(top, ignore_errors=True)
 
 

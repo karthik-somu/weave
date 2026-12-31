@@ -88,6 +88,7 @@ def rule(p: Path | str) -> str:
 def claude(d: dict) -> dict:
     """Claude Code settings that keep its file tools, its commands and their tests from what is hidden."""
     weave = Path.home() / ".weave"
+    ask = [str(errands() / "ask")] if d.get("commands") else []
     own = [Path(r["path"]) / ".claude" / n for r in d["repos"].values() for n in ("settings.json", "settings.local.json")]
     state = [weave / s for s in STATE]
     deny = [f"Read({rule(p)})" for p in paths(d)] + [f"Read({rule(p)}/**)" for p in folders(d)]
@@ -100,8 +101,9 @@ def claude(d: dict) -> dict:
         "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
         "filesystem": {"denyRead": [str(p) for p in (*paths(d), *folders(d))],
                        "denyWrite": [str(p) for p in (*own, *state)],
-                       # agents commit in the worktrees; loom, run by an agent, caches skills and keeps its own notes in ~/.weave
-                       "allowWrite": [*(r["trees"] for r in d["repos"].values()), str(cache), str(weave)]},
+                       # agents commit in the worktrees; loom, run by an agent, caches skills and leaves Errands. Never the whole of ~/.weave:
+                       # weave's own code is in there, and the timers run it outside every sandbox
+                       "allowWrite": [*(r["trees"] for r in d["repos"].values()), str(cache), *ask]},
         **({"credentials": {"envVars": [{"name": v, "mode": "deny"} for v in d["vars"]]}} if d.get("vars") else {})}}
 
 
@@ -227,13 +229,18 @@ def codex_args(d: dict, wt: Path | None = None, common: str = "", own: str = "",
     if not read_only:
         fs |= {str(p): "write" for p in (common, own) if p}
         fs |= {str(errands() / "ask"): "write", str(errands() / "done"): "read"} if d.get("commands") else {}
-        fs |= {str(Path(common) / x): "read" for x in ("hooks", "config") if common}      # they run, or name what runs, outside the sandbox
+        fs |= {str(p): "read" for p in git_runs(common, own)}
     table = "{" + ", ".join(f"{_toml(k)} = {_toml(v)}" for k, v in fs.items()) + "}"
     out = ['default_permissions = "weave"', f'permissions.weave.extends = "{":read-only" if read_only else ":workspace"}"',
            f"permissions.weave.filesystem = {table}", 'approval_policy = "never"', "allow_login_shell = false"]
     if d.get("vars"):
         out.append(f"shell_environment_policy.exclude = [{', '.join(_toml(v) for v in d['vars'])}]")
     return out
+
+
+def git_runs(common: str, own: str = "") -> list[Path]:
+    """What in a repo's git folder runs, or names what runs, the next time that someone uses git there, outside any sandbox."""
+    return [Path(common) / x for x in ("hooks", "config", "config.worktree")] + ([Path(own) / "config.worktree"] if own else []) if common else []
 
 
 def _toml(s: str) -> str:
@@ -260,7 +267,8 @@ def flags(name: str, d: dict, wt: Path, common: str = "", own: str = "", pay: bo
         # outside the worktree ends the whole Session, since nobody is there to say yes (tried 2026-12-31)
         look = [f"read_file({system.slash(x)})" for x in dict.fromkeys([*([brief] if brief else []), d["root"], *(y for r in d["repos"].values() for y in (r["path"], r["trees"])),
                                                                              *([errands() / "done", HI.folder(), Path(__file__).resolve().parent] if d.get("commands") else [])])]
-        rules = [*dict.fromkeys([*deny, *antigravity(d)["permissions"]["deny"], "unsandboxed(*)", "mcp(*)"])]
+        rules = [*dict.fromkeys([*deny, *antigravity(d)["permissions"]["deny"], *(f"write_file({system.slash(p)})" for p in git_runs(common, own)),
+                                "unsandboxed(*)", "mcp(*)"])]
         ask = ["--add-dir", str(errands() / "ask")] if d.get("commands") else []
         return [*ask, "--settings", json.dumps({"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": True, "permissions": {"allow": look, "deny": rules}})]
     raise HiddenError(HI.cannot(name))
