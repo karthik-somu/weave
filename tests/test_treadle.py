@@ -324,8 +324,7 @@ class RunTests(QueueCase):
         self.assertIn("claude-code's limit has lifted early", out)
         self.assertNotIn("codex's limit has lifted", out)
         self.assertEqual([c["name"] for c in self.calls()[2:]], ["claude"])
-        (self.ctl / "usage").write_text("no answer")             # a later start that can't read it doesn't wait again
-        (self.home / ".weave/allowances.json").unlink()
+        (self.ctl / "usage").write_text("no answer")             # a later start that can't read it goes by what it said last, and doesn't wait again
         self.assertIn("the run is over", self.steps())
         self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
 
