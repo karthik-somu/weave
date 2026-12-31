@@ -153,40 +153,47 @@ class NewsTests(unittest.TestCase):
         self.assertTrue(msgs[2].endswith("…") or msgs[2].endswith("..."))
 
     def test_short_messages(self):
+        all_msgs: list[str] = []
+
         # Single question
         one_q = [{"id": "s1", "kind": "needs_you", "project": "secretproj", "title": "Private title", "at": DAY}]
-        msgs, _ = news.decide(one_q, now=DAY, short=True, quiet="off")
+        msgs, _ = news.decide(one_q, now=DAY + dt.timedelta(minutes=5), short=True, quiet="off")
         self.assertEqual(msgs, ["weave: 1 question waits"])
+        all_msgs.extend(msgs)
 
         # Two questions joined -> "weave: 2 questions wait"
         two_q = [
             {"id": "s2", "kind": "needs_you", "project": "secretproj", "title": "First title", "at": DAY},
             {"id": "s3", "kind": "needs_you", "project": "otherproj", "title": "Second title", "at": DAY + dt.timedelta(minutes=1)},
         ]
-        msgs, _ = news.decide(two_q, now=DAY + dt.timedelta(minutes=2), short=True, quiet="off")
+        msgs, _ = news.decide(two_q, now=DAY + dt.timedelta(minutes=5), short=True, quiet="off")
         self.assertEqual(msgs, ["weave: 2 questions wait"])
+        all_msgs.extend(msgs)
 
         # Stopped and finished
         stopped = [{"id": "s4", "kind": "stopped", "project": "secretproj", "title": "Broken", "at": DAY}]
-        msgs, _ = news.decide(stopped, now=DAY, short=True, quiet="off")
+        msgs, _ = news.decide(stopped, now=DAY + dt.timedelta(minutes=5), short=True, quiet="off")
         self.assertEqual(msgs, ["weave: 1 run stopped"])
+        all_msgs.extend(msgs)
 
         finished = [{"id": "s5", "kind": "finished", "project": "secretproj", "title": "Done", "at": DAY}]
-        msgs, _ = news.decide(finished, now=DAY, short=True, quiet="off")
+        msgs, _ = news.decide(finished, now=DAY + dt.timedelta(minutes=5), short=True, quiet="off")
         self.assertEqual(msgs, ["weave: 1 run finished"])
+        all_msgs.extend(msgs)
 
-        for text in (msgs[0],):
-            self.assertNotIn("secretproj", text)
-            self.assertNotIn("Done", text)
+        for text in all_msgs:
+            for private in ("secretproj", "otherproj", "Private title", "First title", "Second title", "Broken", "Done"):
+                self.assertNotIn(private, text)
 
     def test_joined_within_five_minutes(self):
+        # Batch of events: three within 5 minutes become one message, fourth after 5 minutes is separate
         events = [
             {"id": "j1", "kind": "needs_you", "project": "shop", "title": "Choose payment", "at": DAY},
             {"id": "j2", "kind": "stopped", "project": "shop", "title": "Tax calculator", "at": DAY + dt.timedelta(minutes=2)},
             {"id": "j3", "kind": "finished", "project": "shop", "title": "Cart summary", "at": DAY + dt.timedelta(minutes=4, seconds=30)},
             {"id": "j4", "kind": "finished", "project": "shop", "title": "Order receipt", "at": DAY + dt.timedelta(minutes=6)},
         ]
-        msgs, _ = news.decide(events, now=DAY + dt.timedelta(minutes=7), quiet="off")
+        msgs, _ = news.decide(events, now=DAY + dt.timedelta(minutes=11), quiet="off")
         self.assertEqual(len(msgs), 2)
         self.assertLessEqual(len(msgs[0]), 300)
         self.assertIn("shop", msgs[0])
@@ -195,6 +202,27 @@ class NewsTests(unittest.TestCase):
         self.assertIn("Cart summary", msgs[0])
         self.assertNotIn("Order receipt", msgs[0])
         self.assertIn("Order receipt", msgs[1])
+
+        # Across successive calls with carried state: events arriving a minute apart are held and sent as one message
+        s1 = {"id": "sc1", "kind": "needs_you", "project": "shop", "title": "Pick shipping", "at": DAY}
+        s2 = {"id": "sc2", "kind": "stopped", "project": "shop", "title": "Invoice job", "at": DAY + dt.timedelta(minutes=1)}
+        s3 = {"id": "sc3", "kind": "finished", "project": "shop", "title": "Catalog sync", "at": DAY + dt.timedelta(minutes=3)}
+
+        out, st = news.decide([s1], now=DAY + dt.timedelta(seconds=30), quiet="off")
+        self.assertEqual(out, [])
+        out, st = news.decide([s1, s2], now=DAY + dt.timedelta(minutes=2), state=st, quiet="off")
+        self.assertEqual(out, [])
+        out, st = news.decide([s1, s2, s3], now=DAY + dt.timedelta(minutes=4), state=st, quiet="off")
+        self.assertEqual(out, [])
+        # Once 5 minutes have passed since the oldest held item (sc1 at DAY), all three flush as one message.
+        out, st = news.decide([s1, s2, s3], now=DAY + dt.timedelta(minutes=5), state=st, quiet="off")
+        self.assertEqual(len(out), 1)
+        self.assertIn("Pick shipping", out[0])
+        self.assertIn("Invoice job", out[0])
+        self.assertIn("Catalog sync", out[0])
+        # Calling again sends nothing.
+        out, _ = news.decide([s1, s2, s3], now=DAY + dt.timedelta(minutes=10), state=st, quiet="off")
+        self.assertEqual(out, [])
 
     def test_quiet_hours(self):
         # Across midnight in default 22:00-07:00, with one item settled before morning
@@ -236,9 +264,9 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(len(msgs), 1)
         self.assertIn("Autumn run", msgs[0])
 
-        # quiet="off" sends immediately even at 23:00 local
+        # quiet="off" sends even at 23:00 local once the join window matures
         off_ev = [{"id": "off1", "kind": "finished", "project": "shop", "title": "Late finish", "at": "2026-06-10T21:00:00Z"}]
-        msgs, _ = news.decide(off_ev, now="2026-06-10T21:00:00Z", quiet="off", tz=tz)
+        msgs, _ = news.decide(off_ev, now="2026-06-10T21:05:00Z", quiet="off", tz=tz)
         self.assertEqual(len(msgs), 1)
 
     def test_question_has_its_number(self):

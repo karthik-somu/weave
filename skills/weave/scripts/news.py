@@ -328,7 +328,7 @@ def decide(
     settled_set = {str(x).strip() for x in (settled or ()) if str(x).strip()}
     qmap = _question_index(questions)
 
-    # Index any pending items from previous quiet hours.
+    # Index any pending items from previous calls (quiet hours or 5-minute join window).
     pending_map: dict[str, dict] = {}
     for p in prev.get("pending") or ():
         if isinstance(p, dict) and p.get("id") and p["id"] not in sent_set:
@@ -339,7 +339,6 @@ def decide(
                     entry["number"] = matched
             pending_map[entry["id"]] = entry
 
-    fresh: list[dict] = []
     seen_batch: set[str] = set()
     for raw in events or ():
         item = _normalize(raw, now_ts, tz=tz, qmap=qmap, default_project=project, titles=titles)
@@ -353,10 +352,9 @@ def decide(
             sent.append(item["id"])
             sent_set.add(item["id"])
             continue
-        if item["id"] in pending_map:
-            pending_map[item["id"]] = item
-        else:
-            fresh.append(item)
+        was_quiet = bool(pending_map.get(item["id"], {}).get("from_quiet"))
+        item["from_quiet"] = was_quiet
+        pending_map[item["id"]] = item
 
     # Drop any pending items that have now been settled.
     for pid in list(pending_map):
@@ -366,24 +364,29 @@ def decide(
             sent_set.add(pid)
 
     if in_quiet(now, quiet=quiet, tz=tz):
-        for item in fresh:
-            pending_map[item["id"]] = item
+        for entry in pending_map.values():
+            entry["from_quiet"] = True
         new_pending = sorted(pending_map.values(), key=lambda x: x["at"])
         return [], {"sent": sent, "pending": new_pending}
 
     messages: list[str] = []
-    surviving_pending = sorted(pending_map.values(), key=lambda x: x["at"])
-    if surviving_pending:
-        messages.append(format_message(surviving_pending, short=short))
-        for item in surviving_pending:
+    quiet_items = sorted((x for x in pending_map.values() if x.get("from_quiet")), key=lambda x: x["at"])
+    awake_items = sorted((x for x in pending_map.values() if not x.get("from_quiet")), key=lambda x: x["at"])
+
+    if quiet_items:
+        messages.append(format_message(quiet_items, short=short))
+        for item in quiet_items:
             sent.append(item["id"])
             sent_set.add(item["id"])
 
-    fresh.sort(key=lambda x: x["at"])
-    for group in _group_within_window(fresh):
-        messages.append(format_message(group, short=short))
-        for item in group:
-            sent.append(item["id"])
-            sent_set.add(item["id"])
+    remaining_pending: list[dict] = []
+    for group in _group_within_window(awake_items):
+        if now_ts - group[0]["at"] >= JOIN_SECONDS:
+            messages.append(format_message(group, short=short))
+            for item in group:
+                sent.append(item["id"])
+                sent_set.add(item["id"])
+        else:
+            remaining_pending.extend(group)
 
-    return messages, {"sent": sent, "pending": []}
+    return messages, {"sent": sent, "pending": remaining_pending}
