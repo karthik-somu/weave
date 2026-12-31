@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ import copies as C
 import spool_far as F
 import system
 import textio as T
+import wtsetup
 
 LIVE_COMMAND = "weave copies --live --lost"
 WORKTREES = ".weave-worktrees"          # where a restored copy keeps the worktrees that were outside the project
@@ -58,7 +60,8 @@ def _git_env() -> dict[str, str]:
 
 def _run_git(cwd: Path, *args: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", *args],
+        # no hook runs while restoring, wherever one comes from
+        ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", *args],
         cwd=cwd,
         input=stdin,
         capture_output=True,
@@ -105,9 +108,22 @@ def _is_git_name(part: str) -> bool:
 
 def _is_safe_rel(raw: str) -> bool:
     s = _norm_slash(raw)
-    if not s or s.startswith("/") or re.match(r"^[A-Za-z]:", s) or "\0" in s:
+    if not s or s.startswith("/") or "\0" in s:
         return False
-    return all(part not in ("", ".", "..") and not _is_git_name(part) for part in s.split("/"))
+    return all(
+        part not in ("", ".", "..") and not _is_git_name(part) and not (system.WINDOWS and re.match(r"^[A-Za-z]:", part))
+        for part in s.split("/")
+    )
+
+
+def _has_drive(target: str) -> bool:
+    """`D:…` on Windows, and `D:/…` anywhere: it names a disk. `c:x` is a plain file name elsewhere."""
+    return bool(re.match(r"^[A-Za-z]:" if system.WINDOWS else r"^[A-Za-z]:([\\/]|$)", target))
+
+
+def _is_place(raw: str) -> bool:
+    """Whether a repo or worktree can keep this name. Also `D:/…`, from a Windows backup, is outside the project."""
+    return _is_safe_rel(raw) and not re.match(r"^[A-Za-z]:([\\/]|$)", raw)
 
 
 def _key(path: str) -> str:
@@ -116,7 +132,8 @@ def _key(path: str) -> str:
 
 
 def _leads_outside(path: str, links: dict[str, str]) -> bool:
-    """Whether the link at `path` ends outside its folder, followed through the other links there. `links`: key → target."""
+    """Whether the link at `path` ends outside its folder or in git's own, followed through the other links there.
+    `links`: key → target."""
     todo, done, hops = path.split("/"), [], 0
     while todo:
         part = todo.pop(0)
@@ -127,12 +144,14 @@ def _leads_outside(path: str, links: dict[str, str]) -> bool:
                 return True
             done.pop()
             continue
+        if _is_git_name(part):
+            return True
         done.append(part)
         target = links.get(_key("/".join(done)))
         if target is None:
             continue
         hops += 1
-        if not target or hops > 40 or target.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", target) or "\0" in target:
+        if not target or hops > 40 or target.startswith(("/", "\\")) or _has_drive(target) or "\0" in target:
             return True
         done.pop()
         todo = (_norm_slash(target) if system.WINDOWS else target).split("/") + todo
@@ -197,9 +216,9 @@ def _no_symlinks_under(base: Path, rel: str) -> bool:
     return backup._real_file(cur / parts[-1])
 
 
-def _check_links(files: list[dict], staged: list[dict], committed: dict[str, tuple[str, str]], src: Path) -> None:
+def _check_links(files: list[dict], staged: list[dict], committed: dict[str, tuple[str, str]], src: Path) -> dict[str, tuple[str, str]]:
     """Refuse a link that leads outside, and a path that goes through a link. `committed`: the links of the checked-out
-    commit, key → (name, target)."""
+    commit, key → (name, target). Returns the links that the folder will have, in the same shape."""
     old = {k: target for k, (_, target) in committed.items()}
     links, names = dict(old), {k: name for k, (name, _) in committed.items()}
     for entry in files:
@@ -214,13 +233,14 @@ def _check_links(files: list[dict], staged: list[dict], committed: dict[str, tup
             raise RestoreError(f"this backup writes through a link ({backup._text(path)}). Nothing was written")
     for key, name in names.items():
         if _leads_outside(name, links):
-            raise RestoreError(f"this backup has a link that points outside ({backup._text(name)} -> {backup._text(links[key])}). Nothing was written")
+            raise RestoreError(f"this backup has a link that points outside or into .git ({backup._text(name)} -> {backup._text(links[key])}). Nothing was written")
     for entry in staged:
         if entry.get("mode") == "120000" and "sha256" in entry:
             path = _norm_slash(entry["path"])
             target = F.decode((src / backup._at(entry["sha256"])).read_bytes())
             if _leads_outside(path, {**links, _key(path): target}):
-                raise RestoreError(f"this backup has a staged link that points outside ({backup._text(path)}). Nothing was written")
+                raise RestoreError(f"this backup has a staged link that points outside or into .git ({backup._text(path)}). Nothing was written")
+    return {key: (name, links[key]) for key, name in names.items()}
 
 
 def _commit_links(repo_dir: Path, head: str) -> dict[str, tuple[str, str]]:
@@ -304,9 +324,6 @@ def _validate_backup(src: Path) -> dict:
     for r in repos:
         if not isinstance(r, dict) or not isinstance(r.get("name"), str):
             raise RestoreError("this backup has an invalid repo entry. Nothing was written")
-        rname = _norm_slash(r["name"])
-        if rname != "." and not _is_safe_rel(rname):
-            raise RestoreError(f"this backup has a repo path that leads outside ({backup._text(rname)}). Nothing was written")
         objects = r.get("objects")
         if objects is not None and objects not in ("sha1", "sha256"):
             raise RestoreError("this backup has an unsupported git object format. Nothing was written")
@@ -356,7 +373,7 @@ def _validate_backup(src: Path) -> dict:
                     raise RestoreError("this backup has an invalid file entry. Nothing was written")
             elif "sha256" in entry and (not isinstance(entry["sha256"], str) or backup._at(entry["sha256"]) not in m["files"]):
                 raise RestoreError("this backup is missing a stored file. Nothing was written")
-            if entry.get("mtime") is not None and (type(entry["mtime"]) is not int or not 0 <= entry["mtime"] < 2**63):
+            if entry.get("mtime") is not None and (type(entry["mtime"]) is not int or not -(2**63) <= entry["mtime"] < 2**63):
                 raise RestoreError("this backup has an invalid file time. Nothing was written")
         for entry in c_staged or []:
             if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
@@ -381,7 +398,7 @@ def _validate_backup(src: Path) -> dict:
 def _wt_dest(dest: Path, repo_dir: Path, raw_path: str, used: set[Path]) -> Path:
     """Place a worktree inside `dest`: where it was if that was in the project, else where loom in this copy will look."""
     s = _norm_slash(raw_path).rstrip("/")
-    if _is_safe_rel(s) and dest / s not in used:
+    if _is_place(s) and dest / s not in used:
         used.add(dest / s)
         return dest / s
     leaf = re.sub(r"[^\w.-]+", "-", s.rsplit("/", 1)[-1]).strip("-.") or "worktree"
@@ -499,6 +516,10 @@ def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
                     if _run_git(repo_dir, "fetch", "--quiet", "--", name).returncode != 0:
                         missing.append(f"commits only on remote '{name}' ({url})")
             F.pushing(str(repo_dir), False)
+            backed_up = {name for name, _, _ in r.get("refs") or []}
+            for name in _git(repo_dir, "for-each-ref", "--format=%(refname)", "refs/heads/").splitlines():
+                if name not in backed_up:       # the clone's own branch for the remote's default
+                    _git(repo_dir, "update-ref", "--no-deref", "-d", name)
         else:
             if existed:
                 for child in list(repo_dir.iterdir()):
@@ -595,13 +616,36 @@ def _clear(target: Path) -> None:
             target.unlink()
 
 
-def _apply_files(src: Path, co_dir: Path, files: list[dict], chosen: set[str], dest: Path) -> None:
-    for entry in sorted(files, key=lambda e: not e.get("deleted")):
+def _to_apply(checkout: dict) -> list[dict]:
+    """The checkout's files, and each removal that is only staged: the checkout of the commit brings such a file back."""
+    files = checkout.get("files") or []
+    listed = {_norm_slash(e["path"]) for e in files}
+    return files + [
+        {"path": e["path"], "deleted": True}
+        for e in checkout.get("staged") or []
+        if e.get("deleted") and _norm_slash(e["path"]) not in listed
+    ]
+
+
+def _write_file(source: Path, target: Path, secret: bool, run: bool) -> None:
+    """A new file, which nobody else can read before it has its own mode."""
+    if system.WINDOWS:
+        shutil.copyfile(source, target)
+        return
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as out, open(source, "rb") as fh:
+        shutil.copyfileobj(fh, out)
+    os.chmod(target, 0o600 if secret else 0o755 if run else 0o644)
+
+
+def _apply_files(src: Path, co_dir: Path, checkout: dict, chosen: set[str]) -> None:
+    for entry in sorted(_to_apply(checkout), key=lambda e: not e.get("deleted")):
         rel = _norm_slash(entry["path"])
         target = co_dir / rel
         there = _real_parents(co_dir, rel)
         if entry.get("deleted"):
-            if there:
+            # never a whole folder: what is in it has its own entries, or is a repo of its own
+            if there and not backup._real_folder(target):
                 _clear(target)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -610,11 +654,9 @@ def _apply_files(src: Path, co_dir: Path, files: list[dict], chosen: set[str], d
         if "link" in entry:
             F.make_link(entry["link"], str(target))
         elif "sha256" in entry:
-            shutil.copyfile(src / backup._at(entry["sha256"]), target)
-            if not system.WINDOWS:
-                proj_rel = F.under(str(target), str(dest))
-                mode = 0o600 if proj_rel in chosen else 0o755 if entry.get("run") else 0o644
-                os.chmod(target, mode)
+            # `chosen` names files from the original project's folder
+            name = posixpath.normpath(posixpath.join(_norm_slash(checkout["path"]), entry["path"]))
+            _write_file(src / backup._at(entry["sha256"]), target, name in chosen, bool(entry.get("run")))
             if mtime := entry.get("mtime"):
                 with contextlib.suppress(OSError):
                     os.utime(target, ns=(mtime, mtime))
@@ -657,88 +699,179 @@ def restore(
         raise
 
 
+def _places(dest: Path, m: dict) -> tuple[list[Path], list[Path]]:
+    """Where each repo and each checkout goes. Only works names out, and writes nothing."""
+    repos, checkouts = m["repos"], m["checkouts"]
+    names = [_norm_slash(r["name"]) for r in repos]
+    repo_dirs = {i: dest if n == "." else dest / n for i, n in enumerate(names) if n == "." or _is_place(n)}
+    co_dirs: dict[int, Path] = {}
+    used = set(repo_dirs.values())
+    placed = -1
+    while placed != len(repo_dirs) + len(co_dirs):
+        placed = len(repo_dirs) + len(co_dirs)
+        for j, c in enumerate(checkouts):
+            i = c["repo"]
+            if j not in co_dirs and i in repo_dirs:
+                is_main = _norm_slash(c["path"]) == names[i]
+                co_dirs[j] = repo_dirs[i] if is_main else _wt_dest(dest, repo_dirs[i], c["path"], used)
+        # a submodule or other repo in a worktree that was outside goes to where that worktree goes
+        for i, name in enumerate(names):
+            if i in repo_dirs:
+                continue
+            around = [
+                (path, j)
+                for j in co_dirs
+                if checkouts[j]["repo"] != i and name.startswith((path := _norm_slash(checkouts[j]["path"]).rstrip("/")) + "/")
+            ]
+            if around:
+                path, j = max(around, key=lambda x: len(x[0]))
+                if _is_place(rest := name[len(path) + 1:]):
+                    repo_dirs[i] = co_dirs[j] / rest
+                    used.add(repo_dirs[i])
+    for i, name in enumerate(names):
+        if i not in repo_dirs:
+            raise RestoreError(f"this backup has a repo path that leads outside ({backup._text(name)}). Nothing was written")
+    return [repo_dirs[i] for i in range(len(repos))], [co_dirs[j] for j in range(len(checkouts))]
+
+
+def _real_way(dest: Path, folder: Path) -> None:
+    """Make `folder`, where every folder from `dest` down to it has to be a folder itself."""
+    cur = dest
+    for part in folder.relative_to(dest).parts:
+        cur = cur / part
+        if not os.path.lexists(cur):
+            cur.mkdir()
+        elif not backup._real_folder(cur):
+            raise RestoreError(f"this backup puts a link or a file where a folder has to be ({backup._text(F.under(str(cur), str(dest)))})")
+
+
+def _make_folders(src: Path, dest: Path, m: dict, repo_dirs: list[Path], co_dirs: list[Path], fetch: bool) -> list[str]:
+    """Every repo, and every worktree as yet without files, what is around a folder before what is in it. Returns what is
+    missing."""
+    checkouts = m["checkouts"]
+    todo = [(d, "repo", i) for i, d in enumerate(repo_dirs)]
+    todo += [(d, "worktree", j) for j, d in enumerate(co_dirs) if d != repo_dirs[checkouts[j]["repo"]]]
+    restored: set[int] = set()
+    missing: list[str] = []
+    while todo:
+        unit = next(
+            (
+                u for u in sorted(todo, key=lambda u: len(u[0].parts))
+                if not any(other[0] in u[0].parents for other in todo) and (u[1] == "repo" or checkouts[u[2]]["repo"] in restored)
+            ),
+            None,
+        )
+        if unit is None:
+            raise RestoreError("this backup puts a repo inside its own worktree")
+        todo.remove(unit)
+        folder, kind, i = unit
+        if kind == "repo":
+            missing.extend(_restore_repo(src, folder, m["repos"][i], fetch))
+            restored.add(i)
+            continue
+        _real_way(dest, folder)
+        rdir, head = repo_dirs[checkouts[i]["repo"]], checkouts[i].get("head") or ""
+        if head and _has_object(rdir, head):
+            _git(rdir, "worktree", "add", "--quiet", "--detach", "--no-checkout", str(folder), head)
+    return missing
+
+
+def _check_places(src: Path, dest: Path, m: dict, repo_dirs: list[Path], co_dirs: list[Path]) -> None:
+    """Every link that the folders will have, those of the commits too, before any file is checked out."""
+    folders = {d for d in (*repo_dirs, *co_dirs) if d != dest}
+    together: dict[str, tuple[str, str]] = {}
+    for c, co_dir in zip(m["checkouts"], co_dirs):
+        rdir, head = repo_dirs[c["repo"]], c.get("head") or ""
+        committed = _commit_links(rdir, head) if head and _has_object(rdir, head) else {}
+        links = _check_links(_to_apply(c), c.get("staged") or [], committed, src)
+        top = F.under(str(co_dir), str(dest))
+        for folder in folders:
+            if co_dir not in folder.parents:
+                continue
+            rel = F.under(str(folder), str(co_dir))
+            if _key(rel) in links or _through(rel, {k: target for k, (_, target) in links.items()}):
+                raise RestoreError(f"this backup puts a repo or worktree where a link is ({backup._text(rel)})")
+        for name, target in links.values():
+            full = name if top == "." else f"{top}/{name}"
+            together[_key(full)] = full, target
+    # a link of one checkout can lead on through the links of another one
+    targets = {k: target for k, (_, target) in together.items()}
+    for name, target in together.values():
+        if _leads_outside(name, targets):
+            raise RestoreError(f"this backup has a link that points outside or into .git ({backup._text(name)} -> {backup._text(target)})")
+
+
+def _check_out(src: Path, dest: Path, m: dict, c: dict, co_dir: Path, rdir: Path, chosen: set[str]) -> list[str]:
+    """Put one checkout's commit, staged changes and files in its folder. Returns what is missing."""
+    missing: list[str] = []
+    r = m["repos"][c["repo"]]
+    head, branch = c.get("head") or "", c.get("branch") or ""
+    here = not head or _has_object(rdir, head)
+    is_main = co_dir == rdir
+    label = "the main folder" if co_dir == dest else F.under(str(co_dir), str(dest))
+    what = label if is_main else f"the worktree {label}"
+    _real_way(dest, co_dir)
+
+    if head and here:
+        if branch and _run_git(co_dir, "symbolic-ref", "HEAD", branch).returncode:
+            missing.append(f"{what} isn't on {branch}")
+        if branch or not is_main:
+            _git(co_dir, "reset", "--hard", "--quiet", head if is_main else "HEAD")
+        else:
+            _git(co_dir, "checkout", "--detach", "--force", "--quiet", head)
+    elif branch and is_main:
+        _run_git(co_dir, "symbolic-ref", "HEAD", branch)
+
+    staged = c.get("staged") or []
+    if here and (co_dir / ".git").exists():
+        _apply_staged(src, co_dir, staged)
+    else:
+        missing.append(
+            f"{what}{f' (branch {branch})' if branch else ''}: commit {head[:9]} isn't here, "
+            "so only its changed files are there, as plain files"
+        )
+        if staged:
+            missing.append(f"what was staged in {what}: " + ", ".join(sorted({backup._text(e["path"]) for e in staged})))
+    _apply_files(src, co_dir, c, chosen)
+
+    for entry in [*(c.get("files") or []), *staged]:
+        if "\\" in entry["path"] and not entry.get("deleted"):
+            missing.append(
+                f"{backup._text(entry['path'])} in {label} under its own name: it came back as "
+                f"{backup._text(_norm_slash(entry['path']))}, since `\\` was read as a folder"
+            )
+    for where, oid in r.get("heads") or []:
+        if where == c["path"] and oid != head:
+            missing.append(f"a merge, cherry-pick, revert or rebase that was under way in {label} (with commit {oid[:9]}) isn't restored as such")
+    return list(dict.fromkeys(missing))
+
+
+def _holds_secrets(folders: list[Path]) -> bool:
+    """Whether a file's name in the restored folders says it holds secrets, as `copies.secrets_here` reads names."""
+    return any(
+        wtsetup.secret_names(_git(d, "ls-files", "-z", "--cached", "--others").split("\0"))
+        for d in folders
+        if (d / ".git").exists()
+    )
+
+
 def _build(src: Path, dest_path: Path, m: dict, now: dt.datetime | None, fetch: bool) -> Restored:
     chosen = set(m.get("chosen") or [])
-
-    repos = m.get("repos") or []
-    repo_dirs: dict[int, Path] = {}
-    missing: list[str] = []
-    for idx, r in enumerate(repos):
-        rname = _norm_slash(r["name"])
-        rdir = dest_path if rname == "." else dest_path / rname
-        repo_dirs[idx] = rdir
-        missing.extend(_restore_repo(src, rdir, r, fetch))
-
-    # where each checkout goes, and every link checked with the commits' own links, before any file is checked out
-    used_paths: set[Path] = set(repo_dirs.values())
-    plan: list[tuple[dict, Path, bool]] = []
-    for c in m["checkouts"]:
-        r = repos[c["repo"]]
-        rdir = repo_dirs[c["repo"]]
-        is_main = _norm_slash(c["path"]) == _norm_slash(r["name"])
-        plan.append((c, rdir if is_main else _wt_dest(dest_path, rdir, c["path"], used_paths), is_main))
-    committed: dict[Path, dict[str, tuple[str, str]]] = {}
-    for c, co_dir, _ in plan:
-        rdir, head = repo_dirs[c["repo"]], c.get("head") or ""
-        committed[co_dir] = _commit_links(rdir, head) if head and _has_object(rdir, head) else {}
-        _check_links(c.get("files") or [], c.get("staged") or [], committed[co_dir], src)
-    inside = [F.under(str(d), str(dest_path)) for d in used_paths if d != dest_path]
-    for co_dir, links in committed.items():
-        top = F.under(str(co_dir), str(dest_path))
-        for other in inside:
-            rel = other if top == "." else other[len(top) + 1:] if other.startswith(top + "/") else ""
-            if rel and (_key(rel) in links or _through(rel, links)):
-                raise RestoreError(f"this backup puts a repo or worktree where a link is ({backup._text(other)}). Nothing was written")
+    repo_dirs, co_dirs = _places(dest_path, m)
+    dest_path.mkdir(parents=True, exist_ok=True)
+    missing = _make_folders(src, dest_path, m, repo_dirs, co_dirs, fetch)
+    _check_places(src, dest_path, m, repo_dirs, co_dirs)
 
     worktrees: list[Path] = []
-    for c, co_dir, is_main in plan:
+    for c, co_dir in zip(m["checkouts"], co_dirs):
         rdir = repo_dirs[c["repo"]]
-        head = c.get("head") or ""
-        branch = c.get("branch") or ""
-        here = not head or _has_object(rdir, head)
-        label = "the main folder" if co_dir == dest_path else F.under(str(co_dir), str(dest_path))
-
-        if is_main:
-            if head and here:
-                if branch:
-                    if _run_git(co_dir, "symbolic-ref", "HEAD", branch).returncode:
-                        missing.append(f"{label} isn't on {branch}")
-                    _git(co_dir, "reset", "--hard", "--quiet", head)
-                else:
-                    _git(co_dir, "checkout", "--detach", "--force", "--quiet", head)
-            elif branch:
-                _run_git(co_dir, "symbolic-ref", "HEAD", branch)
-        else:
+        if co_dir != rdir:
             worktrees.append(co_dir)
             if co_dir.parent.name == WORKTREES or co_dir.parent.name.endswith(".weave"):
                 _add_exclude(dest_path, f"{F.under(str(co_dir.parent), str(dest_path))}/*")
-            co_dir.parent.mkdir(parents=True, exist_ok=True)
-            if head and here:
-                _git(rdir, "worktree", "add", "--quiet", "--detach", "--no-checkout", str(co_dir), head)
-                if branch and _run_git(co_dir, "symbolic-ref", "HEAD", branch).returncode:
-                    missing.append(f"the worktree {label} isn't on {branch}")
-                _git(co_dir, "reset", "--hard", "--quiet", "HEAD")
-            else:
-                co_dir.mkdir(parents=True, exist_ok=True)
+        missing.extend(_check_out(src, dest_path, m, c, co_dir, rdir, chosen))
 
-        staged = c.get("staged") or []
-        if here and (co_dir / ".git").exists():
-            _apply_staged(src, co_dir, staged)
-        else:
-            what = label if is_main else f"the worktree {label}"
-            missing.append(
-                f"{what}{f' (branch {branch})' if branch else ''}: commit {head[:9]} isn't here, "
-                "so only its changed files are there, as plain files"
-            )
-            if staged:
-                missing.append(f"what was staged in {what}: " + ", ".join(sorted({backup._text(e["path"]) for e in staged})))
-        _apply_files(src, co_dir, c.get("files") or [], chosen, dest_path)
-
-        for where, oid in repos[c["repo"]].get("heads") or []:
-            if where == c["path"] and oid != head:
-                missing.append(f"a merge, cherry-pick, revert or rebase that was under way in {label} (with commit {oid[:9]}) isn't restored as such")
-
-    moved = _set_worktree_dir(dest_path, any(rdir == dest_path for rdir in repo_dirs.values()) and bool(worktrees))
+    moved = _set_worktree_dir(dest_path, dest_path in repo_dirs and bool(worktrees))
 
     (dest_path / ".orchestrator").mkdir(parents=True, exist_ok=True)
     for pat in (".orchestrator/copy.json", ".orchestrator/COPY.md"):
@@ -746,14 +879,14 @@ def _build(src: Path, dest_path: Path, m: dict, now: dt.datetime | None, fetch: 
     at_str = m.get("at") or ""
     F.set_copy(
         str(dest_path),
-        [str(d) for d in repo_dirs.values()],
+        [str(d) for d in repo_dirs],
         {
             "kind": C.TEST,
             "id": C.new_id(),
             "name": "restored",
             "at": at_str[:10],
             "refreshed": at_str[:16].replace("T", " "),
-            "secrets": bool(chosen),
+            "secrets": bool(chosen or m.get("in_commits")) or _holds_secrets([dest_path, *co_dirs, *repo_dirs]),
             "live": {"name": "the backed-up computer", "to": "", "folder": m.get("project") or ""},
         },
     )

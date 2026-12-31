@@ -96,6 +96,9 @@ class BackupRestoreTests(LoomTestCase):
 
     def test_everything_is_back(self):
         self.put("pushed.txt", "from-remote\n")
+        self.put("old-name.txt", "renamed\n")
+        self.put("gone.txt", "removed\n")
+        self.put("untracked-again.txt", "kept\n")
         self.pushed()
         self.commit("committed.txt", "text-committed\n")
         sh("git checkout -qb idea-never-pushed", self.repo)
@@ -110,6 +113,7 @@ class BackupRestoreTests(LoomTestCase):
         self.put("notes.txt", "text-untracked-in-the-worktree\n", self.wt1)
         self.put("staged.txt", "text-staged\n")
         sh("git add staged.txt", self.repo)
+        sh("git mv old-name.txt new-name.txt && git rm -q gone.txt && git rm -q --cached untracked-again.txt", self.repo)
         self.put("README.md", "text-edited\n")
         self.put("a folder/new één.txt", "text-untracked\n")
         self.put(".orchestrator/features/auth/spec.md", "text-of-a-spec\n")
@@ -143,6 +147,14 @@ class BackupRestoreTests(LoomTestCase):
         # Stash is back
         self.assertEqual(sh("git rev-parse stash@{0}", dest).strip(), orig_stash)
         self.assertIn("saved-work", sh("git stash list", dest))
+
+        # Removed and renamed files stay away, one kept with `git rm --cached` stays
+        self.assertFalse((dest / "old-name.txt").exists())
+        self.assertFalse((dest / "gone.txt").exists())
+        self.assertEqual((dest / "new-name.txt").read_text(encoding="utf-8"), "renamed\n")
+        self.assertEqual((dest / "untracked-again.txt").read_text(encoding="utf-8"), "kept\n")
+        self.assertEqual(sh("git status --porcelain --no-renames -- old-name.txt gone.txt untracked-again.txt new-name.txt", dest),
+                         sh("git status --porcelain --no-renames -- old-name.txt gone.txt untracked-again.txt new-name.txt", self.repo))
 
         # Staged, unstaged, untracked edits and weave records are equal
         self.assertEqual((dest / "staged.txt").read_text(encoding="utf-8"), "text-staged\n")
@@ -561,6 +573,155 @@ class BackupRestoreTests(LoomTestCase):
 
         res = self.restore_mod.restore(self.tampered(bk, "bad", change), self.base / "restored")
         self.assertIn("refs/heads/main/below", "\n".join(res.missing))
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such links")
+    def test_a_link_cannot_move_a_worktree(self):
+        self.put("inner/keep.txt", "keep\n")
+        self.pushed()
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        bk = self.make_backup()
+        marker = self.base / "marker"
+
+        def through(target):
+            def change(m):
+                script = f"#!/bin/sh\ntouch {system.quote(marker)}\n".encode()
+                sha = hashlib.sha256(script).hexdigest()
+                rel = backup._at(sha)
+                m["files"][rel] = {"sha256": sha, "size": len(script)}
+                m["checkouts"][0]["files"].append({"path": "lnk", "link": target})
+                wt = next(c for c in m["checkouts"] if c["path"] != ".")
+                wt["path"], wt["head"] = "lnk/hooks", "1" * 40
+                wt["files"] = [{"path": n, "sha256": sha, "run": True} for n in ("post-index-change", "reference-transaction")]
+            return change
+
+        script = f"#!/bin/sh\ntouch {system.quote(marker)}\n".encode()
+        rel = backup._at(hashlib.sha256(script).hexdigest())
+        for i, target in enumerate((".git", "inner", ".GIT/hooks")):
+            bad = self.tampered(bk, f"bad-{i}", through(target))
+            (bad / rel).parent.mkdir(parents=True, exist_ok=True)
+            (bad / rel).write_bytes(script)
+            self.refused(bad, f"dest-{i}")
+        self.assertFalse(marker.exists())
+
+    def test_a_link_into_git_is_refused(self):
+        self.pushed()
+        bk = self.make_backup()
+        for i, links in enumerate(([("l", ".git")], [("l", "a/.git/config")], [("a", "."), ("l", "a/.git")])):
+            def change(m, links=links):
+                m["checkouts"][0]["files"] += [{"path": p, "link": t} for p, t in links]
+            self.refused(self.tampered(bk, f"bad-{i}", change), f"dest-{i}")
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such links")
+    def test_links_of_two_checkouts_cannot_lead_outside_together(self):
+        self.pushed()
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        bk = self.make_backup()
+
+        def change(m):
+            for c in m["checkouts"]:
+                if c["path"] == ".":
+                    c["files"].append({"path": "l", "link": ".weave-worktrees/auth-01/k/../../.."})
+                else:
+                    c["files"].append({"path": "k", "link": "."})
+
+        self.refused(self.tampered(bk, "bad", change), "dest")
+
+    @unittest.skipIf(system.WINDOWS, "a shell script as a hook")
+    def test_no_hook_runs(self):
+        self.pushed()
+        self.put("edit.txt", "hello\n")
+        sh("git add edit.txt", self.repo)
+        bk = self.make_backup()
+        marker, hooks = self.base / "marker", self.base / "hooks"
+        for name in ("post-checkout", "post-index-change", "reference-transaction"):
+            self.put(name, f"#!/bin/sh\ntouch {system.quote(marker)}\n", hooks).chmod(0o755)
+        sh(f"git config --global core.hooksPath {system.quote(hooks)}", self.repo)
+        self.restore_mod.restore(bk, self.base / "restored")
+        self.assertFalse(marker.exists())
+
+    def test_repos_in_an_outside_worktree(self):
+        lib = self.base / "lib"
+        sh(f"git init -q -b main {system.quote(lib)}", self.base)
+        sh("git config user.name Tester && git config user.email tester@example.com", lib)
+        self.commit("lib.txt", "from-the-submodule\n", lib)
+        sh(f"git -c protocol.file.allow=always submodule add -q {system.quote(lib)} sub", self.repo)
+        self.pushed()
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        sh("git -c protocol.file.allow=always submodule update -q --init", self.wt1)
+        self.put("lib.txt", "edited-in-the-submodule\n", self.wt1 / "sub")
+        sh("git init -q -b main scratch && git -C scratch config user.name Tester && git -C scratch config user.email tester@example.com", self.wt1)
+        self.commit("own.txt", "a-repo-of-its-own\n", self.wt1 / "scratch")
+        bk = self.make_backup()
+        res = self.restore_mod.restore(bk, self.base / "restored")
+        wt = res.worktrees[0]
+        self.assertEqual((wt / "sub" / "lib.txt").read_text(encoding="utf-8"), "edited-in-the-submodule\n")
+        self.assertEqual((wt / "scratch" / "own.txt").read_text(encoding="utf-8"), "a-repo-of-its-own\n")
+        self.assertEqual(sh("git rev-parse HEAD", wt / "scratch"), sh("git rev-parse HEAD", self.wt1 / "scratch"))
+        self.assertEqual(sh("git symbolic-ref HEAD", wt).strip(), "refs/heads/weave/auth-01")
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such permissions")
+    def test_a_chosen_secret_stays_private(self):
+        self.put(".gitignore", ".env\n")
+        self.pushed()
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        for top in (self.repo, self.wt1):
+            self.put(".env", "API_KEY=madeup-51c0ffee77\n", top).chmod(0o600)
+        with mock.patch.object(backup, "_is_user", return_value=True):
+            bk = self.make_backup(add=[self.repo / ".env", self.wt1 / ".env"])
+        was = os.umask(0o022)
+        self.addCleanup(os.umask, was)
+        made = []
+        real = os.chmod
+
+        def seen(path, mode, *a, **kw):
+            if Path(path).name == ".env":
+                made.append(os.stat(path).st_mode & 0o777)
+            real(path, mode, *a, **kw)
+
+        with mock.patch.object(os, "chmod", seen):
+            res = self.restore_mod.restore(bk, self.base / "restored")
+        for top in (res.folder, res.worktrees[0]):
+            self.assertEqual((top / ".env").stat().st_mode & 0o777, 0o600)
+        self.assertEqual([m & 0o077 for m in made], [0] * len(made))      # never open to others, also not for a moment
+
+    def test_a_copy_with_a_secret_says_so(self):
+        self.put("server.key", "made-up, pushed\n")
+        self.pushed()
+        bk = self.make_backup()
+        dest = self.base / "pushed-secret"
+        self.restore_mod.restore(bk, dest)
+        self.assertTrue(copies.state(L.Loom(root=dest))["secrets"])
+
+        sh("git rm -q server.key && git commit -qm gone && git push -q origin main", self.repo)
+        self.commit("deploy.key", "-----BEGIN PRIVATE KEY-----\nmadeup-key\n-----END PRIVATE KEY-----\n")
+        sh("git rm -q deploy.key && git commit -qm gone-too", self.repo)        # only in a commit
+        bk = self.make_backup()
+        dest = self.base / "in-commits"
+        self.restore_mod.restore(bk, dest)
+        self.assertTrue(copies.state(L.Loom(root=dest))["secrets"])
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such file names")
+    def test_odd_files(self):
+        self.pushed()
+        self.put("c:x", "colon\n")
+        os.symlink("c:x", self.repo / "to-colon")
+        os.utime(self.put("old.txt", "old\n"), (-86400, -86400))
+        self.put("a\\b.txt", "backslash\n")
+        bk = self.make_backup()
+        res = self.restore_mod.restore(bk, self.base / "restored")
+        self.assertEqual((res.folder / "c:x").read_text(encoding="utf-8"), "colon\n")
+        self.assertEqual((res.folder / "old.txt").read_text(encoding="utf-8"), "old\n")
+        self.assertEqual(os.readlink(res.folder / "to-colon"), "c:x")
+        self.assertIn("a\\b.txt", "\n".join(res.missing))
+        self.assertIn("a/b.txt", self.restore_mod.report(res))
+
+    def test_no_branch_that_was_not_there(self):
+        self.pushed()
+        sh("git checkout -qb feat && git branch -qD main", self.repo)
+        bk = self.make_backup()
+        dest = self.base / "restored"
+        self.restore_mod.restore(bk, dest)
+        self.assertEqual(sh("git for-each-ref --format='%(refname)' refs/heads/", dest).split(), ["refs/heads/feat"])
 
     def test_from_another_system(self):
         self.pushed()
