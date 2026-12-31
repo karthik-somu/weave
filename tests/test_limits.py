@@ -33,7 +33,7 @@ class HardwareAndFormulaTests(unittest.TestCase):
 
     def test_power_handles_unreadable_memory(self):
         import limits
-        with mock.patch.object(os, "cpu_count", return_value=6), mock.patch.object(system, "memory", return_value=0):
+        with mock.patch.object(os, "cpu_count", return_value=6), mock.patch.object(limits.F, "memory", return_value=0):
             self.assertEqual(limits.power(), (6, None))
             self.assertEqual(limits.suggested(), 3)
 
@@ -73,12 +73,6 @@ class HardwareAndFormulaTests(unittest.TestCase):
                 self.assertEqual(limits.sessions(), 4)
                 p.write_text("{not json", encoding="utf-8")
                 self.assertEqual(limits.sessions(), 4)
-
-    def test_linux_proc_meminfo_parser(self):
-        import on_linux
-        sample = "MemTotal:       32894976 kB\nMemFree:         1000000 kB\n"
-        with mock.patch.object(Path, "read_text", return_value=sample):
-            self.assertEqual(on_linux.memory(), 32894976 * 1024)
 
 
 class LimitsCommandTests(unittest.TestCase):

@@ -29,6 +29,7 @@ WINDOWS = os.name == "nt"
 MARK = "WEAVE-SPOOL "          # starts the one line of output spool.py reads
 CHUNK = 1 << 20
 SPLIT_REFS = "refs/weave/split/"
+MAX_SUGGESTED = 6
 BY_NAME = {"node_modules", "__pycache__"}
 TAG = b"Signature: 8a477f597d28d172789f06886806bc55"      # https://bford.info/cachedir/
 TOOL_DIRS = ("%ProgramFiles%/Git/cmd", "%LOCALAPPDATA%/Programs/Git/cmd", "%ProgramFiles%/Docker/Docker/resources/bin") if WINDOWS else \
@@ -1351,7 +1352,7 @@ def op_id(q, _):
     return {"id": computer_id()}
 
 
-def _memory_bytes():
+def memory():
     """Physical memory in bytes, or 0 when it can't be read. Works on macOS, Linux and Windows."""
     if WINDOWS:
         with contextlib.suppress(OSError, AttributeError, ImportError):
@@ -1399,19 +1400,19 @@ def _memory_bytes():
     return 0
 
 
+def sessions_for(cpus, gb):
+    """The suggested Session limit: one for every two processors and every 4 GB, 6 at most. Mostly they wait for their model, and full test runs take turns."""
+    return max(1, min(cpus // 2, int(gb) // 4 if gb and gb > 0 else MAX_SUGGESTED, MAX_SUGGESTED))
+
+
 def op_strength(q, _):
     """This computer's system, processors, memory, Session limit, running Sessions and what is left of each Allowance."""
     cpus = max(1, os.cpu_count() or 1)
-    total = _memory_bytes()
+    total = memory()
     gb = max(1, round(total / (1024 ** 3))) if total and total > 0 else None
     weave = os.path.join(os.path.expanduser("~"), ".weave")
     own = load(os.path.join(weave, "limits.json")).get("sessions")
-    if isinstance(own, int) and not isinstance(own, bool) and own >= 1:
-        limit = own
-    elif gb and gb > 0:
-        limit = max(1, min(cpus // 2, int(gb) // 4, 6))
-    else:
-        limit = max(1, min(cpus // 2, 6))
+    limit = own if isinstance(own, int) and not isinstance(own, bool) and own >= 1 else sessions_for(cpus, gb)
     busy_n, now_t = 0, time.time()
     busy_dir = os.path.join(weave, "busy")
     for name in sorted(os.listdir(busy_dir)) if os.path.isdir(busy_dir) else []:

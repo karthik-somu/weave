@@ -171,6 +171,8 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   spool --to C[:FOLDER] --test [--name N] [--secrets] [--go]   plan / make a Test copy; work goes on here (Test copy, ADR-0047)
   spool --copies | --refresh N | --remove N   list the Test copies / bring one up to date / delete it
   spool --live N | --live --lost | --bring N  make N the Live copy / this one, when the Live copy is lost / bring in what was done in N (the user)
+  lend [CHANGE | --idea N --areas A] --to COPY | --suggest [--yes]   a Test copy plans and builds one Change / which could go where
+  lend | --back [COPY] | --take COPY | --widen COPY --areas A   how far it is / test it here and bring it in / take it back early / more files
   spool --set-up               run the project's own setup steps again, after a Move to another kind of system
   spool --to C[:FOLDER] --rejoin [--go]   both copies changed since a Move: plan / join the one there into this one (the user)
   spool --undo-rejoin          go back to this copy as it was before the Rejoin (the user, in a terminal)
@@ -1031,6 +1033,10 @@ class Loom:
     def sessions_here(self, skip: tuple[str, str] = ("", "")) -> int:
         """Sessions currently running on this computer (builds, reviewers, provers), across the Hub."""
         return sum(1 for x in self.working(skip) if x["machine"] == MA.MAIN)
+
+    def suite_turn(self, repo, what: str = "", on: bool = True):
+        """This computer's turn for a full test run; `on` False: these checks are no full run, and need none."""
+        return limits.suite_turn(what=f"{self.repo_label(repo)} {what}".strip(), say=self.queue.say if self.queue else None) if on else contextlib.nullcontext()
 
     def note_sessions(self) -> None:
         """This project's number, for the others on this computer (`limits`)."""
@@ -6365,7 +6371,7 @@ def cmd_bind(loom: Loom, a) -> None:
             run(["git", "merge", "--abort"], iw, check=False)
             raise
         again = [c for c in U.recheck(loom, t) if c not in suite]    # a fix: what was built on the rejected work
-        turn = limits.suite_turn(what=f"{loom.repo_label(repo)} {t.id}", say=loom.queue.say if loom.queue else None) if repo_suite else contextlib.nullcontext()
+        turn = loom.suite_turn(repo, t.id, on=bool(repo_suite))
         failed = None
         with turn:
             for cmd in [*suite, *again]:
@@ -7504,7 +7510,7 @@ def run_group(cmd: str, cwd: Path, env: dict, timeout: float) -> subprocess.Comp
 def run_cmds(loom: Loom, cmds: list[str], cwd: Path, repo: Repo) -> list[dict]:
     """Run commands as Verify does. `$WEAVE_LOOM` is loom's own path, for `python3 "$WEAVE_LOOM" compare`."""
     suite = set(loom.suite_of(repo) or [])
-    turn = limits.suite_turn(what=loom.repo_label(repo), say=loom.queue.say if loom.queue else None) if any(c in suite for c in cmds) else contextlib.nullcontext()
+    turn = loom.suite_turn(repo, on=any(c in suite for c in cmds))
     out = []
     with turn:
         for cmd in cmds:

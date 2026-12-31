@@ -233,7 +233,7 @@ A Change that the user gave to a Test copy to plan and build there (`loom lend`)
 _Avoid_: remote feature, delegated Ticket (a Helper gets single Tickets), fork
 
 **Live mark**:
-The hidden ref `refs/weave/live` in the project's own repo. It holds a random copy id and a number, so that a copy that was away finds out that another one became live.
+The hidden ref `refs/weave/live/<family>` in the project's own repo; the family is a random id that all copies of one project share, so a teammate's copies have a mark of their own. It holds a random copy id and a number, so that a copy that was away finds out that another one became live.
 _Avoid_: tag, lock
 
 **Split record**:

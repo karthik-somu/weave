@@ -15,7 +15,6 @@ import re
 import areas
 import breaking
 import hubs
-import limits
 import system
 import textio as T
 import workspace
@@ -397,7 +396,7 @@ def undo(loom, api, t, note: str) -> list[str]:
         keep = [x for x in tix.values() if x.id not in gone and x.state == "INTEGRATED" and x.change == t.change and loom.repo_of(x) == repo]
         loom.setup_worktree(tmp, repo)
         repo_suite = loom.suite_of(repo)
-        turn = limits.suite_turn(what=f"{loom.repo_label(repo)} {t.id}", say=loom.queue.say if loom.queue else None) if repo_suite else contextlib.nullcontext()
+        turn = loom.suite_turn(repo, t.id, on=bool(repo_suite))
         with turn:
             for cmd in repo_suite or list(dict.fromkeys(c for x in keep for c in x.verify)):
                 rc, out, _ = loom.sh(cmd, tmp, repo)

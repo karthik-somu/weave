@@ -60,15 +60,8 @@ class _Limits(ctypes.Structure):       # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
                 ("affinity", ctypes.c_size_t), ("priority", W.DWORD), ("scheduling", W.DWORD), ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
 
 
-class _Memory(ctypes.Structure):       # MEMORYSTATUSEX
-    _fields_ = [("length", W.DWORD), ("load", W.DWORD), ("phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64),
-                ("page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("virt", ctypes.c_uint64),
-                ("avail_virt", ctypes.c_uint64), ("avail_ext", ctypes.c_uint64)]
-
-
 _first = _fn(_k, "Process32FirstW", W.BOOL, W.HANDLE, ctypes.POINTER(_Entry))
 _next = _fn(_k, "Process32NextW", W.BOOL, W.HANDLE, ctypes.POINTER(_Entry))
-_mem = _fn(_k, "GlobalMemoryStatusEx", W.BOOL, ctypes.POINTER(_Memory))
 _LOOK = 0x1000 | 0x00100000            # PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE: neither can change a process
 
 
@@ -444,15 +437,6 @@ def notify(title: str, text: str) -> None:
 def power() -> str:
     s = (ctypes.c_ubyte * 12)()        # SYSTEM_POWER_STATUS: its first byte is 0 on battery, 1 plugged in
     return "It is on battery now: plug it in." if _k.GetSystemPowerStatus(s) and s[0] == 0 else ""
-
-
-def memory() -> int:
-    """Physical memory in bytes, or 0 when it can't be read."""
-    try:
-        m = _Memory(length=ctypes.sizeof(_Memory))
-        return int(m.phys) if _mem(ctypes.byref(m)) and m.phys > 0 else 0
-    except OSError:
-        return 0
 
 
 if __name__ == "__main__":

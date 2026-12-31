@@ -17,7 +17,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from quick import bin_of, home
+from quick import bin_of, home, roomy
 from test_harness import fake_bin
 from test_hubs import HubCase
 from test_loom import sh
@@ -150,6 +150,7 @@ class Fakes:
         self.home = self.base / "home"
         self.ctl = self.base / "ctl"
         self.home.mkdir()
+        roomy(self.home)
         self.ctl.mkdir()
         self.env.update(**home(self.home), WEAVE_HARNESS="claude-code", ANTHROPIC_API_KEY="paid", CLAUDECODE="1", WEAVE_SESSION="s")
         (self.ctl / "agent.py").write_text(AGENT)

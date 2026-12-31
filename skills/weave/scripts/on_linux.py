@@ -116,18 +116,3 @@ def notify(title: str, text: str) -> None:
 
 def power() -> str:
     return ""
-
-
-def memory() -> int:
-    """Physical memory in bytes, or 0 when it can't be read."""
-    with contextlib.suppress(OSError, ValueError):
-        for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.startswith("MemTotal:"):
-                parts = line.split()
-                if len(parts) >= 2 and parts[1].isdigit():
-                    return int(parts[1]) * 1024
-    with contextlib.suppress(OSError, ValueError, AttributeError):
-        pages, size = os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")
-        if pages > 0 and size > 0:
-            return pages * size
-    return 0

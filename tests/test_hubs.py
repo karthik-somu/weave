@@ -288,7 +288,7 @@ class LimitTests(HubCase):
         self.plan_in(self.plan, "words", "New words", "`docs/**`")
         self.assertIn("words/01", self.loom("shuttle", "--frontier", cwd=self.plan))
         self.loom("shuttle", "edge/01", cwd=self.infra)
-        self.assertNotIn("words/01", self.loom("shuttle", "--frontier", cwd=self.plan))
+        self.assertEqual(self.loom("shuttle", "--frontier", cwd=self.plan).strip(), "note: words/01 waits: [run] concurrency (1)")
 
     def test_ports_are_shared_out_across_the_hub(self):
         kid, hub = SettingsTests.child(self, self.infra), SettingsTests.child(self, self.hub)

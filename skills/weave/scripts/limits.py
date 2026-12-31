@@ -22,10 +22,10 @@ import time
 from pathlib import Path
 from typing import Callable
 
+import spool_far as F
 import system
 import textio as T
 
-MAX_SUGGESTED = 6
 HELPER = "helper"
 _local = threading.local()
 
@@ -45,18 +45,15 @@ def lock_dir() -> Path:
 def power() -> tuple[int, int | None]:
     """(processors, memory in GB) on this computer; memory is None when it can't be read."""
     cpus = max(1, os.cpu_count() or 1)
-    total = system.memory()
+    total = F.memory()
     gb = max(1, round(total / (1024 ** 3))) if total and total > 0 else None
     return cpus, gb
 
 
 def suggested(cpus: int | None = None, gb: int | None = None) -> int:
-    """One Session for every two processors and every 4 GB, 6 at most: mostly they wait for their model, and full test runs take turns."""
     if cpus is None:
         cpus, gb = power()
-    if gb is None or gb <= 0:
-        return max(1, min(cpus // 2, MAX_SUGGESTED))
-    return max(1, min(cpus // 2, int(gb) // 4, MAX_SUGGESTED))
+    return F.sessions_for(cpus, gb)
 
 
 def _load() -> dict:

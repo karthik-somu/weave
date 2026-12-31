@@ -8,6 +8,10 @@ git alone doesn't solve it. In a trial on two small copies, merging whole branch
 
 **So the user picks a Kept copy, and loom brings the Incoming copy's work into it Ticket by Ticket. It builds and tests the result beside the Kept copy, and swaps it in only when it is ready.**
 
+## Since v0.33
+
+ADR-0047 changed three things here. A Move no longer leaves a Locked copy that the user can unlock: it leaves a **Test copy**, and there is always one Live copy. The same joining now also runs inside a switch (`loom spool --live`) and to bring in what was done in a Test copy (`--bring`), so it can be done as often as needed: each one leaves a new Split record. And where this text says "Locked copy" below, read "Test copy".
+
 ## Decisions
 
 **1. When is a Rejoin offered?** Only for copies made by a Move, when `/weave-move` finds that both have changed. Every Move to a second computer saves a Split record and a Split snapshot in both copies (ADR-0031), so loom knows exactly what each side did since. A Rejoin uses them up: it can be done once per Move.

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import ctypes
 import os
 import plistlib
 import shutil
@@ -109,22 +108,3 @@ def power() -> str:
             if "Battery Power" in subprocess.run([exe, "-g", "batt"], capture_output=True, encoding="utf-8", errors="replace", timeout=10).stdout:
                 return "It is on battery now: plug it in."
     return ""
-
-
-def memory() -> int:
-    """Physical memory in bytes, or 0 when it can't be read."""
-    try:
-        libc = ctypes.CDLL(None)
-        val = ctypes.c_uint64()
-        size = ctypes.c_size_t(ctypes.sizeof(val))
-        if libc.sysctlbyname(b"hw.memsize", ctypes.byref(val), ctypes.byref(size), None, 0) == 0 and val.value > 0:
-            return int(val.value)
-    except (OSError, AttributeError):
-        pass
-    for exe in (shutil.which("sysctl"), "/usr/sbin/sysctl"):
-        if exe:
-            with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
-                r = subprocess.run([exe, "-n", "hw.memsize"], capture_output=True, encoding="utf-8", errors="replace", timeout=5)
-                if r.returncode == 0 and r.stdout.strip().isdigit():
-                    return int(r.stdout.strip())
-    return 0

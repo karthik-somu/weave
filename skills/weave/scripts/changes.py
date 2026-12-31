@@ -16,7 +16,6 @@ from collections import defaultdict
 from pathlib import Path
 
 import hubs
-import limits
 import pulls
 import unattended as U
 import workspace
@@ -422,7 +421,7 @@ def _merge(loom, k: str, repo, ref: str, what: str, test: bool) -> None:
     if test:
         repo_suite = loom.suite_of(repo)
         suite = repo_suite or list(dict.fromkeys(c for t in loom.in_change(k).values() if t.state == "INTEGRATED" and loom.repo_of(t).name == repo.name for c in t.verify))
-        turn = limits.suite_turn(what=f"{loom.repo_label(repo)} {k}", say=loom.queue.say if loom.queue else None) if repo_suite else contextlib.nullcontext()
+        turn = loom.suite_turn(repo, k, on=bool(repo_suite))
         failed = None
         with turn:
             for cmd in suite:

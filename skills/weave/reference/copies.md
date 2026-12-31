@@ -18,7 +18,7 @@ If there is no copy there yet, this is a Move: [move.md](move.md). If there is o
 
 One Change is planned and built in a Test copy without secrets, also while this computer is off. This copy leaves it alone and goes on with others.
 
-1. **What.** A planned Change: `loom lend <change> --to <copy>`. An idea: ask which Components it will touch, then `loom lend --idea <name> --areas "<Components>" --to <copy>`. loom refuses when both sides would touch the same files. Several at once: `loom lend --suggest` shows which ones fit where; it costs nothing, and one yes covers the list.
+1. **What.** A planned Change: `loom lend <change> --to <copy>`. An idea: ask which Components it will touch, then `loom lend --idea <name> --areas "<Components>" --to <copy>`. loom refuses when both sides would touch the same files. Several at once: `loom lend --suggest` shows which ones fit where; it costs nothing, and one yes covers the list, and `loom lend --suggest --yes` then lends them all. Say that several Sessions at once use up a plan's limits faster.
 2. **There,** the user opens a Session in the copy and types `/weave` or `/weave-run`. They start each Unattended run on that computer themself.
 3. **Progress:** `loom lend`.
 4. **Back,** on the user's word: `loom lend --back [<copy>…]`. Each one is joined and tested here, one after the other. The user merges it as usual.
@@ -29,4 +29,5 @@ One Change is planned and built in a Test copy without secrets, also while this 
 - **Refresh:** `loom spool --refresh <name>`. If something was changed there, loom shows it and only the user can replace it. `--auto on` refreshes this project's copies at each pause and at the end of a run.
 - **Bring its edits in, without a switch:** first `loom tie --reason "bringing in <name>"`, then the user runs `loom spool --bring <name>`.
 - **Make it live:** as in "Go on there". **The Live copy is lost or off for long:** the user runs `loom spool --live --lost` in the Test copy. Say first how old that copy is.
-- **Remove:** `loom spool --remove <name>`.
+- **Remove:** `loom spool --remove <name>`. If it holds anything that is nowhere else, files that git ignores too, loom names it and only the user can delete it.
+- **After a switch to another computer** a copy may not be reachable by its old name. Give the way there once: `--to <computer>:<folder>` with `--refresh`, `--bring` or `loom lend --back`.

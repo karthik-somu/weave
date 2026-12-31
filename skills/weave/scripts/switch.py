@@ -26,7 +26,6 @@ import live
 import mark
 import spool as S
 import spool_far as F
-import textio as T
 import wtsetup
 from spool import SpoolError, ask, many, names, say, today
 

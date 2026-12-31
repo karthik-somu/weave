@@ -150,7 +150,7 @@ def _live_caps(top) -> tuple[set[str], set[str]]:
     """(names, labels) of this computer (the Live copy)."""
     sys_name = local_system()
     labels = _system_labels(sys_name) | {"you-look"}
-    own_name = (C.state(top).get("name") or "main").lower()
+    own_name = (C.state(top).get("name") or "first").lower()
     live_names = {"main", "here", own_name, platform.node().lower()}
     ms = top.machines
     if "main" in ms:

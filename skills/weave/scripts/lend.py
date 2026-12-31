@@ -24,8 +24,6 @@ from pathlib import Path
 import changes as CH
 import copies as C
 import draft
-import limits
-import rejoin as R
 import spool as S
 import spool_far as F
 import switch as W
@@ -224,7 +222,7 @@ def box(top, loan: dict) -> Path:
 def fetch(top, ssh, e: dict) -> dict | None:
     """Take what the copy has done for the Change it holds, and store it. Returns the parcel, or None when it holds none."""
     tops = F.the_tops(str(top.root), e["wts"])
-    tips = {F.slash(k): list({s for r, s in F.refs_of(F.at(tops, k)).items()}) for k in S_repos(top, e)}
+    tips = {F.slash(k): list({s for r, s in F.refs_of(F.at(tops, k)).items()}) for k in repos_of(top, e)}
     p = ssh.call("parcel", folder=e["folder"], wts=e["wts"], copy=e["id"], have=tips)
     if not p["loan"]:
         return None
@@ -263,7 +261,7 @@ def fetch(top, ssh, e: dict) -> dict | None:
     return p
 
 
-def S_repos(top, e: dict) -> list[str]:
+def repos_of(top, e: dict) -> list[str]:
     here = S.Here(top)
     here.look()
     return list(here.repos)
@@ -332,7 +330,7 @@ def late(top, ssh, e: dict, p: dict) -> None:
 
 def forget(top, e: dict, loan: dict) -> None:
     tops = F.the_tops(str(top.root), e["wts"])
-    for k in S_repos(top, e):
+    for k in repos_of(top, e):
         for r in F.refs_of(F.at(tops, k)):
             if r.startswith(f"{REFS}{loan['id']}/"):
                 F.git(F.at(tops, k), "update-ref", "-d", r)
@@ -473,7 +471,7 @@ def tried(top, e: dict) -> dict[str, str]:
                 if k not in lg.merged and k not in lg.rejected and api.git(repo.path, "rev-parse", "--verify", "-q", f"refs/heads/weave/{k}", check=False):
                     merge(f"weave/{k}", f"weave/{k}")
             suite = rec.suite_of(repo)
-            with limits.suite_turn(what=f"{rec.repo_label(repo)} {loan['change']}") if suite else contextlib.nullcontext():
+            with rec.suite_turn(repo, loan['change'], on=bool(suite)):
                 failed = next(((cmd, said) for cmd in suite for rc, said, _ in [rec.sh(cmd, wt, repo)] if rc), None)
             if failed:
                 cmd, said = failed

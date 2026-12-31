@@ -94,6 +94,8 @@ class SpoolCase(LoomTestCase):
         self.program("ssh", FAKE_SSH)
         self.plan_file, self.ssh_log = self.base / "ssh-plan", self.base / "ssh-log"
         self.env.update(quick.home(self.base), REAL_SH=system.shell("")[0], FAR_HOME=str(self.far), SSH_PLAN=str(self.plan_file), SSH_LOG=str(self.ssh_log))
+        for d in (self.base, self.far):
+            quick.roomy(d)
         sh("git add -A && git commit -qm weave", self.repo)
 
     def program(self, name, text):
