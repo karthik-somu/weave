@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests -p "test_backup_far.py"
 from __future__ import annotations
 
 import contextlib
+import io
 import os
 import shutil
 import sys
@@ -20,6 +21,7 @@ from test_spool import FAKE_SSH, SpoolCase
 
 import backup  # noqa: E402  (quick put the scripts folder on sys.path)
 import backup_far  # noqa: E402
+import spool  # noqa: E402
 
 VALUE = "madeup-51c0ffee77"
 
@@ -38,7 +40,7 @@ class FarCase(SpoolCase):
         self.addCleanup(self.patched.stop)
 
     def make(self, place, **kw):
-        with contextlib.redirect_stdout(None):
+        with contextlib.redirect_stdout(io.StringIO()):
             return backup_far.make(L.Loom(root=str(self.repo)), place, **kw)
 
     def names(self, folder: Path) -> list[str]:
@@ -143,13 +145,20 @@ class NobodyTests(FarCase):
     def test_nobody_there(self):
         self.program("ssh", FAKE_SSH.replace('if target == "down"', 'if target == "silent":\n    import time; time.sleep(8); sys.exit(255)\nif target == "down"'))
         self.assertLessEqual(backup_far.REACH, 25)
+        ways = {"make": self.make, "listed": backup_far.listed, "drop": lambda place: backup_far.drop(place, "gone")}
         for target, why in (("locked-out", "couldn't sign in"), ("silent", "didn't answer")):
-            began = time.monotonic()
-            with self.subTest(target), mock.patch.object(backup_far, "REACH", 2), self.assertRaisesRegex(backup.BackupError, why) as said:
-                self.make(f"{target}:backups")
-            self.assertLess(time.monotonic() - began, 7)
-            self.assertNotRegex(str(said.exception), r"[.?!]\s|\n")             # one sentence
-            self.assertNotIn("madeup", str(said.exception))
+            for way, act in ways.items():       # no person, whatever terminal the tests run in
+                began = time.monotonic()
+                with self.subTest(target, way=way), mock.patch.object(spool, "person", lambda: False), \
+                        mock.patch.object(backup_far, "REACH", 2), self.assertRaisesRegex(backup.BackupError, why) as said:
+                    act(f"{target}:backups")
+                self.assertLess(time.monotonic() - began, 7)
+                self.assertNotRegex(str(said.exception), r"[.?!]\s|\n")             # one sentence
+                self.assertNotIn("madeup", str(said.exception))
+        for stream in ("stdin", "stdout"):      # none at all, as under pythonw.exe: nobody is there
+            with self.subTest(no=stream), mock.patch.object(sys, stream, None), \
+                    self.assertRaisesRegex(backup.BackupError, "couldn't sign in"):
+                backup_far.listed("locked-out:backups")
 
 
 WINDOWS_LOOK = '''if command.startswith("powershell "):

@@ -121,7 +121,8 @@ class _Far(spool.Ssh):
     """The connection of Test copies, for this module's own code on the other computer."""
 
     def __init__(self, target: str):
-        nobody = not spool.person()
+        # pythonw.exe has no stdin or stdout, which `spool.person` can't take: nobody is there
+        nobody = not (sys.stdin and sys.stdout and spool.person())
         super().__init__(target, batch=nobody)          # batch mode: ssh asks nothing
         # ssh keeps the first value it gets: a connection that went silent ends after 20 seconds
         self.opts = ["-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=4", *self.opts]
