@@ -171,6 +171,11 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .settable td { overflow-wrap: anywhere; }
 .settopic summary { cursor: pointer; padding: 6px 0 2px; }
 #setq { width: min(420px, 100%); }
+@media (max-width: 640px) {  /* one setting under the other, so that nothing is off the screen */
+  .settable table { min-width: 0; } .settable tr, .settable td { display: block; }
+  .settable tr { border-bottom: 1px solid var(--line); padding: 6px 0; } .settable tr[hidden] { display: none; }
+  .settable td { border: 0; padding: 2px 0; } .settable td:first-child, .settable td:nth-child(2) { width: auto; }
+}
 .welcome { max-width: 900px; font-size: 15px; line-height: 1.55; } .welcome h3 { border-top: 1px solid var(--line); padding-top: 12px; }
 .welcome a { color: var(--accent); } .welcome pre { overflow-x: auto; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 2px solid var(--c); vertical-align: -2px; margin-right: 4px; }
