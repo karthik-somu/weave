@@ -130,7 +130,7 @@ SETTINGS = [
     Spec("run.session_timeout", "limits", 240, ("int", 1), "After how many minutes without a new note a Session counts as gone."),
     Spec("run.command_timeout", "limits", 900, ("int", 1), "How many seconds a check or set-up command may run."),
     # computers
-    Spec("computers", "computers", [], None, "The other computers that weave may use for this project.", COMMON,
+    Spec("computers.names", "computers", [], None, "The other computers that weave may use for this project.", COMMON,
          lambda api, loom: [n for n in (loom.cfg.get("machine") or {}) if n != "main"] if loom else [], how="weave computers NAME --pair --through PLACE"),
     Spec("computer.work", "computers", "nobody", ("choice", ("on", "off")), "Whether this computer takes work from another one.", ADVANCED, _work,
          words=("computers", "this", "{}")),
@@ -149,7 +149,7 @@ SETTINGS = [
     Spec("copies.folders", "computers", [], None, "The folders that Test copies go into, for each computer.", ADVANCED,
          lambda api, loom: [f"{k}:{v}" for k, v in switch.mine().get("folders", {}).items()], how="weave copies folder COMPUTER:FOLDER"),
     # repos
-    Spec("repos", "repos", [], None, "The repos in this group of repos.", COMMON,
+    Spec("repos.names", "repos", [], None, "The repos in this group of repos.", COMMON,
          lambda api, loom: [r.name for r in loom.repos()[1:]] if loom and loom.ws else [], how="weave settings repos add NAME=FOLDER"),
     Spec("git.base", "repos", "main", "str", "The branch that finished work goes into.", COMMON),
     Spec("git.worktree_dir", "repos", "", "str", "Where weave makes the separate folders it builds Tickets in."),

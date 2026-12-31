@@ -27,7 +27,7 @@ def template_keys() -> set[str]:
 
 # the switches of "Where every command of v0.33 goes" (docs/proposals/v0-34.md) that are settings, with those of this computer
 SWITCHES = ("lock", "paid.claude-code", "paid.codex", "paid.antigravity", "secrets.hidden", "secrets.names", "secrets.tests", "sessions", "base_merge",
-            "token_mode", "orca.allowed", "repos", "computers", "computer.work", "computer.app", "tasks.in_git",
+            "token_mode", "orca.allowed", "repos.names", "computers.names", "computer.work", "computer.app", "tasks.in_git",
             "copies.default", "copies.auto", "copies.main", "copies.folders")
 
 
@@ -66,6 +66,66 @@ class CatalogueTests(SettingsCase):
                 self.assertTrue(s.meaning.endswith(".") and ". " not in s.meaning, s.meaning)
                 self.assertIn("weave ", s.how)
                 self.assertIn(s.level, ("common", "advanced"))
+
+    def test_common_and_advanced(self):
+        common = self.run_("settings")
+        self.assertEqual(common.returncode, 0, common.stderr)
+        self.assertIn("\napprovals\n  autonomy = supervised (default)\n", common.stdout)
+        self.assertIn("gates.plan_approval = on (default)", common.stdout)
+        self.assertIn("weave settings secrets on", common.stdout)
+        self.assertNotIn("gates.max_rework", common.stdout)
+        everything = self.run_("settings", "advanced").stdout
+        for key in template_keys():
+            self.assertIn(f"  {key} = ", everything)
+        self.assertIn("gates.max_rework = 2 (default)", everything)
+        self.set_config("max_rework = 2", "max_rework = 3")
+        self.assertIn("gates.max_rework = 3 (default: 2)", self.run_("settings", "advanced").stdout)
+        outside = self.run_("settings", cwd=self.base)
+        self.assertEqual(outside.returncode, 0, outside.stderr)
+        self.assertIn("No project here", outside.stdout)
+
+
+ON = {"spending": "nothing to change|To put the lock in", "secrets": "Nothing has changed|loom selvage", "merging": "origin isn't on GitHub"}
+
+
+class TopicTests(SettingsCase):
+    def snapshot(self) -> dict:
+        roots = (self.repo / ".orchestrator", self.base / "a home" / ".weave", self.base / "a home" / ".claude")
+        return {str(p): p.read_bytes() for r in roots for p in r.rglob("*") if p.is_file() and p.suffix in (".toml", ".json") and p.name != "STATE.json"}
+
+    def test_topic_or_command(self):
+        quick.fake_bin(quick.bin_of(self.env), "claude")
+        before = self.snapshot()
+        for topic in S.TOPICS:
+            with self.subTest(topic):
+                r = self.person("settings", topic)
+                self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
+                for key, s in S.BY_KEY.items():
+                    (self.assertIn if s.topic == topic else self.assertNotIn)(f"\n  {key} = ", "\n" + r.stdout)
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn("lock: off", self.person("settings", "spending").stdout)                      # what `loom guard` alone showed
+        self.assertIn("Sessions at once", self.person("settings", "limits").stdout)
+        self.assertIn("home:", self.person("settings", "apps").stdout)
+        on = self.person("settings", "spending", "on")
+        self.assertIn("loom guard --on --yes", on.stdout, on.stderr)
+        on = self.person("settings", "secrets", "on")
+        self.assertIn("loom selvage", on.stdout + on.stderr)
+        self.assertNotIn("\n  secrets.hidden = ", on.stdout)
+        self.assertIn("origin isn't on GitHub", self.person("settings", "merging", "on").stdout)
+
+    def test_a_modules_own_row_wins(self):
+        import shutil
+        from test_loom import LOOM
+        scripts = self.base / "app" / "skills" / "weave" / "scripts"
+        shutil.copytree(LOOM.parent, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        (scripts / "phone.py").write_text('ROWS = [("settings phone", "", "news on your phone", 3, False), ("settings leftovers", "", "x", 3, False)]\n'
+                                          'def command(loom, args):\n    print("own:", args)\n')
+        (scripts / "settings.py").write_text((scripts / "settings.py").read_text() + "\n\ndef command(loom, args):\n    print('settings.py:', args)\n")
+        self.SCRIPT = scripts / "loom.py"
+        for words in (["settings", "phone"], ["settings", "leftovers"]):
+            r = self.run_(*words)
+            self.assertEqual(r.stdout, f"own: {words}\n", r.stderr)
+        self.assertEqual(self.run_("settings", "spending").stdout, "settings.py: ['settings', 'spending']\n")
 
 
 if __name__ == "__main__":
