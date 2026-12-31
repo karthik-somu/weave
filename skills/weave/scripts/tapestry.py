@@ -99,7 +99,7 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .vizwrap svg text { fill: var(--ink); font-family: ui-sans-serif, system-ui, sans-serif; }
 .vizwrap svg g.node text[font-size="9.00"] { font-size: 9px; }  /* the sizes Graphviz laid the label out with */
 .vizwrap svg g.node text[font-size="8.00"] { font-size: 8px; fill: var(--muted); }  /* the Type word (ADR-0020) */
-.vizwrap:not(.featwrap) svg g.node path, .vizwrap:not(.featwrap) svg g.node polygon, .vizwrap:not(.featwrap) svg g.node ellipse { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
+.vizwrap:where(:not(.featwrap)) svg g.node path, .vizwrap:where(:not(.featwrap)) svg g.node polygon, .vizwrap:where(:not(.featwrap)) svg g.node ellipse { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
 .vizwrap svg g.node polyline { fill: none; stroke: var(--muted); stroke-width: 1.2; }  /* box3d edges, a note's fold */
 .vizwrap svg g.svc path, .vizwrap svg g.svc polygon { fill: var(--bg); stroke: #2f8f9a; }
 .vizwrap svg g.cluster polygon, .vizwrap svg g.cluster path { fill: none; stroke: var(--muted); stroke-dasharray: 2 4; stroke-width: 1.2; }

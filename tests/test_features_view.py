@@ -675,6 +675,14 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertNotRegex(shell, r'<link[^>]+href=["\']https?://')
         self.assertIn("Viz", page)
 
+    def test_outside_services_keep_their_look(self):
+        """The general box rule must weigh no more than the later rule for Outside services, or it wins over it."""
+        shell = tapestry.render_shell(viz=False)
+        general = shell.index(".vizwrap:where(:not(.featwrap)) svg g.node path, .vizwrap:where(:not(.featwrap)) svg g.node polygon, "
+                              ".vizwrap:where(:not(.featwrap)) svg g.node ellipse {")
+        self.assertGreater(shell.index(".vizwrap svg g.svc path, .vizwrap svg g.svc polygon {"), general)
+        self.assertNotIn(".vizwrap:not(", shell)
+
     def test_forty_features(self):
         states = ["PLANNED", "READY", "IN_PROGRESS", "BLOCKED", "INTEGRATED"]
         feats = []
