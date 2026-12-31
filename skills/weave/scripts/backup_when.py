@@ -460,6 +460,7 @@ def run(
             return Outcome("made", backup=made, checked_at=checked_iso, dropped=tuple(dropped))
     except Exception as exc:
         reason = str(exc) or type(exc).__name__
+        st = st or _load_state(root)        # the lock can fail before the state was read
         should_say = _elapsed(now, mono, st.get("said_at"), st.get("said_mono")) >= DAY
         st["pending_retry"] = True
         st["failed_at"] = now

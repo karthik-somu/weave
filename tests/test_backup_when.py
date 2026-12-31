@@ -519,6 +519,37 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(out2.status, "failed")
         self.assertIn("disk disappeared", out2.note)
 
+    def test_lock_error_is_said_once_and_keeps_history(self):
+        """A lock that can't be opened is said once, again after a day, and the schedule's history stays."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0, m0 = 1_800_000_000.0, 50_000.0
+
+        self.assertEqual(W.run(lm, W.END, now=t0, mono=m0).status, "made")
+        before = W.state(lm)
+
+        # A folder where the lock file belongs: the lock fails, the state can still be written
+        lock = next((self.home_dir / ".weave" / "backup").glob("*.lock"), None)
+        if lock is None:
+            self.skipTest("this system keeps the lock file elsewhere")
+        lock.unlink()
+        lock.mkdir()
+
+        first = W.run(lm, W.END, now=t0 + 60.0, mono=m0 + 60.0)
+        self.assertEqual(first.status, "failed")
+        self.assertNotEqual(first.note, "")
+        second = W.run(lm, W.END, now=t0 + 120.0, mono=m0 + 120.0)
+        self.assertEqual(second.status, "failed")
+        self.assertEqual(second.note, "")
+        after_day = W.run(lm, W.END, now=t0 + 60.0 + W.DAY, mono=m0 + 60.0 + W.DAY)
+        self.assertNotEqual(after_day.note, "")
+
+        kept = W.state(lm)
+        for key in ("last_id", "history", "fingerprint"):
+            self.assertEqual(kept.get(key), before[key], key)
+
     def test_fingerprint_matches_make_coverage(self):
         """Fingerprint change detection matches what backup.make captures (checkouts, records, non-records, stashes)."""
         import json
