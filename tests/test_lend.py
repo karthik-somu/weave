@@ -185,6 +185,15 @@ class ReturnTests(LendCase):
         self.assertIn("'here'", sh("git show weave/auth:src/session_cookie.py", self.repo))
         self.assertIsNone(self.loan())
 
+    def test_a_copy_with_a_ticket_of_its_own_is_refreshed_and_lent_again(self):
+        self.lend()
+        with self.there_now():
+            self.loom("shuttle", "auth/01")                 # its worktree is only there
+        self.loom("lend", "--take", "mini")
+        out = self.tty("spool", "--refresh", "mini", answers="y\n" * 3)
+        self.assertIn("done", out)
+        self.assertIn("is lent to mini", self.loom("lend", "shop", "--to", "mini"))
+
     def second(self):
         """Another Test copy, which holds the Change `shop`."""
         self.loom("spool", "--to", "mini:~/tests2/proj", "--test", "--name", "second", "--go")

@@ -311,7 +311,7 @@ def refresh(loom, a, api, brought: dict | None = None) -> None:
     with contextlib.closing(reach(e, a.to)) as ssh:
         st, changed = looked_at(ssh, e)
         if changed and (work := work_there(ssh, e)) != brought and (not e.get("brought") or e["brought"] != F.hashlib.sha256(json.dumps(work, sort_keys=True).encode()).hexdigest()):
-            say(f"changed in {e['name']} since {e['refreshed']}: {names(changed, 40)}")
+            say(f"changed in {e['name']} since {e['refreshed']}: {names(changed, 12)}")
             for_the_user("a refresh replaces what was changed there")
             if not ask(f"Replace it? What was there is kept beside {e['folder']}, under a dated name."):
                 raise SpoolError("nothing was changed there")
@@ -336,7 +336,7 @@ def remove(loom, a, api) -> None:
     with contextlib.closing(reach(e, a.to)) as ssh:
         _, changed = looked_at(ssh, e)
         if changed:
-            say(f"changed in {e['name']} since {e['refreshed']}, and only there: {names(changed, 40)}")
+            say(f"changed in {e['name']} since {e['refreshed']}, and only there: {names(changed, 12)}")
             for_the_user("that would be lost")
             if not ask(f"Delete {e['folder']} on {e['to']} for good?"):
                 raise SpoolError("nothing was deleted")

@@ -957,6 +957,11 @@ def op_place(q, _):
         if tops[int(i)] not in before:
             continue
         old, new = os.path.join(before[tops[int(i)]], rel), os.path.join(tops[int(i)], rel)
+        tree = os.path.dirname(old)                    # the checkout it was in: a worktree that isn't here any more takes its files with it
+        while len(tree) > len(before[tops[int(i)]]) and not os.path.lexists(os.path.join(tree, ".git")):
+            tree = os.path.dirname(tree)
+        if not os.path.lexists(os.path.join(tops[int(i)], under(tree, before[tops[int(i)]]), ".git")):
+            continue
         if os.path.lexists(old) and not os.path.lexists(new):
             j["kept"].append([old, new])
             save(journal, j)
