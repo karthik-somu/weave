@@ -9474,6 +9474,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("lend"); p.add_argument("change", nargs="?"); p.add_argument("--to", default="", metavar="COPY"); p.add_argument("--idea", metavar="NAME")
     p.add_argument("--areas", default="", metavar="COMPONENT,…"); p.add_argument("--back", nargs="*", metavar="COPY"); p.add_argument("--take", metavar="COPY")
     p.add_argument("--away", action="store_true", help="with --take: don't try to reach it"); p.add_argument("--widen", nargs="?", const="", metavar="COPY")
+    p.add_argument("--suggest", action="store_true", help="show which Changes can be built at once and on which copy")
+    p.add_argument("--yes", action="store_true", help="with --suggest: lend every suggested Change")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
     sp.add_parser("skein")
     p = sp.add_parser("watch"); p.add_argument("ticket", nargs="?", default="", help="its id, or part of it")
