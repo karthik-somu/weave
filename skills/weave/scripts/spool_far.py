@@ -7,6 +7,7 @@ Everything it answers is a file name, a count, a size, a hash or a fixed word. T
 quote a remote's address or a file's content, never leaves this file.
 """
 import contextlib
+import fnmatch
 import hashlib
 import json
 import os
@@ -389,10 +390,11 @@ def changed_since(rec, tops, seen=None):
     if event_count(tops[0]) != rec["events"]:
         out.append("weave's history")
     out += [f"weave's history in {k.rstrip('/')}" for k, n in kids.items() if event_count(os.path.join(tops[0], k)) != n]
-    left, n, stays = dict(rec["files"]), 0, set(rec.get("links_left", []))
+    stays, quiet = set(rec.get("links_left", [])), set(rec.get("ignored", []))         # `ignored`: test output and settings, which are no work
+    left, n = {k: v for k, v in rec["files"].items() if k not in quiet}, 0
     for i, top in enumerate(tops):
         for rel, v in (walk(top, i == 0)["files"] if os.path.isdir(top) else {}).items():
-            if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)) or f"{i}/{rel}" in stays:
+            if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)) or f"{i}/{rel}" in stays or f"{i}/{rel}" in quiet:
                 continue
             was = left.pop(f"{i}/{rel}", None)
             if was is None and rec.get("tracked"):
@@ -1115,7 +1117,12 @@ def op_finish(q, _):
     else:
         save(os.path.join(orch, "move.json"), {"id": q["id"], "role": "new", "at": q["date"], "checked": True, "from": q["from"]})
     if q.get("copy"):
+        if q.get("secret"):             # what it had of its own stays in it, so it may hold secrets that weave didn't send
+            names = [k.rsplit("/", 1)[-1] for k in ignored_files(tops)]
+            q["copy"]["secrets"] = bool(q["copy"].get("secrets")) or any(fnmatch.fnmatch(n, g) for n in names for g in q["secret"] if not n.endswith(tuple(q["shared"])))
         set_copy(tops[0], [at(tops, r) for r in q["repos"]], q["copy"])
+    if q.get("copies") is not None:
+        save(os.path.join(orch, "copies.json"), {"copies": q["copies"]})
     if q["mode"] == "in-place":
         for new, old in j.get("moved", []):
             if os.path.isdir(old) and os.path.isdir(new):
@@ -1137,6 +1144,32 @@ def op_setup(q, _):
     r = subprocess.run([sys.executable, q["weave"], "spool", "--set-up"], cwd=the_folder(q["folder"]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL)
     return {"rows": [x[7:].strip() for x in decode(r.stdout).splitlines() if x.startswith("setup: ")], "code": r.returncode}
+
+
+def op_turn(q, _):
+    """Make this copy the Live one, or a Test copy. The first write decides it; the rest only follows from it, so it is safe to run twice."""
+    folder = the_folder(q["folder"])
+    orch, tops, c = os.path.join(folder, ".orchestrator"), the_tops(folder, q["wts"]), q["copy"]
+    now = load(copy_file(folder))
+    if now.get("id") != c["id"]:
+        raise Far("the folder there isn't the copy this switch began with, so nothing was changed in it")
+    if q.get("record"):
+        os.makedirs(os.path.join(orch, "moves"), mode=0o700, exist_ok=True)
+        save(os.path.join(orch, "moves", f"{q['record']['id']}.json"), q["record"])
+    if q.get("copies") is not None:
+        save(os.path.join(orch, "copies.json"), {"copies": q["copies"]})
+    save(copy_file(folder), c)
+    set_copy(folder, [at(tops, r) for r in q["repos"]], c)
+    save(os.path.join(orch, "move.json"), q["move"])
+    if c["kind"] == "test":
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(orch, "copies.json"))
+    drop_records(folder, tops, q["repos"], q["move"]["id"], q["ends"])
+    return {}
+
+
+def op_copies(q, _):
+    return {"copies": load(os.path.join(the_folder(q["folder"]), ".orchestrator", "copies.json")).get("copies", [])}
 
 
 def op_state(q, _):

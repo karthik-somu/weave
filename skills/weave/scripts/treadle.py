@@ -844,6 +844,24 @@ def finish(loom, reason: str, last: list[str]) -> None:
     system.timer_remove()
 
 
+def stop(loom, reason: str) -> bool:
+    """End the run that goes on here, if there is one, and take its timer away. Sessions that run now finish."""
+    if not U.active(loom):
+        return False
+    with loom.lock():
+        loom.event("queue-end", None, reason=reason)
+        loom.rebuild(promote=False)
+    give_back(loom)
+    return True
+
+
+def give_back(loom) -> None:
+    """This computer's queue is free again, if this project had it."""
+    if Path(claimed().get("root") or loom.root) == loom.root:
+        claim_path().unlink(missing_ok=True)
+        system.timer_remove()
+
+
 def step(loom, api) -> None:
     """One start of the Queue script."""
     loom = loom.top
@@ -861,7 +879,8 @@ def step(loom, api) -> None:
                     system.timer_remove()
             return
         if copies.test_copy(loom):
-            return print("this is a Test copy of the project: nothing done")
+            give_back(loom)
+            return print("this is a Test copy of the project now: nothing done, and its timer is gone")
         if run["until"] and time.time() >= run["until"]:
             return finish(loom, "its end time has passed", [])
         if p := loom.paused():
@@ -1203,14 +1222,8 @@ def command(loom, a, api) -> None:
             raise
         return None
     if a.stop:
-        if not U.active(loom):
+        if not stop(loom, "you stopped it"):
             raise api.LoomError("no Unattended run goes on here")
-        with loom.lock():
-            loom.event("queue-end", None, reason="you stopped it")
-            loom.rebuild(promote=False)
-        if Path(claimed().get("root") or loom.root) == loom.root:
-            claim_path().unlink(missing_ok=True)
-            system.timer_remove()
         return print("The run is over and its timer is gone. Sessions that run now finish; /weave-run collects them.")
     if a.timer:
         return timer(loom, api)

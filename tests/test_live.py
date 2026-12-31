@@ -1,0 +1,143 @@
+"""Which copy is the Live one, and changing it (v0.33, ADR-0047)."""
+import unittest
+from pathlib import Path
+
+import quick
+import spool_far as F
+from test_copies import TestCopyCase
+from test_loom import LOOM, sh
+from test_spool import SECRET
+
+
+class LiveCase(TestCopyCase):
+    def setUp(self):
+        super().setUp()
+        (self.base / ".claude/skills").mkdir(parents=True, exist_ok=True)
+        quick.folder_link(self.base / ".claude/skills/weave", LOOM.parent.parent)          # weave is installed on this computer too
+
+    def switch(self, *args, answers="y\n" * 8, **kw):
+        return self.tty("spool", "--live", *args, answers=answers, **kw)
+
+    def far_switch(self, *args, answers="y\n" * 8, **kw):
+        """The same from the other computer, which reaches this one as `mac`."""
+        return self.tty("spool", "--live", *args, answers=answers, cwd=self.test, home=self.far, env={"FAR_HOME": str(self.base)}, **kw)
+
+    def kinds(self):
+        return self.kind(self.repo), self.kind(self.test)
+
+    def known(self, repo: Path) -> list[str]:
+        return [c["name"] for c in F.load(str(repo / ".orchestrator/copies.json")).get("copies", [])]
+
+
+class SwitchTests(LiveCase):
+    def test_the_test_copy_becomes_the_live_one_with_everything(self):
+        self.make()
+        sh("git add -A && git commit -qm later && git branch idea && echo loose > loose.txt", self.repo)
+        out = self.switch("mini")
+        self.assertEqual(self.kinds(), ("test", "live"))
+        self.assertEqual(sh("git rev-parse HEAD idea", self.test), sh("git rev-parse HEAD idea", self.repo))
+        self.assertTrue((self.test / "loose.txt").exists())
+        self.assertIn(SECRET, (self.test / ".env").read_text())         # asked for by name
+        self.assertTrue((self.test / "out/log.txt").exists())
+        self.assertIn(".env", out)
+        self.assertEqual((self.pushes(self.repo), self.pushes(self.test)), (False, True))
+        self.assertEqual((self.known(self.repo), self.known(self.test)), ([], ["main"]))
+        self.assertIn("No agent works in this copy", self.note(self.repo))
+        self.assertIn("safe to delete", out)
+
+    def test_only_the_user_switches(self):
+        self.make()
+        self.assertIn("in your own terminal", self.loom("spool", "--live", "mini", ok=False))
+        self.assertEqual(self.kinds(), ("live", "test"))
+
+    def test_work_of_both_copies_is_joined(self):
+        self.make()
+        sh("git add -A && git commit -qm 'here' && echo a > here.txt", self.repo)
+        sh("git add -A && echo b > there.txt && git add there.txt && git commit -qm 'there' && echo c > loose.txt", self.test)
+        self.switch("mini")
+        self.assertEqual(self.kinds(), ("test", "live"))
+        log = sh("git log --format=%s", self.test)
+        self.assertIn("here", log)
+        self.assertIn("there", log + sh("git branch -a", self.test))
+        self.assertTrue((self.test / "here.txt").exists())
+        self.assertIn("weave-saved/", sh("git branch", self.test))      # edits nobody committed there
+        self.assertFalse((self.repo / "there.txt").exists())            # the old Live copy keeps what it had
+
+    def test_from_the_other_computer(self):
+        self.make()
+        sh("git add -A && git commit -qm later", self.repo)
+        (self.test / "found.txt").write_text("a bug\n")
+        out = self.far_switch("--to", f"mac:{self.repo}")
+        self.assertEqual(self.kinds(), ("test", "live"))
+        self.assertEqual(sh("git rev-parse HEAD", self.test), sh("git rev-parse HEAD", self.repo))
+        self.assertIn(SECRET, (self.test / ".env").read_text())
+        self.assertIn("weave-saved/", sh("git branch", self.test))
+        self.assertEqual(self.known(self.test), ["main"])
+        self.assertIn("safe to delete", out)
+
+    def test_it_works_every_time(self):
+        self.make()
+        self.switch("mini")
+        sh("git add -A && git commit -qm second", self.test)
+        self.far_switch("main", "--to", f"mac:{self.repo}")
+        self.assertEqual(self.kinds(), ("live", "test"))
+        self.assertEqual(sh("git rev-parse HEAD", self.test), sh("git rev-parse HEAD", self.repo))
+        self.assertEqual((self.known(self.repo), self.known(self.test)), (["mini"], []))
+        (self.repo / "third.txt").write_text("3")
+        self.switch("mini")
+        self.assertTrue((self.test / "third.txt").exists())
+        self.assertEqual((self.pushes(self.repo), self.pushes(self.test)), (False, True))
+
+    def test_a_break_leaves_one_live_copy_and_a_rerun_goes_on(self):
+        self.make()
+        for op, how in (("recv", "half"), ("place", "after"), ("finish", "after")):
+            with self.subTest(op):
+                self.trouble(op, how)
+                self.switch("mini", ok=False)
+                self.assertEqual(self.kinds(), ("live", "test"))
+                self.assertTrue(self.pushes(self.repo))
+        self.trouble("turn", "before")                          # the old one has let go, the new one doesn't know yet
+        self.switch("mini", ok=False)
+        self.assertEqual(self.kinds(), ("test", "test"))
+        self.switch("mini")
+        self.assertEqual(self.kinds(), ("test", "live"))
+        self.assertEqual(self.known(self.test), ["main"])
+
+    def test_both_have_an_env_file_and_the_user_picks_by_name(self):
+        self.make()
+        (self.test / ".env").write_text(f"API_KEY={SECRET}9\nONLY_THERE=1\n")
+        out = self.switch("mini", answers="y\nk\ni\n" + "y\n" * 6)
+        self.assertIn("API_KEY", out)
+        self.assertEqual((self.test / ".env").read_text(), f"API_KEY={SECRET}\nONLY_THERE=1\n")
+
+    def test_a_secret_that_stays_is_named_as_missing(self):
+        self.make()
+        out = self.switch("mini", answers="n\n" + "y\n" * 6)
+        self.assertFalse((self.test / ".env").exists())
+        self.assertNotIn("safe to delete", out)
+        self.assertIn(".env", out.partition("only here")[2])
+
+    def test_the_other_test_copies_are_known_to_the_new_live_copy(self):
+        self.make()
+        self.loom("spool", "--to", "mini:~/tests/second", "--test", "--name", "second", "--go")
+        self.switch("mini")
+        self.assertEqual(self.known(self.test), ["second", "main"])
+        (self.test / "newest.txt").write_text("x")
+        self.far_loom("spool", "--refresh", "second", cwd=self.test)
+        self.assertTrue((self.far / "tests/second/newest.txt").exists())
+
+    def test_a_refresh_keeps_the_note_right_about_secrets(self):
+        self.make()
+        (self.test / ".env").write_text(f"API_KEY={SECRET}\n")
+        self.tty("spool", "--refresh", "mini", answers="y\n")
+        self.assertIn("it holds some", self.note(self.test))
+
+
+class MoveTests(LiveCase):
+    def test_a_move_lists_the_old_copy_as_a_test_copy(self):
+        self.go()
+        self.assertEqual(self.known(self.there), ["main"])
+
+
+if __name__ == "__main__":
+    unittest.main()

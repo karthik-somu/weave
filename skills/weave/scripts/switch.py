@@ -18,6 +18,7 @@ from pathlib import Path
 
 import copies as C
 import helper
+import live
 import spool as S
 import spool_far as F
 import textio as T
@@ -53,6 +54,31 @@ def keep(loom, e: dict | None, gone: str = "") -> None:
         at = next((i for i, c in enumerate(rows) if c["name"] == e["name"]), len(rows))
         rows[at:at + 1] = [e]
     F.save(list_file(loom), {**d, "copies": rows})
+
+
+def slug(target: str) -> str:
+    return re.sub(r"[^a-z0-9-]+", "-", target.split("@")[-1].lower()).strip("-")[:30] or "copy"
+
+
+def free(loom, name: str) -> str:
+    """This name, or the next one that no copy has."""
+    have, n, x = {c["name"] for c in listed(loom)}, 2, name
+    while x in have:
+        x, n = f"{name}-{n}", n + 1
+    return x
+
+
+def own(loom) -> dict:
+    """What the Live copy says of itself. The first copy ever made of a project gives it a name and an id."""
+    if not C.state(loom):
+        F.set_copy(str(loom.root), [], {"kind": C.LIVE, "id": C.new_id(), "name": "main", "at": today()})
+    return C.state(loom)
+
+
+def as_test(loom, here, c: dict, mid: str, to: str = "", folder: str = "") -> dict:
+    """This copy as the new Live copy lists it. `to`: how that one reaches it, when it is known."""
+    return {"name": free(loom, c["name"]), "id": c["id"], "to": to, "folder": folder or F.slash(str(loom.root)), "wts": here.specs, "base": mid,
+            "at": c["at"], "refreshed": now(), "secrets": split_files(loom, here)[1]}
 
 
 def mine_file() -> Path:
@@ -154,7 +180,7 @@ def staying(here, go: list[str]) -> list[str]:
 
 def make(loom, a, api) -> None:
     target, folder = S.split_target(a.to)
-    name = a.name or ("beside" if target == S.HERE else re.sub(r"[^a-z0-9-]+", "-", target.split("@")[-1].lower()).strip("-"))
+    name = a.name or ("beside" if target == S.HERE else slug(target))
     if not NAME.fullmatch(name):
         raise SpoolError("a copy's name has small letters, digits and `-` only")
     if any(c["name"] == name for c in listed(loom)):
@@ -207,22 +233,20 @@ def prepared(loom, e: dict, ask_more: bool):
 
 def put(loom, here, ssh, d: dict, e: dict, how: str, go: list[str]) -> dict:
     """Deliver this copy's work to a Test copy, and write down where the two part."""
-    mid = e.get("making") or uuid.uuid4().hex[:12]
-    e.update(folder=d["folder"], wts=here.specs, secrets=go, making=mid)
+    mid = uuid.uuid4().hex[:12]
+    own(loom)
+    e.update(folder=d["folder"], wts=here.specs, secrets=go)
     state = {"kind": C.TEST, "id": e["id"], "name": e["name"], "at": e["at"], "refreshed": now(), "secrets": bool(go), "base": mid,
              "live": {"name": F.platform.node(), "to": "", "folder": F.slash(str(loom.root))}, "beside": e["to"] == S.HERE}
-    base, own = here.stay, {f"0/.orchestrator/moves/{mid}.json", "0/.orchestrator/moves"}
-    here.stay = lambda: base() - own               # of weave's records of copies, only the one of this copy goes along
+    base, records = here.stay, {f"0/.orchestrator/moves/{mid}.json", "0/.orchestrator/moves"}
+    here.stay = lambda: base() - records               # of weave's records of copies, only the one of this copy goes along
     try:
         got = S.deliver(loom, here, ssh, d, mid, how, state)
     except BaseException:
         S.forget(loom, here, mid)
         raise
     F.drop_records(str(loom.root), here.tops, list(here.repos), mid, got["ends"])
-    e.pop("making")
     keep(loom, {**e, "base": mid, "refreshed": state["refreshed"], "system": here.far})
-    if not C.state(loom):
-        F.set_copy(str(loom.root), [], {"kind": C.LIVE, "id": C.new_id(), "name": F.platform.node(), "at": today()})
     return got
 
 
@@ -231,6 +255,16 @@ def now() -> str:
 
 
 # ---------------------------------------------------------------- refresh and remove
+
+def reach(e: dict, to: str = "", **kw) -> S.Ssh:
+    """The computer a copy is on. A copy that this one was made from is known by its folder only, until the user says how to reach it."""
+    if to:
+        target, folder = S.split_target(to)
+        e.update(to=target, folder=folder or e["folder"])
+    if not e["to"]:
+        raise SpoolError(f"weave doesn't know how to reach the computer that {e['name']} is on. Add what ssh accepts and the folder: `--to COMPUTER:{e['folder']}`")
+    return S.connect(e["to"], batch=not S.terminal(), **kw)
+
 
 def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
     """(the copy's own state, the files changed there since the last refresh). Refuses a folder that isn't that copy."""
@@ -248,7 +282,7 @@ def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
 def refresh(loom, a, api) -> None:
     e = entry(loom, a.refresh)
     here, go = prepared(loom, e, a.secrets)
-    with contextlib.closing(S.connect(e["to"], batch=not S.terminal())) as ssh:
+    with contextlib.closing(reach(e, a.to)) as ssh:
         _, changed = looked_at(ssh, e)
         if changed:
             say(f"changed in {e['name']} since {e['refreshed']}: {names(changed, 40)}")
@@ -272,7 +306,7 @@ def remove(loom, a, api) -> None:
         for_the_user("this only forgets the copy")
         forget(loom, e)
         return say(f"{e['name']} is off the list. Nothing was deleted")
-    with contextlib.closing(S.connect(e["to"], batch=not S.terminal())) as ssh:
+    with contextlib.closing(reach(e, a.to)) as ssh:
         _, changed = looked_at(ssh, e)
         if changed:
             say(f"changed in {e['name']} since {e['refreshed']}, and only there: {names(changed, 40)}")
@@ -305,6 +339,9 @@ def act(loom, a, api) -> bool:
     """The parts of `loom spool` that are about copies. False when it is something else."""
     if a.folder:
         set_folder(a.folder)
+    elif a.live is not None:
+        with S.only_one(loom):
+            live.act(loom, a, api)
     elif C.test_copy(loom):
         return False
     elif a.copies:

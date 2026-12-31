@@ -611,6 +611,28 @@ def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, ap
 
     say("\nbuilding the joined copy beside this one …")
     F.save(state, {"id": mid, "to": to, "stage": "building", "at": today()})
+    b, tops, saved, again = assemble(loom, here, mine, diff, env, ans, work, api)
+    new = b.loom
+    F.drop_snapshots([b.path(k) for k in b.shared], mid)
+    for m in split_records(new):
+        F.drop_snapshots([b.path(k) for k in b.shared], m)
+    system.rmtree(new.orch / "moves", ignore_errors=True)
+
+    # both copies must still be what was read; then only renames are left
+    if plain(F.survey(here.tops, False)) != plain(mine):
+        raise SpoolError("this copy changed while the joined one was built. Close what writes in it")
+    if plain(ssh.call("survey", folder=folder, wts=here.specs, hashes=False)) != plain(sv):
+        raise SpoolError(f"the copy on {ssh.target} changed while the joined one was built. Close what writes in it there")
+    F.save(os.path.join(work, "read.json"), work_in(sv))
+    st = {"id": mid, "to": to, "stage": "swapping", "at": today(), "folder": folder, "wts": here.specs, "there": sv["tops"], "back": here.tops[0],
+          "closing": report(b, diff, saved, again, here)}
+    let_go(loom, here.tops, "spool", "--to", to, "--rejoin", "--go")
+    swap(work, here, tops, mine["repos"], F.survey(tops, False)["repos"], st)
+    finish(type(loom)(root=here.tops[0]), ssh, work, st)
+
+
+def assemble(loom, here, mine: dict, diff: D.Diff, env: dict, ans: Answers, work: str, api) -> tuple[B.Build, list[str], list[str], dict]:
+    """The joined copy, built and tested in a folder of its own: (its Build, its folders, saved branches, plans to approve again)."""
     name = os.path.basename(here.tops[0])
     tops = tops_in(work, name, "new", here.specs)
     system.rmtree(os.path.join(work, "new"), ignore_errors=True)
@@ -639,25 +661,10 @@ def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, ap
     again = b.record()
     b.finish_records()
     b.drop_refs()
-    F.drop_snapshots([b.path(k) for k in b.shared], mid)
-    for m in split_records(new):
-        F.drop_snapshots([b.path(k) for k in b.shared], m)
-    system.rmtree(new.orch / "moves", ignore_errors=True)
     for key in b.t.repos:
         if os.path.isdir(os.path.join(b.path(key), ".git")) and F.git(b.path(key), "fsck", "--connectivity-only", "--no-dangling", check=False) is None:
             raise SpoolError(f"git fsck found something missing in {'the joined copy' if key == '0/.' else key[2:]}, so it wasn't put in place")
-
-    # both copies must still be what was read; then only renames are left
-    if plain(F.survey(here.tops, False)) != plain(mine):
-        raise SpoolError("this copy changed while the joined one was built. Close what writes in it")
-    if plain(ssh.call("survey", folder=folder, wts=here.specs, hashes=False)) != plain(sv):
-        raise SpoolError(f"the copy on {ssh.target} changed while the joined one was built. Close what writes in it there")
-    F.save(os.path.join(work, "read.json"), work_in(sv))
-    st = {"id": mid, "to": to, "stage": "swapping", "at": today(), "folder": folder, "wts": here.specs, "there": sv["tops"], "back": here.tops[0],
-          "closing": report(b, diff, saved, again, here)}
-    let_go(loom, here.tops, "spool", "--to", to, "--rejoin", "--go")
-    swap(work, here, tops, mine["repos"], F.survey(tops, False)["repos"], st)
-    finish(type(loom)(root=here.tops[0]), ssh, work, st)
+    return b, tops, saved, again
 
 
 def report(b: B.Build, diff: D.Diff, saved: list[str], again: dict[str, list[str]], here) -> list[str]:

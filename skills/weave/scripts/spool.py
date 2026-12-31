@@ -27,6 +27,7 @@ import copies
 import harness as H
 import io
 import leads
+import redact
 import runtime
 import spool_far as F
 import system
@@ -1362,8 +1363,10 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
     def placed(before: list[str], finish: dict) -> None:
         F.save(str(pending), {"id": mid, "to": to, "folder": folder, "stage": "placed", "at": today(), "ends": finish["ends"], "before": before, "finish": finish,
                               "volumes": names_, "carried": len(extras), "weave": weave, "python": ssh.python, "behind": behind})
-    copy = {"kind": copies.LIVE, "id": copies.new_id(), "name": to, "at": today()}
-    got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed)
+    copy = {"kind": copies.LIVE, "id": copies.new_id(), "name": switch.free(loom, switch.slug(ssh.target)), "at": today()}
+    old = switch.own(loom)
+    known = [*switch.listed(loom), switch.as_test(loom, here, old, mid)]
+    got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed, known=known)
     # only now is this the old copy
     lock(loom, here, mid, to, folder, names_, got["ends"])
     pending.unlink(missing_ok=True)
@@ -1376,12 +1379,15 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
 
 
 def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict, extras: list[dict] = (), no_snap: set[str] = frozenset(),
-            vols: dict | None = None, placed_=lambda before, finish: None) -> dict:
+            vols: dict | None = None, placed_=lambda before, finish: None, whole: bool | None = None, ends: list[str] | None = None, known: list | None = None) -> dict:
     """Put this project's files there, checked one by one, and say in that copy what it is (`copy`). Until the last step nothing there
-    is replaced, and a break leaves both copies as they were. For a Test copy the work here goes on, so later changes are no fault."""
-    folder, tops, live = d["folder"], d["tops"], copy["kind"] == copies.LIVE
+    is replaced, and a break leaves both copies as they were. For a Test copy the work here goes on, so later changes are no fault.
+    `whole`: it takes everything, to become the Live copy. `ends`: the Split record is written already, for these two folders.
+    `known`: the Test copies the new copy knows of."""
+    folder, tops, live = d["folder"], d["tops"], copy["kind"] == copies.LIVE if whole is None else whole
     staging = F.staging_of(folder, mid)
-    ends = [f"{F.computer_id()}:{F.slash(str(loom.root))}", f"{ssh.call('id')['id']}:{F.slash(folder)}"]
+    split = ends is None
+    ends = ends or [f"{F.computer_id()}:{F.slash(str(loom.root))}", f"{ssh.call('id')['id']}:{F.slash(folder)}"]
     # 1. the files, then whatever changed while they were on their way
     say("listing this copy …")
     man = here.listing()
@@ -1406,9 +1412,9 @@ def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict,
             raise SpoolError(f"these files keep changing: {names(map(far_label, diff))}. Close what writes them")
     # 2. the last things written before the two copies part
     with loom.lock():
-        if live and not any(e.get("ev") == "move" and (e.get("data") or {}).get("id") == mid for e in loom.events()[0]):
+        if live and split and not any(e.get("ev") == "move" and (e.get("data") or {}).get("id") == mid for e in loom.events()[0]):
             loom.event("move", None, id=mid)
-    for x in make_split(loom, here, mid, ends, extras, no_snap):
+    for x in make_split(loom, here, mid, ends, extras, no_snap) if split else []:
         say(f"  {x}")
     now = here.listing()
     ours = lambda k: F.in_git(k) or k.startswith("0/.orchestrator/moves") or k == "0/.orchestrator/events.jsonl"  # noqa: E731
@@ -1455,7 +1461,7 @@ def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict,
                              f"Until then, don't delete {staging}") from None
         raise
     finish = {"staging": staging, "tops": tops, "id": mid, "mode": how, "date": today(), "repos": list(here.repos), "ends": ends, "from": F.platform.node(),
-              "wts": here.specs, "copy": copy}
+              "wts": here.specs, "copy": copy, "copies": known, **({} if live else {"secret": wtsetup.SECRET_GLOBS, "shared": redact.NOT_REAL})}
     placed_(placed["before"], finish)
     fin = ssh.call("finish", **finish)
     return {"ends": ends, "before": fin["before"], "kept": placed["kept"], "volumes": volumes_done}
@@ -1466,7 +1472,7 @@ def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], e
     F.save(str(move_file(loom)), {"id": mid, "role": "old", "locked": True, "at": today(), "to": split_target(to)[0], "folder": folder,
                                   "wts": here.specs, "volumes": volumes})      # an older weave sees a Locked copy, and accepts no work here
     F.set_copy(str(loom.root), [F.at(here.tops, k) for k in here.repos], {
-        "kind": copies.TEST, "id": copies.state(loom).get("id") or copies.new_id(), "name": F.platform.node(), "at": today(), "refreshed": today(),
+        "kind": copies.TEST, "id": switch.own(loom)["id"], "name": switch.own(loom)["name"], "at": today(), "refreshed": today(),
         "live": {"name": split_target(to)[0], "to": split_target(to)[0], "folder": folder}, "secrets": True})
     with contextlib.suppress(Exception):       # STATUS.md and the dashboard say it moved; the lock doesn't depend on them
         loom.rebuild(promote=False)
