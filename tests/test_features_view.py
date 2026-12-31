@@ -81,6 +81,36 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertIn("S.features_view", html)
         self.assertIn('data-lens="features"', html)
 
+    def test_box_and_state(self):
+        old_auth = make_feature("old-auth", "Legacy login", tickets=["old-auth/01"])
+        old_auth["page"]["joined_to"] = "auth"
+        state = sample_state(
+            features=[
+                make_feature("auth", "User login", tickets=["auth/01"]),
+                make_feature("billing", "Card billing", tickets=["billing/01"]),
+                make_feature("search", "Fast search", tickets=["search/01"], done=True, merged=True),
+                old_auth,
+            ],
+            tickets={
+                "auth/01": {"id": "auth/01", "feature": "auth", "title": "Login", "state": "IN_PROGRESS", "deps": [], "owns": ["auth/a.py"]},
+                "billing/01": {"id": "billing/01", "feature": "billing", "title": "Charge", "state": "BLOCKED", "deps": [], "owns": ["pay/b.py"]},
+                "search/01": {"id": "search/01", "feature": "search", "title": "Index", "state": "INTEGRATED", "deps": [], "owns": ["search/c.py"]},
+                "old-auth/01": {"id": "old-auth/01", "feature": "old-auth", "title": "Old", "state": "INTEGRATED", "deps": [], "owns": ["auth/old.py"]},
+            },
+        )
+        fv = features_view.build(state)
+        self.assertEqual([f["slug"] for f in fv["features"]], ["auth", "billing", "search"])
+        by_slug = {f["slug"]: f for f in fv["features"]}
+        self.assertEqual(by_slug["auth"]["state_label"], "in progress")
+        self.assertEqual(by_slug["billing"]["state_label"], "blocked")
+        self.assertEqual(by_slug["search"]["state_label"], "merged")
+        for f in fv["features"]:
+            self.assertTrue(f["color"])
+            self.assertIn(f["title"], fv["dot"])
+            self.assertIn(f["state_label"], fv["dot"])
+            self.assertIn(f'class="feat state-{f["state"]}"', fv["dot"])
+        self.assertNotIn("Legacy login", fv["dot"])
+
 
 if __name__ == "__main__":
     unittest.main()
