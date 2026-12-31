@@ -164,6 +164,13 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .btn { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
 .btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .dtree ul { margin: 2px 0; padding-left: 18px; }
+.settopic h3 { font-size: 14px; margin: 0 0 6px; }
+.settable { overflow-x: auto; }
+.settable table { min-width: 560px; table-layout: fixed; }
+.settable td:first-child { width: 48%; } .settable td:nth-child(2) { width: 22%; }
+.settable td { overflow-wrap: anywhere; }
+.settopic summary { cursor: pointer; padding: 6px 0 2px; }
+#setq { width: min(420px, 100%); }
 .welcome { max-width: 900px; font-size: 15px; line-height: 1.55; } .welcome h3 { border-top: 1px solid var(--line); padding-top: 12px; }
 .welcome a { color: var(--accent); } .welcome pre { overflow-x: auto; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 2px solid var(--c); vertical-align: -2px; margin-right: 4px; }

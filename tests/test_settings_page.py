@@ -77,6 +77,44 @@ class SettingsPageTests(PageCase):
                 self.assertIn(s.meaning.lower(), page.rows[key]["find"])
         self.assertIn(("input", "search"), [(t, a.get("type")) for t, a in page.tags])
 
+    def test_view_only(self):
+        before = self.files()
+        html, state = self.written()
+        page = Page(tapestry.read_state(state)["settings_page"])
+        tags = {t for t, _ in page.tags}
+        self.assertEqual(tags & {"form", "button", "select", "textarea", "a", "label"}, set())
+        self.assertEqual([a.get("type") for t, a in page.tags if t == "input"], ["search"])
+        self.assertEqual([k for _, a in page.tags for k in a if k.startswith("on") or k == "contenteditable"], [])
+        script = html[html.index("TABS.settings"):html.index("/* v0.32: everything still to do")]
+        for way_out in ("fetch(", "XMLHttpRequest", "sendBeacon", "location", "<button", "<form", ".submit("):
+            self.assertNotIn(way_out, script)
+        self.assertEqual(self.files(), before)
+
+    def test_no_secret_values(self):
+        in_file, in_env = "Zq7-made-up-9Xv2Lm4Pc", "Hk3-made-up-5Tn8Rw1Ys"
+        (self.repo / ".env").write_text(f"SERVICE_TOKEN={in_file}\n", encoding="utf-8")
+        with self.cfg.open("a", encoding="utf-8") as fh:        # a secret that stands in a setting by mistake
+            fh.write(f'\n[verify]\nsuite = ["check --key {in_file}", "check {in_env}"]\n')
+        html, state = self.written(SERVICE_API_KEY=in_env)
+        for name, text in (("dashboard.html", html), ("state.js", state)):
+            for value in (in_file, in_env):
+                with self.subTest(name, value=value[:3]):
+                    self.assertNotIn(value, text)
+        self.assertIn("[redacted: SERVICE_TOKEN]", Page(tapestry.read_state(state)["settings_page"]).rows["verify.suite"]["text"])
+
+    def test_narrow(self):
+        html, state = self.written()
+        page = Page(tapestry.read_state(state)["settings_page"])
+        inside: list[tuple[str, str]] = []
+        for tag, attrs in page.tags:
+            if tag in ("div", "table"):
+                inside.append((tag, attrs.get("class", "")))
+        tables = [i for i, (tag, _) in enumerate(inside) if tag == "table"]
+        self.assertTrue(tables)
+        for i in tables:
+            self.assertEqual(inside[i - 1], ("div", "settable"))
+        self.assertRegex(html, r"\.settable \{[^}]*overflow-x: auto")
+
 
 if __name__ == "__main__":
     unittest.main()
