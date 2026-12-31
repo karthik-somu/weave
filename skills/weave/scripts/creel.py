@@ -401,6 +401,12 @@ def held_lines(loom, only=None) -> list[str]:
             if (only is None or r.mark(i) in only) and r.ticket(i).state not in U.FINAL]
 
 
+def before_a_run(loom, tickets) -> None:
+    """Said with what a run would do: the Tickets of it that wait for the user, and the offer."""
+    for x in held_lines(loom, tickets) + offer(loom):
+        print(x)
+
+
 # ---------------------------------------------------------------- the command
 
 def is_person() -> bool:
