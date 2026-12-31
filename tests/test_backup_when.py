@@ -324,6 +324,50 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(after_hour.status, "made")
         self.assertEqual(len(backup.listed(self.place)), 2)
 
+    def test_nested_untracked_repo_change_triggers_backup(self):
+        """Edits in an untracked nested git repo (and a repo nested inside it) count as changes."""
+        import backup_when as W
+
+        def init_nested(folder: Path, filename: str, content: str) -> None:
+            folder.mkdir(parents=True, exist_ok=True)
+            for cmd in (
+                ["git", "init", "-q"],
+                ["git", "config", "user.name", "Test User"],
+                ["git", "config", "user.email", "test@example.com"],
+            ):
+                subprocess.run(cmd, cwd=folder, check=True, env=self.env)
+            (folder / filename).write_text(content, encoding="utf-8")
+            subprocess.run(["git", "add", filename], cwd=folder, check=True, env=self.env)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=folder, check=True, env=self.env)
+
+        vendor = self.repo / "vendor"
+        init_nested(vendor, "f.txt", "v1\n")
+        deep = vendor / "sub"
+        init_nested(deep, "g.txt", "g1\n")
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0 = 1_800_000_000.0
+
+        first = W.run(lm, W.END, now=t0)
+        self.assertEqual(first.status, "made")
+
+        # Nothing changed yet
+        still = W.run(lm, W.END, now=t0 + 60.0)
+        self.assertEqual(still.status, "unchanged")
+
+        # Edit inside the untracked nested repo
+        (vendor / "f.txt").write_text("v2\n", encoding="utf-8")
+        second = W.run(lm, W.END, now=t0 + 120.0)
+        self.assertEqual(second.status, "made")
+        self.assertEqual(len(backup.listed(self.place)), 2)
+
+        # Edit inside the repo nested within the untracked nested repo
+        (deep / "g.txt").write_text("g2\n", encoding="utf-8")
+        third = W.run(lm, W.END, now=t0 + 180.0)
+        self.assertEqual(third.status, "made")
+        self.assertEqual(len(backup.listed(self.place)), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

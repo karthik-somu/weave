@@ -16,9 +16,9 @@ import hashlib
 import json
 import os
 import stat
-import subprocess
 import threading
 import time
+import types
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -198,48 +198,6 @@ def _clear_failure(st: dict) -> None:
         st.pop(k, None)
 
 
-def _git_env() -> dict:
-    return {**F.git_env(), "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
-
-
-def _git_run(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "log.showSignature=false", *args],
-        cwd=cwd,
-        capture_output=True,
-        env=_git_env(),
-    )
-
-
-def _not_a_record(rel: str) -> bool:
-    parts = rel.split("/")
-    return rel.endswith(".tmp") or any("/".join(parts[:i]) in backup.NOT_RECORDS for i in range(1, len(parts) + 1))
-
-
-def _real_folder(p: Path) -> bool:
-    try:
-        st = os.lstat(p)
-    except OSError:
-        return False
-    return stat.S_ISDIR(st.st_mode) and getattr(st, "st_reparse_tag", 0) not in (0xA0000003, 0xA000000C)
-
-
-def _walk_rel(top: Path, rel: str) -> list[str]:
-    p = top / rel
-    if not _real_folder(p):
-        return [rel]
-    out = []
-    for d, subs, names in os.walk(p):
-        subs.sort()
-        names.sort()
-        for x in list(subs):
-            if not _real_folder(Path(d, x)):
-                subs.remove(x)
-                names.append(x)
-        out.extend(F.under(os.path.join(d, x), top) for x in sorted(names))
-    return out
-
-
 def _hash_file(h: hashlib._Hash, p: Path) -> None:
     try:
         st = os.lstat(p)
@@ -268,20 +226,20 @@ def _hash_file(h: hashlib._Hash, p: Path) -> None:
     h.update(fh_hash.hexdigest().encode() + b"\0")
 
 
-def _checkouts(loom) -> list[tuple[Path, Path, Path]]:
-    """Every checkout of the project: (path, git_dir, common_dir), in stable order."""
+def _checkouts(loom) -> list[tuple[Path, Path, Path, bytes]]:
+    """Every checkout of the project: (path, git_dir, common_dir, status_stdout), in stable order."""
     root = Path(loom.root)
     tops = [r.path for r in loom.repos()] if hasattr(loom, "repos") else [root]
     todo = [(p, True) for p in tops]
     done: set[str] = set()
-    out: list[tuple[Path, Path, Path]] = []
+    out: list[tuple[Path, Path, Path, bytes]] = []
     while todo:
         path, own = todo.pop(0)
         real = os.path.normcase(os.path.realpath(path))
         if real in done or not path.is_dir():
             continue
         done.add(real)
-        r = _git_run(path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
+        r = backup._run(path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir")
         if r.returncode != 0:
             continue
         lines = F.decode(r.stdout).splitlines()
@@ -290,9 +248,8 @@ def _checkouts(loom) -> list[tuple[Path, Path, Path]]:
         top, git_dir, common_dir = lines[0], Path(os.path.realpath(lines[1])), Path(os.path.realpath(lines[2]))
         if os.path.normcase(os.path.realpath(top)) != real:
             continue
-        out.append((path, git_dir, common_dir))
         if own or git_dir == common_dir:
-            wt = _git_run(path, "worktree", "list", "--porcelain")
+            wt = backup._run(path, "worktree", "list", "--porcelain")
             if wt.returncode == 0:
                 first = True
                 for block in F.decode(wt.stdout).split("\n\n"):
@@ -301,7 +258,7 @@ def _checkouts(loom) -> list[tuple[Path, Path, Path]]:
                         if not first:
                             todo.append((Path(row["worktree"]), False))
                         first = False
-        ls = _git_run(path, "ls-files", "-s", "-z")
+        ls = backup._run(path, "ls-files", "-s", "-z")
         if ls.returncode == 0:
             for item in F.decode(ls.stdout).split("\0"):
                 if not item:
@@ -309,6 +266,11 @@ def _checkouts(loom) -> list[tuple[Path, Path, Path]]:
                 meta, name = item.split("\t", 1)
                 if meta.startswith("160000 ") and os.path.lexists(path / name / ".git"):
                     todo.append((path / name, False))
+        st = backup._run(path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames", "--ignore-submodules=none")
+        for entry in F.decode(st.stdout).split("\0"):
+            if entry.startswith("? ") and entry[2:].endswith("/"):
+                todo.append((path / entry[2:], False))
+        out.append((path, git_dir, common_dir, st.stdout))
     out.sort(key=lambda x: os.path.normcase(os.path.realpath(x[0])))
     return out
 
@@ -320,7 +282,7 @@ def _fingerprint_project(loom, chosen: Iterable[str] = ()) -> str:
     chosen_sorted = sorted(set(chosen))
     h.update(("chosen:" + "\0".join(chosen_sorted) + "\n").encode("utf-8", "surrogateescape"))
     seen_repos: set[Path] = set()
-    for path, _git_dir, common in _checkouts(loom):
+    for path, _git_dir, common, st_stdout in _checkouts(loom):
         rel_root = F.slash(os.path.relpath(os.path.normpath(path), os.path.normpath(root)))
         h.update(f"checkout:{rel_root}\0".encode("utf-8", "surrogateescape"))
         if common not in seen_repos:
@@ -330,16 +292,15 @@ def _fingerprint_project(loom, chosen: Iterable[str] = ()) -> str:
                 ("stash", "list", "-z", "--format=%H%x09%gs"),
                 ("config", "-z", "--get-regexp", r"^remote\..*\.url$"),
             ):
-                r = _git_run(path, *cmd)
+                r = backup._run(path, *cmd)
                 h.update(r.stdout + b"\0")
         for ref in ("HEAD", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD"):
-            r = _git_run(path, "rev-parse", "--verify", "-q", ref)
+            r = backup._run(path, "rev-parse", "--verify", "-q", ref)
             h.update(f"{ref}:".encode() + r.stdout.strip() + b"\0")
-        sym = _git_run(path, "symbolic-ref", "-q", "HEAD")
+        sym = backup._run(path, "symbolic-ref", "-q", "HEAD")
         h.update(b"sym:" + sym.stdout.strip() + b"\0")
-        st = _git_run(path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames", "--ignore-submodules=none")
         files_to_hash: set[str] = set()
-        for entry in F.decode(st.stdout).split("\0"):
+        for entry in F.decode(st_stdout).split("\0"):
             if not entry:
                 continue
             kind = entry[:1]
@@ -361,8 +322,8 @@ def _fingerprint_project(loom, chosen: Iterable[str] = ()) -> str:
                 name = entry[2:]
                 top = name.split("/", 1)[0]
                 if top in (".orchestrator", ".weave"):
-                    for rel in _walk_rel(path, name.rstrip("/")):
-                        if not (top == ".orchestrator" and _not_a_record(rel.split("/", 1)[1])):
+                    for rel in backup._Taking.under(types.SimpleNamespace(path=path, unread=[]), name.rstrip("/")):
+                        if not (top == ".orchestrator" and backup._Taking.not_a_record(rel.split("/", 1)[1])):
                             files_to_hash.add(rel)
         for name in chosen_sorted:
             p = os.path.normpath(root / name)
