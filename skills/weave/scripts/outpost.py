@@ -271,7 +271,7 @@ def commits_for(post: Outpost, repo, refs: dict[str, str]) -> dict:
 def send_session(loom, api, t, d, text: str, files: dict[str, bytes], wt: Path) -> dict:
     """The job for one Session, ready to send: everything the Helper needs up to the merge."""
     post, repo = d.machine.post, loom.repo_of(t)
-    branch, feature = loom.ticket_branch(t), loom.feature_branch(t.feature)
+    branch, feature = loom.ticket_branch(t), loom.feature_branch(t.change)
     sha = lambda ref: api.git(repo.path, "rev-parse", ref)  # noqa: E731
     d.pushed, tip = sha(f"refs/heads/{branch}"), sha(f"refs/heads/{feature}")
     build = d.role == "implementer"
@@ -293,13 +293,13 @@ def pull_for(loom, t, repo) -> dict | None:
     """The Ticket's pull request, for the Helper to open: only in a run whose rules have them, as on this computer."""
     if loom.queue is None or not loom.queue.rules["pull_requests"] or not pulls.wanted(loom, t, repo):
         return None
-    return {"repo": pulls.github(repo), "base": loom.feature_branch(t.feature), "title": loom.clean(f"{t.id}: {t.title}"), "body": loom.clean(pulls.ticket_body(loom, t))}
+    return {"repo": pulls.github(repo), "base": loom.feature_branch(t.change), "title": loom.clean(f"{t.id}: {t.title}"), "body": loom.clean(pulls.ticket_body(loom, t))}
 
 
 def send_latest(loom, api, t) -> None:
     """After a merge: each Helper that builds a Ticket of this Feature gets the Feature branch as it is now."""
     repo = loom.repo_of(t)
-    ref = f"refs/heads/{loom.feature_branch(t.feature)}"
+    ref = f"refs/heads/{loom.feature_branch(t.change)}"
     for x in loom.tickets(t.feature).values():
         for role, s, m in api.far_sessions(loom, x) if x.id != t.id and loom.repo_of(x).name == repo.name else []:
             if m.helper and role == "implementer":

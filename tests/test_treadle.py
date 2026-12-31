@@ -472,7 +472,8 @@ opt = lambda n: a[a.index(n) + 1]
 with open(ctl / "gh-calls", "a") as f:
     f.write(" ".join(a[:3]) + (" --admin" if "--admin" in a else "") + "\\n")
 if a[:2] == ["pr", "list"]:
-    print(json.dumps([{"url": p["url"], "baseRefName": p["base"]} for p in prs if p["head"] == opt("--head")]))
+    row = lambda p: {"url": p["url"], "baseRefName": p["base"], "headRefOid": git("rev-parse", p["head"]).stdout.strip(), "state": p.get("state") or "OPEN"}
+    print(json.dumps([row(p) for p in prs if p["head"] == opt("--head")]))
 elif a[:2] == ["pr", "create"]:
     for r in ("--head", "--base"):
         assert git("rev-parse", "--verify", opt(r)).returncode == 0, opt(r)
@@ -496,7 +497,7 @@ else:
 '''
 
 
-class PullTests(QueueCase):
+class PullCase(QueueCase):
     def setUp(self):
         super().setUp()
         self.bare = self.base / "gh/acme/app.git"
@@ -525,6 +526,8 @@ class PullTests(QueueCase):
         rows = [json.loads(x) for x in p.read_text().splitlines()]
         p.write_text("\n".join(json.dumps(dict(e, ts="2026-01-01T00:00:00Z") if e["ev"] == ev else e, sort_keys=True) for e in rows) + "\n")
 
+
+class PullTests(PullCase):
     def test_one_pull_request_per_ticket_and_a_last_one_that_waits_for_the_user(self):
         self.plan("Login form", "Session cookie", blocked={2: "01"})
         self.start()

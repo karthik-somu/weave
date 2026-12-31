@@ -22,7 +22,7 @@ def _table(head: list[str], rows: list[list]) -> list[str]:
 
 def build(state: dict, facts: dict) -> str:
     tix = state.get("tickets") or {}
-    feats = state.get("features") or []
+    feats = [c for f in state.get("features") or [] for c in f.get("changes") or [f]]      # a row for each Change (ADR-0045)
     out = [f"# Status: {state.get('project', '')}", "",
            f"_Written by loom from its state at {state.get('generated', '')}; rewritten whenever loom changes its state (`loom tapestry` rewrites it now). "
            "Don't edit it: the Ticket files are the record._", ""]
