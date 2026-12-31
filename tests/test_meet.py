@@ -3,6 +3,7 @@ import json
 import unittest
 from unittest import mock
 
+import test_loom  # noqa: F401  (puts the scripts folder on sys.path)
 import blocks
 import helper
 import hidden
@@ -70,7 +71,7 @@ class SwitchTests(LiveCase):
         self.assertEqual(json.loads((there / blocks.LOCAL).read_text()), self.MINE)         # the user's own came along, weave's didn't
         self.assertEqual([p.name for p in (there / ".claude").glob("settings*")], ["settings.local.json"])
         self.assertIn(".env", (self.repo / blocks.LOCAL).read_text())                        # here it is still blocked
-        self.assertIn("selvage", out)
+        self.assertIn("settings secrets", out)
 
     def test_a_switch_leaves_the_blocking_of_the_old_computer_behind(self):
         self.make()

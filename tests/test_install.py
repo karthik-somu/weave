@@ -24,6 +24,7 @@ import blocks  # noqa: E402
 import creel  # noqa: E402
 import hidden  # noqa: E402
 import install as I  # noqa: E402
+import names as N  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
@@ -75,6 +76,63 @@ class ReleaseTests(unittest.TestCase):
 
     def test_the_windows_starter_is_ascii(self):
         (REPO / "install.ps1").read_bytes().decode("ascii")      # Windows PowerShell 5.1 would garble anything else
+
+
+NINE = ("weave", "weave-run", "weave-autorun", "weave-pause", "weave-move", "unravel", "weave-map", "weave-settings", "weave-help")
+NEW = ("weave-autorun", "weave-map", "weave-settings")
+
+
+def skill(name: str) -> str:
+    return (REPO / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+
+
+class NewSkillTests(unittest.TestCase):
+    """`/weave-autorun`, `/weave-map` and `/weave-settings` (v0.34)."""
+
+    def test_new_skills_name_real_commands(self):
+        rows = N.rows()
+        known = {r.words for r in rows if r.words and r.layer != N.CHAT}
+        chat = {r.words for r in rows if r.layer == N.CHAT}
+        for name in NEW:
+            text = skill(name)
+            code = re.findall(r"(?ms)^ *```[a-z]*\n(.*?)^ *```", text)
+            spans = re.findall(r"`([^`\n]+)`", re.sub(r"(?ms)^ *```.*?^ *```", "", text)) + [x.strip() for b in code for x in b.splitlines()]
+            typed = [x.split() for x in spans if x.startswith(("weave ", "/"))]
+            self.assertTrue(typed, name)
+            for first, *rest in typed:
+                if first.startswith("/"):
+                    self.assertIn(first, chat, name)
+                    continue
+                if rest == ["help", "--all"]:          # names.py answers this one without a row
+                    self.assertTrue(N.read(rest).say)
+                    continue
+                words = []
+                for w in rest:
+                    if not re.fullmatch(r"[a-z][a-z-]*", w):
+                        break                       # a value, such as KEY or <topic>, or an option
+                    words.append(w)
+                line = f"{name}: weave {' '.join(rest)}"
+                self.assertIn(" ".join(words), known, line)
+                for option in (w for w in rest if w.startswith("--")):
+                    self.assertIn(f"{' '.join(words)} {option}", known, line)
+
+    def test_new_skills_are_only_typed(self):
+        for name in NEW:
+            head = skill(name).split("---")[1]
+            self.assertIn(f"name: {name}\n", head)
+            self.assertIn("disable-model-invocation: true", head, name)
+            yaml = (REPO / "skills" / name / "agents/openai.yaml").read_text(encoding="utf-8")
+            self.assertIn("allow_implicit_invocation: false", yaml, name)
+            r = subprocess.run([sys.executable, str(REPO / "skills" / name / "scripts/loom.py"), "help"], cwd=scratch(), capture_output=True,
+                               encoding="utf-8", timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_new_skills_are_short(self):
+        for name in NEW:
+            self.assertLessEqual(len(skill(name).splitlines()), 60, name)
+        full = skill("weave-map").partition("\n## `full`")[2].partition("\n## ")[0]
+        self.assertRegex(full, "estimate")
+        self.assertRegex(full, r"wait for (a|their) yes")
 
 
 class InstallCase(unittest.TestCase):
@@ -145,6 +203,31 @@ class InstallTests(InstallCase):
         self.assertEqual({p.name for p in self.app.iterdir()}, {"skills", "LICENSE", "install.json"})
         self.assertIn("/weave <objective>", out)
         self.assertIn("uninstall", out)
+
+    def test_nine_skills_are_linked(self):
+        folders = (".claude/skills", ".agents/skills")
+        self.install()
+        for d in folders:
+            self.assertEqual(self.skills(d), {s: self.app / "skills" / s for s in NINE}, d)
+        self.loom("uninstall", "--go")
+
+        old = self.top / "weave-0.33.0.zip"            # v0.33: six skills, and an installer that knows only those
+        with zipfile.ZipFile(self.zip) as a, zipfile.ZipFile(old, "w") as b:
+            for i in a.infolist():
+                if i.filename.split("/")[1:2] and i.filename.split("/")[1] in NEW:
+                    continue
+                data = a.read(i)
+                if i.filename.endswith("scripts/install.py"):
+                    data = re.sub(rb"(?m)^SKILLS = [^\n]+",
+                                  b'SKILLS = ("weave", "weave-run", "weave-pause", "weave-move", "unravel", "weave-help")', data)
+                if i.filename.endswith("scripts/loom.py"):
+                    data = re.sub(rb'(?m)^LOOM_VERSION = "[^"]+"', b'LOOM_VERSION = "0.33.0"', data)
+                b.writestr(i, data)
+        self.starter("--from", old)
+        self.assertEqual(set(self.skills()), set(NINE) - set(NEW))
+        self.loom("update", "--from", self.version("99.1"))
+        for d in folders:
+            self.assertEqual(self.skills(d), {s: self.app / "skills" / s for s in NINE}, d)
 
     def test_it_works_from_the_install_with_no_network(self):
         self.install()

@@ -527,7 +527,7 @@ class ObeyTests(Built):
         fake_scheduler(bin_of(self.far_env), self.far)
         with mock.patch.dict(os.environ, self.far_env, clear=True):
             self.assertEqual(system.timer_state("helper"), "stopped")
-        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: loom heddle --on", self.heddle())
+        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: weave computers this on", self.heddle())
         self.typed("heddle", "--on", env=self.far_env, cwd=self.far)
         self.assertIn("timer: running, every minute", self.heddle())
 
@@ -563,7 +563,7 @@ class ObeyTests(Built):
         self.assertTrue(self.far_file("pair.json")["off"])
         self.assertIn("turned off", self.loom("frame", "box", ok=False))
         self.loom("frame", "box", "--on")
-        self.assertIn("is turned off (`loom heddle --on` there)", self.loom("frame", "box", ok=False))
+        self.assertIn("is turned off (`weave computers this on` there)", self.loom("frame", "box", ok=False))
         self.plan("Login form")
         self.assertIn("\tmain", self.loom("shuttle", "--frontier"))
 
@@ -1038,7 +1038,7 @@ class RunTests(GitHubTests):
         with open(self.ctl / "usage", "a") as f:         # what its own Claude Code says, asked there right before the start
             f.write("Usage credits: $3.00 of $20.00 spent\n")
         self.beat()
-        self.assertIn("isn't used unattended: paid usage credits look switched on", self.results()[0]["error"])
+        self.assertIn("isn't used in an autorun: paid usage credits look switched on", self.results()[0]["error"])
         self.assertEqual(self.calls(), [])
 
 

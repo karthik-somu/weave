@@ -313,16 +313,16 @@ def suggest(top) -> Plan:
     """Work out which Changes can be built at once and on which copy. Changes nothing."""
     rows = W.listed(top)
     if not rows:
-        return Plan(one_line="No Test copies yet. Make one first: loom spool --to COMPUTER --test")
+        return Plan(one_line="No Test copies yet. Make one first: weave copies test --to COMPUTER")
     active_here, candidates, stopped_waits = _collect_changes(top)
     if not candidates and not stopped_waits:
         if active_here:
             verb = "is" if len(active_here) == 1 else "are"
-            return Plan(active_here=active_here, one_line=f"No other planned Change is ready to lend ({names(active_here)} {verb} already under way here). Plan another first, or check `loom pattern`.")
-        return Plan(one_line="No planned Change is ready to lend. Plan one first, or check `loom pattern`.")
+            return Plan(active_here=active_here, one_line=f"No other planned Change is ready to lend ({names(active_here)} {verb} already under way here). Plan another first, or check `weave status`.")
+        return Plan(one_line="No planned Change is ready to lend. Plan one first, or check `weave status`.")
     if len(candidates) == 1 and not active_here and not stopped_waits:
         c = candidates[0]
-        return Plan(one_line=f"Only one Change ('{c.mark}') is ready; build it here with /weave-run, or lend it on its own: loom lend {c.mark} --to COPY")
+        return Plan(one_line=f"Only one Change ('{c.mark}') is ready; build it here with /weave-run, or lend it on its own: weave copies lend {c.mark} --to COPY")
 
     copies: list[CopyInfo] = []
     left_out: list[tuple[str, str]] = []
@@ -344,7 +344,7 @@ def suggest(top) -> Plan:
                 copies.append(_copy_info(top, e, info))
 
     if not copies:
-        return Plan(active_here=active_here, left_out=left_out, one_line="No Test copy is free to lend to. Make another: loom spool --to COMPUTER --test")
+        return Plan(active_here=active_here, left_out=left_out, one_line="No Test copy is free to lend to. Make another: weave copies test --to COMPUTER")
 
     live_names, live_labels = _live_caps(top)
     stay: ChangeInfo | None = None
@@ -383,7 +383,7 @@ def suggest(top) -> Plan:
 
 def _format_allowances(raw: dict, now: float) -> str:
     if not raw:
-        return "no Allowance read yet"
+        return "no plan limit read yet"
     parts = []
     for h in sorted(raw):
         entry = raw[h]
@@ -397,7 +397,7 @@ def _format_allowances(raw: dict, now: float) -> str:
             parts.append(f"{h}: {', '.join(chunks)}")
         elif entry.get("refused"):
             parts.append(f"{h}: limit reached")
-    return "; ".join(parts) if parts else "no Allowance read yet"
+    return "; ".join(parts) if parts else "no plan limit read yet"
 
 
 def render(plan: Plan, show_cmd: bool = True, now: float | None = None) -> str:
@@ -427,7 +427,7 @@ def render(plan: Plan, show_cmd: bool = True, now: float | None = None) -> str:
         lines.append("Left out: " + ", ".join(f"{name} ({why})" for name, why in plan.left_out))
 
     shown_copies = [a.copy for a in plan.assigns] or plan.copies
-    lines.append("Allowances (last read):")
+    lines.append("Plan limits (what is left of your subscription until it resets), last read:")
     if plan.local_allowances:
         lines.append(f"  here: {_format_allowances(plan.local_allowances, now)}")
     for cp in shown_copies:

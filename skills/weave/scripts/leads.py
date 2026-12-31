@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import areas
+import copies
 import guard as G
 import harness as H
 import hubs
@@ -44,7 +45,7 @@ NOTE_MAX = 60             # lines
 ASKED, OPEN, STARTED, DONE, CLOSED = "asked", "open", "started", "done", "closed"
 VISIBLE = ("t3", "orca", "herdr")                 # Hosts where the user can open the Session and talk to it
 FIRST_WORDS = {"claude-code": [], "codex": [], "gemini": ["-i"]}   # how an interactive CLI takes its first message
-CHECKPOINT = "weave is paused: start no new Tickets. Write what you hold with `loom lead {place} --note -`, then stop."
+CHECKPOINT = "weave is paused: start no new Tickets. Write what you hold with `weave lead {place} --note -`, then stop."
 
 
 # ---------------------------------------------------------------- places and records
@@ -68,7 +69,7 @@ class Lead:
 
     @property
     def where(self) -> str:
-        return f"Area {self.area} of {'the Hub' if self.repo == HUB else self.repo}" if self.area else self.repo
+        return f"Area {self.area} of {'the group of repos' if self.repo == HUB else self.repo}" if self.area else self.repo
 
 
 def settings(hub) -> tuple[bool, int]:
@@ -76,7 +77,7 @@ def settings(hub) -> tuple[bool, int]:
     t = hub.top.own_cfg.get("leads") or {}
     n = t.get("max", MAX)
     if not isinstance(n, int) or isinstance(n, bool) or n < 0:
-        raise WorkspaceError(f"[leads] max in the Hub's config.toml must be a whole number, not {n!r}")
+        raise WorkspaceError(f"[leads] max in the group's config.toml must be a whole number, not {n!r}")
     return t.get("enabled", True) is not False and n > 0, n
 
 
@@ -88,7 +89,7 @@ def gone(hub, x: Lead) -> str:
     """Why a Lead's place no longer exists, or ''. Its record stays, so it can still be shown and closed."""
     rec = rec_of(hub, x.repo)
     if not rec:
-        return f"{x.repo} or its record isn't in this Hub now"
+        return f"{x.repo} or its record isn't in this group of repos now"
     st = areas.load(rec.root) if x.area else None
     return f"there is no Area {x.area} in {x.repo} now" if x.area and x.area not in {a.code for a in (st.areas if st else [])} else ""
 
@@ -100,10 +101,10 @@ def place(hub, text: str, recorded: bool = False) -> Lead:
     repo, _, area = text.partition("/")
     rec = rec_of(hub, repo)
     if not rec:
-        raise WorkspaceError(f"no repo '{repo}' with a record in this Hub: {', '.join(r.name for r in hub.every_record()[1:])}, "
+        raise WorkspaceError(f"no repo '{repo}' with a record in this group of repos: {', '.join(r.name for r in hub.every_record()[1:])}, "
                              f"or an Area as REPO/CODE")
     if repo == HUB and not area:
-        raise WorkspaceError("the Coordinator runs the Hub itself; a Lead is for one repo, or an Area as hub/CODE")
+        raise WorkspaceError("the Coordinator runs the group of repos itself; a Lead is for one repo, or an Area as hub/CODE")
     if area:
         st = areas.load(rec.root)
         if area not in {a.code for a in (st.areas if st else []) if not a.repo and not a.is_root}:
@@ -200,8 +201,8 @@ def back(hub, x: Lead) -> str:
     """What a Session that was the Lead can do to go on."""
     k = known(hub, x)
     if k and k.status in (OPEN, STARTED):
-        return f"To go on: `loom lead {x.place} --join`, which checks the Hub's limit, switch and pause again"
-    return f"The Coordinator starts a Lead there (`loom lead {x.place} --start` in the Hub, after planning any new work)"
+        return f"To go on: `weave lead {x.place} --join`, which checks the group's limit, switch and pause again"
+    return f"The Coordinator starts a Lead there (`weave lead {x.place} --start` in the group of repos, after planning any new work)"
 
 
 def governed(rec) -> bool:
@@ -257,8 +258,8 @@ LOOK = {"pattern", "tapestry", "unravel", "ply", "skein", "watch"}
 DRAFT_WRITES = ("approve", "new", "progress", "routing", "cite", "node", "declined")
 DRAFT_LOOKS = ("outline", "labels", "cited", "nodes")
 CREEL_WRITES = ("add", "tickets", "keep", "done", "drop", "in_git", "merged")
-NEVER = {"warp": "changes a repo's setup", "workspace": "changes the Hub's repos", "spool": "moves the whole Hub", "adopt": "changes the Hub's repos",
-         "treadle": "starts or changes an Unattended run of the whole Hub"}
+NEVER = {"warp": "changes a repo's setup", "workspace": "changes the group's repos", "spool": "moves the whole group of repos", "adopt": "changes the group's repos",
+         "treadle": "starts or changes an autorun of the whole group of repos"}
 
 
 def looks(a) -> bool:
@@ -304,30 +305,30 @@ def guard(loom, a, area_of) -> None:
         raise WorkspaceError(f"{who}; only the Coordinator starts and closes Leads")
     if a.cmd in ("braid", "seat"):
         if any(v for k, v in vars(a).items() if k not in ("cmd", "task")):
-            raise WorkspaceError(f"{who}; {'Hub tasks are' if a.cmd == 'braid' else 'who manages a place is'} for the Coordinator to change")
+            raise WorkspaceError(f"{who}; {'group tasks are' if a.cmd == 'braid' else 'who manages a place is'} for the Coordinator to change")
         return
     if looks(a):
         return
     if not here:
         raise WorkspaceError(f"{who}, and works only there: {d['root']}. {loom.root.name} is not its work; tell the user or the Coordinator")
     if a.cmd in NEVER or (a.cmd == "host" and getattr(a, "allow", False)):
-        raise WorkspaceError(f"{who}; `loom {a.cmd}` {NEVER.get(a.cmd, 'changes how weave starts Sessions')}, which is for the Coordinator")
+        raise WorkspaceError(f"{who}; `weave {copies.name_of(a.cmd)}` {NEVER.get(a.cmd, 'changes how weave starts Sessions')}, which is for the Coordinator")
     if a.cmd == "thread" and a.approve:
         raise WorkspaceError(f"{who}, and a Lead never approves its own plan. Show the user the plan and give them this command for a terminal "
                              f"of their own, or let them approve it with the Coordinator: "
-                             + system.there(loom.root, system.loom(loom.script, "thread", a.feature, "--approve")))
+                             + system.there(loom.root, system.loom(loom.script, "review", "plan", a.feature, "--approve")))
     if a.cmd != "tie" and not holds(loom.top, x):
         raise WorkspaceError(f"this Session was the Lead of {x.where} and no longer is, so it can look but not work there. {back(loom.top, x)}")
     if a.cmd in ("shuttle", "pick") and not settings(loom.top)[0]:
-        raise WorkspaceError(f"{who}, and Leads are turned off now ([leads] in the Hub's config). Finish what runs, then `loom lead {x.place} --leave`")
+        raise WorkspaceError(f"{who}, and Leads are turned off now ([leads] in the group's config). Finish what runs, then `weave lead {x.place} --leave`")
     if not x.area:
         return
     if a.cmd == "tie" or (a.cmd == "rethread" and a.resume):
         raise WorkspaceError(f"{who}; a pause covers all of {loom.root.name}, so the user or the Coordinator starts and ends it")
     if what := _repo_wide(a):
-        raise WorkspaceError(f"{who}, and `loom {a.cmd}` changes {what}. Tell the user or the Coordinator what you suggest")
+        raise WorkspaceError(f"{who}, and `weave {copies.name_of(a.cmd)}` changes {what}. Tell the user or the Coordinator what you suggest")
     if a.cmd in ("collect", "wait") and not a.ids:
-        raise WorkspaceError(f"{who}; name its Tickets: loom {a.cmd} <ID>…")
+        raise WorkspaceError(f"{who}; name its Tickets: weave {copies.name_of(a.cmd)} <ID>…")
     if other := [i for i, t in _named(loom, a).items() if area_of(loom, t) != x.area]:
         raise WorkspaceError(f"{who}, and {', '.join(other)} changes files outside it. Tell the Coordinator, or change the Ticket's Owns")
 
@@ -340,8 +341,8 @@ def approver(loom, person) -> str:
         s = hubs.seat(hub)
         if m and s and hubs.same(s, m):
             return "the user, to the Coordinator"
-        raise WorkspaceError(f"{loom.name} has a Lead, so its plans are approved with the Coordinator (the Session that manages the Hub, {hub.root}) "
-                             "or by the user in a terminal of their own. A new Coordinator first runs `loom rethread` in the Hub")
+        raise WorkspaceError(f"{loom.name} has a Lead, so its plans are approved with the Coordinator (the Session that manages the group of repos, {hub.root}) "
+                             "or by the user in a terminal of their own. A new Coordinator first runs `weave recover` in the group of repos")
     if (said := person()) is None:
         raise WorkspaceError(f"{loom.name} has a Lead, so its plans are approved with the Coordinator or by the user in a terminal of their own")
     if not said:
@@ -372,10 +373,10 @@ def offer(hub, x: Lead) -> list[str]:
     else:
         out.append(f"  not needed: {'so few Tickets go' if x.tickets < SEVERAL else 'it fits in one Session, so it can go'} straight to workers from the Coordinator")
     if not on:
-        return out + ["  Leads are turned off in the Hub's config ([leads]), so the Coordinator does this work itself"]
-    return out + [f"  at most {most} Leads at once; `[leads] enabled = false` in the Hub's config turns them off",
+        return out + ["  Leads are turned off in the group's config ([leads]), so the Coordinator does this work itself"]
+    return out + [f"  at most {most} Leads at once; `[leads] enabled = false` in the group's config turns them off",
                   "Put this in the plan you show the user. " + ("On their yes" if c["needed"] else "Only if they want one anyway")
-                  + f": loom lead {x.place} --start" + ("" if c["needed"] else " --anyway")]
+                  + f": weave lead {x.place} --start" + ("" if c["needed"] else " --anyway")]
 
 
 # ---------------------------------------------------------------- starting
@@ -384,13 +385,13 @@ def may_run(hub, x: Lead, ask: bool = True) -> None:
     """The Hub's switch and limit. Called with the Hub's dispatch lock held, so two starts can't both take the last slot."""
     on, most = settings(hub)
     if not on:
-        raise WorkspaceError("Leads are turned off in the Hub's config ([leads]); the Coordinator does this work itself")
+        raise WorkspaceError("Leads are turned off in the group's config ([leads]); the Coordinator does this work itself")
     others = [y for y, _ in running(hub, ask) if y.key != x.key]
     if clash := [y.place for y in others if y.repo == x.repo and (not x.area or not y.area)]:
         raise WorkspaceError(f"{', '.join(clash)} has a Lead already, and {x.place} overlaps it")
     if len(others) >= most:
         raise WorkspaceError(f"{hubs.many(len(others), 'Lead')} of at most {most} at work: {', '.join(y.place for y in others)}. "
-                             "Wait for one to finish ([leads] max in the Hub's config sets the limit)")
+                             "Wait for one to finish ([leads] max in the group's config sets the limit)")
 
 
 def brief(hub, x: Lead, reference: Path, script: Path) -> str:
@@ -474,15 +475,15 @@ def words(x: dict) -> str:
     if x["running"]:
         return ("at work" if x["joined"] else "starting") + (f" in {H.HOSTS[x['route']]['title']}" if x["route"] in H.HOSTS else "")
     if x["gone"]:
-        return f"{x['gone']}; `loom lead {x['place']} --close` ends it"
+        return f"{x['gone']}; `weave lead {x['place']} --close` ends it"
     return {ASKED: "in a plan, waits for the user's yes", OPEN: "waits for the user to open it", DONE: "says its work is done"}.get(
-        x["status"], "stopped" + (f": {x['stopped']}" if x["stopped"] else "") + f"; `loom lead {x['place']} --start` starts it again")
+        x["status"], "stopped" + (f": {x['stopped']}" if x["stopped"] else "") + f"; `weave lead {x['place']} --start` starts it again")
 
 
 def lines(f: dict) -> list[str]:
     if not f["leads"]:
         return []
-    out = [f"Leads ({sum(x['running'] for x in f['leads'])} of at most {f['max']} at work):" if f["on"] else "Leads (turned off in the Hub's config):"]
+    out = [f"Leads ({sum(x['running'] for x in f['leads'])} of at most {f['max']} at work):" if f["on"] else "Leads (turned off in the group's config):"]
     for x in f["leads"]:
         out.append(f"  {x['place']:<14} {words(x)}" + (f" · {hubs.many(len(x['workers']), 'Ticket')} under way: {', '.join(w['id'] for w in x['workers'])}" if x["workers"] else ""))
     return out

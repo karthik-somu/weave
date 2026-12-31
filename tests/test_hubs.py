@@ -386,7 +386,7 @@ class BraidTests(HubCase):
         self.assertNotIn("words/01", self.loom("shuttle", "--frontier", cwd=self.plan))
         self.assertIn("waiting: 'words': infra's part", self.loom("pattern", cwd=self.plan))
         for args in (("shuttle", "words/01"), ("shuttle", "words/01", "--force")):
-            self.assertIn("infra's part of the Hub task 'launch' comes first", self.loom(*args, cwd=self.plan, ok=False))
+            self.assertIn("infra's part of the group task 'launch' comes first", self.loom(*args, cwd=self.plan, ok=False))
         self.assertIn("comes first", self.loom("pick", "words/01", cwd=self.plan, role="implementer", ok=False))
         self.do(self.infra, "edge/01", {"stacks/edge/new.yml": "a: 1\n"})
         out = self.loom("shuttle", "words/01", cwd=self.plan, ok=False)     # integrated isn't merged
@@ -702,8 +702,8 @@ class RehomeTests(WorkspaceCase):
         before = self.tree(self.hub / ".orchestrator")
         out = self.loom("workspace", "records")
         self.assertIn("infra  → northwind-infra/.orchestrator/  1 Feature, 1 Ticket (audit)", out)
-        self.assertIn("Hub task audit", out)
-        self.assertIn("On a yes: loom workspace records --apply", out)
+        self.assertIn("group task audit", out)
+        self.assertIn("On a yes: weave settings repos records --apply", out)
         self.assertEqual(self.tree(self.hub / ".orchestrator"), before)
         self.assert_child_clean(self.infra)
         self.loom("workspace", "records", "--apply")

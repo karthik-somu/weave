@@ -2,6 +2,7 @@
 import unittest
 from pathlib import Path
 
+import test_loom  # noqa: F401  (puts the scripts folder on sys.path)
 import spool_far as F
 from test_live import LiveCase
 from test_loom import sh
@@ -119,7 +120,7 @@ class LostTests(MarkCase):
         self.loom("spool", "--to", "mini:~/tests/second", "--test", "--name", "second", "--go")
         self.switch("mini", answers="y\ny\nn\n")
         out = self.tty("spool", "--live", "--lost", "--to", f"down:{self.test}", answers="y\ny\n")
-        self.assertIn("--bring mini", out)
+        self.assertIn("copies bring mini", out)
         self.assertEqual(self.known(self.repo), ["second", "mini"])
 
     def test_the_one_that_comes_back_becomes_a_test_copy_and_its_work_can_be_brought(self):
@@ -128,7 +129,7 @@ class LostTests(MarkCase):
         sh("git add -A && echo x > only_here.txt && git add only_here.txt && git commit -qm 'only here'", self.repo)
         out = self.tty("spool", "--refresh", "first", "--to", f"mac:{self.repo}", cwd=self.test, home=self.far, env={"FAR_HOME": str(self.base)}, answers="n\n", ok=False)
         self.assertEqual(self.kinds(), ("test", "live"))
-        self.assertIn("--bring", out)
+        self.assertIn("copies bring", out)
         self.assertTrue((self.repo / "only_here.txt").exists())
 
 
@@ -204,7 +205,7 @@ class AroundTests(MarkCase):
     def test_a_pause_offers_a_refresh_and_does_it_where_the_user_said_so(self):
         self.make()
         (self.repo / "later.txt").write_text("x")
-        self.assertIn("loom spool --refresh mini", self.loom("tie", "--reason", "x"))
+        self.assertIn("weave copies refresh mini", self.loom("tie", "--reason", "x"))
         self.assertFalse((self.test / "later.txt").exists())
         self.loom("spool", "--auto", "on")
         self.loom("rethread", "--resume")

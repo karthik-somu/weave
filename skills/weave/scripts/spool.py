@@ -176,7 +176,7 @@ def carried_waiting(loom) -> list[dict]:
 def refuse_if_carried(loom) -> None:
     if (w := carried_waiting(loom)):
         raise SpoolError(f"{many(len(w), 'secret file')} came along with this project and must be put back, or declined, before "
-                         f"a Session starts. The user runs this in their own terminal: {loom_cmd(loom, 'spool', '--unpack')}")
+                         f"a Session starts. The user runs this in their own terminal: {loom_cmd(loom, 'copies', 'unpack')}")
 
 
 # ---------------------------------------------------------------- the Move note
@@ -765,7 +765,7 @@ def settle_sessions(loom, api) -> None:
     """Every record's Sessions: a Move takes the whole Hub (ADR-0035)."""
     if loom.split and (now := leads.running(loom, ask=True)):
         raise SpoolError(f"the Lead of {', '.join(x.place for x, _ in now)} is still at work, so nothing was copied. Ask it to stop "
-                         "(`loom lead <place> --leave`), or close its Session, then run this again")
+                         "(`weave lead <place> --leave`), or close its Session, then run this again")
     for rec in loom.every_record():
         settle_record(rec, api)
 
@@ -1057,7 +1057,7 @@ def plan_same(loom, api) -> None:
     """`loom spool` alone: another app on this computer."""
     if w := carried_waiting(loom):
         say(f"{many(len(w), 'secret file')} from the old computer: {names(e['path'] for e in w)}. The user puts them back in their own terminal:")
-        say(f"  {loom_cmd(loom, 'spool', '--unpack')}")
+        say(f"  {loom_cmd(loom, 'copies', 'unpack')}")
     say("Moving to another app on this computer: nothing is copied, paused or locked.")
     rows = api.all_sessions(loom)
     stuck = [x for x in rows if x["route"] in ("native", "sequential", "acp", "manual", "")]
@@ -1141,7 +1141,7 @@ def plan_far(loom, a, api) -> None:
             f"replaces. Suggested here: `--{how}`")
         if got := rejoin.offer(loom, here, d):
             say(f"both copies changed since the Move they came from (here: {names(got[1])}; there: {names(got[2])}). Both choices above leave one side's work out. "
-                f"To join them instead, look at the plan first: {loom_cmd(loom, 'spool', '--to', a.to, '--rejoin')}")
+                f"To join them instead, look at the plan first: {loom_cmd(loom, 'copies', 'join', '--to', a.to)}")
     args = ["spool", "--to", a.to, *(["--volumes"] if a.volumes and not here.other else []), *[x for p in a.also for x in ("--also", p)], *([f"--{how}"] if how else []), "--go"]
     say("the user runs this in their own terminal, once everything above is settled:")
     say(f"  {loom_cmd(loom, *args)}")
@@ -1231,7 +1231,7 @@ def only_one(loom):
     held = open(system.lock_file(loom.orch), "ab") if system.WINDOWS else os.open(loom.orch, os.O_RDONLY)      # Windows opens no folder
     try:
         if not system.lock(held, wait=False):
-            raise SpoolError("another `loom spool --go` is running for this project")
+            raise SpoolError("another `weave copies move --go` is running for this project")
         yield
     finally:
         held.close() if system.WINDOWS else os.close(held)
@@ -1497,7 +1497,7 @@ def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], e
 
 
 def hide_there(name: str) -> str:
-    return f"secret files went along, and hiding them from agents is set on each computer: in {name}, `loom selvage` shows whether it is on. Until it is, no Unattended run starts there"
+    return f"secret files went along, and hiding them from agents is set on each computer: in {name}, `weave settings secrets` shows whether it is on. Until it is, no autorun (weave works through approved work with nobody there) starts there"
 
 
 def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried: int, weave: str, python: str, behind: list[str]) -> None:
@@ -1520,11 +1520,11 @@ def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried:
     n = 1
     if carried:
         say(f"  {n}. In a terminal there, put your {many(carried, 'secret file')} back:")
-        say(f"     {there('spool', '--unpack')}")
+        say(f"     {there('copies', 'unpack')}")
         n += 1
     if not ready:
         say(f"  {n}. Finish the setup, whose output is in {folder}/.orchestrator/moves/set-up.txt there. This runs its steps again:")
-        say(f"     {there('spool', '--set-up')}")
+        say(f"     {there('copies', 'set-up')}")
         n += 1
     if here.skipped and not here.other:
         say(f"  {n}. Install what was skipped: {names(map(far_label, here.skipped))}")
@@ -1539,7 +1539,7 @@ def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried:
     for b in before:
         say(f"  The copy that was there is now {b}. It holds secrets; delete it when you're sure")
     say("\nThis folder is a Test copy now: weave takes no work here, and git's push is blocked. An editor isn't stopped, so go on working there.")
-    say(f"Once the new copy works, `{loom_cmd(loom, 'spool')}` shows how to delete this one.")
+    say(f"Once the new copy works, `{loom_cmd(loom, 'copies', 'move')}` shows how to delete this one.")
 
 
 # ---------------------------------------------------------------- in a Test copy
@@ -1550,7 +1550,7 @@ def show_test_copy(loom, c: dict) -> None:
     say(f"This is a Test copy, last refreshed on {c.get('refreshed', '?')}. The Live copy is on {copies.where(c)}, and work goes on there.")
     if c.get("secrets", True):
         say("It holds secrets, or may, so no agent works in it.")
-    say(f"To make this the Live copy: {outside_cmd(loom, 'spool', '--live')}")
+    say(f"To make this the Live copy: {outside_cmd(loom, 'copies', 'live')}")
     say("To delete it, once nothing here is missing in the Live copy. You run these yourself:")
     say("  1. Here: " + system.deleting([t for t in Here(loom).tops if os.path.isdir(t)]))
     if vols := F.load(str(move_file(loom))).get("volumes"):
@@ -1609,7 +1609,7 @@ def set_up(loom, api) -> None:
 # ---------------------------------------------------------------- Carried secrets
 
 def unpack(loom) -> None:
-    need_terminal("loom spool --unpack")
+    need_terminal("weave copies unpack")
     d = carried_dir(loom)
     lst = F.load(str(carried_list(loom)))
     if not lst.get("files"):
@@ -1705,10 +1705,10 @@ def act(loom, a, api) -> None:
         if not a.to:
             raise SpoolError("`--rejoin` needs `--to COMPUTER[:FOLDER]`: the computer that holds the other copy")
         if a.how or a.volumes or a.also:
-            raise SpoolError("a Rejoin takes no other choices: `loom spool --to COMPUTER --rejoin`. Databases and outside files stay as they are")
+            raise SpoolError("a Rejoin takes no other choices: `weave copies join --to COMPUTER`. Databases and outside files stay as they are")
         if not a.go:
             return rejoin.plan(loom, a, api)
-        need_terminal("loom spool --rejoin --go")
+        need_terminal("weave copies join --go")
         with only_one(loom):
             return rejoin.go(loom, a, api)
     if a.set_up:
@@ -1716,7 +1716,7 @@ def act(loom, a, api) -> None:
     if c := copies.test_copy(loom):
         if a.go or a.note:
             raise SpoolError(f"this is a Test copy: the newer work is on {copies.where(c)}, so moving from here would replace it with older work. "
-                             f"Run the Move there, or make this the Live copy first: {outside_cmd(loom, 'spool', '--live')}")
+                             f"Run the Move there, or make this the Live copy first: {outside_cmd(loom, 'copies', 'live')}")
         return show_test_copy(loom, c)
     if a.note:
         return save_note(loom, a)
@@ -1728,7 +1728,7 @@ def act(loom, a, api) -> None:
         return plan_same(loom, api)
     if not a.go:
         return plan_far(loom, a, api)
-    need_terminal("loom spool --go")
+    need_terminal("weave copies move --go")
     with only_one(loom):
         go(loom, a, api)
 
