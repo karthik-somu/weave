@@ -169,9 +169,11 @@ class NewsTests(unittest.TestCase):
             {"id": "x12", "kind": "stopped", "project": "shop", "title": "Run check(token); send(data)", "at": DAY + dt.timedelta(minutes=110)},
             {"id": "x13", "kind": "stopped", "project": "shop", "title": 'Use token: "topsecret" and password: s3cr3t and secret: abcdefghijklmnop', "at": DAY + dt.timedelta(minutes=120)},
             {"id": "x14", "kind": "stopped", "project": "shop", "title": "Check client/src/auth and web/app.ts", "at": DAY + dt.timedelta(minutes=130)},
+            {"id": "x15", "kind": "stopped", "project": "shop", "title": 'Show os.environ["X"]', "at": DAY + dt.timedelta(minutes=140)},
+            {"id": "x16", "kind": "stopped", "project": "shop", "title": "Read Errno 13 Permission denied", "at": DAY + dt.timedelta(minutes=150)},
         ]
-        xmsgs, _ = news.decide(extra_private, now=DAY + dt.timedelta(minutes=140), quiet="off")
-        self.assertEqual(len(xmsgs), 14)
+        xmsgs, _ = news.decide(extra_private, now=DAY + dt.timedelta(minutes=160), quiet="off")
+        self.assertEqual(len(xmsgs), 16)
         for forbidden in (
             "password =",
             "[redacted:",
@@ -198,6 +200,9 @@ class NewsTests(unittest.TestCase):
             "abcdefghijklmnop",
             "client/src/auth",
             "web/app.ts",
+            '["X"]',
+            "Errno 13",
+            "Permission denied",
         ):
             for msg in xmsgs:
                 self.assertNotIn(forbidden, msg)
@@ -261,6 +266,9 @@ class NewsTests(unittest.TestCase):
             (r"Clean C:\Users\Jane Doe's files\tax", "Clean", ("Jane", "Doe", "'s", "files", "tax")),
             ('Open "/Users/jdoe/Projects (old)/plan" later', "Open later", ("jdoe", "Projects", "old", "plan")),
             ("Open (/Users/jdoe/Projects (old)/plan) later", "Open later", ("jdoe", "Projects", "old", "plan")),
+            (r"Fix %USERPROFILE%\Documents", "Fix", ("USERPROFILE", "Documents")),
+            ("Fix $HOME/keys", "Fix", ("HOME", "keys")),
+            ("Fix ${HOME}/secret notes", "Fix", ("HOME", "secret", "notes")),
         ]
         for idx, (raw_title, expected_keep, forbidden_parts) in enumerate(path_cases):
             ev = [{"id": f"path-{idx}", "kind": "stopped", "project": "shop", "title": raw_title, "at": DAY}]
