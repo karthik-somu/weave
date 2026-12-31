@@ -5,8 +5,11 @@
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import os
+import re
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -56,6 +59,17 @@ def _run_git(cwd: Path, *args: str, stdin: bytes = b"") -> subprocess.CompletedP
     )
 
 
+def _git(cwd: Path, *args: str, stdin: bytes = b"") -> str:
+    r = _run_git(cwd, *args, stdin=stdin)
+    if r.returncode:
+        raise RestoreError(f"git {args[0]} failed in {backup._text(cwd)} (exit {r.returncode})")
+    return F.decode(r.stdout)
+
+
+def _has_object(repo: Path, oid: str) -> bool:
+    return bool(oid) and _run_git(repo, "cat-file", "-e", oid).returncode == 0
+
+
 def _check_dest(dest: Path | str, src: Path) -> Path:
     p = Path(os.path.abspath(os.path.expanduser(dest)))
     if os.path.lexists(p):
@@ -72,6 +86,159 @@ def _source(backup_folder: Path | str | backup.Backup) -> Path:
     return backup_folder.folder if isinstance(backup_folder, backup.Backup) else Path(os.path.expanduser(backup_folder))
 
 
+def _norm_slash(raw: str) -> str:
+    return raw.replace("\\", "/")
+
+
+def _is_safe_rel(raw: str) -> bool:
+    s = _norm_slash(raw)
+    if not s or s.startswith("/") or re.match(r"^[A-Za-z]:", s) or "\0" in s:
+        return False
+    parts = s.split("/")
+    return all(part not in ("", ".", "..", ".git") for part in parts)
+
+
+def _wt_dest(dest: Path, raw_path: str, used: set[Path]) -> tuple[Path, bool]:
+    """Place a worktree inside `dest`. Returns (path, uses_internal_dir)."""
+    s = _norm_slash(raw_path).rstrip("/")
+    if _is_safe_rel(s):
+        p = dest / s
+        if p not in used:
+            used.add(p)
+            return p, False
+    leaf = re.sub(r"[^\w.-]+", "-", s.rsplit("/", 1)[-1]).strip("-.") or "worktree"
+    base = dest / ".weave" / "worktrees"
+    cand, n = base / leaf, 2
+    while cand in used:
+        cand, n = base / f"{leaf}-{n}", n + 1
+    used.add(cand)
+    return cand, True
+
+
+def _add_exclude(repo_dir: Path, pattern: str) -> None:
+    exclude = repo_dir / ".git" / "info" / "exclude"
+    if not exclude.parent.is_dir():
+        return
+    have = T.read(exclude).splitlines() if exclude.exists() else []
+    if pattern not in have:
+        T.write(exclude, "\n".join([*have, pattern]) + "\n")
+
+
+def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
+    """Clone or init one repo, apply its bundle, refs and stashes. Returns missing descriptions."""
+    missing: list[str] = []
+    remotes: dict[str, str] = r.get("remotes") or {}
+    objects = r.get("objects") or "sha1"
+    repo_dir.parent.mkdir(parents=True, exist_ok=True)
+    existed = repo_dir.exists()
+
+    cloned = False
+    if fetch and remotes:
+        primary = "origin" if "origin" in remotes else next(iter(remotes))
+        res = _run_git(repo_dir.parent, "clone", "--quiet", "--no-checkout", "-o", primary, remotes[primary], str(repo_dir))
+        if res.returncode == 0:
+            cloned = True
+            for name, url in remotes.items():
+                if name != primary:
+                    _run_git(repo_dir, "remote", "add", name, url)
+                    if _run_git(repo_dir, "fetch", "--quiet", name).returncode != 0:
+                        missing.append(f"commits only on remote '{name}' ({url})")
+        else:
+            if existed:
+                for child in list(repo_dir.iterdir()):
+                    if child.is_dir() and not child.is_symlink():
+                        system.rmtree(child)
+                    else:
+                        child.unlink(missing_ok=True)
+            elif repo_dir.exists():
+                system.rmtree(repo_dir)
+
+    if not cloned:
+        repo_dir.mkdir(parents=True, exist_ok=True)
+        init_args = ["init", "--quiet"]
+        if objects != "sha1":
+            init_args.append(f"--object-format={objects}")
+        _git(repo_dir, *init_args)
+        for name, url in remotes.items():
+            _run_git(repo_dir, "remote", "add", name, url)
+
+    bundle_sha = r.get("bundle")
+    if bundle_sha:
+        bundle_path = src / backup._at(bundle_sha)
+        res = _run_git(repo_dir, "bundle", "unbundle", str(bundle_path))
+        if res.returncode != 0:
+            missing.append(f"commits in backup bundle that depend on an unreachable remote")
+
+    for refname, oid, symref in r.get("refs") or []:
+        if refname.startswith(backup.OURS) or refname == "refs/stash":
+            continue
+        if symref:
+            _run_git(repo_dir, "symbolic-ref", refname, symref)
+        elif _has_object(repo_dir, oid):
+            _run_git(repo_dir, "update-ref", refname, oid)
+        else:
+            missing.append(f"{refname} ({oid[:9]})")
+
+    for oid, msg in reversed(r.get("stashes") or []):
+        if _has_object(repo_dir, oid):
+            _run_git(repo_dir, "update-ref", "--create-reflog", "-m", msg or "stash", "refs/stash", oid)
+        else:
+            missing.append(f"stash ({oid[:9]})")
+
+    return missing
+
+
+def _apply_staged(src: Path, co_dir: Path, staged: list[dict]) -> None:
+    lines: list[str] = []
+    for entry in staged:
+        rel = _norm_slash(entry["path"])
+        if entry.get("deleted"):
+            _run_git(co_dir, "update-index", "--force-remove", "--", rel)
+            continue
+        stage = int(entry.get("stage", 0))
+        mode = entry.get("mode", "100644")
+        if mode == "160000" and entry.get("commit"):
+            oid = entry["commit"]
+        elif "sha256" in entry:
+            raw = (src / backup._at(entry["sha256"])).read_bytes()
+            oid = _git(co_dir, "hash-object", "-w", "--stdin", stdin=raw).strip()
+        else:
+            continue
+        lines.append(f"{mode} {oid} {stage}\t{rel}\n")
+    if lines:
+        _git(co_dir, "update-index", "--index-info", stdin=F.encode("".join(lines)))
+
+
+def _apply_files(src: Path, co_dir: Path, files: list[dict], chosen: set[str], dest: Path) -> None:
+    for entry in files:
+        rel = _norm_slash(entry["path"])
+        target = co_dir / rel
+        if entry.get("deleted"):
+            if os.path.lexists(target):
+                if target.is_dir() and not target.is_symlink():
+                    system.rmtree(target)
+                else:
+                    target.unlink()
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(target):
+            if target.is_dir() and not target.is_symlink():
+                system.rmtree(target)
+            else:
+                target.unlink()
+        if "link" in entry:
+            F.make_link(entry["link"], str(target))
+        elif "sha256" in entry:
+            shutil.copyfile(src / backup._at(entry["sha256"]), target)
+            if not system.WINDOWS:
+                proj_rel = F.under(str(target), str(dest))
+                mode = 0o600 if proj_rel in chosen else 0o755 if entry.get("run") else 0o644
+                os.chmod(target, mode)
+            if mtime := entry.get("mtime"):
+                with contextlib.suppress(OSError):
+                    os.utime(target, ns=(mtime, mtime))
+
+
 def restore(
     backup_folder: Path | str | backup.Backup,
     dest: Path | str,
@@ -83,17 +250,54 @@ def restore(
     src = _source(backup_folder)
     dest_path = _check_dest(dest, src)
     m = T.load_json(src / backup.LIST)
+    chosen = set(m.get("chosen") or [])
 
-    dest_path.mkdir(parents=True, exist_ok=True)
-    r = m["repos"][0]
-    remotes = r.get("remotes") or {}
-    cloned = False
-    if fetch and remotes:
-        primary = "origin" if "origin" in remotes else next(iter(remotes))
-        res = _run_git(dest_path.parent, "clone", "--quiet", "--no-checkout", "-o", primary, remotes[primary], str(dest_path))
-        cloned = res.returncode == 0
-    if not cloned:
-        _run_git(dest_path, "init", "--quiet")
+    repos = m.get("repos") or []
+    repo_dirs: dict[int, Path] = {}
+    missing: list[str] = []
+    for idx, r in enumerate(repos):
+        rname = _norm_slash(r["name"])
+        rdir = dest_path if rname == "." else dest_path / rname
+        repo_dirs[idx] = rdir
+        missing.extend(_restore_repo(src, rdir, r, fetch))
+
+    used_paths: set[Path] = set(repo_dirs.values())
+    worktrees: list[Path] = []
+    for c in m.get("checkouts") or []:
+        ridx = c["repo"]
+        r = repos[ridx]
+        rdir = repo_dirs[ridx]
+        is_main = _norm_slash(c["path"]) == _norm_slash(r["name"])
+        head = c.get("head") or ""
+        branch = c.get("branch") or ""
+
+        if is_main:
+            co_dir = rdir
+            if head and _has_object(co_dir, head):
+                if branch:
+                    _run_git(co_dir, "symbolic-ref", "HEAD", branch)
+                    _git(co_dir, "reset", "--hard", "--quiet", head)
+                else:
+                    _git(co_dir, "checkout", "--detach", "--force", "--quiet", head)
+            elif branch:
+                _run_git(co_dir, "symbolic-ref", "HEAD", branch)
+        else:
+            co_dir, internal = _wt_dest(dest_path, c["path"], used_paths)
+            worktrees.append(co_dir)
+            if internal:
+                _add_exclude(dest_path, ".weave/worktrees/")
+            if head and _has_object(rdir, head):
+                co_dir.parent.mkdir(parents=True, exist_ok=True)
+                _git(rdir, "worktree", "add", "--quiet", "--detach", "--no-checkout", str(co_dir), head)
+                if branch:
+                    _run_git(co_dir, "symbolic-ref", "HEAD", branch)
+                _git(co_dir, "reset", "--hard", "--quiet", "HEAD")
+            else:
+                co_dir.mkdir(parents=True, exist_ok=True)
+
+        if (co_dir / ".git").exists() and (not head or _has_object(co_dir, head)):
+            _apply_staged(src, co_dir, c.get("staged") or [])
+        _apply_files(src, co_dir, c.get("files") or [], chosen, dest_path)
 
     return Restored(
         folder=dest_path,
@@ -101,6 +305,8 @@ def restore(
         project=m["project"],
         at=m["at"],
         age="",
+        worktrees=tuple(worktrees),
+        missing=tuple(missing),
     )
 
 

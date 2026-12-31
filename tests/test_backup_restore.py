@@ -87,6 +87,74 @@ class BackupRestoreTests(LoomTestCase):
         self.assertTrue((dest / ".git").is_dir())
         self.assertEqual(set(os.listdir(self.base)) - before_siblings, {"restored"})
 
+    def test_everything_is_back(self):
+        self.put("pushed.txt", "from-remote\n")
+        self.pushed()
+        self.commit("committed.txt", "text-committed\n")
+        sh("git checkout -qb idea-never-pushed", self.repo)
+        self.commit("branch.txt", "text-on-a-branch\n")
+        sh("git checkout -q main", self.repo)
+        self.put("README.md", "text-stashed\n")
+        sh("git stash push -qm 'saved-work'", self.repo)
+        orig_stash = sh("git rev-parse stash@{0}", self.repo).strip()
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        self.commit("ticket.txt", "text-of-a-ticket\n", self.wt1)
+        self.put("README.md", "text-edited-in-the-worktree\n", self.wt1)
+        self.put("notes.txt", "text-untracked-in-the-worktree\n", self.wt1)
+        self.put("staged.txt", "text-staged\n")
+        sh("git add staged.txt", self.repo)
+        self.put("README.md", "text-edited\n")
+        self.put("a folder/new één.txt", "text-untracked\n")
+        self.put(".orchestrator/features/auth/spec.md", "text-of-a-spec\n")
+        self.put(".orchestrator/todo/T1-renew.md", "text-of-a-task\n")
+
+        orig_branches = dict(
+            line.split() for line in sh("git for-each-ref --format='%(refname:short) %(objectname)' refs/heads/", self.repo).splitlines()
+        )
+        orig_head = sh("git rev-parse HEAD", self.repo).strip()
+        orig_branch = sh("git symbolic-ref HEAD", self.repo).strip()
+        orig_wt_head = sh("git rev-parse HEAD", self.wt1).strip()
+
+        bk = self.make_backup()
+        dest = self.base / "restored"
+        before_siblings = set(os.listdir(self.base))
+        res = self.restore_mod.restore(bk, dest)
+
+        # Nothing outside dest was written (including worktrees!)
+        self.assertEqual(set(os.listdir(self.base)) - before_siblings, {"restored"})
+
+        # Branches, HEAD, and remote-cloned file are equal
+        got_branches = dict(
+            line.split() for line in sh("git for-each-ref --format='%(refname:short) %(objectname)' refs/heads/", dest).splitlines()
+        )
+        self.assertEqual(got_branches, orig_branches)
+        self.assertEqual(sh("git rev-parse HEAD", dest).strip(), orig_head)
+        self.assertEqual(sh("git symbolic-ref HEAD", dest).strip(), orig_branch)
+        self.assertEqual((dest / "pushed.txt").read_text(encoding="utf-8"), "from-remote\n")
+        self.assertEqual((dest / "committed.txt").read_text(encoding="utf-8"), "text-committed\n")
+
+        # Stash is back
+        self.assertEqual(sh("git rev-parse stash@{0}", dest).strip(), orig_stash)
+        self.assertIn("saved-work", sh("git stash list", dest))
+
+        # Staged, unstaged, untracked edits and weave records are equal
+        self.assertEqual((dest / "staged.txt").read_text(encoding="utf-8"), "text-staged\n")
+        self.assertIn("A  staged.txt", sh("git status --porcelain", dest))
+        self.assertEqual((dest / "README.md").read_text(encoding="utf-8"), "text-edited\n")
+        self.assertEqual((dest / "a folder/new één.txt").read_text(encoding="utf-8"), "text-untracked\n")
+        self.assertEqual((dest / ".orchestrator/features/auth/spec.md").read_text(encoding="utf-8"), "text-of-a-spec\n")
+        self.assertEqual((dest / ".orchestrator/todo/T1-renew.md").read_text(encoding="utf-8"), "text-of-a-task\n")
+
+        # Worktree is back inside dest, with its branch, commits, edits and untracked files
+        self.assertEqual(len(res.worktrees), 1)
+        wt = res.worktrees[0]
+        self.assertTrue(system.inside(wt, dest))
+        self.assertEqual(sh("git rev-parse HEAD", wt).strip(), orig_wt_head)
+        self.assertEqual(sh("git symbolic-ref HEAD", wt).strip(), "refs/heads/weave/auth-01")
+        self.assertEqual((wt / "ticket.txt").read_text(encoding="utf-8"), "text-of-a-ticket\n")
+        self.assertEqual((wt / "README.md").read_text(encoding="utf-8"), "text-edited-in-the-worktree\n")
+        self.assertEqual((wt / "notes.txt").read_text(encoding="utf-8"), "text-untracked-in-the-worktree\n")
+
 
 if __name__ == "__main__":
     unittest.main()
