@@ -134,6 +134,12 @@ class Numbers(Case):
         self.assertEqual(1, out.count("weave settings"))
         self.assertIn("weave settings model claude-code sonnet opus", out)
 
+    def test_a_name_the_shell_would_read_is_quoted(self):
+        self.made(10, 9, model="opus[1m]")
+        self.made(10, 5, model="sonnet[1m]")
+        word = quick.system.quote
+        self.assertIn(f"weave settings model claude-code {word('sonnet[1m]')} {word('opus[1m]')}", self.shown())
+
     def test_cost_against_estimate(self):
         root = self.project("both", "no-cost", "no-estimate", "neither", "empty")
         for slug, cost, estimate in (("both", 1.5, 1.0), ("no-cost", None, 1.0), ("no-estimate", 1.5, None), ("neither", None, None)):

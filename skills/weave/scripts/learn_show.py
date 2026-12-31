@@ -10,6 +10,7 @@ import harness as H
 import learn
 import names
 import settings
+import system
 
 ENOUGH = 10       # finished Tickets of a kind before weave judges a model
 LEAD = 20         # percentage points another model must be ahead, the first time round
@@ -55,7 +56,7 @@ def _suggestions(kind: str, models: dict[tuple[str, str], list[dict]]) -> list[s
             out += [f"Consider {other} for {kind} work: {share:.0%} of its Tickets were right the first time ({other_right} of {other_n}), "
                     f"against {right / n:.0%} for {model} ({right} of {n}).",
                     f"  To use {other} for every kind of work where a project uses {model} now, run there: "
-                    f"weave settings model {agent} {model} {other}"]
+                    f"weave settings model {' '.join(map(system.quote, (agent, model, other)))}"]
     return out
 
 
