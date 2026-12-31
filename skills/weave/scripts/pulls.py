@@ -117,8 +117,21 @@ def known(loom, repo, branch: str) -> dict:
     return out
 
 
+def still_live(loom) -> None:
+    """Only the Live copy pushes and merges, and another one may have become live meanwhile (ADR-0047)."""
+    import copies
+    import mark             # it uses this module
+    if copies.test_copy(loom.top):
+        raise PullError("this is a Test copy, and only the Live copy pushes and merges into the base branch")
+    try:
+        mark.check(loom)
+    except mark.SpoolError as exc:
+        raise PullError(str(exc)) from None
+
+
 def push(loom, repo, branch: str) -> str:
     """Push one of loom's own branches. Work someone else pushed there since is never overwritten."""
+    still_live(loom)
     here = sha(repo.path, f"refs/heads/{branch}")
     if not here:
         raise PullError(f"{branch} isn't in {repo.path.name}")
@@ -154,7 +167,7 @@ def open_one(loom, repo, branch: str, base: str, title: str, body: str, **data) 
 
 
 def tickets_of(loom, feature: str, repo) -> list:
-    return [t for t in loom.tickets(feature).values() if t.state != "CANCELLED" and loom.repo_of(t).name == repo.name]
+    return [t for t in loom.in_change(feature).values() if t.state != "CANCELLED" and loom.repo_of(t).name == repo.name]
 
 
 def ticket_body(loom, t) -> str:
@@ -167,7 +180,7 @@ def ticket_body(loom, t) -> str:
 
 def wanted(loom, t, repo) -> bool:
     """Does this Ticket get a pull request of its own? A single Ticket has only the last one."""
-    return bool(github(repo)) and len(tickets_of(loom, t.feature, repo)) > 1
+    return bool(github(repo)) and len(tickets_of(loom, t.change, repo)) > 1
 
 
 def ticket(loom, api, t) -> str:
@@ -175,9 +188,9 @@ def ticket(loom, api, t) -> str:
     repo = loom.repo_of(t)
     if not wanted(loom, t, repo):
         return ""
-    push(loom, repo, loom.feature_branch(t.feature))
+    push(loom, repo, loom.feature_branch(t.change))
     push(loom, repo, loom.ticket_branch(t))
-    url, new = open_one(loom, repo, loom.ticket_branch(t), loom.feature_branch(t.feature), f"{t.id}: {t.title}", ticket_body(loom, t), of=t.id)
+    url, new = open_one(loom, repo, loom.ticket_branch(t), loom.feature_branch(t.change), f"{t.id}: {t.title}", ticket_body(loom, t), of=t.id)
     return f"{loom.mark(t.id)}: pull request {url}" if new else ""
 
 
@@ -185,7 +198,7 @@ def pushed(loom, api, t) -> None:
     """After `bind`: the Feature branch on GitHub follows, which marks the Ticket's pull request merged."""
     repo = loom.repo_of(t)
     if github(repo) and known(loom, repo, loom.ticket_branch(t)):
-        push(loom, repo, loom.feature_branch(t.feature))
+        push(loom, repo, loom.feature_branch(t.change))
 
 
 def feature_body(loom, slug: str, tix: list) -> str:
@@ -209,6 +222,7 @@ def feature(loom, api, f: dict, on: bool) -> tuple[list[str], str, bool]:
     """A finished Feature: open its last pull request, and merge it where the user switched that on.
     Returns (what to say, what a later step waits for, whether anything changed)."""
     said, waits, did = [], "", False
+    import changes as CH
     tix = [t for i in f["tickets"] if (t := loom.ticket(i)).state == "INTEGRATED"]
     for repo in loom.feature_repos(tix):
         branch, base = loom.feature_branch(f["slug"]), loom.base_of(repo)
@@ -216,12 +230,17 @@ def feature(loom, api, f: dict, on: bool) -> tuple[list[str], str, bool]:
             continue
         mine = [t for t in tix if loom.repo_of(t).name == repo.name]
         push(loom, repo, branch)
-        title = mine[0].title if len(mine) == 1 else (hubs_title(loom, f["slug"]) or f["slug"])
-        url, new = open_one(loom, repo, branch, base, title, feature_body(loom, f["slug"], mine), of=f["slug"])
+        title = mine[0].title if len(mine) == 1 else (hubs_title(loom, f["slug"]) or f["title"])
+        url, new = open_one(loom, repo, branch, base, title, CH.first_text(loom, f["slug"], repo) + feature_body(loom, f["slug"], mine), of=f["slug"])
         if new:
             did = True
             said.append(f"'{loom.mark(f['slug'])}' is complete: pull request {url}")
-        if allowed(repo):
+        if allowed(repo) and (under := CH.first(loom, f["slug"], repo)):
+            line = f"{url} isn't merged: {under[0][1]} comes first"
+            said.append(line)
+            if line != held(loom, url):
+                loom.event("base-held", None, url=url, why=line)
+        elif allowed(repo):
             line, wait, merged = into_base(loom, api, f["slug"], repo, branch, base, url, mine)
             said += [line] if line else []
             if line and not merged and line != held(loom, url):
@@ -240,7 +259,8 @@ def just_pushed(loom, repo, branch: str) -> bool:
 
 
 def hubs_title(loom, slug: str) -> str:
-    p = loom.orch / "features" / slug / "spec.md"
+    import changes as CH
+    p = CH.spec(loom, slug)
     return next((x[2:].strip() for x in (T.read(p).splitlines() if p.exists() else []) if x.startswith("# ")), "")
 
 
@@ -264,8 +284,11 @@ def into_base(loom, api, slug: str, repo, branch: str, base: str, url: str, tix:
         if r.returncode != 0:
             call(["git", "merge", "--abort"], iw, False)
             return f"{url} isn't merged: it conflicts with {base}", "", False
-        suite = loom.suite_of(repo) or list(dict.fromkeys(c for t in tix for c in t.verify))
-        bad = next((c for c in suite if loom.sh(c, iw, repo)[0] != 0), "")
+        repo_suite = loom.suite_of(repo)
+        suite = repo_suite or list(dict.fromkeys(c for t in tix for c in t.verify))
+        turn = loom.suite_turn(repo, slug, on=bool(repo_suite))
+        with turn:
+            bad = next((c for c in suite if loom.sh(c, iw, repo)[0] != 0), "")
         loom.stack_down(iw, repo, slug)
         if bad:
             call(["git", "merge", "--abort"], iw, False)
@@ -287,6 +310,7 @@ def into_base(loom, api, slug: str, repo, branch: str, base: str, url: str, tix:
         return "", "the checks on GitHub", False
     if pr.get("reviewDecision") in ("REVIEW_REQUIRED", "CHANGES_REQUESTED") or pr["mergeStateStatus"] in ("BLOCKED", "DIRTY", "DRAFT") or pr["mergeable"] != "MERGEABLE":
         return f"{url} isn't merged: the repo's own rules on GitHub want something from a person first", "", False
+    still_live(loom)
     can = gh_json(repo.path, "repo", "view", github(repo), "--json", "mergeCommitAllowed,squashMergeAllowed")
     how = "--merge" if can.get("mergeCommitAllowed") else "--squash" if can.get("squashMergeAllowed") else "--rebase"
     call(["gh", "pr", "merge", url, how, "--match-head-commit", head], repo.path)

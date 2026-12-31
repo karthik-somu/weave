@@ -1,6 +1,6 @@
 # Nothing is spent beyond the subscription unless the user allows it, and weave works in the app the user started from
 
-**Status:** accepted, not built yet (decided in a grilling session on 2026-12-28, for v0.32). Details are in `docs/proposals/v0-32.md`. This amends ADR-0043, which kept unattended work out of T3 Code and Orca, and ADR-0039, whose rule against paid use covered only Unattended runs and had no exception.
+**Status:** accepted, built in v0.32 (decided in a grilling session on 2026-12-28). Details are in `docs/proposals/v0-32.md`. This amends ADR-0043, which kept unattended work out of T3 Code and Orca, and ADR-0039, whose rule against paid use covered only Unattended runs and had no exception.
 
 A stray API key, or credits switched on in an account, can turn subscription work into paid work, in any app. T3 Code and Orca also start Sessions with full access unless their settings say otherwise, so v0.31 ran unattended work outside them. People then couldn't see it in the app they work in.
 
@@ -17,6 +17,15 @@ A stray API key, or credits switched on in an account, can turn subscription wor
 - **weave stays in the app the user started from,** on their other computers too. Where it isn't open, the work goes on in the background. A run started from Claude Code by itself shows in Claude Code's own background sessions.
 - **Agents work in Auto.** Unattended work in T3 Code or Orca needs the lock, and T3's default permission set to Auto by the user. An app that fails its test on a system gets none there.
 - **weave never answers a permission question.** It Parks the Ticket.
+
+## Found while building
+
+- **Paid use in a run is for Claude Code on the main computer only.** It is the one Harness whose Sessions report their cost and take a limit of their own. Each paid Session gets an equal share of what is left, at least $0.50.
+- **T3 Code can't give Codex a second folder.** Codex keeps a worktree's own Git folder read-only unless it is named, so its builds run in the background beside T3 Code. Its reviews commit nothing and show there.
+- **The subscription goes first where weave opens the Session's terminal, and in a run.** Elsewhere Claude Code itself takes a key before the subscription, and nothing below it can change that once paid use is allowed.
+- **An agent you talk to may allow paid use on your word.** A worker is refused by its folder and its environment. One that leaves its folder on purpose could get round that; only a terminal check would stop it, and that would take away asking the agent.
+- **Antigravity's Auto is a sandbox,** not a judge of each command as Claude Code's is. It is the nearest it has, and it held in the tests.
+- **A thread in T3 Code can't be ended from outside.** When one runs over its time, its Ticket is Parked and says so.
 
 ## Considered options
 

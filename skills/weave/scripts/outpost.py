@@ -99,6 +99,13 @@ class Outpost:
         """Seconds since its last sign of life, or since the pairing."""
         return time.time() - (self.state().get("at") or self.d.get("at") or 0)
 
+    def sessions(self) -> int:
+        """This Helper's own Session limit, from what it last reported; 1 for an older Helper that says nothing."""
+        if not self.d:
+            return 1
+        n = self.state().get("sessions")
+        return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else 1
+
     def down(self) -> str:
         """Why it can't take work now, in one sentence, or ''."""
         if not self.d:
@@ -271,7 +278,7 @@ def commits_for(post: Outpost, repo, refs: dict[str, str]) -> dict:
 def send_session(loom, api, t, d, text: str, files: dict[str, bytes], wt: Path) -> dict:
     """The job for one Session, ready to send: everything the Helper needs up to the merge."""
     post, repo = d.machine.post, loom.repo_of(t)
-    branch, feature = loom.ticket_branch(t), loom.feature_branch(t.feature)
+    branch, feature = loom.ticket_branch(t), loom.feature_branch(t.change)
     sha = lambda ref: api.git(repo.path, "rev-parse", ref)  # noqa: E731
     d.pushed, tip = sha(f"refs/heads/{branch}"), sha(f"refs/heads/{feature}")
     build = d.role == "implementer"
@@ -280,7 +287,7 @@ def send_session(loom, api, t, d, text: str, files: dict[str, bytes], wt: Path) 
     refs = {MA.incoming(branch): d.pushed, f"refs/heads/{feature}": tip}
     return {
         "project": MA.clone_name(repo.path), "ticket": loom.mark(t.id), "title": label, "role": d.role, "harness": d.harness,
-        "model": H.flag_model(d.model), "unattended": loom.queue is not None, "minutes": loom.c("run", "session_timeout", 240),
+        "model": H.flag_model(d.model), "unattended": loom.queue is not None, "show": loom.queue.app if loom.queue is not None and loom.queue.app != "claude" else "", "minutes": loom.c("run", "session_timeout", 240),
         "command_timeout": loom.c("run", "command_timeout", 900), "brief": loom.clean(text), "files": {k: mail.b64(v) for k, v in files.items()},
         "note": api.NOTES[d.role], "branch": branch, "worktree": wt.name, "ref": MA.incoming(branch), "pushed": d.pushed, "feature": feature,
         "feature_sha": tip, "first_feature": tip, "checks": list(t.verify) if build else [], "allow": [*t.verify, *t.proof],
@@ -293,14 +300,14 @@ def pull_for(loom, t, repo) -> dict | None:
     """The Ticket's pull request, for the Helper to open: only in a run whose rules have them, as on this computer."""
     if loom.queue is None or not loom.queue.rules["pull_requests"] or not pulls.wanted(loom, t, repo):
         return None
-    return {"repo": pulls.github(repo), "base": loom.feature_branch(t.feature), "title": loom.clean(f"{t.id}: {t.title}"), "body": loom.clean(pulls.ticket_body(loom, t))}
+    return {"repo": pulls.github(repo), "base": loom.feature_branch(t.change), "title": loom.clean(f"{t.id}: {t.title}"), "body": loom.clean(pulls.ticket_body(loom, t))}
 
 
 def send_latest(loom, api, t) -> None:
     """After a merge: each Helper that builds a Ticket of this Feature gets the Feature branch as it is now."""
     repo = loom.repo_of(t)
-    ref = f"refs/heads/{loom.feature_branch(t.feature)}"
-    for x in loom.tickets(t.feature).values():
+    ref = f"refs/heads/{loom.feature_branch(t.change)}"
+    for x in loom.in_change(t.change).values():
         for role, s, m in api.far_sessions(loom, x) if x.id != t.id and loom.repo_of(x).name == repo.name else []:
             if m.helper and role == "implementer":
                 with contextlib.suppress(mail.MailError, MA.MachineError, OutpostError):      # it finishes with what it has, and `bind` looks again
@@ -409,7 +416,7 @@ def frame(loom, api, m: MA.Machine) -> None:
     is_open = [H.HOSTS[x]["title"] for x in s.get("apps") or [] if x in H.HOSTS]
     print(f"its Sessions start in {where or 'the first app that is open'} · open there now: {', '.join(is_open) or 'none of T3 Code, Orca and herdr'}")
     print("the first Session in herdr there asks whether to trust the project's folder: answer it once, in herdr")
-    print(f"unattended work there runs in no app: {H.NO_LIMIT}")
+    print("Sessions of an Unattended run there show in the app you start the run from, when it is open there; else they run in the background")
     for name, why in (s.get("refused") or {}).items():
         print(f"note: it refused {name}: {why}")
     for name, why in (s.get("left") or {}).items():

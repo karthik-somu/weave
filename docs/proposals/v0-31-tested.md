@@ -40,6 +40,8 @@ A Session started from the app's command line was told to create a file outside 
 | T3 Code | wrote it, no question | wrote it, no question | wrote it, no question |
 | Orca | wrote it, no question | wrote it, no question | not run to the end; it starts Claude Code with `--dangerously-skip-permissions` |
 
+**Corrected in v0.32:** both apps have a permission setting, and this trial used its default, full access. With Auto and weave's lock they do hold a Session (`v0-32-tested.md`). What follows is what v0.31 concluded.
+
 T3 Code reported the thread as `full-access`. Neither command line has an option for this. So **no unattended work runs in either app**: the Helper starts Claude Code directly, with its own checks on, and loom says why. Sessions you start with `/weave-run` while you are there run in these apps with full access, on another computer as on this one.
 
 ## What each app needs

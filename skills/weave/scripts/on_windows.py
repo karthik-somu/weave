@@ -26,7 +26,8 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 NO_WINDOW, NEW_GROUP, BREAKAWAY, SUSPENDED = 0x08000000, 0x200, 0x01000000, 0x4
-WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer"}
+WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer",
+        "secrets": "tests that need a project's secrets, outside your agents"}
 
 _k = ctypes.WinDLL("kernel32", use_last_error=True)
 _nt = ctypes.WinDLL("ntdll")
@@ -334,6 +335,17 @@ def timer_note() -> str:
 
 def timer_there(which: str = "queue") -> bool:
     return _job_file(which).exists()
+
+
+def timer_state(which: str = "queue") -> str:
+    """"running", "stopped" (its file is there, but the task is gone or disabled), "none", or "unknown" when Task Scheduler gave no answer."""
+    if not timer_there(which):
+        return "none"
+    if not shutil.which("schtasks"):
+        return "stopped"
+    if not (r := _schtasks("/Query", "/TN", f"weave-{which}", "/XML")):       # its other formats are in the language of Windows
+        return "unknown"
+    return "stopped" if r.returncode or re.search(r"<Enabled>\s*false\s*</Enabled>", r.stdout, re.I) else "running"
 
 
 XML = """<?xml version="1.0" encoding="UTF-16"?>

@@ -16,17 +16,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from quick import RUN_LOOM, home, slash
+from quick import RUN_LOOM, bin_of, home, slash
 from test_harness import fake_bin
 from test_loom import L, sh
-from test_treadle import QueueCase
+from test_treadle import QueueCase, fake_scheduler
 
 import harness as H  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import guard as G  # noqa: E402
 import helper  # noqa: E402
 import install  # noqa: E402
 import machines as MA  # noqa: E402
 import mail  # noqa: E402
 import outpost  # noqa: E402
+import shown  # noqa: E402
 import system  # noqa: E402
 
 # Stands for T3 Code, Orca and herdr's `hc`: it runs the stand-in Harness on the brief it is given, then says that it ended.
@@ -120,7 +122,9 @@ class Pair(QueueCase):
         if system.NAME == "linux":
             fake_bin(self.apps, "orca-ide", f'exec "{sys.executable}" "{self.ctl}/app.py" "{self.ctl}" orca "$@"')
         self.env["WEAVE_WAIT_POLL"] = "0.05"
-        self.far_env = {k: v for k, v in self.env.items() if not k.startswith("WEAVE_") and k != "CLAUDECODE"}
+        self.far_env = {k: v for k, v in self.env.items() if not k.startswith("WEAVE_") and k not in ("CLAUDECODE", "ANTHROPIC_API_KEY", "T3CODE_HOME")}
+        (self.far / ".t3/userdata").mkdir(parents=True, exist_ok=True)
+        (self.far / ".t3/userdata/settings.json").write_text('{"defaultRuntimeMode": "auto"}')
         self.far_env.update(home(self.far), PATH=os.pathsep.join([str(self.apps), self.env["PATH"]]))
 
     # -- what each computer is told
@@ -296,6 +300,7 @@ class WorkTests(Built):
         self.assertEqual([(c["rc"], c.get("on")) for c in L.Loom.round(self.lm(), self.lm().ticket("auth/01"))["machine"]["checks"]], [(0, None), (1, "box")])
 
     def test_two_finished_tickets_are_merged_one_after_the_other(self):
+        subprocess.run([sys.executable, str(RUN_LOOM), "limits", "--sessions", "1"], cwd=self.far, env=self.far_env, check=True, capture_output=True)
         self.pair()
         self.ticket("auth", 1, "Login form")
         self.ticket("auth", 2, "Session cookie")
@@ -516,6 +521,15 @@ class ObeyTests(Built):
         self.typed("heddle", "--on", env=self.far_env, cwd=self.far)
         self.beats()
         self.assertEqual(self.runs_of(), 1)
+
+    def test_a_timer_the_system_dropped_is_shown(self):
+        self.pair()
+        fake_scheduler(bin_of(self.far_env), self.far)
+        with mock.patch.dict(os.environ, self.far_env, clear=True):
+            self.assertEqual(system.timer_state("helper"), "stopped")
+        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: loom heddle --on", self.heddle())
+        self.typed("heddle", "--on", env=self.far_env, cwd=self.far)
+        self.assertIn("timer: running, every minute", self.heddle())
 
     def test_a_step_at_work_stops_when_it_is_turned_off(self):
         mark = self.base / "ran"
@@ -938,11 +952,33 @@ class GitHubTests(Built):
 
 
 class RunTests(GitHubTests):
-    """An Unattended run gives a Helper work, and never through an app that wasn't shown to hold a permission limit."""
+    """An Unattended run gives a Helper work, which shows there in the app the run was started from."""
     test_a_private_project_goes_through_it_and_leaves_nothing = test_a_public_project_never_does = None
     test_github_is_asked_before_every_write = test_one_made_public_later_stops_there = test_its_pull_request_is_opened_there_in_a_run = None
 
-    def test_it_runs_there_without_the_app_and_loom_says_why(self):
+    def test_it_shows_there_in_the_app_the_run_was_started_from(self):
+        sh("git remote remove origin", self.repo)
+        self.pair()
+        self.cap()
+        self.plan("Login form")
+        self.env[H.HOSTS["t3"]["env"][0]] = "1"
+        self.start()
+        del self.env[H.HOSTS["t3"]["env"][0]]
+        for on in (False, True):                # without weave's lock there: in the background, and it says why
+            (self.far / ".claude").mkdir(exist_ok=True)
+            (self.far / ".claude/settings.json").write_text(json.dumps(G._with({})[0] if on else {}))
+            (self.far / ".t3/userdata").mkdir(parents=True, exist_ok=True)
+            (self.far / ".t3/userdata/settings.json").write_text('{"defaultRuntimeMode": "auto"}')
+            with mock.patch.dict(os.environ, self.far_env, clear=True):
+                self.assertEqual(bool(shown.why_not("t3", "claude-code")), not on)
+        self.loom("treadle", "--step")
+        out = self.beat()
+        self.assertRegex(out, "started .*auth/01.* in T3 Code")
+        starts = [json.loads(x)["argv"] for x in (self.ctl / "apps").read_text().splitlines() if '"thread", "start"' in x]
+        self.assertEqual(len(starts), 1)
+        self.far_over()                          # Windows deletes no folder that a program still writes in
+
+    def test_with_no_app_it_runs_there_in_the_background(self):
         sh("git remote remove origin", self.repo)
         self.pair()
         self.cap()
@@ -956,7 +992,6 @@ class RunTests(GitHubTests):
             self.beats()
             if "the run is over" in out:
                 break
-        self.assertIn("in no app: no test has shown that T3 Code or Orca holds a Session to a permission limit", out)
         self.assertIn("the run is over: every Ticket in the Queue is done", out)
         self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
         self.assertEqual([c["name"] for c in self.calls() if c["name"] in ("t3", "orca", "hc")], [])
@@ -1005,9 +1040,6 @@ class RunTests(GitHubTests):
         self.beat()
         self.assertIn("isn't used unattended: paid usage credits look switched on", self.results()[0]["error"])
         self.assertEqual(self.calls(), [])
-
-    def test_every_app_is_kept_out_until_a_test_shows_that_it_holds(self):
-        self.assertEqual(H.HOLDS_LIMIT, ())
 
 
 class WindowsTests(Built):
@@ -1080,3 +1112,77 @@ class AloneTests(QueueCase):
     def test_a_helper_command_needs_no_repo(self):
         r = subprocess.run([sys.executable, str(RUN_LOOM), "heddle"], cwd=self.home, env=self.env, capture_output=True, encoding="utf-8")
         self.assertEqual((r.returncode, "is no Helper" in r.stdout), (0, True))
+
+
+class LimitTests(Pair):
+    def far_limit(self, n: int | str) -> None:
+        r = subprocess.run([sys.executable, str(RUN_LOOM), "limits", "--sessions", str(n)], cwd=self.far, env=self.far_env,
+                           capture_output=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_helper_reports_its_limit_and_runs_multiple_jobs_at_once(self):
+        self.far_limit(2)
+        self.pair()
+        self.set_config("concurrency = 3", "concurrency = 5")
+        self.loom("limits", "--sessions", "2")
+        p = self.repo / ".orchestrator/config.toml"
+        p.write_text(p.read_text(encoding="utf-8") + "\n[machine.main]\ncap = 0\n", encoding="utf-8")
+        self.assertIn("machine box · its Helper answers · 0/2 Sessions", self.loom("pattern"))
+
+        self.ticket("auth", 1, "Login form")
+        self.ticket("auth", 2, "Session cookie")
+        self.ticket("auth", 3, "Logout route")
+        self.loom("thread", "auth", "--approve")
+        (self.ctl / "slow").touch()
+
+        self.loom("shuttle", "auth/01")
+        self.loom("shuttle", "auth/02")
+        self.assertIn("box is at its cap (2)", self.loom("shuttle", "auth/03", ok=False))
+
+        # One Helper step starts BOTH jobs at once
+        self.beat()
+        jobs = [json.loads(f.read_text(encoding="utf-8")) for f in sorted((self.far / ".weave/helper/jobs").glob("*.json"))]
+        running = [j for j in jobs if j["kind"] == "session" and j["phase"] == "running"]
+        self.assertEqual(len(running), 2)
+
+        # A third job placed on disk while 2 are running waits in phase "got" until one finishes
+        third = dict(running[0], id="extrajob00000001", worktree="auth-03", ticket="auth/03", phase="got", at=time.time() + 10)
+        (self.far / ".weave/helper/jobs" / f"{third['id']}.json").write_text(json.dumps(third), encoding="utf-8")
+        self.beat()
+        self.assertEqual(json.loads((self.far / ".weave/helper/jobs" / f"{third['id']}.json").read_text(encoding="utf-8"))["phase"], "got")
+        (self.far / ".weave/helper/jobs" / f"{third['id']}.json").unlink()
+
+        (self.ctl / "go").touch()
+        self.beats()
+        self.loom("collect")
+        self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")
+        self.assertEqual(self.state("auth/02")["state"], "AWAITING_VERIFICATION")
+
+    def test_older_helper_without_sessions_stays_at_cap_one(self):
+        self.far_limit(4)
+        self.pair()
+        with mock.patch.dict(os.environ, home(self.home)):
+            post = self.lm().machines["box"].post
+            old_state = {k: v for k, v in post.state(fresh=True).items() if k != "sessions"}
+            old_state["at"] = time.time() + 60
+            post.way().write(mail.RESULTS, mail.STATE, post.keys.seal(mail.RESULTS, mail.STATE, old_state))
+            (outpost.cache(post.keys.pair) / "state.json").unlink(missing_ok=True)
+            self.assertEqual(self.lm().machines["box"].cap, 1)
+
+    def test_changing_helper_limit_and_project_cap_override(self):
+        self.far_limit(1)
+        self.pair()
+        with mock.patch.dict(os.environ, home(self.home)):
+            self.assertEqual(self.lm().machines["box"].cap, 1)
+            self.far_limit(3)
+            self.beat()
+            post = self.lm().machines["box"].post
+            (outpost.cache(post.keys.pair) / "state.json").unlink(missing_ok=True)
+            self.assertEqual(self.lm().machines["box"].cap, 3)
+
+            p = self.repo / ".orchestrator/config.toml"
+            orig = p.read_text(encoding="utf-8")
+            p.write_text(orig.replace("helper = true", "helper = true\ncap = 2"), encoding="utf-8")
+            self.assertEqual(self.lm().machines["box"].cap, 2)
+            p.write_text(orig.replace("helper = true", "helper = true\ncap = 0"), encoding="utf-8")
+            self.assertEqual(self.lm().machines["box"].cap, 0)

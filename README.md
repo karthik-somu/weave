@@ -9,10 +9,11 @@ Weave is a persistent multi-agent development orchestrator, packaged as agent sk
 | Command | What it does |
 |---|---|
 | `/weave <objective>` | Reads the repo's Weave map and existing plans, shows the dashboard, grills you on the objective, then writes a spec, Tickets and Test contracts, and asks for your approval |
+| `/weave tasks` | Goes through your own and the shared tasks, and turns what an agent can do into Tickets (see One task list below) |
 | `/weave-run` | Recovers interrupted work, asks you to approve plans, dispatches ready Tickets, verifies the work, and integrates it |
 | `/unravel [<Component> \| flow "<journey>" \| all] [glance \| guide \| detail]` | Explains how the repo is built, read-only, at the depth you ask (see [Unravel](#unravel)). On a repo weave hasn't seen, it first offers one pass that maps the architecture and reads the existing plans |
 | `/weave-pause ["reason"]` | Pauses the project: no new Sessions start, running ones finish and are listed, and your own uncommitted changes are listed and left alone. Where the Host can deliver a message it offers to ask running Sessions to commit and note now. `/weave-run` resumes, after free checks on what changed |
-| `/weave-move [app \| computer[:folder]]` | Moves work in progress to another app on this computer, or to another computer over SSH, with uncommitted edits, worktrees and `.env` (see [Moving](#moving)). You run the copy yourself, in your own terminal |
+| `/weave-move [app \| computer[:folder] \| copy]` | Copies this project to another computer for tests, makes another copy the live one, lends a Change to a copy, or takes the work to another app (see [Moving](#moving)). What decides something you run yourself, in your own terminal |
 | `/weave-help [topic]` | Opens the **Start here** page in your browser, at your Harness's section or a topic's (a Harness name, `modes`, `machines`, `rules`, `loop`, `pause`, `move`, `status`, `docker`, `repos`). The model never reads the page |
 
 How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antigravity, Cursor and Grok Build; `/skill:weave` in Pi; `$weave` in Codex (type `$` to mention a skill); in OpenCode, mention the skill (`@weave`) or ask for it by name, since OpenCode has no slash command for a skill. Checked against each Harness's docs on 2026-12-18 (Cursor, Grok Build and Pi on 2026-12-22).
@@ -29,17 +30,26 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antig
 
 **Several repos (v0.20, ADR-0026).** A project made of several repos lives in one parent folder, the hub (see [Workspace mode](#workspace-mode)). When a repo points at a sibling with `../` (compose build paths, `file:` dependencies, path dependencies in `pyproject.toml`, `go.mod` or `Cargo.toml`), `loom pattern` prints `siblings:` and `loom workspace plan [<repo>…] [--parent DIR]` prints the moves: each repo and its `<repo>.weave` worktree folder, `git worktree repair`, the `.gitignore` lines, the `[workspace]` table and each repo's own record. `--apply` runs it after your yes, refuses with uncommitted changes or a running Session, and never runs `git init`, creates a remote or pushes.
 
+**Features and Changes (v0.32, ADR-0045).** A Feature is something your product does, and it lasts. Each addition or edit is a **Change**, with its own Tickets, branch and pull request.
+- **Its page:** `loom motif` lists what your product does. `loom motif <feature>` shows one page: what it does now, its Changes and pull requests, and ideas for later. Ask `/weave` for something in an existing Feature and it plans a Change there. Work that belongs to no Feature goes in **Upkeep**. weave suggests which older Features belong together, and joins them only on your yes.
+- **One Change at a time:** a repo builds one Change at a time, and its Tickets can still run side by side. Others can be built in Test copies meanwhile (see [Moving](#moving)). Different repos go on side by side. If you reject a Change, those that rest on it stop and weave asks you.
+- **Add to a run:** `loom treadle --add <feature or Ticket>` shows what would join; `--yes` adds it.
+
+**One task list (v0.32, ADR-0046).** `loom creel` shows everything still to do and whose it is: yours, an agent's or both. Tickets, reviews, Decisions, questions and finished Features are on it by themselves. Tell the agent to note anything else, or run `loom creel --add "Renew the domain"`. Only you close your own. `/weave tasks` goes through yours and the shared ones, and turns what an agent can do into Tickets. The tasks you add stay out of git unless you choose otherwise, and a Move takes them along.
+
 **Other computers (v0.31, ADR-0043).** weave can spread approved Tickets over your computers: a Windows PC, a Mac, a Linux machine. This one plans, checks and merges; the others build. Setting it up takes a few minutes, and you do the parts that need a sign-in. See [Working on several computers](#working-on-several-computers).
 
 With no other computer set up, none of this runs.
 
 **Unattended runs (v0.29, ADR-0037 to ADR-0040).** When you approve a plan of two or more Tickets, `/weave` offers to work it with nobody there: now, or saved for the end of your subscription's week. "I'll run it myself" stays the default, and is `/weave-run` as always.
-- **How it goes on:** a script, not a model, does the Orchestrator's loop. A timer of your system (launchd, Task Scheduler or systemd) starts it every 10 minutes while you are signed in, and whenever a Session ends. It collects, checks, merges into the Feature branch, and starts a new Session for each build and each review. After a usage limit it goes on by itself. It removes its timer at the end. Keep the computer awake, a laptop with its lid open. Where there is no such timer, your own scheduler runs `loom treadle --step`.
+- **How it goes on:** a script, not a model, does the Orchestrator's loop. A timer of your system (launchd, Task Scheduler or systemd) starts it every 10 minutes while you are signed in, and whenever a Session ends. It collects, checks, merges into the Feature branch, and starts a new Session for each build and each review. After a usage limit it goes on by itself, also when the limit lifts early, such as after an upgrade. `loom treadle` says whether the timer really runs, and `loom treadle --timer` starts one that the system dropped. When only your answers are left, you are told once. It removes its timer at the end. Keep the computer awake, a laptop with its lid open. Where there is no such timer, your own scheduler runs `loom treadle --step`.
 - **The plan is attacked first (v0.30):** before you say yes, one Session of another agent, from another Harness where one can take it, looks for what would make the run fail. You see what it found and that it cost one Session.
 - **Your reviews come later:** work that passed every check and an independent review but needs you (`Risk: high`, a sign-off, a Decision) is merged as **Provisional**, and the rest goes on. A question only you can answer **Parks** its Ticket. One list in `STATUS.md`, printed first by your next `/weave-run`, says what waits. Reject a Ticket and a fix goes first; or take the whole approach out with `--undo`.
-- **Never beyond your subscription:** `loom skein` shows what each one has left. Work goes to your own order of preference, then to the Allowance that would lapse first. No API key reaches a Session, and a Harness that might charge isn't used, as far as loom can tell: check in each subscription's settings that paid extra usage is off.
-- **Which Harnesses:** Claude Code and Codex have been tried. Antigravity and Grok Build are wired up but **untested**. The others have no automatic mode weave knows, so they aren't used. Sessions run with each Harness's own safety checks on, in a herdr terminal when herdr runs, else in the background with a log.
+- **Never beyond your subscription:** `loom skein` shows what each one has left. Work goes to your own order of preference, then to the Allowance that would lapse first. Nothing is spent beyond it unless you allow it: see [What it may spend](#what-it-may-spend).
+- **It shows in the app you started it from (v0.32):** T3 Code, Orca or herdr, on your other computers too. Started from Claude Code by itself, its Sessions are in `claude agents` on a Mac, and in the background elsewhere. `loom watch` shows one of this computer's live in a terminal. See [Unattended work in your app](#unattended-work-in-your-app).
+- **Which Harnesses:** Claude Code, Codex and Antigravity; none was tested at a real limit. `--only codex` limits a run to one. Cursor and Grok Build aren't used, since weave can't check whether they would charge. Sessions work in the Harness's automatic mode, with its safety checks on, never with full access.
 - **Pull requests:** in a repo on GitHub, each Ticket gets one into its Feature branch, and the finished Feature one into your base branch, which is yours to merge. Only you can let loom merge that one too, per repo, in your own terminal: `loom bind --base-merge on`.
+- **A project with secret files waits for your switch (v0.33).** No run starts there until `loom selvage --on` hides them from agents. See [Secrets](#secrets).
 - **One project at a time on a computer.** `loom treadle` shows the run and its rules, `loom treadle --stop` ends it, `/weave-pause` holds it.
 
 **Breaking reviews (v0.30).** For a `Risk: high` Ticket, the Reviewer also tries to break the work, aiming at its acceptance criteria. Low and medium Tickets keep the usual review.
@@ -69,7 +79,7 @@ irm https://github.com/karthik-somu/weave/releases/latest/download/install.ps1 |
 ```
 
 - **There is one copy,** in `~/.weave/app`. The skills folder of each Harness links to it: `~/.claude/skills` and `~/.agents/skills`, and `~/.hermes/skills` and `~/.gemini/config/skills` if they exist.
-- **It installs nothing else.** It says if Python or Git is missing.
+- **It installs nothing else.** It says if Python 3.11 or Git is missing, and how to get it. Without Python it installs nothing; without Git, weave is in place and works once Git is there.
 - **Update** when you want to: run the same command again, or `loom update`. weave never looks for a new version by itself, and never changes while an Unattended run goes on.
 - **Remove:** `loom uninstall` says what it would take away, the timer included, and `loom uninstall --go` does it. Your projects keep their `.orchestrator/` folders. (The installer prints both commands in full.)
 - **Just `/unravel`,** to understand a repo you've been handed: add `-s -- --only unravel` after `bash`. On Windows, see the top of [`install.ps1`](install.ps1).
@@ -95,14 +105,14 @@ Requires git and Python 3.11+.
 - **Windows means Windows itself.** WSL counts as Linux, and it can stop when no terminal is open, which also stops an Unattended run.
 - **Timers run only while you are signed in.** A locked screen is fine. The computer must stay awake.
 - **Your project's commands run in `sh` on every system,** on Windows the one in Git for Windows, so a Verify command means the same everywhere.
-- **Tried how far:** Real agents on a Mac, and since v0.31 Claude Code on one Windows 11 PC and on Ubuntu inside WSL on that PC, as main and as worker computers (see the table below). Also there, with stand-in agents: the installer, the timers with a small Unattended run, and Moves and a Rejoin between the two. Untested: Linux on a computer of its own, other systems with systemd, and Codex, Antigravity and Grok on Windows and Linux. Nor were these tried anywhere: Moves, Rejoin and worker computers between two Macs, computer use on a worker computer, Antigravity and Grok Build in an Unattended run, an Unattended run with real agents on a worker computer, and Codex on a paid ChatGPT plan.
+- **Tried how far:** real agents on a Mac, on one Windows 11 PC and on Ubuntu inside WSL on that PC. The public install command was tried on Windows 11 and Ubuntu (WSL) in an empty home folder, without a GitHub sign-in. What was tried, and what wasn't: [v0.33](docs/proposals/v0-33-tested.md), [v0.32](docs/proposals/v0-32-tested.md) and [v0.31](docs/proposals/v0-31-tested.md).
 - **One project folder belongs to one system.** `.orchestrator/` keeps full paths, so don't open a synced folder on another one; use `/weave-move`.
 
 ### Working on several computers
 
 One computer is the **main** one: it holds the plan and the record, checks every result again and merges, one Ticket at a time. Any Mac, Windows PC or Linux machine can be the main computer, and any can work for it. There are two ways to reach another computer.
 
-**1. With weave on it too: a Helper (v0.31, ADR-0043).** The other computer's own timer starts weave there every minute. It takes one job at a time from your main computer, starts the Session in **T3 Code, Orca or herdr**, brings in the newest work, runs the checks itself and sends the result back. No model decides any of that.
+**1. With weave on it too: a Helper (v0.31, ADR-0043).** The other computer's own timer starts weave there every minute. It takes jobs from your main computer, as many at once as that computer's limit allows, starts each Session in **T3 Code, Orca or herdr**, brings in the newest work, runs the checks itself and sends the result back. No model decides any of that.
 
 1. On both computers: install weave, git and a Harness such as Claude Code, and sign in to it.
 2. On the main computer, in the project, in a terminal of your own: `loom frame pc --pair --through folder:/path/to/shared/folder`. `pc` is any name you like. It prints a pairing code once.
@@ -120,13 +130,15 @@ From then on `/weave-run` sends Tickets there by itself. (`loom` here is the com
 - **Whom it obeys:** only the computer that made the code. Every job is signed with it, so a job that someone else puts in the folder or repo is refused. Keep the code to yourself.
 - **What it may run:** the project's checks and setup steps you said yes to, and the Verify and Proof lines of Tickets you approved. When the project's commands change, you are asked again.
 - **What never leaves this computer:** `.env` files. A project that has one in git, or had one, isn't sent at all. Other files that look like keys are sent only if you say they are harmless. loom goes by file names here: a key written into your code goes along with it, as it would to GitHub. If the project needs a file that git ignores, put it in `~/.weave/keep/<project>/` on the other computer yourself; `loom heddle` there names the folder.
-- **Unattended runs** use it too, but not through an app: a test showed that Sessions started in T3 Code and Orca aren't held to a permission limit. So Claude Code runs directly there, with its own safety checks on, and doesn't show in the app. loom says so.
+- **Unattended runs** use it too, in the app the run was started from, if that app is open there. Otherwise the Session works in the background, and loom says why. Paid use never goes to another computer.
 - **Answer the first question there.** In herdr, and in Orca if it opens Claude Code in a terminal, Claude Code asks whether to trust the project's folder. Only you can answer, once for each project and computer. loom says that the Session is waiting, and gives it its work once you have.
-- **Full access:** Sessions that T3 Code and Orca start aren't held to the project's folder, there as here.
+- **Full access:** switch the lock on there too (`loom guard --on`, on that computer). It covers Claude Code only: for Codex and Antigravity, set the permission to Auto in T3 Code's and Orca's own settings. T3 Code gets no Session that would have full access. loom can't see Orca's setting.
 - **If it goes offline,** it keeps its Ticket and the others go on. After two hours the Ticket is Parked. It goes on by itself when the computer is back. loom never starts it elsewhere unless you say so, since its Session may still be running.
 - **Turn it off** on either computer: `loom heddle --off` there, or `loom frame pc --off` here. It starts nothing more and ends an unattended Session; one that is open in an app goes on there. Only that computer can turn it on again. `loom heddle --leave` ends the pairing.
 - **Keep it awake and signed in,** with the app open. T3 Code and Orca can also be linked to each other in their own settings, if you want to watch from the main computer; weave doesn't need it.
 - **It adds no usage:** two computers on one subscription finish sooner, but share its limits.
+
+**How much runs at once on a computer (v0.33).** Every computer has a limit for Sessions, set from its processors and memory: one for every two processors and every 4 GB, six at most. `loom limits` shows it, and `loom limits --sessions 3` changes it on that computer. It counts all your projects there and what a Helper does, reviewers included. `run.concurrency` is still each project's own limit, and the lower one wins. Full test runs (`[verify] suite`) take turns on a computer, also between projects, so that one doesn't slow another until it fails.
 
 **2. Without weave on it: through herdr alone (v0.21, ADR-0023).** Add the computer with `hc machine add <ssh target>`, then `loom frame <name>`. loom pushes the Ticket's branch to a bare clone there (`~/.weave/clones/`), starts the Harness in an `hc` terminal, and fetches the commits back. This is as before v0.31, and isn't used in an Unattended run.
 - **What goes there:** the Ticket's, Feature's and base branches, and redacted copies of the weave files its brief names. No untracked project file goes unless you list it in that Machine's `copy`.
@@ -147,7 +159,7 @@ From then on `/weave-run` sends Tickets there by itself. (`loom` here is the com
 | Windows 11 | Mac | works | works | works |
 | Ubuntu in WSL 2 | Windows 11 | works | not tried | not tried |
 
-Orca on Ubuntu starts Claude Code without permission checks, and Claude Code asks you once whether you accept that. The trial stopped there; T3 Code and herdr don't ask it.
+That table is v0.31's, for work you start yourself. With its settings as installed, Orca on Ubuntu starts Claude Code without permission checks, and Claude Code asks you once whether you accept that. Set Orca's agent permission to Auto, or use the lock.
 
 T3 Code must be 0.1.18 or newer. For Orca, use a version from December 2026 or later; nothing older was tried with a Helper.
 
@@ -164,9 +176,9 @@ T3 Code must be 0.1.18 or newer. For Orca, use a version from December 2026 or l
 - **Weave map**: `.orchestrator/weave-map.md` describes the repo's architecture as Components (name, purpose, paths, built or planned) and the edges between them, plus a Mermaid diagram that renders on GitHub and in IDE previews. One sub-agent draws it, and it's committed, so later Sessions reuse it instead of re-reading the code. `loom` notices for free when new code falls outside it and offers a refresh.
 - **Existing plans**: weave shows plans it didn't create, read-only, and never edits them (ADR-0007). Matt Pocock's local tracker (`.scratch/<effort>/map.md` and `issues/`) is parsed directly, for free. Free-form progress docs (handovers, session tables, roadmaps) are summarised once into `.orchestrator/PROGRESS.md`, with each milestone citing its source line. That summary is refreshed when those docs change. `/weave` can take over chosen issues as weave Tickets that link back to the original.
 - **Plans on the Weave map**: `loom` links each plan item to the Components it touches, for free. It checks commits that name the item (`S10: …`, `Ticket 41: …`) and the files they changed, then file paths the item mentions, then Component names and their **Also called** terms. Components then take the colour of their most urgent work. Items that touch no code are listed as "not tied to code". `loom pattern` prints one summary line; `loom pattern --component "<name>"` lists one Component's work.
-- **Dashboard**: `.orchestrator/dashboard.html` has Weave map, Roadmap, Board, Graph, Flows, Agents and Verification tabs, and a Decisions tab when the repo has Areas. Existing plans appear on Roadmap, Board and Graph. On the Weave map, each Component lights up with the state of the Tickets working on it. The Graph highlights the critical path (the longest chain of unfinished Tickets) and marks the Tickets that can start now. It runs without a server. An open tab checks for changes every 30 seconds and shows a banner listing what moved. Click **Show** to apply it without losing your place. `/unravel` opens it for you (a link over SSH or headless) and won't pile up tabs.
+- **Dashboard**: `.orchestrator/dashboard.html` has Weave map, Roadmap, Board, Graph, Flows, Agents, Tasks and Verification tabs, and a Decisions tab when the repo has Areas. Existing plans appear on Roadmap, Board and Graph. On the Weave map, each Component lights up with the state of the Tickets working on it. The Graph highlights the critical path (the longest chain of unfinished Tickets) and marks the Tickets that can start now. It runs without a server. An open tab checks for changes every 30 seconds and shows a banner listing what moved. Click **Show** to apply it without losing your place. `/unravel` opens it for you (a link over SSH or headless) and won't pile up tabs.
 
-- **Lenses (v0.10)**: the Weave map is drawn for people who don't read code, in three Lenses on one layout, so nothing moves when you switch. **Dependencies** shows what uses what, including **Outside services** (Stripe, Postgres, an AI API) found from the SDKs a Component imports, the settings it reads and the addresses it calls. **Changes together** shows files that usually change in the same commit, from git history. **Impact** shows, for a Component you click, everything a change to it can reach, grouped Must / Should / FYI, each with the reason it's listed. Every view has a legend: shape says what a thing is, line style what a link is, colour only work in flight. Clicking a Component also shows which of its parts use which. All of it is computed by code, with no model, and drawn in the page by a bundled copy of Graphviz, so it works offline and nothing about your repo leaves the machine (ADR-0012). Links are found for Python, JS/TS (with tsconfig/jsconfig path aliases), Go, Kotlin/Java/Scala, Rust, C#, Ruby, PHP, Dart and C/C++, using dependency-cruiser for JS/TS when the repo has it installed. Swift files are not linked, since files in one Swift module use each other without import lines. Outside services are found in any source file and in npm, PyPI, Go, Gradle/Maven, Cargo, NuGet, Gem, Composer and pub manifests.
+- **Lenses (v0.10)**: the Weave map is drawn for people who don't read code, in Lenses on one layout, so nothing moves when you switch. **Dependencies** shows what uses what, including **Outside services** (Stripe, Postgres, an AI API) found from the SDKs a Component imports, the settings it reads and the addresses it calls. **Changes together** shows files that usually change in the same commit, from git history. **Impact** shows, for a Component you click, everything a change to it can reach, grouped Must / Should / FYI, each with the reason it's listed. **Features** (v0.32) lights up the Components of the Feature you pick and opens its page. Every view has a legend: shape says what a thing is, line style what a link is, colour only work in flight. Clicking a Component also shows which of its parts use which. All of it is computed by code, with no model, and drawn in the page by a bundled copy of Graphviz, so it works offline and nothing about your repo leaves the machine (ADR-0012). Links are found for Python, JS/TS (with tsconfig/jsconfig path aliases), Go, Kotlin/Java/Scala, Rust, C#, Ruby, PHP, Dart and C/C++, using dependency-cruiser for JS/TS when the repo has it installed. Swift files are not linked, since files in one Swift module use each other without import lines. Outside services are found in any source file and in npm, PyPI, Go, Gradle/Maven, Cargo, NuGet, Gem, Composer and pub manifests.
 - **Cited links (v0.12)**: some links leave no import line, such as one Component calling another over HTTP or through a queue. weave reuses Component guides that already cite such calls, at no cost. For Components with no guide, it offers one `fast`-tier pass, showing the token cost first, that reads their code and proposes links. Each proposed link must cite a line in each Component that share the same route, topic or setting name, or one line that names the other Component. loom checks every cited line and keeps only the links that pass, in the Weave map's Edges table with their citations. They are drawn with a hollow arrowhead ("found by a model reading the code"), listed in Impact and Context files with their lines, and checked again on every `draft` and `mend`: when the lines move the line numbers are updated, and when the text is gone the link is marked stale and that Component is offered for reading again. Nothing is asked twice for code that hasn't changed (ADR-0017).
 - **Impact and the Release checklist**: `loom unravel impact <Component|Decision id|file>` prints what a change reaches, as counts and names. When a Feature is done, `/weave-run` runs `loom checklist <slug>` on its real diff and puts the list in the PR description: which Components may be affected and why, which tests to run, which journeys to try (ADR-0013). It describes reach; it never says a change is safe.
 - **Context files (v0.10)**: every Component gets one markdown file an agent reads instead of the code around it. loom writes its **Links** section from code (uses, used by, Outside services, changes together, tests) and keeps it fresh; the prose comes with `/unravel <Component> guide`. The Weave map's **Context index** lists every file, and the block in `AGENTS.md` tells any agent to read the map first and open only the files its task names (ADR-0014). You can add your own rows and "Load when" notes to the index; loom keeps them. In a project weave builds from scratch, each new Component gets its own folder with its Context file inside as `AGENTS.md`, which harnesses load on their own (ADR-0015). Each Feature's records (handovers, checkpoints, verification) live in its own folder.
@@ -213,41 +225,114 @@ Harnesses set up only the worktrees they make themselves, so loom reads the same
 
 **Another app on this computer.** The plan and the records are in the repo, so nothing is copied. `/weave-move` writes a **Move note** of at most 40 lines (open questions, choices not recorded yet, the next step), shows it to you, and the next `/weave-run` reads it once. git ignores it.
 
-**Another computer (v0.25, ADR-0031).** `/weave-move mini` shows a free plan and gives you one command to run in your own terminal, so no model reads a secret on the way. The command pauses weave, copies the project folder and its worktrees over your own `ssh`, checks every file by hash and every repo with git, and only then locks this copy. If it breaks off, this copy stays usable and running it again carries on.
+**Another computer: one Live copy, and Test copies (v0.33, ADR-0047).** A project has one **Live copy**. It holds the newest work, and only it approves, queues, merges and pushes. Every other copy is a **Test copy**. `/weave-move mini` asks which of these you want:
 
-- **The other computer needs** Remote Login (SSH), git, Python 3.11+ and the same weave version. Any two of Mac, Windows and Linux work (ADR-0041); Windows needs its OpenSSH server. Tried between Windows and Ubuntu on one PC, **not yet over ssh between two real computers:** try a throwaway project first.
+| You want to | What happens |
+|---|---|
+| **Test there, and go on here** | weave makes a Test copy. What git ignores, such as `.env`, stays behind and is listed by name. You can approve single files |
+| **Go on there** | The work of both copies is joined there and every file is checked. Then that copy becomes the live one, and this one a Test copy. weave says when the old copy is safe to delete |
+| **Build one Change there** | You **lend** a Change. That copy may plan, approve and build it, and nothing else, also while this computer is off. It comes back tested, and you merge it here |
+
+- **What a Test copy refuses:** approving, queueing, merging and pushing. An ordinary `git push` fails there too, also from an app. Pushing to an address typed by hand still works, so this stops a slip, not a person who means it.
+- **Agents stay out of a Test copy that holds secrets.** They work freely in one without.
+- **Run the tests there from here:** `loom spool --run NAME`. In a copy with secrets only the commands you approved run, and what they print comes back without the values.
+- **Every copy holds a note,** `.orchestrator/COPY.md`, that tells a Session which kind it is in. git ignores it.
+- **Refresh:** weave says how old each copy is when you pause and when a run ends. `loom spool --auto on` refreshes this project's copies then. It never replaces something you changed there without asking.
+- **Keep the Live copy on the computer you mainly use,** so that it is never out of reach. If it is lost, `loom spool --live --lost` makes a Test copy the live one, after telling you how old it is. When the other computer comes back, its copy becomes a Test copy, and `loom spool --bring NAME` brings in what was only there.
+- **A hidden mark in the repo** (`refs/weave/live/…`) holds random ids and a number, so that a copy which was away notices before its next push that another one is live. A private repo gets it by itself. For any other, weave asks first.
+- **Several copies** can be on one computer, each with its own Docker setup: `--to here:FOLDER`. Put them in different parent folders.
+
+`loom spool --copies` lists them all. The commands that decide something, such as a switch, are yours to run in your own terminal, so no model reads a secret on the way.
+
+**Lending Changes.** `loom lend auth --to mini` lends a planned Change, and `loom lend --idea pay --areas "Shop" --to mini` one that will be planned there. `loom lend --suggest` says which Changes can be built at the same time and which computer suits each, from the files they share, what they need and how free each computer is; `--yes` lends them all. The Live copy leaves it alone and keeps its files free, so the two never touch the same file. A Ticket there that needs another file waits, and weave adds the file if it is free when the two next meet. `loom lend` shows the progress, `--back` joins finished ones one after the other and runs your full tests on each, and `--take` ends a loan early. What turns up later is kept on a branch of its own. Several Sessions at once use up a plan's limits faster, so this suits people with high ones.
+
+**A Move, when there is no copy there yet.** `/weave-move mini` shows a free plan and gives you one command to run. It pauses weave, copies the project folder and its worktrees over your own `ssh`, `.env` files included, checks every file by hash and every repo with git, and only then makes the new copy the live one. If it breaks off, this copy stays live and running it again carries on.
+
+- **The other computer needs** Remote Login (SSH), git, Python 3.11+ and the same weave version. Any two of Mac, Windows and Linux work (ADR-0041); Windows needs its OpenSSH server.
 - **Skipped:** `node_modules`, virtualenvs and caches that git ignores. The command lists what to install again.
 - **Between two different systems** (a Mac and a PC, say), installed packages, Docker volumes and links that Windows can't hold stay behind too. The command lists them, and runs the project's setup steps on the new computer as it ends.
 - **Only if you ask:** Docker volumes (`--volumes`, with the stack stopped), and files outside the project such as `~/.aws` (`--also PATH`). Those wait in one private folder on the new computer until you run `loom spool --unpack` there; no Session starts before each has an answer.
-- **If the project is already there:** `--set-aside` renames that copy with today's date, and `--in-place` updates it and keeps a dated copy of everything it replaces. If both copies changed since a Move, a Rejoin (below) joins them instead.
-- **The old copy** refuses every command that changes something, and says where the project went. `loom spool` there prints how to delete it: it holds your secrets until you do. `loom spool --unlock`, run by you, makes it usable again. The lock stops loom, not an editor.
+- **If the project is already there:** `--set-aside` renames that copy with today's date, and `--in-place` updates it and keeps a dated copy of everything it replaces.
 - **Kept in both copies, never printed:** `.orchestrator/moves/` (what the project looked like, with a fingerprint of every file) and a private git ref with your uncommitted edits, so that two copies can be joined later. `git push --mirror` would send that ref, so loom asks first when a repo has a mirror remote.
+- **Copies from before v0.33:** a locked one becomes a Test copy by itself. If you had unlocked one and worked in both, `loom spool --live` asks once which is live.
 
-**Two copies that both changed (v0.28, ADR-0032).** If you unlock an old copy and work in both, `/weave-move mini` offers a **Rejoin**. Run it on the computer whose copy you want to keep. It reads the other copy over `ssh`, builds the joined one in a folder beside yours, runs your suite on it, and only then swaps it in. **Not yet tried on two real computers.**
+**How two copies are joined (v0.28, ADR-0032).** A switch and `--bring` build the joined copy in a folder of its own, run your suite on it, and only then put it in place.
 
 - **By itself:** finished Tickets are replayed one at a time in the order they were finished, along with your own commits and unfinished Tickets with their worktrees. Work that is on GitHub already is taken as it is. Nothing is pushed.
 - **You choose, in your terminal,** where both copies changed the same Ticket, spec, Decision or `.env` setting. Only setting names are shown, never values. Two things that got the same number both stay: the incoming one gets the next free number, after you see the list.
 - **What doesn't fit** goes to `REWORK` with a note, and so do the Tickets that build on it. The rest still arrives.
-- **Before it runs,** type `/weave-pause` in both copies. It needs free disk space for about two more copies of the project.
-- **Afterwards,** your copy as it was stays beside the joined one under a dated name, and `loom spool --undo-rejoin` goes back to it. The other copy is locked, and loom says what exists only there. What wasn't used of its commits and edits is on `weave-saved/…` branches.
-- **Not joined:** databases, submodules, and files git ignores that aren't settings. A Rejoin can be done once per Move.
+- **Before a `--bring`,** type `/weave-pause`. Joining needs free disk space for about two more copies of the project.
+- **Afterwards,** your copy as it was stays beside the joined one under a dated name, and `loom spool --undo-rejoin` goes back to it after a `--bring`. loom says what exists only in the other copy. What wasn't used of its commits and edits is on `weave-saved/…` branches.
+- **Not joined:** databases, submodules, and files git ignores that aren't settings. Those are listed by name, and then weave doesn't call the old copy safe to delete.
 
 ### Secrets
 
-Git worktrees don't hide secrets. An agent can open the main checkout's `.env` by its path, and commands inherit your shell's variables. **List only development or dummy values in `.worktreeinclude`, never production credentials**: every agent in that worktree can read what it copies. loom warns once, naming the files.
+Without the switch below, an agent can read your secrets: it can open the main checkout's `.env` by its path, and its commands inherit your shell's variables.
 
-- **Records.** Before writing to `.orchestrator/` or printing, loom replaces secrets in command output, notes and dashboard data with `[redacted: NAME]`. It knows the values in the repo's `.env` files and in secret-named shell variables, plus common shapes: private keys, cloud and GitHub tokens, `API_KEY=...`. Short or common values (`true`, `3000`, `localhost`) are left alone. A secret printed in another form, such as base64, gets through. So does one an agent writes into its own files.
+**Hide them (v0.33, ADR-0016).** In your own terminal, in the project:
+
+```bash
+loom selvage              # what agents can read here, and which apps are held
+loom selvage --on         # shows the list and every change; add --yes to do it
+loom selvage --try --yes  # asks each app for a made-up secret
+```
+
+- **The list** has the names of `.env` files, key files and secret-looking shell variables. You approve it, and `--leave NAME` and `--also NAME` change it. weave stores no value. Example files such as `.env.example` stay readable. A file that git holds can't be hidden, and weave says so. When a new secret file appears, weave asks again.
+- **What it changes.** For **Claude Code**, `.claude/settings.local.json` in this project only. For **Antigravity**, its one settings file for the whole computer, where weave adds only rules for this project's own files. For **Codex**, nothing on disk. weave also stops copying secret files into the agents' worktrees. `loom selvage --off` puts everything back as it was.
+- **It is set on each computer.** A Move or a switch of the Live copy leaves these settings behind, so run `loom selvage --on` in the new Live copy too. If it was on there before, weave puts it back by itself. A Test copy without secret files needs nothing.
+- **An app is trusted only after a trial** on that computer, with a made-up secret in a throwaway project. After an app is updated it has to pass again.
+- **Changed in v0.33: unattended runs stop in projects with secret files** until you switch the blocking on. Such runs worked before. weave now refuses to start one, says why, and shows the command: `loom selvage --on --yes`, then `loom selvage --try --yes`. A run that is already going starts no new Session there. An app that didn't pass its trial isn't used either. When you are there, weave only warns and you decide. A project without secret files isn't affected; example files don't count, and `--leave NAME` takes out a file that holds no secret.
+
+**Tests that need a secret still run.** The commands you approve (weave suggests the project's `suite` and the checks of its open Tickets; `loom selvage --approve` brings the list up to date) are run by a small program that your computer's timer starts outside every agent. It works in a private copy, removes it afterwards, and gives back the result with the secrets taken out. When an agent asks, it can take up to a minute to begin. Each command has to stand on its own: it gets a fresh copy with your worktree setup, but nothing that an earlier command left behind. Outside an agent, weave runs no other check of such a project, and a run with nobody there doesn't start while one of its checks isn't approved.
+
+**Where it was tried** (2026-12-31; Claude Code 2.1.358, Codex 0.180.0, Antigravity 1.6.7), for Sessions that weave starts with nobody there:
+
+| | Mac | Ubuntu in WSL | Windows itself |
+|---|---|---|---|
+| Claude Code | stayed hidden, also in Sessions you open yourself | the same | can't: it has no sandbox there. Use WSL |
+| Codex | stayed hidden | not tried: it wasn't installed | not trusted: it refuses to start with these rules until an administrator sets up its "elevated" sandbox |
+| Antigravity | files stayed hidden, variables didn't | the same | the same |
+| OpenCode, Cursor and others | can't | can't | can't |
+
+What it **doesn't** cover, whatever the switch says:
+
+- **An approved test can give a secret away.** An agent may have written it, or changed a file that it or your worktree setup loads, and all of that runs with your own rights, whatever the command looks like. It could send the value somewhere, or print it in a changed form. Use test keys, never production ones.
+- **Codex and Antigravity Sessions you open yourself.** Codex is held only where weave starts it in the background; `loom selvage --print codex` prints a profile you can add. Antigravity's Auto can run a command outside its sandbox, and its desktop app has rules of its own.
+- **Agents that work in another project.** Those that weave starts unattended are kept from the secrets of every project whose switch is on, but only when the switch is on where they work too. One that you open elsewhere can read this project's files by their path (in Antigravity its file tools can't).
+- **Hooks, MCP servers and plugins** that you added to an app run outside its sandbox. So do commands you type with `!`.
+- **T3 Code's threads and Claude Code's background sessions** weren't tried, so in such a project weave runs unattended Sessions in the background instead. Those in Orca weren't tried either.
+- **A git repo inside a worktree, and submodules.** weave stops there with a message, since git would follow settings that an agent can write. weave also switches git's hooks off for its own git commands in such a project.
+- **A secret file made while a Session is open** may be readable in it, on Linux above all.
+- **The makers' own word:** Anthropic says its sandbox isn't a security boundary.
+
+It has a cost. Claude Code's commands run in its sandbox, so they can't reach Docker, a database on this computer, an app's socket or `git push` over ssh. Run those yourself, or approve the test that needs them.
+
+- **Records.** Before writing to `.orchestrator/` or printing, loom replaces secrets in command output, notes and dashboard data with `[redacted: NAME]`. It knows the values in the repo's `.env` files and in secret-named shell variables, plus common shapes: private keys, cloud and GitHub tokens, `API_KEY=...`. Short or common values (`true`, `3000`, `localhost`) are left alone. A secret printed in another form gets through (results of approved tests are also checked for base64 and hex). So does one an agent writes into its own files.
 - **Environment.** `run.env = "minimal"` gives the commands loom runs only basics such as `PATH` and `HOME`, plus the names in `run.env_allow`. It doesn't change what agents see in their own shells.
-- **Blocking reads.** Only the harness can stop an agent reading a file. For Claude Code, `loom selvage` prints settings that deny reading `.env*` in the repo, its child repos and their worktrees, and the two private folders a Move uses, and `loom selvage --write` saves them in `.orchestrator/` (gitignored). Nothing applies them until you start Claude Code with `claude --settings <that file>`. loom never edits a child repo's settings or your own.
+- **Without the switch,** list only development or dummy values in `.worktreeinclude`: every agent in a worktree can read what it copies. `loom selvage --write` still saves settings for Claude Code that nothing uses until you start it with `claude --settings <that file>`.
 
-What those settings **don't** cover:
+### What it may spend
 
-- **Other harnesses** (Codex, Cursor, T3 Code and so on), and Claude Code sessions started without the file.
-- **Anything outside the sandbox**: hooks, MCP servers, commands you type with `!`, and any command you exclude. The `Read` rules cover Claude's file tools, and the sandbox covers shell commands. Neither covers both.
-- **Secrets in other files**, and shell variables. `.env.example` files are blocked too.
-- **On Linux**, a `.env` created after the session starts may not be covered.
+**Nothing beyond your subscriptions, by default (v0.32, ADR-0044).** A forgotten API key, or credits switched on in an account, can turn subscription work into paid work. weave guards against that in two places:
 
-They have a cost: loom, run by an agent, is inside the sandbox too. It can't copy a `.env`, and tests that need one fail. Run those loom commands from your own terminal, or add loom to `sandbox.excludedCommands`. The second lets any test an agent writes read the files again.
+- **Before each Session** it checks for keys, for paid credits and for a project that puts a key back. Where a Harness might charge, no Session starts, and loom names the cause. A Harness that weave can't check isn't used unattended.
+- **The lock** goes into your own Claude Code settings: `loom guard --on` shows the change, and `--on --yes` makes it after a backup; `--off` takes it off again. It blanks what makes Claude Code bill an account (keys, and the switches to Amazon, Google and Microsoft) and turns full access off, so Sessions work in Auto. It holds in every app on that computer. You also can't choose full access by hand until you take it off.
+
+**If you want to pay for more:** allow it for one Harness on one computer with `loom guard --paid claude-code`, or ask the agent you are talking to. An agent that works on a Ticket can't do it, nor can an Unattended run; `--unpaid` ends it. In a run, and in terminals that weave opens, the subscription goes first. Anywhere else, Claude Code uses a key it finds before the subscription. An Unattended run needs its own yes and an amount too: `loom treadle --start now --spend 5` stops at $5. Also set a limit with the provider, since only that one holds outside weave. In a run, paid use works for Claude Code only, on the main computer. **It was tested with stand-ins only, never with real money.**
+
+`loom guard` says how each Harness stands. No key is ever written to weave's files or logs.
+
+### Unattended work in your app
+
+An Unattended run stays in the app you start it from: each Session is a thread in **T3 Code**, or a terminal in **Orca** or **herdr**. Your other computers use the same app.
+
+- **T3 Code and Orca need the lock.** T3 Code also needs its default permission set to **Auto** in its settings, once on each computer. `loom treadle --start` says what is missing.
+- **When the app isn't open there,** work goes on in the background, and loom says so. New Sessions are back in the app once it is open. weave never opens an app or picks another.
+- **Codex builds run in the background beside T3 Code,** because T3 Code can't give Codex the one extra folder it needs to commit. Its reviews show there.
+- **Antigravity** works in T3 Code with the models that T3 Code offers for it. Its Auto keeps commands in a sandbox rather than judging each one.
+- **A permission question** is never answered by weave. The Ticket is Parked, the rest goes on, and the question is on your list.
+- **Claude Code without an app:** Sessions are its own background sessions, in `claude agents`, once you have trusted the project's folder. That was tried on a Mac only, so on Windows and Linux they run in the background.
+- **To watch any Session:** `loom watch [Ticket]`; on another computer, `loom heddle --watch`.
 
 ### Workspace mode
 
@@ -342,8 +427,8 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `lenses.nodes_pass` | *mode*: `"offer"` / `"run"` | The same for the Terraform/Helm/Kubernetes pass, when the objective is about where things run |
 | `proof.propose` | *mode*: `"offer"` / `"size-m"` | `"size-m"` proposes a Proof on every Size M Ticket while planning; you can drop any |
 | `machines.screenshots` | *mode*: `3` / `10` | The most evidence screenshots a computer-use Ticket brings back |
-| `machine.main.cap` · `labels` | `2` · `[]` | Sessions at once on this computer, once any `[machine.*]` table exists. Label it `computer-use` only if GUI work may take over this screen |
-| `machine.<name>.hc` · `cap` · `harnesses` | written by `loom frame` | Its name in `hc machine ls`, Sessions at once there, and the Harnesses found. A line you write yourself wins. A Helper always takes one Session at a time |
+| `machine.main.cap` · `labels` | the computer's limit · `[]` | This project's Sessions at once on this computer, once any `[machine.*]` table exists. It can only lower that limit (`loom limits`). Label it `computer-use` only if GUI work may take over this screen |
+| `machine.<name>.hc` · `cap` · `harnesses` | written by `loom frame` | Its name in `hc machine ls`, Sessions at once there, and the Harnesses found. A line you write yourself wins. A Helper takes as many as its own computer's limit; `cap` can lower that |
 | `machine.<name>.helper` | written by `loom frame --pair` | `true`: weave runs there too and does the work (v0.31). The pairing code is never in this file |
 | `machine.<name>.labels` · `harness.<h>.computer_use` | unset | Yours; loom never sets them. `["computer-use"]` and `true` let GUI work go there |
 | `machine.<name>.os` · `sh` | written by `loom frame` | Only for a Windows PC: `"windows"`, and where Git's `sh.exe` is |
@@ -382,6 +467,7 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `git.worktree_dir` | `"../<repo>.weave"` | Where Ticket worktrees go |
 | `verify.suite` | detected | Full test suite, run after every merge into the feature branch |
 | `verify.test_globs` | common test paths | Files that count as tests (deleting one fails verification) |
+| `tasks.in_git` | `false` | Whether the tasks you add go into git. Only you change it, with `loom creel --in-git on` |
 | `queue.builds` | `3` | Unattended runs: build Sessions at once, all repos together. `loom treadle --rule` changes these after showing the change |
 | `queue.reserve` | `0` | Percent of every Allowance kept back for your own chats |
 | `queue.margin_hours` | `3` | Hours before the latest useful start that work saved for the end of the week begins |
@@ -431,6 +517,8 @@ In a hub, those steps apply to the hub alone. The child repos hold nothing of we
 ## Docs
 
 - [docs/DESIGN.md](docs/DESIGN.md): design
+- [docs/proposals/v0-33-tested.md](docs/proposals/v0-33-tested.md): what v0.33 was tested on, and what not
+- [docs/proposals/v0-32-tested.md](docs/proposals/v0-32-tested.md): what v0.32 was tested on, and what not
 - [GLOSSARY.md](GLOSSARY.md): vocabulary
 - [docs/adr/](docs/adr/): records of the decisions that are hard to reverse
 

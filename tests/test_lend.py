@@ -1,0 +1,297 @@
+"""One Change built in a Test copy and brought back (v0.33, ADR-0047)."""
+import contextlib
+import io
+import unittest
+from unittest import mock
+
+import loom as L
+import spool_far as F
+import treadle as Q
+import unattended as U
+from test_changes import MAP
+from test_hubs import HubCase
+from test_live import LiveCase
+from test_loom import sh
+
+
+class LendCase(LiveCase):
+    def setUp(self):
+        super().setUp()
+        (self.repo / ".orchestrator/weave-map.md").write_text(MAP)
+        self.set_config('suite = []', 'suite = ["test ! -f broken.txt"]')
+        self.ticket("auth", 1, "Login form", owns="src/login_form.py")
+        self.ticket("auth", 2, "Session cookie", owns="src/session_cookie.py")
+        self.ticket("shop", 1, "Cart page", owns="src/cart_page.py")
+        self.loom("thread", "auth", "--approve")
+        self.loom("thread", "shop", "--approve")
+        sh("git add -A && git commit -qm plans", self.repo)
+
+    @contextlib.contextmanager
+    def there_now(self):
+        """The helpers of the other tests, at work in the Test copy."""
+        was = self.repo, self.base, self.env
+        self.repo, self.base = self.test, self.test.parent
+        self.env = {**self.env, "HOME": str(self.far), "USERPROFILE": str(self.far)}
+        try:
+            yield
+        finally:
+            self.repo, self.base, self.env = was
+
+    def build(self, tid, files=None):
+        self.loom("shuttle", tid)
+        slug = self.state(tid)["title"].lower().replace(" ", "_")
+        self.implement(tid, files or {f"src/{slug}.py": f"x = '{tid}'\n"})
+        self.loom("inspect", tid)
+        self.loom("inspect", tid, "--review", "pass", "--note", "-", stdin="VERDICT: pass\n\nTried: ran it, and it works.")
+        return self.loom("bind", tid)
+
+    def lend(self, change="auth", **kw):
+        self.make()
+        return self.loom("lend", change, "--to", "mini", **kw)
+
+    def loan(self, repo=None):
+        return F.load(str((repo or self.test) / ".orchestrator/copy.json")).get("loan")
+
+    def on(self, branch, repo=None):
+        return sh(f"git ls-tree -r --name-only {branch}", repo or self.repo)
+
+
+class LendTests(LendCase):
+    def test_each_copy_builds_its_own_change_and_the_lent_one_comes_back(self):
+        self.lend()
+        self.assertIn("lent to mini", self.loom("shuttle", "auth/01", ok=False))
+        self.assertIn("lent to mini", self.loom("thread", "auth", ok=False))
+        self.assertIn("lent to mini", self.loom("pattern"))
+        self.build("shop/01")
+        with self.there_now():
+            self.assertIn("wasn't lent", self.loom("shuttle", "shop/01", ok=False))
+            self.assertIn("wasn't lent", self.loom("thread", "shop", "--approve", ok=False))
+            self.build("auth/01")
+            self.build("auth/02")
+            self.assertFalse(self.pushes(self.repo))
+        out = self.loom("lend", "--back", "mini")
+        self.assertIn("auth", out)
+        self.assertIn("src/login_form.py", self.on("weave/auth"))
+        self.assertIn("src/session_cookie.py", self.on("weave/auth"))
+        self.assertNotIn("src/cart_page.py", self.on("weave/auth"))
+        self.assertEqual(self.lm_state("auth/01"), "INTEGRATED")
+        self.assertIsNone(self.loan())
+        self.assertEqual((self.copies()[0].get("loan"), self.kinds()), (None, ("live", "test")))
+        self.assertIn('"copy": "mini"', (self.repo / ".orchestrator/events.jsonl").read_text())
+        self.assertNotIn("lent to mini", self.loom("pattern"))
+        self.assertIn("this is a Test copy", self.loom("thread", "auth", cwd=self.test, ok=False))
+        self.assertIn("done", self.loom("spool", "--refresh", "mini"))              # all of it is here, so nobody is asked
+
+    def lm_state(self, tid):
+        self.loom("pattern")
+        return self.state(tid)["state"]
+
+    def test_progress_is_stored_here_and_nothing_is_joined(self):
+        self.lend()
+        with self.there_now():
+            self.build("auth/01")
+        self.assertIn("1 of 2", self.loom("tie", "--reason", "x"))         # by itself, without a question
+        self.assertIn("1 of 2", self.loom("lend"))
+        self.assertNotIn("weave/auth\n", sh("git branch --format='%(refname:short)'", self.repo) + "\n")
+        self.assertIn("isn't finished", self.loom("lend", "--back", "mini", ok=False))
+
+    def test_work_that_has_only_begun_can_be_looked_at(self):
+        self.lend()
+        with self.there_now():
+            self.loom("shuttle", "auth/01")
+            self.implement("auth/01", {"src/login_form.py": "x = 1\n"})         # weave/auth is there, without a commit of its own
+        self.assertIn("0 of 2", self.loom("lend"))
+        self.assertIn("refs/weave/lent", sh("git for-each-ref", self.repo))
+
+    def test_an_idea_keeps_its_components_free(self):
+        self.make()
+        self.assertIn("name the Components", self.loom("lend", "--idea", "pay", "--to", "mini", ok=False))
+        self.assertIn("shop", self.loom("lend", "--idea", "pay", "--areas", "Shop", "--to", "mini", ok=False))     # planned work wants those files
+        self.loom("cut", "shop/01", "--reason", "x")
+        self.loom("lend", "--idea", "pay", "--areas", "Shop", "--to", "mini")
+        self.ticket("till", 1, "Card form", owns="src/card_form.py")
+        self.loom("thread", "till", "--approve")
+        self.assertIn("lent to mini", self.loom("shuttle", "till/01", ok=False))
+        with self.there_now():
+            self.ticket("pay", 1, "Card check", owns="src/card_check.py")
+            self.ticket("pay", 2, "Login pay", owns="src/login_form.py")
+            self.loom("thread", "pay", "--approve")
+            self.assertIn("wasn't lent", self.loom("shuttle", "pay/02", ok=False))
+            self.build("pay/01")
+
+    def test_a_free_file_is_added_when_the_two_meet(self):
+        self.lend()
+        with self.there_now():
+            self.ticket("auth", 3, "Readme", owns="README.md")
+            self.loom("thread", "auth", "--approve")
+            self.assertIn("wasn't lent", self.loom("shuttle", "auth/03", ok=False))
+        self.assertIn("README.md", self.loom("lend"))
+        with self.there_now():
+            self.loom("shuttle", "auth/03")
+
+    def test_what_cant_be_lent(self):
+        self.ticket("login", 1, "Also login", owns="src/login_form.py")
+        self.loom("thread", "login", "--approve")
+        self.make()
+        self.assertIn("login", self.loom("lend", "auth", "--to", "mini", ok=False))
+        self.loom("lend", "shop", "--to", "mini")
+        self.assertIn("already", self.loom("lend", "auth", "--to", "mini", ok=False))
+        self.assertIn("lent", self.loom("spool", "--refresh", "mini", ok=False))
+        self.assertIn("lent", self.loom("spool", "--remove", "mini", ok=False))
+
+    def test_a_copy_with_secrets_is_lent_nothing(self):
+        self.tty("spool", "--to", "mini", "--test", "--secrets", "--go", answers="y\ny\n")
+        self.assertIn("secrets", self.loom("lend", "auth", "--to", "mini", ok=False))
+
+
+class ReturnTests(LendCase):
+    def built(self):
+        self.lend()
+        with self.there_now():
+            self.build("auth/01")
+            self.build("auth/02")
+
+    def test_it_is_brought_up_to_date_and_tested_first(self):
+        self.built()
+        sh("echo later > later.txt && git add later.txt && git commit -qm later", self.repo)
+        self.loom("lend", "--back")
+        self.assertIn("later.txt", self.on("weave/auth"))
+
+    def test_one_that_fails_changes_nothing_here(self):
+        self.built()
+        sh("echo x > broken.txt && git add broken.txt && git commit -qm broken", self.repo)
+        self.assertIn("fails", self.loom("lend", "--back", ok=False))
+        self.assertFalse(self.on_here("weave/auth"))
+        self.assertTrue(self.loan())
+        self.assertIn("lent to mini", self.loom("pattern"))
+
+    def on_here(self, branch):
+        return branch in sh("git branch --format='%(refname:short)'", self.repo).split()
+
+    def test_taken_back_and_late_work_keeps_its_own_branch(self):
+        self.lend()
+        with self.there_now():
+            self.build("auth/01")
+        self.loom("lend")
+        with self.there_now():
+            self.build("auth/02")
+        out = self.loom("lend", "--take", "mini", "--away")
+        self.assertIn("auth/02", out)
+        self.assertIn("src/login_form.py", self.on("weave/auth"))
+        self.assertNotIn("src/session_cookie.py", self.on("weave/auth"))
+        self.build("auth/02", {"src/session_cookie.py": "x = 'here'\n"})
+        self.loom("lend")                                   # the two meet again
+        late = [b for b in sh("git branch --format='%(refname:short)'", self.repo).split() if b.startswith("weave-saved/")]
+        self.assertTrue(any("src/session_cookie.py" in self.on(b) and "auth/02" in sh(f"git show {b}:src/session_cookie.py", self.repo) for b in late), late)
+        self.assertIn("'here'", sh("git show weave/auth:src/session_cookie.py", self.repo))
+        self.assertIsNone(self.loan())
+
+    def test_a_copy_with_a_ticket_of_its_own_is_refreshed_and_lent_again(self):
+        self.lend()
+        with self.there_now():
+            self.loom("shuttle", "auth/01")                 # its worktree is only there
+        self.loom("lend", "--take", "mini")
+        out = self.tty("spool", "--refresh", "mini", answers="y\n" * 3)
+        self.assertIn("done", out)
+        self.assertIn("is lent to mini", self.loom("lend", "shop", "--to", "mini"))
+
+    def second(self):
+        """Another Test copy, which holds the Change `shop`."""
+        self.loom("spool", "--to", "mini:~/tests2/proj", "--test", "--name", "second", "--go")
+        self.loom("lend", "shop", "--to", "second")
+        return self.far / "tests2/proj"
+
+    def test_several_come_back_and_one_that_fails_doesnt_stop_the_others(self):
+        self.built()
+        other = self.second()
+        with mock.patch.object(type(self), "test", other), self.there_now():
+            self.build("shop/01")
+        self.set_config("test ! -f broken.txt", "test ! -f src/cart_page.py")
+        out = self.loom("lend", "--back", ok=False)
+        self.assertIn("'auth' is back", out)
+        self.assertIn("shop", out.partition("not brought back")[2])
+        self.assertTrue(self.on_here("weave/auth"))
+        self.assertFalse(self.on_here("weave/shop"))
+
+    def test_another_copys_loan_goes_on_with_the_new_live_copy(self):
+        self.make()
+        other = self.second()
+        self.switch("mini")
+        self.assertTrue(self.loan(other))
+        with self.there_now():
+            self.assertIn("lent to second", self.loom("shuttle", "shop/01", ok=False))
+
+    def test_a_run_goes_on_in_the_holder_and_opens_no_pull_request(self):
+        self.lend()
+        with self.there_now(), mock.patch.dict("os.environ", dict(self.env, WEAVE_ROLE="orchestrator")):
+            lm = L.Loom(self.repo)
+            run = {"rules": {**U.defaults(), "pull_requests": True}, "tickets": {"auth/01": lm.ticket("auth/01").scope, "shop/01": lm.ticket("shop/01").scope}, "app": "", "at": "", "until": 0}
+            with mock.patch.object(U, "active", lambda _: {**run, "over": ""}):
+                turn = Q.Turn(lm, L, run)
+                self.assertFalse(turn.rules["pull_requests"])
+                self.assertEqual(list(turn.queued(lm)), ["auth/01"])
+
+    def test_the_loan_goes_on_with_a_new_live_copy_and_ends_when_the_holder_becomes_it(self):
+        self.built()
+        self.switch("mini")
+        self.assertIsNone(self.loan())
+        self.assertIn("src/session_cookie.py", self.on("weave/auth", self.test))
+        self.assertEqual(self.kinds(), ("test", "live"))
+
+
+class BrokenOffTests(LendCase):
+    def test_a_return_that_broke_off_after_the_work_was_in_goes_on(self):
+        self.lend()
+        with self.there_now():
+            self.build("auth/01")
+            self.build("auth/02")
+        import lend
+        with mock.patch.dict("os.environ", {**self.env, "WEAVE_ROLE": "orchestrator"}), mock.patch.object(lend, "over", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt), \
+                contextlib.redirect_stdout(io.StringIO()):
+            lm = L.Loom(root=self.repo)
+            lend.back(lm, mock.Mock(back=["mini"]))
+        self.assertIn("src/login_form.py", self.on("weave/auth"))
+        brought = lambda: [x for x in (self.repo / ".orchestrator/events.jsonl").read_text().splitlines() if '"copy": "mini"' in x and "lent-back" not in x]  # noqa: E731
+        before = brought()
+        self.assertTrue(before)
+        F.op_loan({"folder": str(self.test), "copy": self.copies()[0]["id"], "was": self.loan()["id"], "loan": None}, None)        # and the other copy had let go
+        self.loom("lend", "--back", "mini")
+        self.assertEqual(brought(), before)
+        self.assertIsNone(self.loan())
+        self.assertIsNone(self.copies()[0].get("loan"))
+
+    def test_a_lent_copy_approves_and_plans_only_its_own(self):
+        self.lend()
+        with self.there_now():
+            self.assertIn("Live copy only", self.loom("creel", "--add", "x", ok=False))
+
+
+    def test_a_run_there_takes_only_what_was_lent_and_spends_nothing(self):
+        self.lend()
+        with self.there_now():
+            self.assertIn("paid", self.loom("treadle", "--start", "now", "--spend", "5", ok=False))
+            with mock.patch.dict("os.environ", dict(self.env, WEAVE_ROLE="orchestrator")):
+                lm = L.Loom(self.repo)
+                a = mock.Mock(features=["shop"], spend=None, only=None, start="now", until=None)
+                with self.assertRaisesRegex(L.LoomError, "no approved Ticket"):
+                    Q.begin(lm, L, a)
+
+
+class HubTests(HubCase):
+    def test_a_change_of_one_repo_is_lent_and_comes_back(self):
+        far = self.base.resolve() / "elsewhere"
+        far.mkdir()
+        self.plan_in(self.infra, "edge", "Edge rules", "`stacks/edge/**`")
+        self.loom("spool", "--to", f"here:{far / self.hub.name}", "--test", "--name", "second", "--go")
+        self.loom("lend", "infra:edge", "--to", "second")
+        self.assertIn("lent to second", self.loom("shuttle", "edge/01", cwd=self.infra, ok=False))
+        there = far / self.hub.name / self.infra.relative_to(self.hub)
+        self.loom("shuttle", "edge/01", cwd=there)
+        self.assertIn("infra:edge", self.loom("lend"))
+        self.assertIn("0 of 1", self.loom("lend"))
+        self.loom("lend", "--take", "second")
+        self.assertIn("edge/01", self.loom("shuttle", "edge/01", cwd=self.infra))
+
+
+if __name__ == "__main__":
+    unittest.main()

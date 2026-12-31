@@ -1,6 +1,6 @@
 # Another computer is worked by weave's own helper, and code reaches it through GitHub, a shared folder or herdr
 
-**Status:** accepted, built in v0.31 (decided in a grilling session on 2026-12-28). Details are in `docs/proposals/v0-31.md`. This amends ADR-0023, which reached Machines through herdr only and rejected both GitHub and a shared drive for moving code, and ADR-0033: with a Helper on a PC, a Ticket that needs Windows is reviewed there too, by a separate Session. ADR-0044 amends this: unattended work goes into the user's app once the guards hold there.
+**Status:** accepted, built in v0.31 (decided in a grilling session on 2026-12-28). Details are in `docs/proposals/v0-31.md`. This amends ADR-0023, which reached Machines through herdr only and rejected both GitHub and a shared drive for moving code, and ADR-0033: with a Helper on a PC, a Ticket that needs Windows is reviewed there too, by a separate Session. ADR-0044 amends this: unattended work goes into the user's app once the guards hold there. Since v0.33 a Helper does several jobs at once, up to its own computer's Session limit.
 
 People already have ways to work on several computers: T3 Code, Orca or herdr. T3 and Orca can start a Session on another computer, but no way was found for loom to run a check there through T3 without an agent in between, so the result would pass through a model.
 
@@ -32,7 +32,7 @@ People already have ways to work on several computers: T3 Code, Orca or herdr. T
 
 **What is a Machine now?** A computer that runs Sessions: the main one, or a worker with a Helper or reached through herdr.
 
-**Can T3 Code or Orca hold a Session to a permission limit?** No, as tested: a Session told to write outside its folder did so without asking, and neither has an option for it (`docs/proposals/v0-31-tested.md`). So unattended work runs Claude Code directly, and loom says that it shows in no app.
+**Can T3 Code or Orca hold a Session to a permission limit?** Yes, through their settings. This record first said no, which was wrong: neither command line has an option for it, but both apps have a permission setting, and v0.31's trial used the defaults, which are full access (`docs/proposals/v0-31-tested.md`). Since v0.32 unattended work shows in these apps (ADR-0044).
 
 **Smaller choices**
 - One message is one file: commits as a git bundle and screenshots travel inside it. Through GitHub it is a ref under `refs/weave/mail/`, which shows in no branch list and starts no Actions, and is deleted once read. GitHub may keep unreachable commits for a while, one more reason why public projects never use it.

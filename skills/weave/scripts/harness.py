@@ -20,6 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import blocks
+import guard
+import hidden
 import system
 import textio as T
 
@@ -370,12 +373,12 @@ def inside_host(environ: dict | None = None) -> str | None:
     return None
 
 
-def host_running(name: str) -> bool:
+def host_running(name: str, wait: float = PROBE_TIMEOUT) -> bool:
     exe = host_bin(name)
     if not exe:
         return False
     try:
-        r = subprocess.run([exe, *HOSTS[name]["probe"]], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
+        r = subprocess.run([exe, *HOSTS[name]["probe"]], capture_output=True, **T.TEXT, timeout=wait)
     except (OSError, subprocess.TimeoutExpired):
         return False
     if r.returncode == 0:
@@ -427,6 +430,32 @@ def orca_agents() -> set[str] | None:
     return _ORCA_AGENTS["ids"]
 
 
+def t3_mode() -> str:
+    """The mode T3 Code starts a thread in when nobody says one. Its own default is full access."""
+    top = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        return T.load_json(top / "userdata" / "settings.json").get("defaultRuntimeMode") or "full-access"
+    return "full-access"
+
+
+def t3_open(p: Profile) -> str:
+    """Why T3 Code would give this Harness full access, or ''. weave's lock holds Claude Code to Auto whatever T3 Code says."""
+    if t3_mode() != "full-access":
+        return ""
+    with contextlib.suppress(guard.GuardError):
+        if p.name == "claude-code" and guard.lock_state() == "on":
+            return ""
+    return "T3 Code would start it with full access: set its default permission to Auto in T3 Code's settings" + \
+        (", or put weave's lock on (`loom guard --on`)" if p.name == "claude-code" else "")
+
+
+def t3_model(p: Profile, model: str) -> tuple[str, str]:
+    """(model, how hard it thinks) as T3 Code takes them. Antigravity's own names end in the second (`gemini-4-neon-high`); T3 Code
+    has that as an option (trial 2026-12-31)."""
+    m = re.fullmatch(r"(.+)-(low|medium|high|xhigh)", model) if p.name == "antigravity" else None
+    return (m[1], m[2]) if m else (model, "")
+
+
 def pick_host(cfg: dict, p: Profile, environ: dict | None = None) -> tuple[str | None, list[str]]:
     """The first running Host that can run this Harness. loom never starts a Host."""
     notes = []
@@ -434,6 +463,9 @@ def pick_host(cfg: dict, p: Profile, environ: dict | None = None) -> tuple[str |
         if not host_id(h, p):
             continue
         if not host_running(h):
+            continue
+        if h == "t3" and (why := t3_open(p)):
+            notes.append(f"{p.name} isn't started in T3 Code. {why}")
             continue
         if h == "orca" and not host_cfg(cfg, "orca").get("allowed"):
             notes.append("Orca is running but not set up for weave: ask the user, then `loom host orca --allow`")
@@ -472,6 +504,11 @@ def _run(cmd: list[str], cwd: Path | None = None, stdin: str | None = None, time
         raise HarnessError(f"`{shlex.join(cmd)[:160]}` failed: {why[:300]}") from exc
 
 
+def unsure(exc: BaseException) -> bool:
+    """The program gave no answer in time, so what it was asked to do may still happen."""
+    return isinstance(exc.__cause__, subprocess.TimeoutExpired)
+
+
 def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None, env: dict | None = None) -> int:
     """Start a process that outlives loom, output to `log`, with `env` added to loom's environment. Returns its pid."""
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -503,9 +540,14 @@ def t3_environments() -> list[str]:
 
 
 def launch_t3(p: Profile, model: str, wt: Path, brief: str, title: str = "") -> dict:
+    if why := t3_open(p):
+        raise HarnessError(why)
     exe = host_bin("t3") or "t3"
-    _run([exe, "project", "add", str(wt)])   # already known → harmless failure; thread start reports a real one
-    r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, *(["--model", model] if model else []),
+    with contextlib.suppress(HarnessError):
+        _run([exe, "project", "add", str(wt)])   # already known → harmless failure; thread start reports a real one
+    model, hard = t3_model(p, model)
+    more = ["--option", f"thought_level={hard}"] if hard else []
+    r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, *(["--model", model] if model else []), *more,
               *(["--title", title] if title else []), "--json",
               str(wt), "-"], cwd=wt, stdin=brief)   # T3's CLI wants flags before its arguments
     if r.returncode != 0:   # exit 2 means "waiting" only with --wait, which loom never passes
@@ -692,6 +734,8 @@ def launch_herdr(p: Profile, model: str, wt: Path, brief_file: Path, agent: str,
     argv = with_env(agent_argv(p, host_id("herdr", p) or p.name, model, extra), env)
     if drop:   # variables of the Session that starts it, which would make the new one pass as that Session
         argv = ["env", *(x for v in drop for x in ("-u", v)), *(argv[1:] if argv[0] == "env" else argv)]
+    if system.WINDOWS and argv[0] == "env":        # not on a PC's PATH; Git for Windows has it beside its sh
+        argv = [re.sub(r"/(usr/)?bin/sh\.exe$", "", system.slash(Path(system.shell("")[0]))) + "/usr/bin/env.exe", *argv[1:]]
     cmd = [sys.executable, str(Path(__file__).resolve()), "herdr-launch", "--wt", str(wt), "--agent", herdr_name(agent),
            "--brief", str(brief_file), "--", *argv]
     return {"ok": True, "pid": detach(cmd, wt, log), "ref": herdr_name(agent)}
@@ -757,57 +801,83 @@ def herdr_state(d: dict) -> tuple[str, str]:
 # ---------------------------------------------------------------- Sessions with nobody there (v0.29, ADR-0038)
 
 # How each Harness runs one prompt to its end in its automatic mode, with its own safety checks on. One that isn't here isn't
-# used unattended. Grok Build is from its documentation (docs.grok.com, 2026-12-27) and has never been run by weave.
-UNATTENDED = ("claude-code", "codex", "antigravity", "grok")
-UNTRIED = ("antigravity", "grok")
-# Apps whose Sessions a test showed to stay within a permission limit. None does yet: in T3 Code 0.1.18 and Orca (December 2026) a
-# Session told to write outside its folder did so without asking, and neither has an option for it (2026-12-28, ADR-0043).
-HOLDS_LIMIT: tuple[str, ...] = ()
-NO_LIMIT = ("no test has shown that T3 Code or Orca holds a Session to a permission limit, so Claude Code or another Harness runs directly, "
-            "with its own checks on, and its Session doesn't show in the app")
+# used unattended. Neither are Cursor and Grok Build, since weave can't tell whether they cost money (ADR-0044).
+UNATTENDED = ("claude-code", "codex", "antigravity")
 
 
-def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, common: str, allow: list[str]) -> tuple[list[str], bool]:
-    """(command, does it read the brief on stdin). `common`: the repo's git folder, outside the worktree. `allow`: the Ticket's
-    own commands, for a Harness that denies whatever isn't listed."""
+def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, common: str, budget: float = 0, pay: bool = False) -> tuple[list[str], bool]:
+    """(command, does it read the brief on stdin). `common`: the repo's git folder, outside the worktree. `budget`: dollars it
+    may cost at most. `pay`: it may use the user's own key; without it, only the subscription."""
     follow = f"Follow the brief in {brief_file} from start to end."
+    if d := hidden.on(wt):        # agents may not read this project's secrets here (ADR-0016)
+        if gaps := blocks.holes(name, [wt]):        # an agent of another Harness may have written them into this branch
+            raise HarnessError(f"{hidden.title(name)} isn't started, since these settings let its commands past the block on this project's secrets: {'; '.join(gaps[:3])}")
+        return _hidden_argv(name, exe, model, wt, follow, common, budget, blocks.flags(name, d, wt, common, str(git_dir(wt)) if common else "", pay, brief_file))
     if name == "claude-code":     # no MCP servers: a Session nobody watches doesn't reach mail, chat or trackers
         return [exe, "-p", *(["--model", model] if model else []), "--permission-mode", "auto", "--permission-prompts", "none",
-                "--strict-mcp-config", "--output-format", "stream-json", "--verbose"], True
+                "--strict-mcp-config", "--output-format", "stream-json", "--verbose", *([] if pay else ["--settings", guard.blank()]),
+                *(["--max-budget-usd", f"{budget:.2f}"] if budget else [])], True
     if name == "codex":
-        return [exe, "exec", *(["-m", model] if model else []), "-C", str(wt), "--approve-for-me", *(["--add-dir", common] if common else []), "-"], True
+        # Codex keeps a worktree's own git folder read-only, even inside a folder it may write, unless that is named too (tried 2026-12-31)
+        own = [str(git_dir(wt))] if common else []
+        return [exe, "exec", *(["-m", model] if model else []), "-C", str(wt), "--approve-for-me", *(x for d in ([common, *own] if common else []) for x in ("--add-dir", d)), "-"], True
     if name == "antigravity":
         return [exe, "-p", follow, "--mode", "auto", *(["--model", model] if model else []), *(["--add-dir", common] if common else [])], False
-    if name == "grok":
-        rules = [x for r in ("Read", "Edit", "Write", "Bash(git *)", *(f"Bash({c})" for c in allow)) for x in ("--allow", r)]
-        return [exe, "-p", follow, *(["-m", model] if model else []), "--cwd", str(wt), "--no-auto-update", "--permission-mode", "dontAsk", *rules], False
     raise HarnessError(f"weave knows no automatic mode for {name}")
 
 
-def launch_headless(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None, minutes: int,
-                    common: str = "", allow: list[str] | None = None, terminal: str = "") -> dict:
-    """Run one Session to its end with nobody there: in a herdr terminal when `terminal` names one, else detached with a log.
-    Its helper (`run_headless`) leaves API keys out, writes the log, and an exit file when it has ended."""
-    argv, stdin = headless_argv(p.name, p.bin, model, wt, brief_file, common, allow or [])
-    done = log.with_suffix(".exit")
-    for f in (done, log.with_suffix(".pid")):
+def _hidden_argv(name: str, exe: str, model: str, wt: Path, follow: str, common: str, budget: float, flags: list[str]) -> tuple[list[str], bool]:
+    """The same with the project's secrets blocked. None of these can ask its way out of the sandbox: nobody is there to say yes."""
+    use = ["-m" if name == "codex" else "--model", model] if model else []
+    if name == "claude-code":
+        return [exe, "-p", *use, "--permission-mode", "auto", "--permission-prompts", "none", "--strict-mcp-config", "--output-format", "stream-json",
+                "--verbose", *flags, *(["--max-budget-usd", f"{budget:.2f}"] if budget else [])], True
+    if name == "codex":
+        return [exe, "exec", *use, "-C", str(wt), *flags, "-"], True
+    return [exe, "-p", follow, "--mode", "accept-edits", *use, *flags, *(["--add-dir", common] if common else [])], False
+
+
+def git_dir(wt: Path) -> Path:
+    """The git folder of one worktree: what its `.git` file names, or `.git` itself."""
+    p = Path(wt) / ".git"
+    with contextlib.suppress(OSError):
+        if p.is_file():
+            return (Path(wt) / T.read(p).removeprefix("gitdir:").strip()).resolve()
+    return p
+
+
+def headless_command(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None, minutes: int, common: str = "",
+                     budget: float = 0, pay: bool = False) -> list[str]:
+    """What runs one Session to its end, wherever that shows: weave's helper, `--`, the Harness's own command."""
+    argv, stdin = headless_argv(p.name, p.bin, model, wt, brief_file, common, budget, pay)
+    for f in (log.with_suffix(".exit"), log.with_suffix(".pid")):
         f.unlink(missing_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
     T.write(log, "")
-    cmd = [sys.executable, str(Path(__file__).resolve()), "headless", "--wt", str(wt), "--log", str(log), "--minutes", str(minutes),
-           *(["--brief", str(brief_file)] if stdin else []), *(x for k, v in (env or {}).items() for x in ("--set", f"{k}={v}"))]
+    return [sys.executable, str(Path(__file__).resolve()), "headless", "--wt", str(wt), "--log", str(log), "--minutes", str(minutes),
+            *(["--pay"] if pay else []), *(["--brief", str(brief_file)] if stdin else []), *(x for k, v in (env or {}).items() for x in ("--set", f"{k}={v}")), "--", *argv]
+
+
+def launch_headless(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None, minutes: int,
+                    common: str = "", terminal: str = "", budget: float = 0, pay: bool = False) -> dict:
+    """Run one Session to its end with nobody there: in a herdr terminal when `terminal` names one, else detached with a log.
+    Its helper (`run_headless`) leaves API keys out unless it may `pay`, writes the log, and an exit file when it has ended."""
+    cmd, done = headless_command(p, model, wt, brief_file, log, env, minutes, common, budget, pay), log.with_suffix(".exit")
     if terminal and (exe := host_bin("herdr")):
-        r = _run([exe, "run", "--bg", "--json", "--name", terminal, "--cwd", str(wt), "--outlive-parent", *cmd, "--echo", "--", *argv])
+        i = cmd.index("--")
+        r = _run([exe, "run", "--bg", "--json", "--name", terminal, "--cwd", str(wt), "--outlive-parent", *cmd[:i], "--echo", *cmd[i:]])
         if r.returncode == 0:
             return {"ok": True, "ref": str(done), "terminal": terminal}
-    return {"ok": True, "pid": detach([*cmd, "--", *argv], wt, log.with_suffix(".helper")), "ref": str(done)}
+    return {"ok": True, "pid": detach(cmd, wt, log.with_suffix(".helper")), "ref": str(done)}
 
 
 def run_headless(a, argv: list[str]) -> int:
     """The helper beside one Session. It outlives loom; its pid file tells a later loom that the Session still runs."""
     import allowance
     log = Path(a.log)
-    env = {**system.tools(allowance.clean_env()), **dict(x.split("=", 1) for x in a.set)}
+    env = {**system.tools(allowance.clean_env(keys=a.pay)), **dict(x.split("=", 1) for x in a.set), guard.NOBODY: "1"}
+    for k in (hidden.on(a.wt) or {}).get("vars", []):
+        env.pop(k, None)
     T.write(log.with_suffix(".pid"), json.dumps({"pid": os.getpid(), "born": system.born(os.getpid())}))
     code, late = 127, []
     with open(log, "ab") as out, open(a.brief, "rb") if a.brief else open(os.devnull, "rb") as inp:
@@ -822,7 +892,7 @@ def run_headless(a, argv: list[str]) -> int:
             timer = threading.Timer(60 * a.minutes, stop)
             timer.daemon = True
             timer.start()
-            reader = threading.Thread(target=_copy, args=(q.stdout, out, a.echo), daemon=True)
+            reader = threading.Thread(target=_copy, args=(q.stdout, out, a.echo, None if a.pay else lambda: system.end_tree(q, hard=True)), daemon=True)
             reader.start()
             code = q.wait()
             timer.cancel()
@@ -832,15 +902,32 @@ def run_headless(a, argv: list[str]) -> int:
             out.write(f"could not start {argv[0]}: {exc}\n".encode())
     T.write(log.with_suffix(".exit"), f"{124 if late else code}\n")
     log.with_suffix(".pid").unlink(missing_ok=True)
-    import helper
-    import treadle
-    helper.kick()                      # the next step needn't wait for the timer
-    treadle.kick()
+    kick()
     return code
 
 
-def _copy(src, out, echo: bool) -> None:
+def kick() -> None:
+    """A Session is over: the next step needn't wait for the timer."""
+    import helper
+    import treadle
+    helper.kick()
+    treadle.kick()
+
+
+BILLED = re.compile(rb'"apiKeySource":\s*"(?!none")([^"]+)"')      # Claude Code's first line; `none` is the subscription
+
+
+def _copy(src, out, echo: bool, stop: Callable[[], None] | None = None) -> None:
+    """`stop`: ends the Session when its first line says that it bills a key. Nothing has been asked of the model by then."""
+    head = b""
     while data := os.read(src.fileno(), 65536):
+        if stop and head is not None:
+            head += data
+            if m := BILLED.search(head):
+                out.write(data + f"\nweave ended this Session: it would have been billed to a key ({m[1].decode(errors='replace')})\n".encode())
+                stop()
+                return
+            head = None if len(head) > 200_000 or b'"type":"assistant"' in head else head
         out.write(data)
         out.flush()
         if echo:
@@ -876,7 +963,10 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
             return "ended", f"exit {T.read(p).strip()}"
         try:
             d = T.load_json(p.with_suffix(".pid"))
-            return ("working", "") if system.same(d["pid"], d["born"]) else ("ended", "its process is gone")
+            if system.same(d["pid"], d["born"]):
+                return "working", ""
+            import shown
+            return ("working", "in its app") if shown.again(p.with_suffix(".log")) else ("ended", "its process is gone")
         except (OSError, ValueError, KeyError, AttributeError):
             # a moment between the launch and the helper's first line, or the computer went down in it
             return ("working", "") if p and p.with_suffix(".log").exists() and time.time() - p.with_suffix(".log").stat().st_mtime < 60 else ("ended", "it never started")
@@ -1038,11 +1128,13 @@ def send_checkpoint(route: str, ref: str, via: str = "", line: str = CHECKPOINT_
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["from"]:             # a terminal in Orca was given only the name of the file with the command
+        argv = T.load_json(Path(argv[1]))
     if argv[:1] == ["headless"]:
         import argparse
         ap = argparse.ArgumentParser()
         ap.add_argument("cmd"); ap.add_argument("--wt"); ap.add_argument("--log"); ap.add_argument("--brief"); ap.add_argument("--minutes", type=float)
-        ap.add_argument("--set", action="append", default=[]); ap.add_argument("--echo", action="store_true")
+        ap.add_argument("--set", action="append", default=[]); ap.add_argument("--echo", action="store_true"); ap.add_argument("--pay", action="store_true")
         cut = argv.index("--")
         return run_headless(ap.parse_args(argv[:cut]), argv[cut + 1:])
     if argv[:1] == ["herdr-launch"]:

@@ -45,6 +45,22 @@ def no_background_git() -> None:
     os.environ["GIT_CONFIG_COUNT"] = str(n + 2)
 
 
+def t3_in_auto() -> None:
+    """T3 Code's own settings, as weave asks for them. Never the ones of whoever runs the tests."""
+    f = scratch() / "t3" / "userdata" / "settings.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text('{"defaultRuntimeMode": "auto"}')
+    os.environ["T3CODE_HOME"] = str(f.parent.parent)
+
+
+t3_in_auto()
+
+
+def own_home() -> None:
+    """An empty home folder for this process. A test that forgets to give one never touches that of whoever runs the tests."""
+    d = scratch() / "home"
+    d.mkdir(exist_ok=True)
+    os.environ.update(home(d))
 TRIED = "## Findings\n\nnone\n\n## Tried to break it\n\n- sent it twice \u2192 one record\n"      # a breaking review that found nothing
 
 
@@ -71,6 +87,17 @@ def bin_of(env: dict) -> Path:
 def home(d: Path | str) -> dict:
     """The environment that makes `d` the home folder."""
     return {"HOME": str(d), **({"USERPROFILE": str(d)} if system.WINDOWS else {})}
+
+
+def roomy(d: Path | str) -> None:
+    """Room for six Sessions in this home folder, so that the tests start the same number on every computer, a small one too."""
+    p = Path(d) / ".weave" / "limits.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"sessions": 6}', encoding="utf-8")
+
+
+own_home()
+roomy(os.environ["HOME"])
 
 
 def link(p: Path, target: Path | str) -> None:

@@ -10,7 +10,8 @@ from pathlib import Path
 
 from on_unix import alive, born, end_tree, let_go, lock, lock_file, program, python, shell, start, table, tools, zone  # noqa: F401  (system.py takes them from here)
 
-WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer"}
+WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer",
+        "secrets": "tests that need a project's secrets, outside your agents"}
 
 
 def _ctl(*args: str) -> subprocess.CompletedProcess | None:
@@ -49,6 +50,18 @@ def timer_note() -> str:
 
 def timer_there(which: str = "queue") -> bool:
     return _units(which)[1].exists()
+
+
+def timer_state(which: str = "queue") -> str:
+    """"running", "stopped" (its file is there, but systemd has no next start for it), "none", or "unknown" when systemd gave no answer."""
+    if not timer_there(which):
+        return "none"
+    if not shutil.which("systemctl"):
+        return "stopped"
+    if not (r := _ctl("show", _units(which)[1].name, "--property=ActiveState,SubState")):
+        return "unknown"
+    said = dict(x.split("=", 1) for x in r.stdout.split() if "=" in x)
+    return "running" if said.get("ActiveState") == "active" and said.get("SubState") != "elapsed" else "stopped"
 
 
 def _word(x: str) -> str:

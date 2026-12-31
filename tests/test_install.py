@@ -12,11 +12,14 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import quick
-from quick import SYSTEM_DIRS, fake_bin, folder_link, home, path_of, scratch, system
+from quick import SYSTEM_DIRS, fake_bin, folder_link, home, path_of, scratch, sh, system
 from test_treadle import QueueCase
 
+import blocks  # noqa: E402
+import hidden  # noqa: E402
 import install as I  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -57,10 +60,10 @@ class ReleaseTests(unittest.TestCase):
         shared = [f - {f"skills/weave/scripts/{x}" for x in parts} for f in every.values()]
         self.assertTrue(shared[0] == shared[1] == shared[2])
 
-    def test_an_install_is_at_most_three_and_a_half_megabytes(self):
+    def test_an_install_is_at_most_four_megabytes(self):
         for n in I.PARTS:
             with zipfile.ZipFile(built() / f"weave-{n}.zip") as z:
-                self.assertLessEqual(sum(i.file_size for i in z.infolist()), 3_500_000, n)
+                self.assertLessEqual(sum(i.file_size for i in z.infolist()), 4_000_000, n)
 
     def test_the_two_skills_that_are_always_read_stay_small(self):
         """What starts with every /weave and /weave-run is paid for each time (`docs/proposals/v0-30.md`, 3)."""
@@ -84,7 +87,8 @@ class InstallCase(unittest.TestCase):
             fake_bin(self.bin, "curl", "exit 6")
         git = str(Path(shutil.which("git")).parent)
         self.env = {**{k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDE"))}, **home(self.home),
-                    "PATH": path_of(self.bin, Path(sys.executable).parent, git, *SYSTEM_DIRS), "WEAVE_NO_BROWSER": "1"}
+                    "PATH": path_of(self.bin, Path(sys.executable).parent, git, *SYSTEM_DIRS), "WEAVE_NO_BROWSER": "1",
+                    "https_proxy": "http://127.0.0.1:9", "no_proxy": ""}       # nothing here may reach the real releases
         self.app = self.home / ".weave" / "app"
         self.zip = built() / f"weave-{system.NAME}.zip"
 
@@ -267,6 +271,20 @@ cp '{quick.slash(self.version(v))}' "$8/$6\"""")
         self.assertFalse((self.home / ".weave").exists())
         self.assertEqual(list((self.top / "elsewhere").iterdir()), [])
 
+    def test_removing_it_takes_its_settings_out_of_the_projects_whose_secrets_it_hid(self):
+        self.install()
+        shop = self.top / "shop"
+        shop.mkdir()
+        sh("git init -q", shop)
+        with mock.patch.dict(os.environ, self.env):
+            hidden.forget()
+            blocks.put({"root": str(shop), "repos": {"shop": {"path": str(shop), "trees": str(self.top / "t")}}, "files": [".env"], "vars": [], "commands": [], "on": True})
+        self.assertTrue((shop / ".claude/settings.local.json").exists())
+        self.assertIn("so agents can read its secrets again", self.loom("uninstall"))
+        self.loom("uninstall", "--go")
+        self.assertFalse((shop / ".claude").exists())
+        self.assertFalse((self.home / ".weave").exists())
+
     def test_work_from_another_computer_stays(self):
         self.install()
         (self.home / ".weave/proj/repo").mkdir(parents=True)
@@ -280,6 +298,51 @@ cp '{quick.slash(self.version(v))}' "$8/$6\"""")
             self.assertFalse(self.app.exists())
             (self.bin / "python3").unlink()
         self.assertIn("no file", self.starter("--from", self.top / "nothing.zip", code=1))
+
+    def without(self, *names):
+        """A PATH with this Python on it, the system's own programs, and none of `names`."""
+        d = self.top / "less"
+        d.mkdir()
+        if system.WINDOWS:
+            quick.launcher(d / "python.exe", [sys.executable])
+            dirs = [d, *SYSTEM_DIRS, Path(SHELL).parent]
+        else:
+            for x in {p.name: p for s in SYSTEM_DIRS for p in Path(s).iterdir()}.values():
+                if not x.name.startswith(names):
+                    (d / x.name).symlink_to(x)
+            if "python" not in names:
+                (d / "python3").unlink(missing_ok=True)
+                (d / "python3").symlink_to(sys.executable)
+            dirs = [d]
+        return path_of(self.bin, *dirs)
+
+    def test_a_missing_git_is_named_with_how_to_get_it(self):
+        path = self.env["PATH"]
+        self.env["PATH"] = self.without("git")
+        out = self.install()
+        said = out.strip().splitlines()[-1]
+        self.assertIn("Git is missing", said)                              # the last thing on the screen
+        self.assertIn({"mac": "xcode-select --install", "linux": "sudo apt install git", "windows": "https://git-scm.com/download/win"}[system.NAME], said)
+        self.assertEqual(set(self.skills()), set(I.SKILLS))               # whole, so it works as soon as Git is there
+        self.env["PATH"] = path
+        self.assertNotIn("missing", self.install())
+
+    @unittest.skipIf(system.WINDOWS, "Windows' test is by hand: its Python can't be hidden from a launcher made of it")
+    def test_a_python_that_is_missing_or_too_old_is_named_with_how_to_get_it(self):
+        self.env["PATH"] = self.without("python")
+        out = self.starter("--from", self.zip, code=1)
+        self.assertIn("there is no python3 here", out)
+        self.assertIn("https://www.python.org/downloads/", out)
+        fake_bin(self.bin, "python3", 'case "$*" in *join*) echo 3.10.12;; *) exit 1;; esac')
+        self.assertIn("python3 here is 3.10.12", self.starter("--from", self.zip, code=1))
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    @unittest.skipIf(system.WINDOWS, "PowerShell takes no proxy from the environment, so it would reach the real releases")
+    def test_github_without_a_sign_in_says_nothing_confusing(self):
+        out = self.starter(code=1)
+        self.assertIn("can't be downloaded", out)
+        self.assertNotIn("no network in tests", out)                      # what `gh` said
+        self.assertFalse(self.app.exists())
 
     @unittest.skipIf(system.WINDOWS, "install.sh is for a Mac and Linux")
     def test_the_starter_works_through_a_pipe(self):

@@ -73,7 +73,8 @@ class Repo:
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, **T.TEXT)
+    import errand            # it needs this module first
+    return subprocess.run(["git", *args], cwd=cwd, capture_output=True, env=errand.git_env(["git", *args], cwd), **T.TEXT)
 
 
 _CFG: dict[tuple, dict | None] = {}
