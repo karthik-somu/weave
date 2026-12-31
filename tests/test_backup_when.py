@@ -133,6 +133,60 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(fourth.status, "made")
         self.assertEqual(len(backup.listed(self.place)), 1)
 
+    def test_last_seven(self):
+        """The newest seven complete ones are kept. An old one goes only after the new one is complete, and an incomplete one never counts as one of the seven."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0 = 1_800_000_000.0
+
+        made = []
+        for i in range(7):
+            self.put("step.txt", f"step {i}\n")
+            out = W.run(lm, W.END, now=t0 + i * 60.0)
+            self.assertEqual(out.status, "made")
+            self.assertEqual(out.dropped, ())
+            made.append(out.backup)
+
+        self.assertEqual(len(backup.listed(self.place)), 7)
+
+        # Add two incomplete folders: neither should count toward the seven
+        unfinished = self.place / ".weave-unfinished-abcdef012345"
+        unfinished.mkdir()
+        (unfinished / ".unfinished").write_text("partial\n", encoding="utf-8")
+        broken = self.place / "proj-20260101-000000-fedcba987654"
+        broken.mkdir()
+        (broken / "backup.json").write_text("{}\n", encoding="utf-8")
+
+        # On the 8th backup, record the order of events: old ones must still exist while make runs,
+        # and removals must go through backup.drop only after make completes.
+        events = []
+        count_during_make = []
+
+        def spy_make(loom_obj, place_obj):
+            count_during_make.append(len(backup.listed(place_obj)))
+            events.append("make:start")
+            res = backup.make(loom_obj, place_obj)
+            events.append("make:done")
+            return res
+
+        def spy_drop(place_obj, b):
+            events.append(f"drop:{b.id}")
+            return backup.drop(place_obj, b)
+
+        self.put("step.txt", "step 7\n")
+        eighth = W.run(lm, W.END, now=t0 + 7 * 60.0, make=spy_make, drop=spy_drop)
+        self.assertEqual(eighth.status, "made")
+        self.assertEqual(count_during_make, [7])
+        self.assertEqual(events, ["make:start", "make:done", f"drop:{made[0].id}"])
+        self.assertEqual(eighth.dropped, (made[0].folder,))
+        self.assertFalse(made[0].folder.exists())
+
+        remaining = backup.listed(self.place)
+        self.assertEqual(len(remaining), 7)
+        self.assertEqual({b.id for b in remaining}, {b.id for b in made[1:]} | {eighth.backup.id})
+
 
 if __name__ == "__main__":
     unittest.main()

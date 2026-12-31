@@ -342,6 +342,21 @@ def _project_backups(listed_fn, target: Path, root: Path) -> list[backup.Backup]
     return [b for b in listed_fn(target) if _belongs_to_project(b, key, root.name)]
 
 
+def _trim(target: Path, root: Path, newest: backup.Backup, listed_fn, drop_fn, keep: int = KEEP) -> list[Path]:
+    """Keep `newest` plus the newest `keep - 1` other complete backups of this project; drop the rest via `backup.drop`."""
+    complete = _project_backups(listed_fn, target, root)
+    others = [b for b in complete if b.id != newest.id]
+    stale = others[max(0, keep - 1):]
+    dropped: list[Path] = []
+    for old in stale:
+        try:
+            drop_fn(target, old)
+            dropped.append(old.folder)
+        except (backup.BackupError, OSError):
+            continue
+    return dropped
+
+
 def due(loom, occasion: str, *, place: Path | str | None = None, now: float | None = None, mono: float | None = None) -> bool:
     """Whether a backup is due now for `occasion`."""
     _check_occasion(occasion)
@@ -375,6 +390,7 @@ def run(
 
     make_fn = backup.make if make is None else make
     listed_fn = backup.listed if listed is None else listed
+    drop_fn = backup.drop if drop is None else drop
 
     existing = _project_backups(listed_fn, target, root)
     latest = existing[0] if existing else None
@@ -397,6 +413,7 @@ def run(
 
     made = make_fn(loom, target)
     _write_checked(made.folder, checked_iso)
+    dropped = _trim(target, root, made, listed_fn, drop_fn)
     st.update({
         "last_id": made.id,
         "fingerprint": fp,
@@ -404,4 +421,4 @@ def run(
         "checked_at": checked_iso,
     })
     _save_state(root, st)
-    return Outcome("made", backup=made, checked_at=checked_iso)
+    return Outcome("made", backup=made, checked_at=checked_iso, dropped=tuple(dropped))
