@@ -82,6 +82,7 @@ generated: weave
 | 0071-the-telegram-token-goes-to-the-system-s-password-store.md | The Telegram token goes to the system's password store or a private file, and only straight to Telegram | human | proposed |
 | 0072-an-install-still-succeeds-when-weave-and-loom-can-t.md | An install still succeeds when `weave` and `loom` can't be written | human | proposed |
 | 0073-the-dashboard-s-settings-tab-is-built-by-python-into.md | The dashboard's Settings tab is built by Python into state.js and cleaned of secrets | human | proposed |
+| 0074-a-trial-script-clears-everything-in-its-own-workspace.md | A trial script clears everything in its own workspace | human | proposed |
 | 0075-which-computer-gets-a-kind-of-work.md | Which computer gets a kind of work | human | proposed |
 
 ## Current decisions
@@ -160,4 +161,5 @@ generated: weave
 - ADR-0071 The Telegram token goes to the system's password store or a private file, and only straight to Telegram (proposed)
 - ADR-0072 An install still succeeds when `weave` and `loom` can't be written (proposed)
 - ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets (proposed)
+- ADR-0074 A trial script clears everything in its own workspace (proposed)
 - ADR-0075 Which computer gets a kind of work (proposed)
