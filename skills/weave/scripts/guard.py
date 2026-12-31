@@ -89,6 +89,11 @@ def settings_path() -> Path:
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
 
 
+def backup_path() -> Path:
+    p = settings_path()
+    return p.with_name(p.name + ".before-weave")
+
+
 def _read(p: Path) -> tuple[dict, str]:
     """(settings, their text). ({}, "") when there is no such file."""
     if not p.exists():
@@ -179,7 +184,7 @@ def lock(on: bool) -> list[str]:
     if on and not allowed("claude-code") and (keys := own_keys(d)):
         raise GuardError(f"{p} itself sets {', '.join(keys)}, so Claude Code bills an account. weave doesn't take your own setting out: "
                          "clear it there first, or allow paid use of Claude Code. Nothing was changed")
-    done, bare = lock_plan(on), _without(d)
+    done, bare, first = lock_plan(on), _without(d), not store.get("lock")
     fresh = (store.get("lock") or {}).get("fresh", not p.exists())       # the lock made the file itself
     if on:
         new, made = _with(bare)
@@ -190,7 +195,12 @@ def lock(on: bool) -> list[str]:
     if not on and fresh and not new:
         p.unlink(missing_ok=True)
     elif done:
+        if on and text and first:
+            shutil.copy2(p, backup_path())      # beside it, with its permissions, since it may hold a key
         _write(p, new, text)
+        with contextlib.suppress(OSError):
+            if not on and backup_path().read_bytes() == p.read_bytes():
+                backup_path().unlink()          # everything is back, so the copy says nothing new
     _save(store, f"lock {'on' if on else 'off'}: {p}")
     return done
 
@@ -333,7 +343,8 @@ def command(a, names: list[str], known: dict, busy: str = "") -> None:
             if a.on:
                 print("Then Claude Code uses the subscription whatever key is around, and no app can start it with full access. That also stops you "
                       "choosing full access by hand, until `loom guard --off`. A program Claude Code starts, such as your tests, sees those names empty. "
-                      "Your other settings stay as they are.")
+                      "Your other settings stay as they are"
+                      + (f", and a copy of the file as it is now goes to {backup_path()}." if settings_path().exists() and not load().get("lock") else "."))
             return print(f"Nothing has changed. On the user's yes: loom guard --{'on' if a.on else 'off'} --yes")
         done = lock(bool(a.on))
         return print("\n".join([f"The lock is {'on' if a.on else 'off'}, in {settings_path()}:", *(f"  {x}" for x in done)]))

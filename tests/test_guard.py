@@ -53,6 +53,19 @@ class LockTests(Case):
                 G.lock(False)
                 self.assertEqual(self.file.read_text(encoding="utf-8"), text)
 
+    def test_a_copy_of_the_file_as_it_was_stays_beside_it(self):
+        text = self.write({"theme": "dark"})
+        copy = self.file.with_name("settings.json.before-weave")
+        G.lock(True)
+        self.assertEqual(copy.read_text(encoding="utf-8"), text)
+        self.write({**self.now(), "theme": "light"})
+        G.lock(False)
+        self.assertTrue(copy.exists())      # the file isn't what it was, so the copy still says something
+        G.lock(True)
+        self.assertEqual(json.loads(copy.read_text(encoding="utf-8")), {"theme": "light"})
+        G.lock(False)
+        self.assertFalse(copy.exists())
+
     def test_a_file_it_made_goes_again(self):
         G.lock(True)
         self.assertEqual(G.lock_state(), "on")
