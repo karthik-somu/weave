@@ -8,7 +8,6 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-import redact
 import system
 
 MAX_LENGTH = 300
@@ -18,88 +17,6 @@ DEFAULT_SHORT = False
 KINDS = ("needs_you", "stopped", "finished")
 
 _QUIET_RE = re.compile(r"^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$")
-
-_REDACTOR = redact.Redactor({})
-_FENCED_CODE = re.compile(r"```.*?```", re.S)
-_UNCLOSED_FENCE = re.compile(r"```.*", re.S)
-_INLINE_CODE = re.compile(r"`[^`]*`")
-_UNCLOSED_TICK = re.compile(r"`.*", re.S)
-_BARE_DEF = re.compile(r"\b(?:async\s+)?(?:def|function)\s+[A-Za-z_]\w*\s*\(.*", re.S)
-_BARE_ASSIGN_SUBSCRIPT = re.compile(r"\b[A-Za-z_]\w*\s*=\s*[A-Za-z_][\w.]*\[[^\]]*\].*", re.S)
-_BARE_SUBSCRIPT = re.compile(r"\b[A-Za-z_][\w.]*\[[^\]]*\]")
-_BARE_CALL_SEMI = re.compile(
-    r"(?:\b[A-Za-z_][\w.]*\s*\([^)]*\)\s*;.*|;\s*[A-Za-z_][\w.]*\s*\([^)]*\).*)",
-    re.S,
-)
-_TRACEBACK = re.compile(r"\bTraceback\s*\(most recent call last\).*", re.I | re.S)
-_FILE_LINE = re.compile(r'\bFile\s+"[^"]+",\s*line\s+\d+(?:,\s*in\s+\S+)?', re.I)
-_ERRNO_TEXT = re.compile(r"(?:\[\s*)?\bErrno\s+\d+\b.*", re.I | re.S)
-_EXCEPTION_TEXT = re.compile(
-    r"\b[A-Z][A-Za-z0-9_]+(?:Error|Exception|Warning)\b\s*(?::.*|[\"'(\[\{<].*)",
-    re.S,
-)
-_TOOL_ERROR_PREFIX = (
-    r"build|compile|compiler|syntax|parse|parser|link|linker|runtime|type|load|import|"
-    r"git|npm|pip|cargo|go|make|cmake|gcc|clang|rustc|python|node|docker|ssh|curl|"
-    r"sql|db|auth|tls|ssl|http|network|io|fs|os|system|internal|server|client"
-)
-_ERROR_PREFIX = re.compile(
-    r"(?:^|[\r\n])\s*(?:(?:[a-z0-9_.-]+\s*:\s*)|(?:" + _TOOL_ERROR_PREFIX + r")\s+)?"
-    r"(?:fatal|error|panic|exception)\s*:.*",
-    re.I | re.S,
-)
-_SECRET_ASSIGN = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:[A-Za-z0-9_-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|"
-    r"credential|passphrase)|[A-Z0-9_]+_(?:KEY|PASS|PWD|PAT|DSN|SALT))\s*(=>|[:=])\s*(\"[^\"]*\"|'[^']*'|\S+)",
-    re.I,
-)
-_TOKEN_PREFIX = re.compile(
-    r"(?<![A-Za-z0-9_-])(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|AIza|AKIA|ASIA|npm_|pypi-|hf_|dop_v1_|eyJ)[A-Za-z0-9_.\-…]+",
-)
-_REDACTED_MARK = re.compile(r"\[redacted:[^\]]*\]", re.I)
-_OPEN_TO_CLOSE = {'"': '"', "'": "'", "(": ")", "[": "]", "{": "}"}
-_UNIX_ROOTS = (
-    r"Users|home|etc|var|tmp|usr|opt|root|Volumes|private|Applications|Library|System|"
-    r"mnt|media|srv|proc|sys|dev|bin|sbin|lib|boot|run"
-)
-_ABS_PATH_START = re.compile(
-    r"(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]"
-    r"|(?<![A-Za-z0-9_:])(?:\\\\|//)[A-Za-z0-9_.-]+[\\/]"
-    r"|%[A-Za-z_][A-Za-z0-9_]*%[\\/]"
-    r"|(?<![A-Za-z0-9_])\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})[\\/]"
-    r"|(?<![A-Za-z0-9_./\\:-])(?:~[A-Za-z0-9_.-]*[\\/]|(?:\.\.?)[\\/]"
-    r"|/(?:(?:" + _UNIX_ROOTS + r")\b|[^/\s\"'()\[\]{}]+/)))"
-)
-_REL_BACKSLASH_PATH = re.compile(r"\b[\w.\-]+\\[\w.\-]+(?:\\[\w.\-]+)*")
-_REL_MULTI_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+){2,}")
-_REL_EXT_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+)+\.[A-Za-z0-9]{1,8}\b")
-_RARE_SOURCE_ROOTS = (
-    r"src|tests|apps?|libs?|pkgs?|cmd|internal|configs|scripts|skills|bin|etc|var|tmp|"
-    r"utils|helpers|include|dist|vendor|node_modules|migrations|fixtures|crates"
-)
-_COMMON_SOURCE_ROOTS = (
-    r"test|config|docs?|home|users|public|static|assets|templates|views|models|controllers|"
-    r"services|routes|components|pages|core|api|web|client|server|backend|frontend|packages|"
-    r"modules|build|out|data|db|infra|deploy|ops|tools|examples|samples|bench(?:marks)?"
-)
-_RARE_SOURCE_ROOT_PATH = re.compile(r"\b(?:" + _RARE_SOURCE_ROOTS + r")/[\w.\-]+(?:/[\w.\-]+)*")
-_COMMON_SOURCE_ROOT_PATH = re.compile(
-    r"\b(?:" + _COMMON_SOURCE_ROOTS + r")/[\w.\-]+/[\w.\-]+(?:/[\w.\-]+)*"
-)
-_DOTFILE = re.compile(r"(?<!\w)\.[A-Za-z][A-Za-z0-9_.-]*\b")
-_DOT_PRODUCT_NAMES = frozenset({".net"})
-_BARE_FILE = re.compile(
-    r"\b[\w\-]+\.(?:py|js|ts|tsx|jsx|go|rs|rb|java|kt|c|cc|cpp|h|hpp|cs|php|sh|bash|zsh|ps1|bat|cmd|sql|"
-    r"html|css|scss|json|yaml|yml|toml|ini|cfg|conf|env|pem|key|crt|cer|pub|p12|pfx|jks|txt|log|md|xml|csv|db|sqlite|lock)\b",
-    re.I,
-)
-_PRODUCT_NAMES = frozenset({
-    "node.js", "next.js", "vue.js", "react.js", "express.js", "nuxt.js", "nest.js",
-    "three.js", "d3.js", "chart.js", "ember.js", "alpine.js", "moment.js", "day.js",
-    "p5.js", "reveal.js", "leaflet.js", "highlight.js", "anime.js", "marked.js",
-    "svelte.js", "electron.js", "socket.io", "asp.net",
-})
-_SPACE = re.compile(r"\s+")
 
 _KIND_LABEL = {
     "needs_you": "needs you",
@@ -211,110 +128,9 @@ def _item_key(event: dict, kind: str, project: str, title: str, at: float) -> st
     return f"{kind}:{ev}:{at:.6f}:{project}:{ticket}:{detail or title}"
 
 
-def _strip_abs_paths(text: str) -> str:
-    """Strip absolute/UNC/tilde/dot-relative paths, stopping at a matching closer only if opened by it."""
-    out: list[str] = []
-    pos = 0
-    n = len(text)
-    while pos < n:
-        m = _ABS_PATH_START.search(text, pos)
-        if not m:
-            out.append(text[pos:])
-            break
-        start = m.start()
-        opener = text[start - 1] if start > pos and text[start - 1] in _OPEN_TO_CLOSE else None
-        closer = _OPEN_TO_CLOSE[opener] if opener else None
-        line_end = n
-        for nl in ("\r", "\n"):
-            idx = text.find(nl, m.end())
-            if idx != -1 and idx < line_end:
-                line_end = idx
-        if closer is None:
-            out.append(text[pos:start])
-            out.append(" ")
-            pos = line_end
-            continue
-        if opener == closer:
-            close_idx = text.find(closer, m.end(), line_end)
-        else:
-            depth = 1
-            close_idx = -1
-            for i in range(m.end(), line_end):
-                ch = text[i]
-                if ch == opener:
-                    depth += 1
-                elif ch == closer:
-                    depth -= 1
-                    if depth == 0:
-                        close_idx = i
-                        break
-        out.append(text[pos : start - 1])
-        out.append(" ")
-        pos = close_idx + 1 if close_idx != -1 else line_end
-    return "".join(out)
-
-
-def _replace_secret_assign(m: re.Match[str]) -> str:
-    sep, val = m.group(1), m.group(2)
-    if sep != ":":
-        return " "
-    if val[0] in "\"'":
-        return " "
-    core = val.rstrip(",.;)")
-    if core and len(core) < 16 and core.isalpha():
-        return m.group(0)
-    return " "
-
-
-def _replace_rel_multi_path(m: re.Match[str]) -> str:
-    parts = m.group(0).split("/")
-    if len(parts) == 3 and all(p.isalpha() for p in parts):
-        return m.group(0)
-    return " "
-
-
-def _clean_text(text: str, *, strip_filenames: bool) -> str:
-    if not text:
-        return ""
-    s = str(text)
-    s = _FENCED_CODE.sub(" ", s)
-    s = _UNCLOSED_FENCE.sub(" ", s)
-    s = _INLINE_CODE.sub(" ", s)
-    s = _UNCLOSED_TICK.sub(" ", s)
-    s = _BARE_DEF.sub(" ", s)
-    s = _BARE_ASSIGN_SUBSCRIPT.sub(" ", s)
-    s = _BARE_SUBSCRIPT.sub(" ", s)
-    s = _BARE_CALL_SEMI.sub(" ", s)
-    s = _TRACEBACK.sub(" ", s)
-    s = _FILE_LINE.sub(" ", s)
-    s = _ERRNO_TEXT.sub(" ", s)
-    s = _EXCEPTION_TEXT.sub(" ", s)
-    s = _ERROR_PREFIX.sub(" ", s)
-    s = _SECRET_ASSIGN.sub(_replace_secret_assign, s)
-    s = _REDACTOR.clean(s)
-    s = _TOKEN_PREFIX.sub(" ", s)
-    s = _REDACTED_MARK.sub(" ", s)
-    s = _strip_abs_paths(s)
-    s = _REL_BACKSLASH_PATH.sub(" ", s)
-    s = _REL_EXT_PATH.sub(" ", s)
-    s = _RARE_SOURCE_ROOT_PATH.sub(" ", s)
-    s = _COMMON_SOURCE_ROOT_PATH.sub(" ", s)
-    s = _REL_MULTI_PATH.sub(_replace_rel_multi_path, s)
-    if strip_filenames:
-        s = _DOTFILE.sub(lambda m: m.group(0) if m.group(0).lower() in _DOT_PRODUCT_NAMES else " ", s)
-        s = _BARE_FILE.sub(lambda m: m.group(0) if m.group(0).lower() in _PRODUCT_NAMES else " ", s)
-    s = _SPACE.sub(" ", s).strip(" \t\r\n-:;,")
-    return s
-
-
-def clean_title(text: str) -> str:
-    """Strip code, secrets, file paths, and error text from a Ticket title."""
-    return _clean_text(text, strip_filenames=True)
-
-
-def _clean_project(text: str) -> str:
-    """Strip real paths, code, and secrets from a project name without stripping bare file-like names."""
-    return _clean_text(text, strip_filenames=False)
+def _one_line(text) -> str:
+    """The words as they are, with each line break as a space."""
+    return " ".join(str(text or "").splitlines()).strip()
 
 
 def _cut(text: str, limit: int) -> str:
@@ -324,7 +140,7 @@ def _cut(text: str, limit: int) -> str:
         return text
     if limit == 1:
         return "…"
-    return text[: limit - 1].rstrip(" ,;:-") + "…"
+    return text[: limit - 1].rstrip() + "…"
 
 
 def _question_index(questions: dict[int, str] | None) -> dict[str, int]:
@@ -363,12 +179,12 @@ def _normalize(
     if kind not in KINDS:
         return None
     raw_project = event.get("project") if event.get("project") else default_project
-    project = _clean_project(str(raw_project or "")) or "weave"
+    project = _one_line(raw_project) or "weave"
     ticket = str(event.get("ticket") or "").strip()
     raw_title = event.get("title")
     if not raw_title and ticket and isinstance(titles, dict):
         raw_title = titles.get(ticket)
-    title = clean_title(str(raw_title or ""))
+    title = _one_line(raw_title)
     at = _timestamp(event.get("at", event.get("ts")), default_at, tz=tz)
     key = _item_key(event, kind, project, title, at)
     number = _question_number(event, qmap or {}, key, ticket) if kind == "needs_you" else None
@@ -481,7 +297,7 @@ def _unparked_times(
         if not ticket:
             continue
         raw_project = raw.get("project") if raw.get("project") else default_project
-        project = _clean_project(str(raw_project or "")) or "weave"
+        project = _one_line(raw_project) or "weave"
         at = _timestamp(raw.get("at", raw.get("ts")), default_at, tz=tz)
         key = (project, ticket)
         if key not in out or at > out[key]:
@@ -534,7 +350,7 @@ def decide(
     settled_pairs: set[tuple[str, str]] = set()
     for entry in settled or ():
         if isinstance(entry, tuple) and len(entry) == 2:
-            p = _clean_project(str(entry[0] or "")) or "weave"
+            p = _one_line(entry[0]) or "weave"
             t = str(entry[1] or "").strip()
             if t:
                 settled_pairs.add((p, t))

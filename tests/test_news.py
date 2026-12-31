@@ -107,192 +107,61 @@ class NewsTests(unittest.TestCase):
         self.assertEqual(out, ["shop: needs you — Fix checkout"])
 
     def test_nothing_private(self):
+        # Everything an event, a reason or a question carries beside the title stays on this computer.
+        leaks = {
+            "code": "API_KEY = 'fake-secret-999'",
+            "file_contents": "top secret contents",
+            "path": "/var/private/app.env",
+            "error": "PermissionError: cannot read /var/private/app.env",
+            "traceback": "Traceback (most recent call last):\n  File \"app.py\", line 1",
+            "reason": "RuntimeError: crash in /var/private/run.py",
+            "question": "Should `drop_table()` run on /var/private/db?",
+            "note": "print('leaked')",
+        }
+        parked = "parked: RuntimeError: crash in /var/private/run.py `print('leaked')`"
         events = [
-            {
-                "id": "p1",
-                "kind": "stopped",
-                "project": "shop",
-                "title": "Fix login in /etc/secret/keys.txt and src/auth/login.py `def secret(): pass` ValueError: bad token",
-                "code": "API_KEY = 'fake-secret-999'",
-                "file_contents": "top secret contents",
-                "path": "/var/private/app.env",
-                "error": "PermissionError: cannot read /var/private/app.env",
-                "traceback": "Traceback (most recent call last):\n  File \"app.py\", line 1",
-                "at": DAY,
-            },
-            {
-                "id": "p2",
-                "kind": "needs_you",
-                "project": "shop",
-                "title": "Check C:\\private\\token.txt ```print('leaked')``` RuntimeError: crash",
-                "at": DAY + dt.timedelta(minutes=10),
-            },
-            {
-                "id": "p3",
-                "kind": "finished",
-                "project": "shop",
-                "title": "Refactor checkout flow " + ("with very long details " * 25),
-                "at": DAY + dt.timedelta(minutes=20),
-            },
+            {"id": "p1", "kind": "stopped", "project": "shop", "title": "Fix login", "at": DAY, "data": dict(leaks), **leaks},
+            {"id": "p2", "kind": "needs_you", "project": "shop", "at": DAY + dt.timedelta(minutes=10), "data": dict(leaks), **leaks},
+            {"ts": "2026-06-10T12:20:00Z", "ev": "transition", "ticket": "shop/01", "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "reason": parked}},
+            {"ts": "2026-06-10T12:30:00Z", "ev": "transition", "ticket": "shop/02", "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "note": parked}},
+            {"ts": "2026-06-10T12:40:00Z", "ev": "queue-end", "ticket": None, "data": {"reason": "error in /var/private/run.py: crash"}},
         ]
-        msgs, _ = news.decide(events, now=DAY + dt.timedelta(minutes=25), quiet="off")
-        self.assertEqual(len(msgs), 3)
+        msgs, _ = news.decide(
+            events, now=DAY + dt.timedelta(minutes=50), quiet="off", project="shop", titles={"shop/01": "Choose payment"}
+        )
+        self.assertEqual(
+            msgs,
+            ["shop: stopped — Fix login", "shop: needs you", "shop: needs you — Choose payment", "shop: needs you", "shop: stopped"],
+        )
 
-        for msg in msgs:
-            self.assertLessEqual(len(msg), 300)
-            self.assertIn("shop", msg)
-
-        for forbidden in (
-            "/etc/secret/keys.txt",
-            "src/auth/login.py",
-            "def secret",
-            "ValueError",
-            "bad token",
-            "API_KEY",
-            "fake-secret-999",
-            "top secret",
-            "/var/private",
-            "PermissionError",
-            "Traceback",
-            "C:\\private",
-            "token.txt",
-            "leaked",
-            "RuntimeError",
-            "crash",
+        # The title is sent as the user approved it, whatever it looks like.
+        for title in (
+            "Add dark mode (v2); polish",
+            "Speed up search (again); add cache",
+            "Fix login in src/auth/login.py",
+            "Open /Users/jane/Acme (old)",
+            "Handle `KeyError: 'id'` in parser",
+            "Add token: refresh flow",
+            "Support .NET and Node.js",
+            "Rename a  b;",
         ):
-            for msg in msgs:
-                self.assertNotIn(forbidden, msg)
+            ev = [{"id": "t", "kind": "finished", "project": "Node.js", "title": title, "at": DAY}]
+            msgs, _ = news.decide(ev, now=DAY + dt.timedelta(minutes=5), quiet="off")
+            self.assertEqual(msgs, [f"Node.js: finished — {title}"])
 
-        self.assertIn("Fix login", msgs[0])
-        self.assertIn("Check", msgs[1])
-        self.assertIn("Refactor checkout flow", msgs[2])
-        self.assertTrue(msgs[2].endswith("…") or msgs[2].endswith("..."))
+        # Line breaks become spaces.
+        broken = [{"id": "b", "kind": "finished", "project": "shop", "title": "Add cart\nand\r\ncheckout\n", "at": DAY}]
+        msgs, _ = news.decide(broken, now=DAY + dt.timedelta(minutes=5), quiet="off")
+        self.assertEqual(msgs, ["shop: finished — Add cart and checkout"])
 
-        # Additional private patterns: assignments, token shapes, lowercase error/fatal,
-        # exception without colon, traceback File line, bare filenames/dotfiles, unclosed fences/backticks.
-        extra_private = [
-            {"id": "x1", "kind": "stopped", "project": "shop", "title": "Remove password = '[redacted: password]' from config", "at": DAY},
-            {"id": "x2", "kind": "stopped", "project": "shop", "title": "Rotate key ghp_1234567890abcdefghij", "at": DAY + dt.timedelta(minutes=10)},
-            {"id": "x3", "kind": "stopped", "project": "shop", "title": "fatal: could not read Username", "at": DAY + dt.timedelta(minutes=20)},
-            {"id": "x4", "kind": "stopped", "project": "shop", "title": "build error: undefined symbol foo", "at": DAY + dt.timedelta(minutes=30)},
-            {"id": "x5", "kind": "stopped", "project": "shop", "title": "KeyError 'api_token' on start", "at": DAY + dt.timedelta(minutes=40)},
-            {"id": "x6", "kind": "stopped", "project": "shop", "title": 'File "app.py", line 3, in <module>', "at": DAY + dt.timedelta(minutes=50)},
-            {"id": "x7", "kind": "stopped", "project": "shop", "title": "Load .env and keys.pem", "at": DAY + dt.timedelta(minutes=60)},
-            {"id": "x8", "kind": "stopped", "project": "shop", "title": "Check ```def leaked_fn(): pass", "at": DAY + dt.timedelta(minutes=70)},
-            {"id": "x9", "kind": "stopped", "project": "shop", "title": "Check `unclosed_secret_var", "at": DAY + dt.timedelta(minutes=80)},
-            {"id": "x10", "kind": "stopped", "project": "shop", "title": "Fix def secret(): return 42", "at": DAY + dt.timedelta(minutes=90)},
-            {"id": "x11", "kind": "stopped", "project": "shop", "title": "Debug x = os.environ['HOME']; print(x)", "at": DAY + dt.timedelta(minutes=100)},
-            {"id": "x12", "kind": "stopped", "project": "shop", "title": "Run check(token); send(data)", "at": DAY + dt.timedelta(minutes=110)},
-            {"id": "x13", "kind": "stopped", "project": "shop", "title": 'Use token: "topsecret" and password: s3cr3t and secret: abcdefghijklmnop', "at": DAY + dt.timedelta(minutes=120)},
-            {"id": "x14", "kind": "stopped", "project": "shop", "title": "Check client/src/auth and web/app.ts", "at": DAY + dt.timedelta(minutes=130)},
-            {"id": "x15", "kind": "stopped", "project": "shop", "title": 'Show os.environ["X"]', "at": DAY + dt.timedelta(minutes=140)},
-            {"id": "x16", "kind": "stopped", "project": "shop", "title": "Read Errno 13 Permission denied", "at": DAY + dt.timedelta(minutes=150)},
-        ]
-        xmsgs, _ = news.decide(extra_private, now=DAY + dt.timedelta(minutes=160), quiet="off")
-        self.assertEqual(len(xmsgs), 16)
-        for forbidden in (
-            "password =",
-            "[redacted:",
-            "ghp_",
-            "could not read Username",
-            "undefined symbol foo",
-            "KeyError",
-            "api_token",
-            "app.py",
-            "line 3",
-            "<module>",
-            ".env",
-            "keys.pem",
-            "leaked_fn",
-            "unclosed_secret_var",
-            "def secret",
-            "return 42",
-            "os.environ",
-            "print(x)",
-            "check(token)",
-            "send(data)",
-            "topsecret",
-            "s3cr3t",
-            "abcdefghijklmnop",
-            "client/src/auth",
-            "web/app.ts",
-            '["X"]',
-            "Errno 13",
-            "Permission denied",
-        ):
-            for msg in xmsgs:
-                self.assertNotIn(forbidden, msg)
-
-        # Normal titles with slash pairs, prose "Warning:", exception names in prose,
-        # prose "error:", and common product names are preserved intact.
-        normal = [
-            {"id": "n1", "kind": "finished", "project": "shop", "title": "Add CI/CD and read/write mode", "at": DAY},
-            {"id": "n2", "kind": "finished", "project": "shop", "title": "Show Warning: banner on top", "at": DAY + dt.timedelta(minutes=10)},
-            {"id": "n3", "kind": "finished", "project": "shop", "title": "Handle TypeError in parser", "at": DAY + dt.timedelta(minutes=20)},
-            {"id": "n4", "kind": "finished", "project": "shop", "title": "Add ZeroDivisionError handling to the calculator", "at": DAY + dt.timedelta(minutes=30)},
-            {"id": "n5", "kind": "finished", "project": "shop", "title": "Add error: handling to login", "at": DAY + dt.timedelta(minutes=40)},
-            {"id": "n6", "kind": "finished", "project": "shop", "title": "Improve error: messages", "at": DAY + dt.timedelta(minutes=50)},
-            {"id": "n7", "kind": "finished", "project": "Node.js", "title": "Support Node.js", "at": DAY + dt.timedelta(minutes=60)},
-            {"id": "n8", "kind": "finished", "project": "next.js", "title": "Upgrade router", "at": DAY + dt.timedelta(minutes=70)},
-            {"id": "n9", "kind": "finished", "project": "shop", "title": "Support client/server mode", "at": DAY + dt.timedelta(minutes=80)},
-            {"id": "n10", "kind": "finished", "project": "shop", "title": "Add web/mobile layout", "at": DAY + dt.timedelta(minutes=90)},
-            {"id": "n11", "kind": "finished", "project": "shop", "title": "Add data/AI dashboard", "at": DAY + dt.timedelta(minutes=100)},
-            {"id": "n12", "kind": "finished", "project": "shop", "title": "Fix test/deploy docs", "at": DAY + dt.timedelta(minutes=110)},
-            {"id": "n13", "kind": "finished", "project": "shop", "title": "Speed up read/write/append", "at": DAY + dt.timedelta(minutes=120)},
-            {"id": "n14", "kind": "finished", "project": "shop", "title": "Support .NET", "at": DAY + dt.timedelta(minutes=130)},
-            {"id": "n15", "kind": "finished", "project": "shop", "title": "Add token: refresh flow", "at": DAY + dt.timedelta(minutes=140)},
-            {"id": "n16", "kind": "finished", "project": "shop", "title": "Add password: reset page", "at": DAY + dt.timedelta(minutes=150)},
-            {"id": "n17", "kind": "finished", "project": "shop", "title": "Rename secret: rotation", "at": DAY + dt.timedelta(minutes=160)},
-        ]
-        nmsgs, _ = news.decide(normal, now=DAY + dt.timedelta(minutes=170), quiet="off")
-        self.assertEqual(len(nmsgs), 17)
-        self.assertIn("Add CI/CD and read/write mode", nmsgs[0])
-        self.assertIn("Show Warning: banner on top", nmsgs[1])
-        self.assertIn("Handle TypeError in parser", nmsgs[2])
-        self.assertIn("Add ZeroDivisionError handling to the calculator", nmsgs[3])
-        self.assertIn("Add error: handling to login", nmsgs[4])
-        self.assertIn("Improve error: messages", nmsgs[5])
-        self.assertTrue(nmsgs[6].startswith("Node.js:"), nmsgs[6])
-        self.assertIn("Support Node.js", nmsgs[6])
-        self.assertTrue(nmsgs[7].startswith("next.js:"), nmsgs[7])
-        self.assertIn("Upgrade router", nmsgs[7])
-        self.assertIn("Support client/server mode", nmsgs[8])
-        self.assertIn("Add web/mobile layout", nmsgs[9])
-        self.assertIn("Add data/AI dashboard", nmsgs[10])
-        self.assertIn("Fix test/deploy docs", nmsgs[11])
-        self.assertIn("Speed up read/write/append", nmsgs[12])
-        self.assertIn("Support .NET", nmsgs[13])
-        self.assertIn("Add token: refresh flow", nmsgs[14])
-        self.assertIn("Add password: reset page", nmsgs[15])
-        self.assertIn("Rename secret: rotation", nmsgs[16])
-
-        # Paths with spaces, UNC paths, backslash relative paths, and known source roots.
-        path_cases = [
-            ("Delete /Users/Jane Doe/My Project/secret plan", "Delete", ("Jane", "Doe", "My Project", "secret plan")),
-            ("Delete /home/jdoe/client work/notes", "Delete", ("jdoe", "client", "work/notes")),
-            (r"Fix C:\Program Files\Acme Corp\keys", "Fix", ("Program", "Files", "Acme", "keys")),
-            (r"Fix app\models\user.py", "Fix", ("app", "models", "user.py")),
-            (r"Fix src\auth\login", "Fix", ("src", "auth", "login")),
-            ("Fix src/auth", "Fix", ("src/auth", "auth")),
-            ("Makefile at src/Makefile", "Makefile at", ("src/Makefile",)),
-            ("Edit //server/share/My Docs/x", "Edit", ("server", "share", "Docs")),
-            (r"Fix C:\Program Files (x86)\Acme Corp\keys", "Fix", ("Program", "x86", "Acme", "Corp", "keys")),
-            ("Delete /Users/Jane O'Brien/client list", "Delete", ("Jane", "Brien", "client", "list")),
-            ("Open /Users/jdoe/Projects (old)/Acme Merger/plan", "Open", ("jdoe", "Projects", "old", "Acme", "Merger", "plan")),
-            (r"Clean C:\Users\Jane Doe's files\tax", "Clean", ("Jane", "Doe", "'s", "files", "tax")),
-            ('Open "/Users/jdoe/Projects (old)/plan" later', "Open later", ("jdoe", "Projects", "old", "plan")),
-            ("Open (/Users/jdoe/Projects (old)/plan) later", "Open later", ("jdoe", "Projects", "old", "plan")),
-            (r"Fix %USERPROFILE%\Documents", "Fix", ("USERPROFILE", "Documents")),
-            ("Fix $HOME/keys", "Fix", ("HOME", "keys")),
-            ("Fix ${HOME}/secret notes", "Fix", ("HOME", "secret", "notes")),
-        ]
-        for idx, (raw_title, expected_keep, forbidden_parts) in enumerate(path_cases):
-            ev = [{"id": f"path-{idx}", "kind": "stopped", "project": "shop", "title": raw_title, "at": DAY}]
-            pmsgs, _ = news.decide(ev, now=DAY + dt.timedelta(minutes=5), quiet="off")
-            self.assertEqual(len(pmsgs), 1)
-            self.assertIn(expected_keep, pmsgs[0], f"expected {expected_keep!r} in {pmsgs[0]!r}")
-            for part in forbidden_parts:
-                self.assertNotIn(part, pmsgs[0], f"leaked {part!r} from {raw_title!r} into {pmsgs[0]!r}")
+        # A long title is cut at the end only.
+        long_title = "Refactor (checkout); " + "abcdefghi " * 40
+        ev = [{"id": "l", "kind": "finished", "project": "shop", "title": long_title, "at": DAY}]
+        msgs, _ = news.decide(ev, now=DAY + dt.timedelta(minutes=5), quiet="off")
+        self.assertLessEqual(len(msgs[0]), 300)
+        self.assertGreater(len(msgs[0]), 285)
+        self.assertTrue(msgs[0].endswith("…"))
+        self.assertTrue(("shop: finished — " + long_title).startswith(msgs[0][:-1]))
 
     def test_short_messages(self):
         all_msgs: list[str] = []
