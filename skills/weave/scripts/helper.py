@@ -873,6 +873,7 @@ def switch(on: bool, p: dict) -> None:
     p["off"] = not on
     mail.save(pair_file(), p)
     if not on:
+        limits.note(limits.HELPER, 0, 0)
         system.timer_remove("helper")
         for s in map(mail.load, files_in("jobs")):         # nobody sees it in an app, so it would go on unwatched
             if s.get("route") == "background" and s.get("ref"):
@@ -958,6 +959,7 @@ def command(api, a) -> None:
             busy = [j for j in Step(api, p).jobs() if j["kind"] == "session"]
             if busy and not spool.ask(f"{busy[0]['title']} isn't finished, and its result won't reach the main computer. Leave anyway?"):
                 return print("Nothing was done")
+            limits.note(limits.HELPER, 0, 0)
             system.timer_remove("helper")
             system.rmtree(top() / "jobs", ignore_errors=True)
             system.rmtree(top() / "out", ignore_errors=True)

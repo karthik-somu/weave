@@ -265,6 +265,17 @@ class BrokenOffTests(LendCase):
             self.assertIn("Live copy only", self.loom("creel", "--add", "x", ok=False))
 
 
+    def test_a_run_there_takes_only_what_was_lent_and_spends_nothing(self):
+        self.lend()
+        with self.there_now():
+            self.assertIn("paid", self.loom("treadle", "--start", "now", "--spend", "5", ok=False))
+            with mock.patch.dict("os.environ", dict(self.env, WEAVE_ROLE="orchestrator")):
+                lm = L.Loom(self.repo)
+                a = mock.Mock(features=["shop"], spend=None, only=None, start="now", until=None)
+                with self.assertRaisesRegex(L.LoomError, "no approved Ticket"):
+                    Q.begin(lm, L, a)
+
+
 class HubTests(HubCase):
     def test_a_change_of_one_repo_is_lent_and_comes_back(self):
         far = self.base.resolve() / "elsewhere"

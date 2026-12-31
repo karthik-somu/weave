@@ -76,7 +76,28 @@ class MarkTests(MarkCase):
         self.assertEqual(self.kind(self.repo), "live")
 
 
+    def test_a_switch_without_a_network_leaves_a_live_copy_that_stays_live(self):
+        self.make()
+        self.switch("mini", answers="y\ny\nn\n")
+        self.far_switch("first", "--to", f"mac:{self.repo}", answers="y\ny\nn\n")
+        origin = Path(sh("git remote get-url origin", self.repo).strip())
+        origin.rename(origin.with_name("away"))
+        self.switch("mini", answers="y\ny\nn\n")
+        origin.with_name("away").rename(origin)
+        self.assertIn("no other copy", self.far_loom("spool", "--check-live", cwd=self.test))
+        self.assertEqual(self.kinds(), ("test", "live"))
+
+
 class LostTests(MarkCase):
+    def test_the_old_copy_of_a_move_can_take_over_and_join_later(self):
+        self.go()
+        self.tty("spool", "--live", "--lost", "--to", f"down:{self.there}", answers="y\ny\n")
+        self.loom("tie", "--reason", "x")
+        name = self.known(self.repo)[-1]
+        self.tty("spool", "--bring", name, "--to", f"mini:{self.there}", answers="y\n" * 6)
+        self.assertEqual((self.kind(self.repo), self.kind(self.there)), ("live", "test"))
+        self.assertFalse(F.load(str(self.repo / ".orchestrator/copies.json"))["copies"][-1].get("lost"))         # it was seen again
+
     def test_a_live_copy_on_the_same_computer_isnt_lost(self):
         self.loom("spool", "--to", f"here:{self.base / 'other/proj'}", "--test", "--name", "beside", "--go")
         beside = self.base / "other/proj"

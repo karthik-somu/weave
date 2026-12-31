@@ -110,7 +110,12 @@ def set_sessions(value: int | None) -> int:
     return value
 
 
+def _who(who: str) -> str:
+    return who if who == HELPER else os.path.normcase(os.path.realpath(who))          # Windows takes one folder in several spellings
+
+
 def _busy(who: str) -> Path:
+    who = _who(who)
     return Path.home() / ".weave" / "busy" / f"{hashlib.sha256(who.encode()).hexdigest()[:16]}.json"
 
 
@@ -132,7 +137,7 @@ def elsewhere(who: str) -> int:
     for f in (Path.home() / ".weave" / "busy").glob("*.json"):
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
             d = T.load_json(f)
-            if d["root"] != who and d["until"] > time.time() and (d["root"] == HELPER or Path(d["root"]).is_dir()):
+            if _who(d["root"]) != _who(who) and d["until"] > time.time() and (d["root"] == HELPER or Path(d["root"]).is_dir()):
                 n += int(d["sessions"])
     return n
 

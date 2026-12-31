@@ -113,7 +113,7 @@ def refuse(loom, a) -> None:
             if not m[1] and m[2] in features:
                 raise SpoolError(f"'{m[2]}' is lent to {features[m[2]]['name']}, and this copy leaves it alone. `loom lend` shows how far it is; "
                                  f"`loom lend --back {features[m[2]]['name']}` brings it back")
-            if n and m[2] != n["feature"] and (m[2] in loom.features() or a.cmd == "thread"):
+            if n and (m[2] != n["feature"] or (m[1] or loom.name) != n["record"]) and (m[2] in loom.features() or a.cmd == "thread"):
                 raise SpoolError(f"'{m[2]}' wasn't lent to this copy. Only '{n['mark']}' was")
 
 
@@ -494,8 +494,8 @@ def over(top, e: dict, ssh, back: bool) -> None:
     also = (loan.get("got") or {}).get("also") or []
     e = {**e, "loan": None, "past": [*e.get("past", []), {"id": loan["id"], "change": loan["change"], "record": loan["record"], "heads": heads, "back": back}][-20:]}
     if ssh:
-        ssh.call("loan", folder=e["folder"], wts=e["wts"], copy=e["id"], was=loan["id"], loan=None)
         e["brought"] = "" if also or not back else F.hashlib.sha256(json.dumps(W.work_there(ssh, e), sort_keys=True).encode()).hexdigest()
+        ssh.call("loan", folder=e["folder"], wts=e["wts"], copy=e["id"], was=loan["id"], loan=None)
     W.keep(top, e)
     rec = record(top, loan)
     with rec.lock():
@@ -609,6 +609,10 @@ def widen(loom, a) -> None:
 def command(loom, a, api) -> None:
     loom.require_role("orchestrator")
     top = loom.top
+    if a.to and not held(top) and (which := a.take or a.widen or (a.back or [""])[0]):         # how a copy is reached from here, after a switch to another computer
+        target, folder = S.split_target(a.to)
+        e = W.entry(top, which)
+        W.keep(top, {**e, "to": target, "folder": folder or e["folder"]})
     if a.widen is not None:
         return widen(loom, a)
     if a.suggest:
@@ -622,10 +626,6 @@ def command(loom, a, api) -> None:
         return say("\n".join(lines(top)))
     if C.test_copy(top):
         raise SpoolError("this is a Test copy; the Live copy lends")
-    if a.to and (which := a.take or a.widen or (a.back or [""])[0]):         # how a copy is reached from here, after a switch to another computer
-        target, folder = S.split_target(a.to)
-        e = W.entry(top, which)
-        W.keep(top, {**e, "to": target, "folder": folder or e["folder"]})
     with S.only_one(top):
         if a.back is not None:
             return back(top, a)

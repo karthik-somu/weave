@@ -17,6 +17,7 @@ from unittest import mock
 import quick
 from quick import RUN_LOOM, system
 from test_loom import LOOM, L, LoomTestCase, sh
+import hubs
 import spool as S
 import spool_far as F
 
@@ -115,7 +116,7 @@ class SpoolCase(LoomTestCase):
 
     def tty(self, *args, answers="\n", ok=True, cwd=None, home=None, script=RUN_LOOM, env=None):
         """Run loom in a terminal of its own, typing `answers`."""
-        e = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", **(env or {}))
+        e = {**{k: v for k, v in self.env.items() if k not in hubs.SESSION_VARS}, "WEAVE_ROLE": "orchestrator", "WEAVE_AGENT": "orchestrator", "TEST_PERSON": "1", **(env or {})}
         if home:
             e.update(quick.home(home))
         if system.WINDOWS:          # no terminal of its own to be had there, so loom is told that it has one

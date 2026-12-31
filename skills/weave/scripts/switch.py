@@ -30,7 +30,7 @@ import wtsetup
 from spool import SpoolError, ask, many, names, say, today
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
-IN_CONFIG = r"^(remote\..*\.(push)?url|url\..*|http\..*extraheader|http\.extraheader)$"
+IN_CONFIG = r"^(remote\..*\.(push)?url|url\..*|http\..*extraheader|http\.extraheader|http\.(.*\.)?proxy|remote\..*\.proxy)$"
 
 
 # ---------------------------------------------------------------- what is kept
@@ -166,7 +166,7 @@ def in_history(here) -> list[str]:
 
 def for_the_user(why: str) -> None:
     """Stop here when an agent runs this: `why` says what only the user may settle."""
-    if not S.terminal():
+    if not S.person():
         raise SpoolError(f"{why}. Only the user settles that: run the same command yourself, in your own terminal. Nothing was changed")
 
 
@@ -269,14 +269,26 @@ def put(loom, here, ssh, d: dict, e: dict, how: str, go: list[str], docker: str 
              "live": live_here(loom), "beside": e["to"] == S.HERE}
     base, records = here.stay, {f"0/.orchestrator/moves/{mid}.json", "0/.orchestrator/moves"}
     here.stay = lambda: base() - records               # of weave's records of copies, only the one of this copy goes along
+    row = {**{k: v for k, v in e.items() if k not in ("brought", "lost", "live")}, "base": mid, "refreshed": state["refreshed"], "system": here.far, "told": own(loom)["id"]}
     try:
         got = S.deliver(loom, here, ssh, d, mid, how, state, tidy=e.get("base", ""))
     except BaseException:
-        S.forget(loom, here, mid)
+        if arrived(ssh, e, mid):
+            keep(loom, row)
+        else:
+            S.forget(loom, here, mid)
         raise
     F.drop_records(str(loom.root), here.tops, list(here.repos), mid, got["ends"])
-    keep(loom, {**{k: v for k, v in e.items() if k != "brought"}, "base": mid, "refreshed": state["refreshed"], "system": here.far, "told": own(loom)["id"]})
+    keep(loom, row)
     return got
+
+
+def arrived(ssh, e: dict, mid: str) -> bool:
+    """After a break: did that copy take over what was sent all the same? Only the answer was lost then. Not when it can't be asked:
+    a copy that did take it over says so itself, the next time it is looked at."""
+    with contextlib.suppress(SpoolError, F.Far, OSError, ValueError, KeyboardInterrupt):
+        return ssh.call("state", id=mid, folder=e["folder"], wts=e.get("wts", []))["copy"].get("base") == mid
+    return False
 
 
 def now() -> str:
@@ -308,6 +320,9 @@ def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
     if st["copy"].get("id") != e["id"]:
         raise SpoolError(f"{e['folder']} on {e['to']} isn't the Test copy {e['name']} any more, so weave leaves it alone. "
                          f"To take it off the list: loom spool --remove {e['name']} --gone")
+    if (base := st["copy"].get("base")) and base != e["base"]:           # a break hid from this copy that it had taken over a refresh
+        e["base"] = base
+        st = look()
     if st["changed"] is None:
         return st, ["weave can't tell what was changed there"]
     files = [S.far_label(k) for k in st["files"]]
@@ -380,7 +395,7 @@ def keep_up(loom, api) -> list[str]:
     out = []
     if C.test_copy(loom) or not (rows := listed(loom)):
         return out
-    auto = str(loom.root) in mine().get("auto", [])
+    auto = any(one_folder(x, loom.root) for x in mine().get("auto", []))
     for c in rows:
         if c.get("loan"):
             continue                # it is ahead with its Change, not behind
@@ -412,10 +427,14 @@ def api_of():
     return next(m for n in ("loom", "__main__") if (m := sys.modules.get(n)) and hasattr(m, "spool_api")).spool_api()
 
 
+def one_folder(a, b) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
 def choices(loom, a) -> bool:
     """What the user chose for this computer."""
     if a.auto:
-        rest = [x for x in mine().get("auto", []) if x != str(loom.root)]
+        rest = [x for x in mine().get("auto", []) if not one_folder(x, loom.root)]
         set_mine(auto=[*rest, *([str(loom.root)] if a.auto == "on" else [])])
         say("this project's Test copies are refreshed by themselves at a pause and when a run ends, unless something was changed there" if a.auto == "on" else "weave only offers a refresh")
     if a.default:

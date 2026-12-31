@@ -69,8 +69,9 @@ class Old:
         return F.survey(self.here.tops, False)
 
     def same(self) -> bool:
-        """Nobody wrote in it since it was read."""
-        return R.plain(self.look()) == R.plain(self.was)
+        """Nobody wrote in it since it was read. A new git object alone, such as the mark's, is no work: that also moves a branch or a file."""
+        now, was = ({k: v for k, v in R.plain(s).items() if not (F.in_git(k) and "/objects/" in k)} for s in (self.look(), self.was))
+        return now == was
 
     def ends(self) -> str:
         return f"{self.ssh.call('id')['id'] if self.ssh else F.computer_id()}:{self.folder}"
@@ -86,6 +87,7 @@ def from_live(loom, a, api, work: str) -> None:
         raise SpoolError("this is the Live copy. To make another one live, name it: `loom spool --live COPY`. " + (
             f"There are {names(c['name'] for c in W.listed(loom))}" if W.listed(loom) else "There are no Test copies yet"))
     e = W.entry(loom, a.live)
+    S.refuse_if_carried(loom)
     settle(loom, api)
     loom.ensure_gitignore()
     (loom.orch / "moves").mkdir(mode=0o700, exist_ok=True)
@@ -99,9 +101,10 @@ def from_test(loom, a, api, work: str) -> None:
     """Run in a Test copy: it becomes the Live one, with what the Live copy has now. Or a switch that broke off is finished."""
     c = C.state(loom)
     if done := c.get("handed"):
-        with contextlib.closing(W.reach(dict(done["e"]), a.to if a.live else "")) as ssh:
+        with contextlib.closing(W.reach(dict(done["e"]), a.to)) as ssh:
             ssh.find()
             ssh.call("turn", **done["turn"])
+        F.set_copy(str(loom.root), [], {k: v for k, v in c.items() if k != "handed"})
         return finished(loom, done)
     live = c.get("live") or {}
     e = {"name": live.get("name") or "the Live copy", "to": live.get("to", ""), "folder": live.get("folder", "")}
@@ -111,13 +114,18 @@ def from_test(loom, a, api, work: str) -> None:
         here.look()
         if stops := here.stops():
             raise SpoolError("not yet:\n" + "\n".join(f"  - {x}" for x in stops))
-        there = ssh.call("state", id=c.get("base", ""), folder=e["folder"], wts=here.specs)["copy"]
+        state = ssh.call("state", id=c.get("base", ""), folder=e["folder"], wts=here.specs)
+        there = state["copy"]
         me = {"name": c["name"], "id": c["id"], "to": S.HERE, "folder": str(loom.root), "wts": here.specs, "base": c.get("base", ""), "at": c["at"]}
         if there.get("handed", {}).get("turn", {}).get("copy", {}).get("id") == c["id"]:      # the last switch broke off between its two writes
             F.op_turn(there["handed"]["turn"], None)
+            ssh.call("told", folder=e["folder"], copy=there["id"], live=there["live"])
+            mark.leave(loom, C.state(loom))
             return finished(loom, there["handed"])
         if there.get("kind") != C.LIVE:
             raise SpoolError(f"the copy in {e['folder']} on {ssh.target} isn't the Live copy" + (f"; that one is on {C.where(there)}" if there.get("live") else ""))
+        if state["carried"]:
+            raise SpoolError(f"secret files that came with an earlier Move still wait there to be put back, or declined. On {ssh.target}, in {e['folder']}: loom spool --unpack")
         say(f"reading the Live copy on {ssh.target} …")
         sv = ssh.call("survey", folder=e["folder"], wts=here.specs)
         if sv["busy"]:
@@ -209,12 +217,15 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
             raise SpoolError(f"{e['name']} changed while this ran. Close what writes in it")
         if e["to"] == S.HERE:
             R.let_go(loom, F.the_tops(e["folder"], e["wts"]), "spool", "--live")
+        new = {"kind": C.LIVE, "id": e["id"], "name": e["name"], "at": today(), "docker": st["copy"].get("docker", "")}
+        mark.make(goes, new, old.c)            # before the files go, so that the mark is in the new copy's git too
+        going.look()
         pending = {**st["copy"], "refreshed": W.now(), "base": mid, "secrets": True}
         got = S.deliver(goes, going, ssh, d, mid, "in-place", pending, whole=True, ends=ends, tidy=e["base"])
         if not old.same():
             raise SpoolError("the Live copy changed while this ran. Close what writes in it")
     except BaseException:
-        if not old.ssh:
+        if not old.ssh and not W.arrived(ssh, e, mid):
             S.forget(loom, here, mid)
         raise
     # 4. the write that decides it, and then the new Live copy hears of it
@@ -224,12 +235,10 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
     if listed["name"] == e["name"]:
         listed["name"] = "first" if e["name"] != "first" else "old"
     known = moved([x for x in W.listed(loom) if x["id"] != e["id"]], e.get("seen", e["to"]), listed["to"])
-    new = {"kind": C.LIVE, "id": e["id"], "name": e["name"], "at": today(), "docker": st["copy"].get("docker", "")}
-    mark.make(goes, new, old.c)
     turn = {"folder": e["folder"], "wts": e["wts"], "repos": list(going.repos), "ends": ends, "copy": new, "copies": [*known, listed],
             "move": {"id": mid, "role": "new", "at": today(), "checked": True, "from": old.c["name"]}}
     where = {"name": F.platform.node() if mirrored else e["to"], "to": "" if mirrored else e["to"], "folder": e["folder"]}
-    done = {"e": {k: e[k] for k in ("name", "to", "folder")}, "turn": turn, "missing": missing(loom, here, sorted({*out, *only_there})), "closing": closing,
+    done = {"e": {"name": e["name"], "to": "" if mirrored else e["to"], "folder": e["folder"]}, "turn": turn, "missing": missing(loom, here, sorted({*out, *only_there})), "closing": closing,
             "before": got["before"], "tops": [t for t in here.tops if os.path.isdir(t)] if not mirrored else [], "at": old.folder}
     test = {"kind": C.TEST, "id": old.c["id"], "name": listed["name"], "docker": old.c.get("docker", ""), "at": old.c["at"], "refreshed": W.now(), "base": mid, "secrets": bool(held or only_there), "live": {**where, "called": e["name"], "id": e["id"]}, "others": known}
     move = {"id": mid, "role": "old", "locked": True, "at": today(), "to": where["name"], "folder": e["folder"], "wts": here.specs, "volumes": []}
@@ -303,7 +312,8 @@ def missing(loom, here, kept: list[str]) -> list[str]:
     out += [f"your worktree {S.short(p)}" + (f", with {many(n, 'uncommitted file')}" if n else "") for p, n in here.outside]
     out += [f"{S.far_label(k)} (a socket or device, not a file)" for k in here.special]
     vols = S.volumes_here(loom)
-    return out + [f"the Docker volume {v['name']}" for v in vols["take"]]
+    out += [f"the Docker volume {n}" for n in [*(v["name"] for v in vols["take"]), *vols["external"], *vols["other"]]]
+    return out + ([many(vols["unnamed"], "Docker volume") + " without a name"] if vols["unnamed"] else [])
 
 
 def lost(loom, a, api, work: str) -> None:

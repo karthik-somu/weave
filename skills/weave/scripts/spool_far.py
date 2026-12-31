@@ -498,6 +498,10 @@ def save(path, data, mode=0o600):
         json.dump(data, fh)
         fh.flush()
         os.fsync(fh.fileno())
+    replace(tmp, path)
+
+
+def replace(tmp, path):
     for left in range(20 if WINDOWS else 0, -1, -1):
         try:
             return os.replace(tmp, path)
@@ -579,7 +583,7 @@ def set_copy(folder, repos, c):
     note = os.path.join(folder, ".orchestrator", "COPY.md")
     with open(note + ".tmp", "w", encoding="utf-8", newline="\n") as fh:
         fh.write(note_of(c))
-    os.replace(note + ".tmp", note)
+    replace(note + ".tmp", note)
     for r in repos:
         pushing(r, c["kind"] == "live")
 
@@ -1153,7 +1157,7 @@ def op_finish(q, _):
     if q.get("copy"):
         if q.get("secret"):             # what it had of its own stays in it, so it may hold secrets that weave didn't send
             names = [k.rsplit("/", 1)[-1] for k in ignored_files(tops)]
-            q["copy"]["secrets"] = bool(q["copy"].get("secrets")) or any(fnmatch.fnmatch(n, g) for n in names for g in q["secret"] if not n.endswith(tuple(q["shared"])))
+            q["copy"]["secrets"] = bool(q["copy"].get("secrets")) or any(fnmatch.fnmatch(n.lower(), g) for n in names for g in q["secret"] if not n.endswith(tuple(q["shared"])))
         set_copy(tops[0], [at(tops, r) for r in q["repos"]], q["copy"])
     if q.get("copies") is not None:
         save(os.path.join(orch, "copies.json"), {"copies": q["copies"]})
@@ -1251,6 +1255,7 @@ def op_parcel(q, _):
             continue
         out["heads"][key] = heads
         have = [x for x in q["have"].get(key, []) if git(repo, "cat-file", "-e", x + "^{commit}", check=False) is not None]
+        have = sorted(have, key=lambda x: x not in r["refs"].values())[:300]           # Windows takes about 700 on one command line
         name = f"loan-{n}.bundle"
         with contextlib.suppress(FileNotFoundError):
             drop(os.path.join(box, name))
@@ -1274,7 +1279,7 @@ def op_told(q, _):
     folder = the_folder(q["folder"])
     c = load(copy_file(folder))
     if c.get("id") == q["copy"] and c.get("kind") == "test":
-        set_copy(folder, [], {**c, "live": q["live"]})
+        set_copy(folder, [], {**{k: v for k, v in c.items() if k != "handed"}, "live": q["live"]})
     return {}
 
 
@@ -1317,7 +1322,7 @@ def op_state(q, _):
     folder = the_folder(q["folder"])
     m = load(os.path.join(folder, ".orchestrator", "move.json"))
     out = {"id": m.get("id"), "role": m.get("role"), "checked": bool(m.get("checked")), "locked": bool(m.get("locked")), "changed": None, "files": [],
-           "copy": load(copy_file(folder)),
+           "copy": load(copy_file(folder)), "carried": any(not e.get("answer") for e in load(os.path.join(folder, ".orchestrator", "carried.json")).get("files", [])),
            "swapped": bool(load(os.path.join(staging_of(folder, q["id"]), "journal.json")).get("placed"))}
     if m.get("id") == q["id"] and (rec := record_of(folder, q["id"])):
         with contextlib.suppress(Far, KeyError):

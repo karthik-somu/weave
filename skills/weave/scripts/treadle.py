@@ -1029,7 +1029,8 @@ def begin(loom, api, a) -> None:
     for rec in loom.every_record():
         ok, no_yes = rec.approved_features(), rec.waits_for_yes()
         tix = rec.tickets()
-        open_ = {i: t for i, t in tix.items() if t.state not in U.FINAL and (not a.features or {t.feature, t.change, rec.mark(t.feature), rec.mark(t.change)} & set(a.features))}
+        away = lend.Rules(rec)
+        open_ = {i: t for i, t in tix.items() if t.state not in U.FINAL and not away.theirs(t.change) and (not a.features or {t.feature, t.change, rec.mark(t.feature), rec.mark(t.change)} & set(a.features))}
         kept = {i: why for i, t in open_.items() if (why := "its plan isn't approved" if t.change not in ok or i in no_yes else U.held(t, rec))}
         kept |= {i: "it builds on one that is kept out" for i in U.behind(tix, set(kept)) if i in open_ and i not in kept}
         tickets |= {rec.mark(i): t.scope for i, t in open_.items() if i not in kept}
@@ -1037,6 +1038,8 @@ def begin(loom, api, a) -> None:
         feats += sorted({rec.mark(t.feature) for i, t in open_.items() if i not in kept})
     if not tickets:
         raise api.LoomError("no approved Ticket can go into the Queue" + (":\n  " + "\n  ".join(out_of) if out_of else "; plan one with /weave"))
+    if a.spend and copies.test_copy(loom):
+        raise api.LoomError("a run in a Test copy uses no paid credits: `--spend` works only in the Live copy")
     if a.spend is not None and not (math.isfinite(a.spend) and a.spend >= LEAST):
         raise api.LoomError(f"--spend takes an amount in dollars, at least {LEAST:g}")
     if a.spend and not (paid := [n for n in G.MEASURED if G.allowed(n)]):

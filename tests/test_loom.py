@@ -58,7 +58,7 @@ class LoomTestCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
         self.repo = self.base / "proj"
-        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CODEX_", "CURSOR_", "GROK_", "ANTIGRAVITY_", "PI_"))}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("WEAVE_", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_", "CURSOR_", "GROK_", "ANTIGRAVITY_", "PI_"))}
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
         # Deterministic Harnesses and Hosts: only git and python on PATH, no Hosts probed, no catalogue fetched
         self.env.update(isolated_path(self.base), WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", WEAVE_FIBRE_OFFLINE="1", CODEX_HOME=str(Path(self.base) / "codex-home"))

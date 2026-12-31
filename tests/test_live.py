@@ -59,6 +59,41 @@ class SwitchTests(LiveCase):
         self.assertIn(".env", no)
         self.assertTrue((self.repo / ".env").exists())
 
+    def test_a_switch_that_was_finished_later_is_forgotten(self):
+        self.make()
+        self.trouble("turn", "before")
+        self.switch("mini", ok=False)
+        self.switch("mini")
+        self.assertEqual(self.kinds(), ("test", "live"))
+        self.assertNotIn("handed", F.load(str(self.repo / ".orchestrator/copy.json")))
+        self.far_loom("spool", "--to", f"here:{self.far / 'tests/extra'}", "--test", "--name", "extra", "--go", cwd=self.test)
+        self.switch("--to", f"mini:{self.test}")
+        self.assertEqual(self.kinds(), ("live", "test"))
+        self.assertIn("extra", self.known(self.repo))
+
+    def test_secret_files_that_wait_to_be_put_back_come_first(self):
+        self.make()
+        d = self.repo / ".orchestrator/carried/files"
+        d.mkdir(parents=True)
+        (d / "0").write_text("x")
+        F.save(str(self.repo / ".orchestrator/carried.json"), {"id": "old", "files": [{"n": 0, "path": "~/.made/up", "mode": 0o600, "answer": None}]})
+        self.assertIn("--unpack", self.switch("mini", ok=False))
+        self.assertEqual(self.kinds(), ("live", "test"))
+
+    def test_a_session_with_a_terminal_isnt_the_user(self):
+        self.make()
+        out = self.switch("mini", env={"CODEX_THREAD_ID": "x"}, ok=False)
+        self.assertIn("in your own terminal", out)
+        self.assertEqual(self.kinds(), ("live", "test"))
+
+    def test_every_kind_of_docker_volume_is_named_as_missing(self):
+        import live
+        import spool
+        vols = {"take": [{"name": "p_db"}], "external": ["shared"], "other": ["nfs"], "unnamed": 2, "running": {}, "projects": []}
+        here = mock.Mock(outside=[], special=[])
+        with mock.patch.object(spool, "volumes_here", return_value=vols):
+            self.assertEqual(live.missing(None, here, []), ["the Docker volume p_db", "the Docker volume shared", "the Docker volume nfs", "2 Docker volumes without a name"])
+
     def test_only_the_user_switches(self):
         self.make()
         self.assertIn("in your own terminal", self.loom("spool", "--live", "mini", ok=False))

@@ -108,8 +108,14 @@ def terminal() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
 
 
+def person() -> bool:
+    """A terminal, and no Session's: some Harnesses give their agents one too."""
+    import hubs
+    return terminal() and not hubs.session_var()
+
+
 def need_terminal(what: str) -> None:
-    if not terminal():
+    if not person():
         raise SpoolError(f"`{what}` is for you to run in your own terminal, not for an agent. Nothing was done")
 
 
@@ -1367,11 +1373,11 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
                               "volumes": names_, "carried": len(extras), "weave": weave, "python": ssh.python, "behind": behind})
     copy = {"kind": copies.LIVE, "id": copies.new_id(), "name": switch.free(loom, switch.slug(ssh.target)), "at": today()}
     old = switch.own(loom)
-    known = [*switch.listed(loom), switch.as_test(loom, here, old, mid)]
+    known = [*switch.live.moved(switch.listed(loom), ssh.target, ""), switch.as_test(loom, here, old, mid)]
     switch.mark.make(loom, copy, old, quiet=True)
     got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed, known=known)
     # only now is this the old copy
-    lock(loom, here, mid, to, folder, names_, got["ends"])
+    lock(loom, here, mid, to, folder, names_, got["ends"], copy)
     switch.mark.leave(loom, copy)
     pending.unlink(missing_ok=True)
     say(f"done: {loom.root.name} is on {ssh.target}, checked, and it is the Live copy now. This one is a Test copy")
@@ -1472,13 +1478,14 @@ def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict,
     return {"ends": ends, "before": fin["before"], "kept": placed["kept"], "volumes": volumes_done}
 
 
-def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], ends: list[str]) -> None:
+def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], ends: list[str], new: dict | None = None) -> None:
     F.drop_records(str(loom.root), here.tops, list(here.repos), mid, ends)
     F.save(str(move_file(loom)), {"id": mid, "role": "old", "locked": True, "at": today(), "to": split_target(to)[0], "folder": folder,
                                   "wts": here.specs, "volumes": volumes})      # an older weave sees a Locked copy, and accepts no work here
     F.set_copy(str(loom.root), [F.at(here.tops, k) for k in here.repos], {
         "kind": copies.TEST, "id": switch.own(loom)["id"], "name": switch.own(loom)["name"], "at": today(), "refreshed": today(),
-        "live": {"name": split_target(to)[0], "to": split_target(to)[0], "folder": folder}, "secrets": True})
+        "live": {"name": split_target(to)[0], "to": split_target(to)[0], "folder": folder, "id": (new or {}).get("id", ""), "called": (new or {}).get("name", "")},
+        "secrets": True, "base": mid, "others": switch.listed(loom)})
     with contextlib.suppress(Exception):       # STATUS.md and the dashboard say it moved; the lock doesn't depend on them
         loom.rebuild(promote=False)
 

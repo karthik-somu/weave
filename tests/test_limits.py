@@ -75,6 +75,18 @@ class HardwareAndFormulaTests(unittest.TestCase):
                 self.assertEqual(limits.sessions(), 4)
 
 
+class HelperCountTests(unittest.TestCase):
+    def test_a_helper_that_is_turned_off_holds_no_place(self):
+        import helper
+        import limits
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, home(d)), mock.patch.object(system, "timer_remove"):
+            (Path(d) / ".weave/helper").mkdir(parents=True)
+            limits.note(limits.HELPER, 2, 240)
+            self.assertEqual(limits.elsewhere("another"), 2)
+            helper.switch(False, {"name": "pc", "off": False})
+            self.assertEqual(limits.elsewhere("another"), 0)
+
+
 class LimitsCommandTests(unittest.TestCase):
     def run_loom(self, home_dir: Path, *args: str, code: int = 0) -> str:
         env = {**os.environ, **home(home_dir)}

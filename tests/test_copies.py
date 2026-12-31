@@ -199,6 +199,27 @@ class MakeTests(TestCopyCase):
         self.assertNotIn("Copy .env", out)
         self.assertIn(SECRET, (self.far / "tests/second/.env").read_text())
 
+    def test_a_secret_with_a_name_in_capitals_is_one_too(self):
+        for n in (".ENV.local", "prod.KEY", "cert.PEM"):
+            (self.repo / n).write_text(SECRET)
+        self.make()
+        self.assertEqual([n for n in (".ENV.local", "prod.KEY", "cert.PEM") if (self.test / n).exists()], [])
+
+    def test_a_proxy_password_in_gits_settings_stays_here(self):
+        sh(f"git config http.proxy http://user:{SECRET}@proxy.invalid:8080", self.repo)
+        self.assertIn("http.proxy", self.make(ok=False))
+        self.assertFalse(self.test.exists())
+
+    def test_a_connection_that_breaks_after_the_last_step_leaves_a_copy_that_is_known(self):
+        self.trouble("finish", "after")
+        self.make(ok=False)
+        self.assertTrue(self.test.exists())
+        self.assertEqual([c["name"] for c in self.copies()], ["mini"])
+        (self.repo / "later.txt").write_text("x")
+        self.trouble("finish", "after")
+        self.loom("spool", "--refresh", "mini", ok=False)
+        self.assertIn("nothing was changed there", self.loom("spool", "--refresh", "mini"))
+
     def test_a_password_in_a_remotes_address_stays_here(self):
         sh(f"git remote add other https://user:{SECRET}@example.invalid/x.git", self.repo)
         self.assertIn("other", self.make(ok=False))
