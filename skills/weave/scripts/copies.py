@@ -4,7 +4,7 @@ The Live copy holds the newest work and alone approves, queues, merges and pushe
 is and COPY.md says it to every Session; git ignores both and no Move carries them. A project without copy.json was never copied,
 so it is the Live copy. What the far side has to know too (the note, the push block) is in spool_far.py.
 
-  copy.json     {kind, id, name, at, live: {name, folder}, refreshed, secrets}
+  copy.json     {kind, id, family, name, at, live: {name, folder}, refreshed, secrets}     `family`: an id all copies of one project share
 """
 from __future__ import annotations
 

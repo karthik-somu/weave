@@ -1368,9 +1368,11 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
     copy = {"kind": copies.LIVE, "id": copies.new_id(), "name": switch.free(loom, switch.slug(ssh.target)), "at": today()}
     old = switch.own(loom)
     known = [*switch.listed(loom), switch.as_test(loom, here, old, mid)]
+    switch.mark.make(loom, copy, old, quiet=True)
     got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed, known=known)
     # only now is this the old copy
     lock(loom, here, mid, to, folder, names_, got["ends"])
+    switch.mark.leave(loom, copy)
     pending.unlink(missing_ok=True)
     say(f"done: {loom.root.name} is on {ssh.target}, checked, and it is the Live copy now. This one is a Test copy")
     if got["kept"]:
@@ -1386,6 +1388,7 @@ def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict,
     is replaced, and a break leaves both copies as they were. For a Test copy the work here goes on, so later changes are no fault.
     `whole`: it takes everything, to become the Live copy. `ends`: the Split record is written already, for these two folders.
     `known`: the Test copies the new copy knows of. `tidy`: the Split record of what is replaced, which goes if it had no work of its own."""
+    copy.setdefault("family", switch.own(loom)["family"])
     folder, tops, live = d["folder"], d["tops"], copy["kind"] == copies.LIVE if whole is None else whole
     staging = F.staging_of(folder, mid)
     split = ends is None

@@ -10,7 +10,7 @@ from test_spool import SECRET
 class MarkCase(LiveCase):
     """No GitHub here: a folder stands in for it. weave can't ask whether that is private, so it asks the user, as for a public repo."""
     def mark(self) -> str:
-        return sh("git ls-remote origin refs/weave/live", self.repo).partition("\t")[0]
+        return sh("git ls-remote origin 'refs/weave/live/*'", self.repo).partition("\t")[0]
 
 
 
@@ -20,7 +20,7 @@ class MarkTests(MarkCase):
         self.switch("mini")
         mark = self.mark()
         self.assertTrue(mark)
-        said = sh(f"git fetch -q origin refs/weave/live && git show -s --format='%an %ae %B' {mark} && git ls-tree {mark}", self.repo)
+        said = sh(f"git fetch -q origin $(git ls-remote origin 'refs/weave/live/*' | cut -f2) && git show -s --format='%an %ae %B' {mark} && git ls-tree {mark}", self.repo)
         self.assertRegex(" ".join(said.split()), r"^weave weave@localhost weave: live [0-9a-f]{12} \d+$")
         self.assertNotIn("weave/live", sh("git branch -a", self.test))
 
@@ -33,7 +33,7 @@ class MarkTests(MarkCase):
     def test_a_copy_that_was_replaced_unseen_finds_out_before_it_pushes(self):
         self.make()
         self.switch("mini")                                   # both know the mark
-        self.far_switch("main", "--to", f"mac:{self.repo}")
+        self.far_switch("first", "--to", f"mac:{self.repo}")
         old = {f: (self.repo / ".orchestrator" / f).read_text() for f in ("copy.json", "copies.json")}
         self.switch("mini")
         for f, text in old.items():                             # this computer was off then, and never heard of it
@@ -68,7 +68,7 @@ class LostTests(MarkCase):
         self.make()
         self.tty("spool", "--live", "--lost", "--to", f"down:{self.repo}", cwd=self.test, home=self.far, answers="y\ny\n")
         sh("git add -A && echo x > only_here.txt && git add only_here.txt && git commit -qm 'only here'", self.repo)
-        out = self.tty("spool", "--refresh", "main", "--to", f"mac:{self.repo}", cwd=self.test, home=self.far, env={"FAR_HOME": str(self.base)}, answers="n\n", ok=False)
+        out = self.tty("spool", "--refresh", "first", "--to", f"mac:{self.repo}", cwd=self.test, home=self.far, env={"FAR_HOME": str(self.base)}, answers="n\n", ok=False)
         self.assertEqual(self.kinds(), ("test", "live"))
         self.assertIn("--bring", out)
         self.assertTrue((self.repo / "only_here.txt").exists())
@@ -111,7 +111,7 @@ class SecretsLeftTests(MarkCase):
         sh("git add -A && echo fix > fix.txt && git add fix.txt && git commit -qm 'a fix'", self.repo)
         env = {"FAR_HOME": str(self.base)}
         self.tty("tie", "--reason", "x", cwd=self.test, home=self.far, answers="")
-        out = self.tty("spool", "--bring", "main", "--to", f"mac:{self.repo}", cwd=self.test, home=self.far, env=env, answers="y\n" * 6)
+        out = self.tty("spool", "--bring", "first", "--to", f"mac:{self.repo}", cwd=self.test, home=self.far, env=env, answers="y\n" * 6)
         self.assertTrue((self.test / "fix.txt").exists())
         self.assertIn(SECRET, (self.test / ".env").read_text())
         self.assertNotIn("Replace it?", out)                    # it was just brought in

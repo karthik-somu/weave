@@ -41,9 +41,23 @@ class SwitchTests(LiveCase):
         self.assertTrue((self.test / "out/log.txt").exists())
         self.assertIn(".env", out)
         self.assertEqual((self.pushes(self.repo), self.pushes(self.test)), (False, True))
-        self.assertEqual((self.known(self.repo), self.known(self.test)), ([], ["main"]))
+        self.assertEqual((self.known(self.repo), self.known(self.test)), ([], ["first"]))
         self.assertIn("No agent works in this copy", self.note(self.repo))
         self.assertIn("safe to delete", out)
+
+    def test_a_file_git_ignores_that_is_only_in_the_test_copy_is_never_lost(self):
+        self.make()
+        (self.test / "out").mkdir(exist_ok=True)
+        (self.test / "out/dev.db").write_text("my data")            # `out/` is ignored
+        out = self.switch("mini", answers="n\n" * 8)
+        self.assertEqual(self.kinds(), ("test", "live"))
+        kept = [p for p in self.test.parent.glob("*.before-*/out/dev.db")]
+        self.assertEqual([p.read_text() for p in kept], ["my data"], out)
+        self.assertIn(".before-", out)
+        # `.env` was declined, so the old copy has the only one, and removing that copy asks
+        no = self.tty("spool", "--remove", "first", "--to", f"mac:{self.repo}", cwd=self.test, home=self.far, env={"FAR_HOME": str(self.base)}, answers="n\n", ok=False)
+        self.assertIn(".env", no)
+        self.assertTrue((self.repo / ".env").exists())
 
     def test_only_the_user_switches(self):
         self.make()
@@ -72,14 +86,14 @@ class SwitchTests(LiveCase):
         self.assertEqual(sh("git rev-parse HEAD", self.test), sh("git rev-parse HEAD", self.repo))
         self.assertIn(SECRET, (self.test / ".env").read_text())
         self.assertIn("weave-saved/", sh("git branch", self.test))
-        self.assertEqual(self.known(self.test), ["main"])
+        self.assertEqual(self.known(self.test), ["first"])
         self.assertIn("safe to delete", out)
 
     def test_it_works_every_time(self):
         self.make()
         self.switch("mini")
         sh("git add -A && git commit -qm second", self.test)
-        self.far_switch("main", "--to", f"mac:{self.repo}")
+        self.far_switch("first", "--to", f"mac:{self.repo}")
         self.assertEqual(self.kinds(), ("live", "test"))
         self.assertEqual(sh("git rev-parse HEAD", self.test), sh("git rev-parse HEAD", self.repo))
         self.assertEqual((self.known(self.repo), self.known(self.test)), (["mini"], []))
@@ -101,7 +115,7 @@ class SwitchTests(LiveCase):
         self.assertEqual(self.kinds(), ("test", "test"))
         self.switch("mini")
         self.assertEqual(self.kinds(), ("test", "live"))
-        self.assertEqual(self.known(self.test), ["main"])
+        self.assertEqual(self.known(self.test), ["first"])
 
     def test_both_have_an_env_file_and_the_user_picks_by_name(self):
         self.make()
@@ -121,7 +135,7 @@ class SwitchTests(LiveCase):
         self.make()
         self.loom("spool", "--to", "mini:~/tests/second", "--test", "--name", "second", "--go")
         self.switch("mini")
-        self.assertEqual(self.known(self.test), ["second", "main"])
+        self.assertEqual(self.known(self.test), ["second", "first"])
         (self.test / "newest.txt").write_text("x")
         self.far_loom("spool", "--refresh", "second", cwd=self.test)
         self.assertTrue((self.far / "tests/second/newest.txt").exists())
@@ -136,7 +150,7 @@ class SwitchTests(LiveCase):
 class MoveTests(LiveCase):
     def test_a_move_lists_the_old_copy_as_a_test_copy(self):
         self.go()
-        self.assertEqual(self.known(self.there), ["main"])
+        self.assertEqual(self.known(self.there), ["first"])
 
 
 if __name__ == "__main__":

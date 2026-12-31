@@ -102,6 +102,8 @@ def refuse(loom, a) -> None:
     n, lent = held(loom), away(loom)
     if not n and not lent or a.cmd in ("lend", "spool") or C.only_shows(a):
         return
+    if n and a.cmd == "creel":
+        raise SpoolError("the Task list is changed in the Live copy only, or the two would drift apart")
     if n and a.cmd not in WORK:
         raise SpoolError(f"this Test copy only builds '{n['mark']}', which was lent to it; `loom {a.cmd}` works only in the Live copy")
     features = {CH.feature_of(k): c for k, c in lent.items()}
@@ -285,6 +287,7 @@ def record(top, loan: dict):
 def look(top, ssh, e: dict) -> dict:
     """See how far a copy is. Gives it a file it asks for when that is free here. Late work goes to a branch of its own."""
     ssh.find()
+    W.tell(top, ssh, e)
     p = fetch(top, ssh, e)
     mine = e.get("loan")
     if p and (not mine or p["loan"]["id"] != mine["id"]):
@@ -404,9 +407,10 @@ def adopt(top, e: dict, tips: dict[str, str]) -> list[str]:
                 to = d / p.relative_to(came)
                 to.parent.mkdir(parents=True, exist_ok=True)
                 T.write(to, T.read(p))
+        have = set(T.read(rec.orch / "events.jsonl").splitlines())          # a run of this that broke off may have brought some already
         for line in T.read(src / "events.jsonl").splitlines():
-            if (ev := about(line, loan)):
-                T.append(rec.orch / "events.jsonl", json.dumps({**ev, "copy": e["name"]}, sort_keys=True))
+            if (ev := about(line, loan)) and (new := json.dumps({**ev, "copy": e["name"]}, sort_keys=True)) not in have:
+                T.append(rec.orch / "events.jsonl", new)
         left = []
         for t in CH.groups(rec.tickets(loan["feature"])).get(loan["change"], []):
             if t.state in CH.FINAL:
@@ -526,7 +530,11 @@ def back(top, a) -> None:
         loan = e["loan"]
         say(f"joining '{loan['mark']}' from {name} and testing it …")
         try:
-            tips = tried(top, e)
+            tips = loan.get("tips") or {}
+            if not tips or not all(F.refs_of(F.at(F.the_tops(str(top.root), e["wts"]), k)).get(f"refs/heads/weave/{loan['change']}") == t for k, t in tips.items()):
+                tips = tried(top, e)
+                e["loan"] = loan = {**loan, "tips": tips}
+                W.keep(top, e)              # when this breaks off after the branch moved, the next run goes on from here
             adopt(top, e, tips)
             with contextlib.closing(W.reach(e)) as ssh:
                 try:
@@ -609,6 +617,10 @@ def command(loom, a, api) -> None:
         return say("\n".join(lines(top)))
     if C.test_copy(top):
         raise SpoolError("this is a Test copy; the Live copy lends")
+    if a.to and (which := a.take or a.widen or (a.back or [""])[0]):         # how a copy is reached from here, after a switch to another computer
+        target, folder = S.split_target(a.to)
+        e = W.entry(top, which)
+        W.keep(top, {**e, "to": target, "folder": folder or e["folder"]})
     with S.only_one(top):
         if a.back is not None:
             return back(top, a)

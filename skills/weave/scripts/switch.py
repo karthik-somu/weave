@@ -76,8 +76,22 @@ def free(loom, name: str) -> str:
 def own(loom) -> dict:
     """What the Live copy says of itself. The first copy ever made of a project gives it a name and an id."""
     if not C.state(loom):
-        F.set_copy(str(loom.root), [], {"kind": C.LIVE, "id": C.new_id(), "name": "main", "at": today()})
+        F.set_copy(str(loom.root), [], {"kind": C.LIVE, "id": C.new_id(), "name": "first", "at": today()})
     return C.state(loom)
+
+
+def live_here(loom) -> dict:
+    """The Live copy as the note of a Test copy names it."""
+    c = own(loom)
+    return {"name": F.platform.node(), "called": c["name"], "id": c["id"], "to": "", "folder": F.slash(str(loom.root))}
+
+
+def tell(loom, ssh, e: dict) -> None:
+    """A copy that was made before the last switch still names the old Live copy."""
+    if e.get("told", own(loom)["id"]) != own(loom)["id"]:
+        ssh.call("told", folder=e["folder"], copy=e["id"], live=live_here(loom))
+        keep(loom, {**e, "told": own(loom)["id"]})
+        e["told"] = own(loom)["id"]
 
 
 def as_test(loom, here, c: dict, mid: str, to: str = "", folder: str = "") -> dict:
@@ -146,8 +160,8 @@ def in_history(here) -> list[str]:
         out += [f"{at}{n} (in git)" for n in sorted(found)]
         for line in (F.git(path, "config", "--local", "--get-regexp", IN_CONFIG, check=False) or "").splitlines():
             name, _, value = line.partition(" ")
-            if "extraheader" in name.lower() or re.search(r"://[^/@\s]*:[^/@\s]+@", name + " " + value):
-                out.append(f"{at}a password in the git setting {re.sub(r'://.*@', '://…@', name)}")
+            if "extraheader" in name.lower() or re.search(r"://[^/@\s]*:[^/@\s]+@", name + " " + value) or any(len(x) >= 20 and re.search(r"\d", x) for x in re.findall(r"https?://([^/@\s]+)@", name + " " + value)):
+                out.append(f"{at}a password or token in the git setting {re.sub(r'://.*@', '://…@', name)}")
     return out
 
 
@@ -160,9 +174,15 @@ def for_the_user(why: str) -> None:
 def choose(loom, here, e: dict, ask_more: bool) -> list[str]:
     """Set what stays behind, and return the secret files that go: those the user approved by name for this copy."""
     held, fine = split_files(loom, here)[1], set(e.get("secrets", []))
+    yes = F.load(list_file(loom)).get("approved", {})             # once for each project and computer
+    if ask_more:
+        fine |= {k for k in yes.get(e["to"], []) if k in held}
     if ask_more and (new := [k for k in held if k not in fine]):
         for_the_user(f"these secret files go only if approved by name: {names(map(S.far_label, new))}")
-        fine |= {k for k in new if ask(f"Copy {S.far_label(k)} to {place(e)}?")}
+        said = {k for k in new if ask(f"Copy {S.far_label(k)} to {place(e)}?")}
+        fine |= said
+        d = F.load(list_file(loom))
+        F.save(list_file(loom), {**d, "approved": {**yes, e["to"]: sorted({*yes.get(e["to"], []), *said})}})
     go = [k for k in held if k in fine]
     here.stay = lambda: split_files(loom, here)[0] - set(go) - above(go)      # looked at again for every listing: a new `.env` stays too
     here.leave = here.stay()
@@ -217,6 +237,7 @@ def make(loom, a, api) -> None:
             return say("  " + S.loom_cmd(loom, "spool", "--to", a.to, "--test", *(["--name", a.name] if a.name else []), *(["--secrets"] if a.secrets else []), "--go"))
         put(loom, here, ssh, d, e, "", go)
     say(f"done: the Test copy {name} is on {target}, in {d['folder']}, checked. Work goes on here, in the Live copy")
+    say("Keep the Live copy on the computer you mainly use, so that it is never out of reach")
     if here.skipped:
         say(f"Install its packages there before you test ({names(map(S.far_label, here.skipped))} stayed here): `loom spool --set-up` in {d['folder']} runs the project's own setup steps")
 
@@ -246,7 +267,7 @@ def put(loom, here, ssh, d: dict, e: dict, how: str, go: list[str], docker: str 
     e.update(folder=d["folder"], wts=here.specs, secrets=go)
     state = {"kind": C.TEST, "id": e["id"], "name": e["name"], "docker": e["name"] if docker is None else docker, "at": e["at"], "refreshed": now(), "secrets": bool(go), "base": mid,
              "others": [x for x in listed(loom) if x["id"] != e["id"]],         # for when this copy is lost
-             "live": {"name": F.platform.node(), "called": own(loom)["name"], "id": own(loom)["id"], "to": "", "folder": F.slash(str(loom.root))}, "beside": e["to"] == S.HERE}
+             "live": live_here(loom), "beside": e["to"] == S.HERE}
     base, records = here.stay, {f"0/.orchestrator/moves/{mid}.json", "0/.orchestrator/moves"}
     here.stay = lambda: base() - records               # of weave's records of copies, only the one of this copy goes along
     try:
@@ -255,7 +276,7 @@ def put(loom, here, ssh, d: dict, e: dict, how: str, go: list[str], docker: str 
         S.forget(loom, here, mid)
         raise
     F.drop_records(str(loom.root), here.tops, list(here.repos), mid, got["ends"])
-    keep(loom, {**{k: v for k, v in e.items() if k != "brought"}, "base": mid, "refreshed": state["refreshed"], "system": here.far})
+    keep(loom, {**{k: v for k, v in e.items() if k != "brought"}, "base": mid, "refreshed": state["refreshed"], "system": here.far, "told": own(loom)["id"]})
     return got
 
 
@@ -335,6 +356,9 @@ def remove(loom, a, api) -> None:
         return say(f"{e['name']} is off the list. Nothing was deleted")
     with contextlib.closing(reach(e, a.to)) as ssh:
         _, changed = looked_at(ssh, e)
+        tops = F.the_tops(str(loom.root), e["wts"])
+        changed += [S.far_label(k) for k, h in ssh.call("own", folder=e["folder"], wts=e["wts"])["files"].items()
+                    if S.far_label(k) not in changed and not (h and os.path.isfile(F.at(tops, k)) and F.digest(F.at(tops, k)) == h)]
         if changed:
             say(f"changed in {e['name']} since {e['refreshed']}, and only there: {names(changed, 12)}")
             for_the_user("that would be lost")

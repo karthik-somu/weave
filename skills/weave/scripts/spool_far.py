@@ -564,6 +564,7 @@ def note_of(c):
     if n := c.get("loan"):
         out += [f"- **Build the Change `{n['mark']}`,** which was lent to this copy: plan, approve, queue and merge it into its own branch, as in any project.",
                 f"  It may touch only: {', '.join(f'`{x}`' for x in n['areas'])}. A Ticket that needs another file waits.", "- Work on no other Change, and push nothing."]
+        out += ["- Once, before the work starts, tell the user: the Live copy belongs on the computer they mainly use, so that it is never out of reach."]
         return "\n".join([*out, ""])
     return "\n".join([*out, "- Approve, queue, merge and push nothing: weave refuses, and git's own push is blocked.",
                       "- The user can make this the Live copy: `loom spool --live`, in their own terminal.", ""])
@@ -571,6 +572,8 @@ def note_of(c):
 
 def set_copy(folder, repos, c):
     """Say which kind of copy this is. `repos`: the paths of its repos."""
+    if not c.get("family"):             # a teammate's copies of the same repo are another family, and nothing here is about them
+        c["family"] = load(copy_file(folder)).get("family") or os.urandom(6).hex()
     save(copy_file(folder), c)
     note = os.path.join(folder, ".orchestrator", "COPY.md")
     with open(note + ".tmp", "w", encoding="utf-8", newline="\n") as fh:
@@ -917,12 +920,19 @@ def ignored_files(tops):
     return sorted(ignored(tops, out))
 
 
+def own_files(tops):
+    """What git ignores in a copy, but for weave's own files: a database, settings, test output. No commit holds it, so it is never deleted unasked."""
+    return [k for k in ignored_files(tops) if not weaves(k.partition("/")[2]) and "/.weave/" not in k]
+
+
 def op_place(q, _):
     """Put the incoming folders into position. A journal lets `undo` put everything back, also after a break."""
     st, tops, mode = q["staging"], q["tops"], q["mode"]
     j = {"tops": tops, "moved": [], "placed": [], "kept": []}
     journal = os.path.join(st, "journal.json")
     keep, files = [], []
+    if mode == "in-place":
+        j["own"] = own_files(tops)
     if mode == "in-place" and q.get("keep_ignored"):       # a Test copy's own test output, installed packages and secret files stay in it
         files = [k for k in ignored_files(tops) if not weaves(k.partition("/")[2])]
     if mode == "in-place":
@@ -1121,6 +1131,13 @@ def drop_snapshots(paths, mid):
                     git(p, "update-ref", "-d", ref, check=False)
 
 
+def same(a, b):
+    """The same file or link in both places."""
+    if os.path.islink(a) or os.path.islink(b):
+        return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
+    return os.path.isfile(a) and os.path.isfile(b) and os.path.getsize(a) == os.path.getsize(b) and digest(a) == digest(b)
+
+
 def op_finish(q, _):
     """The new copy is right: say so in it, tidy up. Safe to run twice."""
     tops, st = q["tops"], q["staging"]
@@ -1142,7 +1159,9 @@ def op_finish(q, _):
     if q["mode"] == "in-place":
         aside = dict(map(tuple, j.get("moved", [])))
         rec = record_of(aside[tops[0]], q["tidy"]) if q.get("tidy") and tops[0] in aside else {}
-        if rec and not changed_since(rec, [aside.get(t, t + ".none") for t in tops]):
+        was = [aside.get(t, t + ".none") for t in tops]
+        only = any(os.path.lexists(p := at(was, k)) and not same(p, at(tops, k)) for k in j.get("own", []))         # nothing else has it
+        if rec and not only and not changed_since(rec, was):
             for old in aside.values():
                 drop_tree(old)              # a Test copy as weave made it: nothing in it was its own
         for new, old in aside.items():
@@ -1174,6 +1193,7 @@ def op_turn(q, _):
     now = load(copy_file(folder))
     if now.get("id") != c["id"] and (now or not q.get("adopt")):         # `adopt`: a copy from before v0.33, which says nothing of itself
         raise Far("the folder there isn't the copy this switch began with, so nothing was changed in it")
+    c["family"] = c.get("family") or now.get("family")
     if q.get("repos") is None:
         q["repos"] = [r["at"] for r in survey(tops, hashes=False)["repos"]]
     if q.get("record"):
@@ -1246,6 +1266,15 @@ def op_parcel(q, _):
     return out
 
 
+def op_told(q, _):
+    """Another copy became the Live one while this Test copy wasn't looked at."""
+    folder = the_folder(q["folder"])
+    c = load(copy_file(folder))
+    if c.get("id") == q["copy"] and c.get("kind") == "test":
+        set_copy(folder, [], {**c, "live": q["live"]})
+    return {}
+
+
 def op_unlist(q, _):
     """Secret files taken out of one copy on the user's word: out of the Split record too, or a later joining takes that for a deletion."""
     folder = the_folder(q["folder"])
@@ -1291,6 +1320,12 @@ def op_state(q, _):
         with contextlib.suppress(Far, KeyError):
             out["changed"] = changed_since(rec, the_tops(folder, q["wts"]), out["files"])
     return out
+
+
+def op_own(q, _):
+    """The files git ignores there, with a fingerprint each, so that the Live copy can say which of them only that copy has."""
+    tops = the_tops(the_folder(q["folder"]), q["wts"])
+    return {"files": {k: digest(at(tops, k)) if os.path.isfile(at(tops, k)) else "" for k in own_files(tops)}}
 
 
 def op_remove(q, _):

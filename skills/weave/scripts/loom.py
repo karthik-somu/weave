@@ -167,7 +167,10 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   tie [--reason R] [--checkpoint]  pause: start no new Sessions; list running ones and your changes (pause)
   spool [--to COMPUTER[:FOLDER]] [--volumes] [--also PATH]...  plan a move to another app or computer (move)
   spool --note F [--replace]   save the Move note the user approved; the next rethread --resume reads it once
-  spool --to C ... --go | --unpack | --unlock   copy, check and lock / put secrets back / unlock (the user, in a terminal)
+  spool --to C ... --go | --unpack   a Move: copy, check, and make the new copy the Live one / put secrets back (the user, in a terminal)
+  spool --to C[:FOLDER] --test [--name N] [--secrets] [--go]   plan / make a Test copy; work goes on here (Test copy, ADR-0047)
+  spool --copies | --refresh N | --remove N   list the Test copies / bring one up to date / delete it
+  spool --live N | --live --lost | --bring N  make N the Live copy / this one, when the Live copy is lost / bring in what was done in N (the user)
   spool --set-up               run the project's own setup steps again, after a Move to another kind of system
   spool --to C[:FOLDER] --rejoin [--go]   both copies changed since a Move: plan / join the one there into this one (the user)
   spool --undo-rejoin          go back to this copy as it was before the Rejoin (the user, in a terminal)
@@ -2949,6 +2952,8 @@ def cmd_thread(loom: Loom, a) -> None:
         if wrong := CH.twice(loom, CH.feature_of(feature)) + CH.place(loom, loom.tickets(CH.feature_of(feature))):
             print("\n".join(["thread: fix these before approval:"] + [f"  - {p}" for p in wrong]))
             sys.exit(1)
+        if (n := lend.held(loom)) and a.approve and (more := {t.change for t in loom.tickets(feature).values() if t.id in loom.waits_for_yes(loom.tickets(feature))} - {n["change"]}):
+            raise LoomError(f"{', '.join(sorted(more))} wasn't lent to this copy. Only '{n['mark']}' was")
         tix = motif.planned(loom, feature)         # a finished Change isn't checked or approved again (ADR-0045)
         if by and {i: t.scope for i, t in tix.items()} != {i: t.scope for i, t in shown.items()}:
             raise LoomError(f"the Tickets of '{feature}' changed while the user was asked, so nothing was approved. Run it again")
@@ -9599,6 +9604,8 @@ def main(argv: list[str] | None = None) -> int:
             leads.guard(loom, args, area_now)
             sit_down(loom, args)
             COMMANDS[args.cmd](loom, args)
+            if args.cmd in ("rethread", "shuttle", "bind"):
+                lend.look_in(loom.top)          # at most every ten minutes; finished Tickets come over, and a file that is free is added
             if loom.warped:
                 loom.note_sessions()
     except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
