@@ -33,4 +33,5 @@ The whole automatic test suite ran on Ubuntu, and once more with weave believing
 - A switch straight between Windows and Ubuntu, and one started from a Test copy on the PC. The Mac was one side each time.
 - A project with Docker volumes. A switch leaves them and names them as missing.
 - An Unattended run in a copy that holds a lent Change, and `--auto on` over a night. Both have automatic tests only.
+- A Move or a switch of a project whose secrets are hidden with `loom selvage --on`. That the settings stay behind, and that an agent which can't read a secret can still copy and lend, has automatic tests only.
 - A Hub on three computers. Hubs have automatic tests, with a Change of one repo lent and brought back.
