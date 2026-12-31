@@ -402,6 +402,26 @@ class BackupRestoreTests(LoomTestCase):
             self.restore_mod.restore(bad_co, dest8)
         self.assertFalse(dest8.exists())
 
+        # 9. Links whose names differ only in case can't hide that `.orchestrator` leads into the project beside the new folder
+        settings = '[git]\nworktree_dir = "/elsewhere"\n'
+        self.put(".orchestrator/config.toml", settings, self.base / "victim")
+        out = {"path": ".orchestrator", "link": "d/../victim/.orchestrator"}
+        for i, other in enumerate(({"path": "D", "link": "s/s"}, {"path": "D", "deleted": True}, {"path": "d", "link": "s/s"})):
+            def hide(m, other=other):
+                m["checkouts"][0]["files"] = [{"path": "d", "link": "."}, other, out]
+            self.refused(self.tampered(bk, f"bad-case-{i}", hide), f"dest-case-{i}")
+            self.assertEqual(os.listdir(self.base / "victim" / ".orchestrator"), ["config.toml"])
+            self.assertEqual((self.base / "victim" / ".orchestrator" / "config.toml").read_text(encoding="utf-8"), settings)
+
+        # 10. A folder listed twice can't take away a link that another link was checked with
+        def twice(m):
+            one = m["checkouts"][0]
+            sha = next(f["sha256"] for f in one["files"] if "sha256" in f)
+            one["files"] = [{"path": "d", "link": "s/s"}, {"path": "x", "link": "d/../.."}]
+            m["checkouts"].append({**one, "files": [{"path": "d", "deleted": True}, {"path": "d/keep", "sha256": sha}]})
+
+        self.refused(self.tampered(bk, "bad-twice", twice), "dest-twice")
+
     def tampered(self, bk, name: str, change) -> Path:
         out = self.base / name
         shutil.copytree(bk.folder, out)
@@ -454,6 +474,152 @@ class BackupRestoreTests(LoomTestCase):
 
         for i, change in enumerate((two, with_a_commit, backslash)):
             self.refused(self.tampered(bk, f"bad-{i}", change), f"dest-{i}")
+
+    def test_one_name_or_folder_listed_twice_is_refused(self):
+        self.pushed()
+        self.put("edit.txt", "hello\n")
+        sh("git add edit.txt", self.repo)
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        bk = self.make_backup()
+
+        def again(key, **new):
+            def change(m):
+                rows = next(c for c in m["checkouts"] if c["path"] == ".")[key]
+                rows.append({**next(e for e in rows if e["path"] == "edit.txt"), **new})
+            return change
+
+        def checkout(m):
+            m["checkouts"].append(dict(next(c for c in m["checkouts"] if c["path"] != ".")))
+
+        def repo(name):
+            def change(m):
+                m["repos"] += [{**m["repos"][0], "name": n, "refs": [], "heads": [], "stashes": []} for n in name]
+            return change
+
+        changes = (
+            again("files"), again("files", path="Edit.TXT"), again("files", deleted=True),
+            again("staged"), again("staged", path="Edit.TXT"), again("staged", stage=2),
+            checkout, repo(["."]), repo(["lib", "Lib"]),
+        )
+        for i, change in enumerate(changes):
+            with self.subTest(i):
+                self.refused(self.tampered(bk, f"bad-{i}", change), f"dest-{i}")
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such links")
+    def test_two_links_of_a_like_name_in_a_commit_and_the_list(self):
+        os.symlink("s/s", self.repo / "D")
+        self.pushed()
+        bk = self.make_backup()
+        self.refused(self.tampered(bk, "bad", lambda m: m["checkouts"][0]["files"].append({"path": "d", "link": "."})), "dest")
+
+    def test_a_name_that_changed_only_its_case(self):
+        self.put(".orchestrator/config.toml", "")
+        self.put("Notes.txt", "notes\n")
+        self.pushed()
+        sh("git mv Notes.txt notes.txt", self.repo)
+        res = self.restore_mod.restore(self.make_backup(), self.base / "restored")
+        self.assertIn("notes.txt", os.listdir(res.folder))
+        self.assertNotIn("Notes.txt", os.listdir(res.folder))
+        self.assertEqual(sh("git status --porcelain", res.folder), sh("git status --porcelain", self.repo))
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such links")
+    def test_links_are_checked_on_the_disk_too(self):
+        os.symlink("README.md", self.repo / "fine")
+        self.pushed()
+        bk = self.make_backup()
+        settings = '[git]\nworktree_dir = "/elsewhere"\n'
+        self.put(".orchestrator/config.toml", settings, self.base / "victim")
+        with mock.patch.object(self.restore_mod, "_leads_outside", return_value=False):     # whatever the names seemed to say
+            self.assertEqual(os.readlink(self.restore_mod.restore(bk, self.base / "good").folder / "fine"), "README.md")
+            for i, (path, target) in enumerate((("l", ".."), ("l", "/etc/passwd"), ("l", "none/../../victim"), ("l", ".git/config"), (".orchestrator", "../victim/.orchestrator"))):
+                def change(m, path=path, target=target):
+                    m["checkouts"][0]["files"] = [{"path": path, "link": target}]
+                self.refused(self.tampered(bk, f"bad-{i}", change), f"dest-{i}")
+            (self.base / "empty").mkdir()
+            with self.assertRaises(self.restore_mod.RestoreError):
+                self.restore_mod.restore(self.base / "bad-0", self.base / "empty")
+        self.assertEqual(os.listdir(self.base / "empty"), [])
+        self.assertEqual(os.listdir(self.base / "victim" / ".orchestrator"), ["config.toml"])
+        self.assertEqual((self.base / "victim" / ".orchestrator" / "config.toml").read_text(encoding="utf-8"), settings)
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such links")
+    def test_the_records_are_never_behind_a_link(self):
+        self.pushed()
+        bk = self.make_backup()
+
+        def folder(m):
+            m["checkouts"][0]["files"] = [{"path": ".orchestrator", "link": "records"}]
+
+        self.refused(self.tampered(bk, "bad", folder), "dest")
+
+        def marks(m):
+            m["checkouts"][0]["files"] += [{"path": f".orchestrator/{n}", "link": "../README.md"} for n in ("copy.json", "COPY.md", "COPY.md.tmp")]
+
+        res = self.restore_mod.restore(self.tampered(bk, "marks", marks), self.base / "restored")
+        self.assertEqual((res.folder / "README.md").read_text(encoding="utf-8"), (self.repo / "README.md").read_text(encoding="utf-8"))
+        self.assertFalse((res.folder / ".orchestrator" / "copy.json").is_symlink())
+        self.assertIsNotNone(copies.test_copy(L.Loom(root=res.folder)))
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such links")
+    def test_links_of_a_commit_come_back_as_they_were(self):
+        self.put(".orchestrator/config.toml", "")
+        self.put("docs/a.md", "a\n")
+        for name, target in (("same", "docs"), ("docs/up", "../README.md"), ("gone", "docs"), ("now-a-file", "docs"), ("now-a-folder", "docs"), ("moved", "docs"), ("dangling", "nowhere")):
+            os.symlink(target, self.repo / name)
+        self.pushed()
+        sh("rm gone now-a-file now-a-folder moved && mkdir now-a-folder && ln -s README.md moved", self.repo)
+        self.put("now-a-file", "text\n")
+        self.put("now-a-folder/x.txt", "x\n")
+        res = self.restore_mod.restore(self.make_backup(), self.base / "restored")
+        self.assertEqual(sh("git status --porcelain", res.folder), sh("git status --porcelain", self.repo))
+        for name in ("same", "docs/up", "moved", "dangling"):
+            self.assertEqual(os.readlink(res.folder / name), os.readlink(self.repo / name))
+        self.assertEqual((res.folder / "now-a-folder" / "x.txt").read_text(encoding="utf-8"), "x\n")
+        self.assertEqual(res.missing, ())
+
+    def test_a_conflict_under_way_can_be_resolved(self):
+        self.put(".orchestrator/config.toml", "")
+        for name in ("both.txt", "theirs-gone.txt"):
+            self.put(name, "first\n")
+        self.pushed()
+        sh("git checkout -qb side", self.repo)
+        self.commit("both.txt", "side\n")
+        sh("git rm -q theirs-gone.txt && git commit -qm gone", self.repo)
+        sh("git checkout -q main", self.repo)
+        self.commit("both.txt", "main\n")
+        self.commit("theirs-gone.txt", "main\n")
+        self.assertNotEqual(subprocess.run(["git", "merge", "-q", "side"], cwd=self.repo, env=self.env, capture_output=True).returncode, 0)
+        res = self.restore_mod.restore(self.make_backup(), self.base / "restored")
+
+        for command in ("git ls-files -s", "git status --porcelain"):
+            self.assertEqual(sh(command, res.folder), sh(command, self.repo))
+        self.assertIn("UU both.txt", sh("git status --porcelain", res.folder))
+        self.assertIn("<<<<<<<", (res.folder / "both.txt").read_text(encoding="utf-8"))
+        sh("git fsck", res.folder)
+        self.put("both.txt", "resolved\n", res.folder)
+        sh("git add both.txt theirs-gone.txt && git -c user.name=Tester -c user.email=tester@example.com commit -qm resolved", res.folder)
+        self.assertEqual(sh("git show HEAD:both.txt", res.folder), "resolved\n")
+        self.assertEqual(sh("git ls-files -u", res.folder), "")
+
+    def test_a_shallow_project(self):
+        self.pushed()
+        self.commit("second.txt", "second\n")
+        sh("git push -q origin main", self.repo)
+        full = sh("git rev-list main", self.repo)
+        sh(f"git clone -q --depth 1 {system.quote(self.origin.as_uri())} shallow", self.base)
+        self.repo = self.base / "shallow"
+        sh("git config user.name Tester && git config user.email tester@example.com", self.repo)
+        self.commit("local.txt", "local\n")
+        mine = sh("git rev-list main", self.repo)
+
+        res = self.restore_mod.restore(self.make_backup(), self.base / "with-its-remote")
+        self.assertEqual(sh("git rev-list main", res.folder).split()[1:], full.split())       # the remote has all of it
+
+        sh("git remote remove origin", self.repo)
+        res = self.restore_mod.restore(self.make_backup(), self.base / "without")
+        self.assertEqual(sh("git rev-list main", res.folder), mine)
+        self.assertEqual(sh("git rev-parse --is-shallow-repository", res.folder).strip(), "true")
+        sh("git fsck", res.folder)
 
     def test_git_folder_by_any_name(self):
         self.pushed()
