@@ -368,6 +368,36 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(third.status, "made")
         self.assertEqual(len(backup.listed(self.place)), 3)
 
+    def test_flagged_files_trigger_backup(self):
+        """Edits to files marked --skip-worktree or --assume-unchanged count as changes."""
+        import backup_when as W
+
+        self.put("skip.txt", "orig skip\n")
+        self.put("assume.txt", "orig assume\n")
+        subprocess.run(["git", "add", "skip.txt", "assume.txt"], cwd=self.repo, check=True, env=self.env)
+        subprocess.run(["git", "commit", "-q", "-m", "add flagged files"], cwd=self.repo, check=True, env=self.env)
+        subprocess.run(["git", "update-index", "--skip-worktree", "skip.txt"], cwd=self.repo, check=True, env=self.env)
+        subprocess.run(["git", "update-index", "--assume-unchanged", "assume.txt"], cwd=self.repo, check=True, env=self.env)
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0 = 1_800_000_000.0
+
+        first = W.run(lm, W.END, now=t0)
+        self.assertEqual(first.status, "made")
+
+        # Edit --skip-worktree file
+        self.put("skip.txt", "edited skip\n")
+        second = W.run(lm, W.END, now=t0 + 60.0)
+        self.assertEqual(second.status, "made")
+        self.assertEqual(len(backup.listed(self.place)), 2)
+
+        # Edit --assume-unchanged file
+        self.put("assume.txt", "edited assume\n")
+        third = W.run(lm, W.END, now=t0 + 120.0)
+        self.assertEqual(third.status, "made")
+        self.assertEqual(len(backup.listed(self.place)), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

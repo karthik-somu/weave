@@ -226,13 +226,13 @@ def _hash_file(h: hashlib._Hash, p: Path) -> None:
     h.update(fh_hash.hexdigest().encode() + b"\0")
 
 
-def _checkouts(loom) -> list[tuple[Path, Path, Path, bytes]]:
-    """Every checkout of the project: (path, git_dir, common_dir, status_stdout), in stable order."""
+def _checkouts(loom) -> list[tuple[Path, Path, Path, bytes, list[str]]]:
+    """Every checkout of the project: (path, git_dir, common_dir, status_stdout, flagged_files), in stable order."""
     root = Path(loom.root)
     tops = [r.path for r in loom.repos()] if hasattr(loom, "repos") else [root]
     todo = [(p, True) for p in tops]
     done: set[str] = set()
-    out: list[tuple[Path, Path, Path, bytes]] = []
+    out: list[tuple[Path, Path, Path, bytes, list[str]]] = []
     while todo:
         path, own = todo.pop(0)
         real = os.path.normcase(os.path.realpath(path))
@@ -258,19 +258,22 @@ def _checkouts(loom) -> list[tuple[Path, Path, Path, bytes]]:
                         if not first:
                             todo.append((Path(row["worktree"]), False))
                         first = False
-        ls = backup._run(path, "ls-files", "-s", "-z")
+        flagged: list[str] = []
+        ls = backup._run(path, "ls-files", "-v", "-s", "-z")
         if ls.returncode == 0:
             for item in F.decode(ls.stdout).split("\0"):
                 if not item:
                     continue
                 meta, name = item.split("\t", 1)
-                if meta.startswith("160000 ") and os.path.lexists(path / name / ".git"):
+                if meta[2:8] == "160000" and os.path.lexists(path / name / ".git"):
                     todo.append((path / name, False))
+                elif meta[0].islower() or meta[0] == "S":
+                    flagged.append(name)
         st = backup._run(path, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames", "--ignore-submodules=none")
         for entry in F.decode(st.stdout).split("\0"):
             if entry.startswith("? ") and entry[2:].endswith("/"):
                 todo.append((path / entry[2:], False))
-        out.append((path, git_dir, common_dir, st.stdout))
+        out.append((path, git_dir, common_dir, st.stdout, flagged))
     out.sort(key=lambda x: os.path.normcase(os.path.realpath(x[0])))
     return out
 
@@ -282,7 +285,7 @@ def _fingerprint_project(loom, chosen: Iterable[str] = ()) -> str:
     chosen_sorted = sorted(set(chosen))
     h.update(("chosen:" + "\0".join(chosen_sorted) + "\n").encode("utf-8", "surrogateescape"))
     seen_repos: set[Path] = set()
-    for path, _git_dir, common, st_stdout in _checkouts(loom):
+    for path, _git_dir, common, st_stdout, flagged in _checkouts(loom):
         rel_root = F.slash(os.path.relpath(os.path.normpath(path), os.path.normpath(root)))
         h.update(f"checkout:{rel_root}\0".encode("utf-8", "surrogateescape"))
         if common not in seen_repos:
@@ -299,7 +302,7 @@ def _fingerprint_project(loom, chosen: Iterable[str] = ()) -> str:
             h.update(f"{ref}:".encode() + r.stdout.strip() + b"\0")
         sym = backup._run(path, "symbolic-ref", "-q", "HEAD")
         h.update(b"sym:" + sym.stdout.strip() + b"\0")
-        files_to_hash: set[str] = set()
+        files_to_hash: set[str] = set(flagged)
         for entry in F.decode(st_stdout).split("\0"):
             if not entry:
                 continue
