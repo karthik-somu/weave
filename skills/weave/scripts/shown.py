@@ -23,6 +23,7 @@ from pathlib import Path
 import allowance as AL
 import guard as G
 import harness as H
+import hidden
 import system
 import textio as T
 
@@ -81,6 +82,8 @@ def launch(app: str, p: H.Profile, model: str, wt: Path, brief: Path, log: Path,
     `why` why not in the app. Raises HarnessError when it couldn't be started at all."""
     paid = paid or {}
     why = why_not(app, p.name, bool(paid), builds) if app else ""
+    if app in ("t3", "claude") and not why and hidden.on(wt):
+        why = f"weave hasn't tried whether {TITLES[app]} keeps this project's secrets from its agents"
     if app and not why:
         try:
             if app == "herdr":

@@ -283,7 +283,7 @@ class ArgvTests(Case):
         self.assertEqual((s["enableTerminalSandbox"], s["toolPermission"]), (True, "proceed-in-sandbox"))
         self.assertIn("command(sudo)", s["permissions"]["deny"])
         # an allowed command runs outside the sandbox too, where it could read the file
-        self.assertNotIn("command(python3)", s["permissions"].get("allow", []))
+        self.assertTrue(all(x.startswith("read_file(") for x in s["permissions"]["allow"]))
 
 
 if __name__ == "__main__":

@@ -33,7 +33,8 @@ import wtsetup
 BEFORE_ON = True
 
 ABLE = ("claude-code", "codex", "antigravity")      # weave knows how to ask these to block, and tries them
-TITLES = {"claude-code": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
+TITLES = {"claude-code": "Claude Code", "codex": "Codex", "antigravity": "Antigravity", "opencode": "OpenCode", "hermes": "Hermes", "pi": "Pi",
+          "cursor": "Cursor", "grok": "Grok Build"}
 MORE = ("*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa", "id_ed25519", "id_ecdsa", ".pgpass", ".netrc", "*.tfvars", "credentials.json",
         "service-account*.json", "service_account*.json", "secrets.json", "secrets.yml", "secrets.yaml", "secrets.toml")
 SKIP = redact.PRUNE | {"target", ".next", ".cache", ".gradle", "Pods", ".weave"}
@@ -237,8 +238,8 @@ def cannot(name: str) -> str:
     return ""
 
 
-def untrusted(name: str, exe: str = "") -> str:
-    """Why an app isn't trusted here with a project whose switch is on, or ''."""
+def untrusted(name: str, exe: str = "", variables: bool = False) -> str:
+    """Why an app isn't trusted here with a project whose switch is on, or ''. `variables`: some are on its list."""
     if why := cannot(name):
         return why
     t, again = trials().get(name), "→ loom selvage --try"
@@ -249,6 +250,8 @@ def untrusted(name: str, exe: str = "") -> str:
             f"the last trial of {title(name)} with a made-up secret wasn't clear {again}"
     if (v := version_of(name, exe)) != t.get("version") or not v:
         return f"{title(name)} was updated since its trial ({t.get('version')} → {v or 'a version it does not tell'}) {again}"
+    if variables and t.get("what", {}).get("variable", "blocked") != "blocked":
+        return f"{title(name)} doesn't keep the variables on the project's list from its agents"
     return ""
 
 
@@ -265,14 +268,30 @@ def why_not(name: str, folders: list[Path], exe: str = "", how: str = "") -> str
             continue
         if new := missing(d):
             return f"{', '.join(new[:3])} looks secret and isn't on the project's list → loom selvage --on, in your own terminal"
-        if why := untrusted(name, exe) or how:
+        if why := untrusted(name, exe, bool(d.get("vars"))) or how:
             return f"this project has secrets, and {why}"
         if gaps := blocks.holes(name, folders):
             return f"this project has secrets, and these settings let {title(name)}'s commands past the block: {'; '.join(gaps[:3])}"
     return ""
 
 
+def kept(folder: Path) -> str:
+    """A Helper copies the user's own files for a project into each worktree, where every agent can read them."""
+    return f"{folder} holds secret files that its agents could read; keep a project's secrets off a Helper" if BEFORE_ON and folder.is_dir() and suggest(folder).files else ""
+
+
+def loose(name: str, exe: str = "") -> str:
+    """Why a Session that the user opens, or watches in another app, isn't held as one that weave starts in the background, or ''."""
+    if name == "codex":
+        return "Codex holds only the Sessions that weave starts in the background, unless you add weave's profile to it (`loom selvage --print codex`)"
+    if name == "antigravity":
+        return "Antigravity's Auto mode can run a command outside its sandbox, and its desktop app has rules of its own"
+    own = (trials().get(name) or {}).get("own")
+    return "" if own and "read" not in own.values() and "unclear" not in {v for k, v in own.items() if k != "variable"} else \
+        f"weave hasn't seen a Session of {title(name)} that you open yourself keep a made-up secret hidden"
+
+
 def warning(name: str, folders: list[Path], exe: str = "") -> str:
     """What the user should know before a Session they watch starts here, or ''. They decide."""
-    why = why_not(name, folders, exe)
+    why = why_not(name, folders, exe) or (loose(name, exe) if any((d := on(f)) and d["files"] + d.get("vars", []) for f in folders) else "")
     return f"agents may read this project's secrets: {why}" if why else ""

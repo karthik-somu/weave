@@ -69,6 +69,9 @@ import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is
 import shown  # noqa: E402  (sibling module: unattended Sessions in the app their run was started from, ADR-0044)
 import spool  # noqa: E402  (sibling module: moving work in progress to another app or computer, ADR-0031)
 import creel  # noqa: E402  (sibling module: the Task list, v0.32)
+import hidden  # noqa: E402  (sibling module: what agents may not read, ADR-0016)
+import errand  # noqa: E402  (sibling module: tests that need secrets, outside the agent, ADR-0016)
+import selvage  # noqa: E402  (sibling module: the switch that hides a project's secrets, ADR-0016)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
@@ -205,7 +208,9 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   update [--from FILE]         get the newest release for this computer, when you ask for it (update)
   uninstall [--go]             what removing weave from this computer takes away / remove it (remove)
   mend                         refresh the Weave map, progress, guides by code (refresh, free)
-  selvage [--write]            Claude Code settings that stop agents reading .env files (block secrets)
+  selvage                      which secrets agents could read here, and which apps are held (block secrets)
+  selvage --on | --off | --approve | --try [APP]   hide them / undo / which tests may use them / try each app (the user, in a terminal)
+  selvage --write | --print [APP]   only settings for Claude Code / what an app would get
   fibre <skill> [--cat]        fetch an outside skill (pstack:<name> etc.)  (fetch skill)
   fibre --pack DIR             copy every skill weave uses, for offline use (skill pack)
   unravel glance [C|all] | estimate C|all|flow [--level L] | new guide C | new flow T
@@ -949,6 +954,8 @@ class Loom:
             no[ch.profile.name] = why
         if ch.profile and ch.profile.name in G.UNSURE:
             ch.why.append(f"weave can't check whether {ch.profile.name} costs money beyond a subscription: {G.UNSURE[ch.profile.name]}")
+        if ch.profile and not worker and (said := hidden.warning(ch.profile.name, [self.repo_of(t).path], ch.profile.bin)):
+            ch.why.append(said)          # someone is there: they decide
         return ch
 
     def may_cost(self, p: "H.Profile", t: "Ticket", worker: "MA.Machine | None") -> str:
@@ -1609,6 +1616,8 @@ class Loom:
             if not plan or wtsetup.is_ready(wt):
                 return
             files = wtsetup.included(repo.path, plan)
+            if d := hidden.on(repo.path):        # only the private copy that tests run in gets those
+                files = [f for f in files if f not in errand.hidden_in(d, errand.repo_of(d, repo.path))]
             self.warn_secret_files(repo, wtsetup.secret_names(files))
             wtsetup.apply(plan, files, repo.path, base, wt, lambda cmd: self.sh(cmd, wt, repo, setup=True)[:2], say)
         except wtsetup.SetupError as exc:
@@ -1761,6 +1770,11 @@ class Loom:
         """Run one of the project's commands: exit code (-1: timed out), redacted output, what was redacted."""
         timeout = self.c("run", "command_timeout", 900)
         env = self.cmd_env(repo, cwd)
+        if d := hidden.on(cwd):          # agents may not read its secrets, so neither may what they start (ADR-0016)
+            if not setup and errand.covers(d, cmd):
+                r = errand.run(cwd, cmd, self.stack_env(cwd, repo), timeout)
+                return r.rc, tail(r.out), r.names
+            env = {k: v for k, v in env.items() if k not in d.get("vars", [])}
         try:
             r = run_group(cmd, cwd, env, timeout) if setup or system.WINDOWS else \
                 subprocess.run(system.shell(cmd), cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
@@ -8379,6 +8393,8 @@ def claude_settings(loom: Loom) -> dict:
 
 def cmd_selvage(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
+    if not a.write and a.print != "claude-code":
+        return selvage.command(loom, a)
     text = json.dumps(claude_settings(loom), indent=2)
     if not a.write:
         print(text)
@@ -9414,7 +9430,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--app", choices=helper.APPS)
     p = sp.add_parser("wait"); p.add_argument("ids", nargs="+"); p.add_argument("--timeout", type=float, default=4 * 3600)
     sp.add_parser("mend")
-    p = sp.add_parser("selvage"); p.add_argument("--write", action="store_true")
+    selvage.options(sp.add_parser("selvage"))
     p = sp.add_parser("checklist"); p.add_argument("feature"); p.add_argument("--base"); p.add_argument("--head")
     p = sp.add_parser("pipeline"); p.add_argument("--decide", choices=["planned", "later", "declined"])
     p.add_argument("--template", action="store_true")
@@ -9486,7 +9502,7 @@ def main(argv: list[str] | None = None) -> int:
             sit_down(loom, args)
             COMMANDS[args.cmd](loom, args)
     except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
-            mail.MailError, H.HarnessError, G.GuardError, *T.BAD_FILE) as exc:
+            mail.MailError, H.HarnessError, G.GuardError, hidden.HiddenError, *T.BAD_FILE) as exc:
         if isinstance(exc, BrokenPipeError):     # `loom pattern | head`: nobody reads any more
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
             return 1

@@ -810,7 +810,7 @@ def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, c
     may cost at most. `pay`: it may use the user's own key; without it, only the subscription."""
     follow = f"Follow the brief in {brief_file} from start to end."
     if d := hidden.on(wt):        # agents may not read this project's secrets here (ADR-0016)
-        return _hidden_argv(name, exe, model, wt, follow, common, budget, blocks.flags(name, d, wt, common, str(git_dir(wt)) if common else "", pay))
+        return _hidden_argv(name, exe, model, wt, follow, common, budget, blocks.flags(name, d, wt, common, str(git_dir(wt)) if common else "", pay, brief_file))
     if name == "claude-code":     # no MCP servers: a Session nobody watches doesn't reach mail, chat or trackers
         return [exe, "-p", *(["--model", model] if model else []), "--permission-mode", "auto", "--permission-prompts", "none",
                 "--strict-mcp-config", "--output-format", "stream-json", "--verbose", *([] if pay else ["--settings", guard.blank()]),
@@ -874,6 +874,8 @@ def run_headless(a, argv: list[str]) -> int:
     import allowance
     log = Path(a.log)
     env = {**system.tools(allowance.clean_env(keys=a.pay)), **dict(x.split("=", 1) for x in a.set), guard.NOBODY: "1"}
+    for k in (hidden.on(a.wt) or {}).get("vars", []):
+        env.pop(k, None)
     T.write(log.with_suffix(".pid"), json.dumps({"pid": os.getpid(), "born": system.born(os.getpid())}))
     code, late = 127, []
     with open(log, "ab") as out, open(a.brief, "rb") if a.brief else open(os.devnull, "rb") as inp:

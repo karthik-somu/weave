@@ -459,7 +459,7 @@ class EnvironmentTests(SetupCase):
 class SelvageTests(SetupCase):
     def test_prints_claude_code_rules_and_changes_nothing(self):
         before = sh("git status --porcelain", self.repo)
-        s = json.loads(subprocess.run([sys.executable, str(Path(wtsetup.__file__).parent / "loom.py"), "selvage"],
+        s = json.loads(subprocess.run([sys.executable, str(Path(wtsetup.__file__).parent / "loom.py"), "selvage", "--print"],
                                       cwd=self.repo, env=self.env, capture_output=True, encoding="utf-8", check=True).stdout)
         deny = s["permissions"]["deny"]
         for d in (self.repo.resolve(), (self.base / "proj.weave").resolve()):
@@ -484,7 +484,7 @@ class SelvageTests(SetupCase):
 
 class WorkspaceSelvageTests(test_workspace.WorkspaceCase):
     def test_covers_every_childs_worktrees(self):
-        out = self.loom("selvage")
+        out = self.loom("selvage", "--print")
         for d in (self.hub, self.hub / "northwind-infra.weave", self.hub / "northwind-plan.weave"):
             self.assertIn(json.dumps(rule(d))[1:-1], out)
         self.assert_child_clean(self.infra)

@@ -28,6 +28,7 @@ import changes as CH
 import creel
 import guard as G
 import harness as H
+import hidden
 import hubs
 import machines as MA
 import pulls
@@ -662,7 +663,7 @@ def unfit(name: str, run: dict, folders: tuple = ()) -> str:
             return G.why_not(name, folders, {})
         if name not in G.MEASURED:
             return f"not used unattended: weave can't measure what a Session of it costs ({places[0]})"
-    return ""
+    return hidden.why_not(name, list(folders), G.AL.CAN_READ.get(name, ""))
 
 
 def latest(r: AL.Reading, rules: dict, now: float, need: float | None = None) -> float | None:

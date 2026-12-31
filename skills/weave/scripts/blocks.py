@@ -235,7 +235,7 @@ def _toml(s: str) -> str:
 
 # ---------------------------------------------------------------- Sessions that weave starts
 
-def flags(name: str, d: dict, wt: Path, common: str = "", own: str = "", pay: bool = False) -> list[str]:
+def flags(name: str, d: dict, wt: Path, common: str = "", own: str = "", pay: bool = False, brief: Path | str = "") -> list[str]:
     """What a Session of this app with nobody there gets on its command line, in a project whose switch is on."""
     if name == "claude-code":
         return ["--settings", json.dumps({**({} if pay else json.loads(G.blank())), **claude(d)})]
@@ -247,9 +247,11 @@ def flags(name: str, d: dict, wt: Path, common: str = "", own: str = "", pay: bo
     if name == "antigravity":
         user = G._json(G.antigravity_settings()).get("permissions")
         deny = [x for x in (user or {}).get("deny", []) if isinstance(x, str)] if isinstance(user, dict) else []
-        # the user's allow rules stay out: what they allow may run outside the sandbox
+        # The user's allow rules stay out: what they allow may run outside the sandbox. Without a rule of its own, a look at a file
+        # outside the worktree ends the whole Session, since nobody is there to say yes (tried 2026-12-31)
+        look = [f"read_file({system.slash(x)})" for x in dict.fromkeys([*([brief] if brief else []), d["root"], *(y for r in d["repos"].values() for y in (r["path"], r["trees"]))])]
         rules = [*dict.fromkeys([*deny, *antigravity(d)["permissions"]["deny"], "unsandboxed(*)", "mcp(*)"])]
-        return ["--settings", json.dumps({"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": True, "permissions": {"deny": rules}})]
+        return ["--settings", json.dumps({"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": True, "permissions": {"allow": look, "deny": rules}})]
     raise HiddenError(HI.cannot(name))
 
 
