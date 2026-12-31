@@ -6,8 +6,10 @@ Uses GitHub's own read-only token (GITHUB_TOKEN) and standard library only.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
+import sys
 import time
 import urllib.parse
 import urllib.request
@@ -134,3 +136,26 @@ def check_pr(
             sleep(poll_interval)
 
     return True, f"passed: {', '.join(workflows)}"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--repo", required=True, help="owner/name")
+    ap.add_argument("--pr", required=True, type=int, help="pull request number")
+    ap.add_argument("--sha", required=True, help="head commit SHA to wait for")
+    ap.add_argument("--start-timeout", type=float, default=600.0, help="seconds to wait for a workflow to start")
+    ap.add_argument("--poll-interval", type=float, default=15.0, help="seconds between polls")
+    args = ap.parse_args(argv)
+    ok, message = check_pr(
+        args.repo,
+        args.pr,
+        args.sha,
+        start_timeout=args.start_timeout,
+        poll_interval=args.poll_interval,
+    )
+    print(message, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

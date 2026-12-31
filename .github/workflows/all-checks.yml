@@ -1,0 +1,35 @@
+name: All checks
+
+# Runs on every pull request to main, including docs-only ones, waits for whichever
+# workflows had to run for the newest commit, and reports one pass or fail.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+
+concurrency:
+  group: all-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  all:
+    name: All checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Wait for required workflows
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          python3 tests/all_passed.py
+          --repo "${{ github.repository }}"
+          --pr "${{ github.event.pull_request.number }}"
+          --sha "${{ github.event.pull_request.head.sha }}"

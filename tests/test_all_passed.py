@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -258,6 +259,47 @@ class AllPassedTests(unittest.TestCase):
 
         self.assertTrue(ok, message)
         self.assertFalse(any("/runs/50/" in u or "/runs/51/" in u for u in seen_urls), seen_urls)
+
+    def test_rights(self):
+        self.assertTrue(WORKFLOW.is_file(), f"missing workflow file: {WORKFLOW}")
+        text = WORKFLOW.read_text(encoding="utf-8")
+        code_lines = [line.split("#", 1)[0].rstrip() for line in text.splitlines()]
+        code = "\n".join(code_lines)
+
+        # Runs on every pull request to main (including docs-only) and every later push; never pull_request_target
+        self.assertNotIn("pull_request_target", code)
+        self.assertIn("pull_request:", code)
+        self.assertRegex(code, r"branches:\s*\[main\]")
+        self.assertIn("synchronize", code)
+        self.assertNotRegex(code, r"\bpaths(?:-ignore)?:")
+        self.assertRegex(code, r"(?m)^\s+name:\s*All checks\s*$")
+        self.assertIn("cancel-in-progress: true", code)
+
+        # Asks only for read rights (no write, write-all, or read-all)
+        perm_blocks = list(re.finditer(r"(?m)^([ \t]*)permissions:(.*)$", code))
+        self.assertTrue(perm_blocks, "workflow must declare explicit permissions")
+        found_scopes = {}
+        for match in perm_blocks:
+            inline = match.group(2).strip()
+            if inline:
+                self.assertIn(inline, {"read-all", "none"} - {"read-all"}, f"unexpected inline permissions: {inline}")
+            indent = len(match.group(1))
+            rest = code[match.end():].splitlines()
+            for line in rest[1:]:
+                if not line.strip():
+                    continue
+                line_indent = len(line) - len(line.lstrip(" "))
+                if line_indent <= indent:
+                    break
+                scope, _, level = line.strip().partition(":")
+                found_scopes[scope.strip()] = level.strip()
+        self.assertTrue(found_scopes, "permissions block must list read scopes")
+        for scope, level in found_scopes.items():
+            self.assertIn(level, {"read", "none"}, f"scope {scope!r} asks for {level!r}, not read")
+
+        # Names no secret and uses only GitHub's own token
+        self.assertNotIn("secrets.", code.lower())
+        self.assertIn("github.token", code)
 
 
 if __name__ == "__main__":
