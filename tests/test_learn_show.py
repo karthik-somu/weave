@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -39,7 +40,7 @@ class Case(unittest.TestCase):
                               "cost": None, "estimate": None, "feature": "f", "at": f"2026-05-01T00:00:{len(self.rows):05d}Z", **more}
         d = self.home / ".weave" / "learn"
         d.mkdir(parents=True, exist_ok=True)
-        T.write_json(d / "tickets.json", self.rows)
+        T.write(d / "tickets.json", json.dumps(self.rows))
 
     def shown(self, loom=None) -> str:
         out = io.StringIO()
