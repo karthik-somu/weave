@@ -427,9 +427,8 @@ class ProgramTests(InstallCase):
 
     @unittest.skipIf(system.WINDOWS, "on Windows the yes writes the user's real PATH")
     def test_a_yes_at_a_terminal_adds_the_line_once(self):
-        rc, line = self.home / ".bash_profile", 'export PATH="$HOME/.local/bin:$PATH"'
+        rc, line = self.home / ".zshrc", 'export PATH="$HOME/.local/bin:$PATH"'
         env = {**home(self.home), "SHELL": "/bin/zsh", "PATH": str(self.bin), "ZDOTDIR": str(self.home)}
-        rc = self.home / ".zshrc"
         rc.write_text("# mine")
         said = io.StringIO()
         with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(said):
@@ -466,7 +465,8 @@ class ProgramTests(InstallCase):
         self.assertEqual(mine.read_text(), "mine")
         self.assertIn(str(self.program("weave")), self.loom("uninstall"))
         self.env["PATH"] = path_of(self.env["PATH"], self.programs)
-        self.typed("weave", "update", "--remove", "--go")            # the program removes itself, and the rest
+        out = self.typed("weave", "update", "--remove", "--go")      # the program removes itself, and the rest
+        self.assertNotIn("batch file", out)                          # cmd doesn't miss the file it was reading
         self.assertEqual({p.name for p in self.programs.iterdir()}, {mine.name})
         self.assertEqual(mine.read_text(), "mine")
         self.assertFalse(self.app.exists())
@@ -476,6 +476,46 @@ class ProgramTests(InstallCase):
         out = self.install()
         self.assertIn("To update:  weave update\nTo remove:  weave update --remove", out)
         self.assertNotIn("isn't on your PATH", out)
+
+    def test_a_folder_on_path_that_cannot_be_entered_is_passed_over(self):
+        locked = self.top / "locked"
+        real = Path.is_file
+
+        def before_3_14(p):        # there, a folder that may not be entered raises; 3.14 only says no
+            if locked in p.parents:
+                raise PermissionError(13, "Permission denied", str(p))
+            return real(p)
+
+        with mock.patch.dict(os.environ, {"PATH": path_of(locked, self.bin)}), mock.patch.object(Path, "is_file", before_3_14):
+            self.assertEqual(I.others("weave"), [])
+
+    @unittest.skipIf(system.WINDOWS or os.geteuid() == 0, "needs a file that may be run and not read")
+    def test_a_weave_that_cannot_be_read_is_left_alone(self):
+        theirs = fake_bin(self.bin, "weave", "echo theirs")
+        theirs.chmod(0o111)
+        self.addCleanup(theirs.chmod, 0o755)
+        self.assertIn(f"Another program called weave is at {theirs}", self.install())
+        self.assertFalse(self.program("weave").exists())
+
+    @unittest.skipIf(system.WINDOWS or os.geteuid() == 0, "needs a folder that may not be written to")
+    def test_weave_is_in_place_when_the_commands_cannot_be_made(self):
+        local = self.home / ".local"
+        local.mkdir()
+        local.chmod(0o555)
+        self.addCleanup(local.chmod, 0o755)
+        said = f"weave is in place, but the commands weave and loom couldn't be made in {self.programs}: Permission denied"
+        out = self.install()
+        self.assertIn(said, out)
+        self.assertNotIn("isn't on your PATH", out)
+        self.assertIn(said, self.loom("update", "--from", self.version("99.1")))
+        self.assertIn("99.1", (self.app / "install.json").read_text())
+
+    def test_path_is_not_offered_when_no_program_was_made(self):
+        for name in ("weave", "loom"):
+            fake_bin(self.bin, name, "echo theirs")
+        self.programs.mkdir(parents=True)
+        self.program("loom").write_text("mine")
+        self.assertNotIn("isn't on your PATH", self.install())
 
     def test_clone_points_at_the_clone(self):
         clone = self.top / "my clone"

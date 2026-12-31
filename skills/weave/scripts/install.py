@@ -190,16 +190,21 @@ def program_bytes(p: Path, to: Path) -> bytes:
     at = str(to)
     with contextlib.suppress(ValueError):      # from the program's own folder, so that a user name with other letters isn't in it
         at = "%~dp0" + os.path.relpath(to, p.parent).replace("%", "%%")
-    lines = ["@echo off", f"rem {MARK}{to}", f'{system.python()} "{at}" %*', "exit /b %errorlevel%", ""]
+    # `weave update --remove` deletes this file while cmd runs it, and cmd reads a file line by line. So the last line leaves the
+    # file first (a goto to no label, as npm's starters do) and then starts loom, whose exit code is then cmd's.
+    lines = ["@echo off", f"rem {MARK}{to}", f'goto #_undefined_# 2>NUL || title %COMSPEC% & {system.python()} "{at}" %*', ""]
     return "\r\n".join(lines).encode("oem", "replace")      # cmd reads its files in this code page
 
 
 def leads(p: Path) -> Path | None:
-    """The loom.py that a program of weave's starts; None for anything that weave didn't make."""
-    if p.is_symlink() or not p.is_file():
+    """The loom.py that a program of weave's starts; None for anything that weave didn't make, or that can't be read."""
+    try:
+        if p.is_symlink() or not p.is_file():
+            return None
+        with p.open("rb") as f:
+            head = f.read(2000)
+    except OSError:
         return None
-    with p.open("rb") as f:
-        head = f.read(2000)
     said = head.decode("oem" if p.suffix == ".cmd" and system.WINDOWS else "utf-8", "surrogateescape").partition(MARK)[2]
     return Path(said.splitlines()[0]) if said.strip() else None
 
@@ -208,7 +213,8 @@ def others(name: str) -> list[Path]:
     """Every program on PATH that goes by `name` and isn't weave's."""
     ends = [*os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";"), ".ps1", ""] if system.WINDOWS else [""]
     found = (Path(d) / f"{name}{e}" for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d) for e in ends)
-    return [p for p in found if p.is_file() and os.access(p, os.X_OK) and leads(p) is None]
+    # os.path.isfile, because before Python 3.14 Path.is_file raises on a folder that may not be entered
+    return [p for p in found if os.path.isfile(p) and os.access(p, os.X_OK) and leads(p) is None]
 
 
 def programs_into_copy() -> list[Path]:
@@ -218,30 +224,36 @@ def programs_into_copy() -> list[Path]:
 
 def place_programs(top: Path, again: bool = False) -> list[str]:
     """`again`: an update, which takes over no program that starts a clone by now."""
-    to, said, made = top / "skills" / "weave" / "scripts" / "loom.py", [], []
+    to, said, made, failed, why = top / "skills" / "weave" / "scripts" / "loom.py", [], [], [], ""
     for name in PROGRAMS:
-        files = program_files(name)
-        theirs = [p for p in files if os.path.lexists(p) and leads(p) is None]
-        elsewhere = [p for p in others(name) if p not in theirs]
-        if name == "weave" and (theirs or elsewhere):
+        try:
+            files = program_files(name)
+            theirs = [p for p in files if os.path.lexists(p) and leads(p) is None]
+            elsewhere = [p for p in others(name) if p not in theirs]
+            if name == "weave" and (theirs or elsewhere):
+                for p in files:
+                    if leads(p):
+                        p.unlink()
+                said.append(f"Another program called weave is at {[*elsewhere, *theirs][0]}. It stays as it is, and weave sets up only `loom`")
+                continue
+            if theirs:
+                said.append(f"{theirs[0]} stays: weave didn't make it, so there is no `{name}` command")
+                continue
+            if again and (clone := next((t for p in files if (t := leads(p)) and t.exists() and not system.inside(t, app())), None)):
+                said.append(f"skipped {files[0]}: it starts {clone}")
+                continue
             for p in files:
-                if leads(p):
-                    p.unlink()
-            said.append(f"Another program called weave is at {[*elsewhere, *theirs][0]}. It stays as it is, and weave sets up only `loom`")
-            continue
-        if theirs:
-            said.append(f"{theirs[0]} stays: weave didn't make it, so there is no `{name}` command")
-            continue
-        if again and (clone := next((t for p in files if (t := leads(p)) and t.exists() and not system.inside(t, app())), None)):
-            said.append(f"skipped {files[0]}: it starts {clone}")
-            continue
-        for p in files:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(program_bytes(p, to))
-            p.chmod(0o755)
-        made.append(name)
-        if elsewhere:
-            said.append(f"Another program called {name} is at {elsewhere[0]}. The folder that comes first on PATH wins")
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(program_bytes(p, to))
+                p.chmod(0o755)
+            made.append(name)
+            if elsewhere:
+                said.append(f"Another program called {name} is at {elsewhere[0]}. The folder that comes first on PATH wins")
+        except OSError as exc:      # the copy is in place by now, so this is no reason to report a failed install
+            failed.append(name)
+            why = exc.strerror or str(exc)
+    if failed:
+        said.append(f"weave is in place, but the command{'s' if failed[1:] else ''} {' and '.join(failed)} couldn't be made in {bin_dir()}: {why}")
     if made:
         said.insert(0, f"{bin_dir()}: the command{'s' if made[1:] else ''} {' and '.join(made)}")
     return said
@@ -534,7 +546,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print("\n".join(said))
     try:
-        offer_path()
+        if any(leads(p) for name in PROGRAMS for p in program_files(name)):      # without one, PATH gains nothing
+            offer_path()
     except T.BAD_FILE as exc:
         print(f"install: PATH wasn't changed: {T.explain(exc)}", file=sys.stderr)
     if not a.again:
