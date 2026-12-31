@@ -261,7 +261,7 @@ class BackupTests(LoomTestCase):
         self.repo = self.base / "proj"
         self.place, self.origin, self.wt1 = self.base / "disk", self.base / "origin.git", self.base / "proj.weave" / "auth-01"
         self.place.mkdir()
-        agents = (*allowance.SESSION_ENV, "GROK_*", "WEAVE_*")
+        agents = (*allowance.SESSION_ENV, "GROK_*", "WEAVE_*", "OPENCODE", "HERMES_AGENT")
         self.env = {k: v for k, v in self.env.items() if not any(fnmatch.fnmatch(k, g) for g in agents)}
         self.env["GIT_ALLOW_PROTOCOL"] = "file"         # nothing here reaches for a network
         self.enterContext(mock.patch.dict(os.environ, self.env, clear=True))
@@ -652,6 +652,19 @@ class BackupTests(LoomTestCase):
         self.assertFalse(got.has("text-of-long-ago"), "what the remote has is in the backup")
 
     # ------------------------------------------------ beside the contract
+
+    def test_every_agent_is_refused_by_its_own_variable(self):
+        """In a terminal, and with no agent's program above it that could be seen."""
+        self.put(".gitignore", ".env\n")
+        self.pushed()
+        self.put(".env", f"API_KEY={VALUE}\n")
+        for name in ("CLAUDECODE", "AI_AGENT", "CODEX_THREAD_ID", "CODEX_SANDBOX_NETWORK_DISABLED", "OPENCODE", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID",
+                     "GEMINI_CLI", "HERMES_AGENT", "CURSOR_AGENT", "GROK_SESSION_ID", "PI_CODING_AGENT"):
+            with self.subTest(name):
+                rc, said = self.drive("plain", terminal=True, above=[], env={name: "1"}, more={"add": [".env"]})
+                self.assertEqual(rc, 3, said)
+                self.assertIn("REFUSED BackupError only you can add", said)
+                self.assertEqual(self.listed(), [])
 
     def test_a_merge_names_only_its_own_secrets(self):
         self.pushed()

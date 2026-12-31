@@ -40,6 +40,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import creel
+import harness
 import hidden
 import redact
 import spool_far as F
@@ -60,8 +61,9 @@ ZERO = re.compile(r"0+")
 NOT_RECORDS = {x.removeprefix(".orchestrator/") for x in F.OWN} | {
     "moves", "todo.lock", ".opened", "STATE.json", "state.js", "STATUS.md", "dashboard.html", "welcome.html", "lenses.json", "cited.json", "deploy.json",
     "runtime.json", "unravel/facts.json", "move-note.md", "move-note.read.md"}
-# variables that an app sets for its agents and nobody sets for themselves
-AGENTS = ("CLAUDECODE", "AI_AGENT", "CODEX_SANDBOX*", "CURSOR_AGENT", "GEMINI_CLI", "PI_CODING_AGENT")
+# variables that an app sets for its agents and nobody sets for themselves. Not all of `ANTIGRAVITY_*` or `CLAUDE_CODE_*`: a
+# terminal or a setting of the user's own can have others of those
+AGENTS = ("AI_AGENT", "CODEX_SANDBOX*", *(v for k in harness.KNOWN.values() for v in k["env"]))
 IGNORED, SECRET, LOCAL = "git ignores it", "looks like a secret", "only for this copy, or weave makes it again"
 
 
