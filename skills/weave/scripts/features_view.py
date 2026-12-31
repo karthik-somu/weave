@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+import changes
+import draft
 import loom
 
 STATE_STYLE: dict[str, tuple[str, str]] = {
@@ -57,10 +59,7 @@ def _cut(s: str, n: int) -> str:
 
 
 def _norm_path(p: str) -> str:
-    s = p.strip().replace("\\", "/")
-    while s.startswith("./"):
-        s = s[2:]
-    return s.lstrip("/")
+    return draft.strip_dot_slash(p.strip().replace("\\", "/")).lstrip("/")
 
 
 def _globs_overlap(a: str, b: str) -> bool:
@@ -68,10 +67,6 @@ def _globs_overlap(a: str, b: str) -> bool:
     if not a or not b:
         return False
     return loom.globs_overlap(a, b)
-
-
-def _feature_of(key: str) -> str:
-    return str(key).partition(".")[0]
 
 
 def _visible_features(state: dict) -> tuple[list[dict], dict[str, str]]:
@@ -202,10 +197,10 @@ def _edges(
     def add_rests(ch_name: str, rests) -> None:
         if not rests:
             return
-        fa = home.get(_feature_of(ch_name))
+        fa = home.get(changes.feature_of(str(ch_name)))
         others = list(rests.keys()) if isinstance(rests, dict) else list(rests)
         for other in sorted(str(x) for x in others):
-            fb = home.get(_feature_of(other))
+            fb = home.get(changes.feature_of(other))
             add_build(fa, fb, f"Change {ch_name} rests on {other}")
 
     for f in state.get("features") or []:
@@ -266,7 +261,7 @@ def _dot(items: list[dict], edges: list[dict]) -> str:
         style = "rounded,dashed,filled" if it["state"] == "planned" else "rounded,filled"
         label = (
             f'<<b>{_h(_cut(it["title"], 34))}</b>'
-            f'<br/><font point-size="9" color="{it["color"]}">{_h(it["state_label"])}</font>>'
+            f'<br/><font point-size="9">{_h(it["state_label"])}</font>>'
         )
         tip = f'{it["title"]} ({it["state_label"]})' + (
             f' · parts: {", ".join(it["components"])}' if it.get("components") else ""

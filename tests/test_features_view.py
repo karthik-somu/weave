@@ -61,6 +61,9 @@ const mkEl = (id = "", classes = []) => {
     },
     addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
     replaceChildren(...cs) { this.children = cs; this.innerHTML = ""; },
+    querySelector() { return null; },
+    removeAttribute() {},
+    setAttribute() {},
     querySelectorAll(sel) {
       if (sel === 'g.node') return this.children.filter(c => c.classList.contains('node'));
       if (sel === 'g.edge') return this.children.filter(c => c.classList.contains('edge'));
@@ -223,6 +226,7 @@ class FeaturesViewTests(unittest.TestCase):
         )
         self.assertEqual(res_no_map["openLens"], "features")
         self.assertIn('id="featwrap"', res_no_map["openHtml"])
+        self.assertIn("Click a Feature box above to see its page.", res_no_map["openHtml"])
         self.assertEqual(res_no_map["openBtns"], [["features", "Features"], ["deps", "Parts of the code"]])
         self.assertIn("The map could not be drawn here.", res_no_map["fallbackHtml"])
         self.assertIn("User login", res_no_map["fallbackHtml"])
@@ -280,6 +284,37 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertEqual(res_empty["openLens"], "deps")
         self.assertNotIn('id="featwrap"', res_empty["openHtml"])
         self.assertIn("No Weave map yet.", res_empty["openHtml"])
+
+        # Without Features but with map + lenses: lensView hides the Features button
+        without_feat_with_map = sample_state(
+            features=[],
+            tickets={},
+            map_data={
+                "components": [{"name": "Core", "purpose": "Core", "paths": ["core/**"], "files": 1, "tickets": [], "status": "built"}],
+                "edges": [],
+                "commit": "abc1234",
+                "detail": "standard",
+            },
+        )
+        without_feat_with_map["lenses"] = {
+            "dot": 'digraph m { c1 [id="n-c1"]; }',
+            "services": [],
+            "code_edges": [],
+            "comp_coupling": [],
+            "methods": {},
+            "impact": {},
+        }
+        res_no_feat_lens = _run_page_js(
+            """
+            window.weaveState(_state);
+            await new Promise(r => setTimeout(r, 0));
+            return {openLens: LENS, btns: _getButtons().map(b => b.dataset.lens)};
+            """,
+            without_feat_with_map,
+            with_viz=True,
+        )
+        self.assertEqual(res_no_feat_lens["openLens"], "deps")
+        self.assertNotIn("features", res_no_feat_lens["btns"])
 
     def test_box_and_state(self):
         old_auth = make_feature("old-auth", "Legacy login", tickets=["old-auth/01"])

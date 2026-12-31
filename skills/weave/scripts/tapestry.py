@@ -152,7 +152,6 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .featwrap { overflow: auto; max-height: 75vh; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; -webkit-overflow-scrolling: touch; }
 .featwrap svg { max-width: none; height: auto; display: block; }
 .featwrap svg g.node path, .featwrap svg g.node polygon { fill: var(--panel); stroke-width: 2; }
-.featwrap svg g.node text { fill: var(--ink); }
 .featwrap svg g.edge.builds-on path { stroke: var(--ink); stroke-width: 1.6; }
 .featwrap svg g.edge.builds-on polygon { fill: var(--ink); stroke: var(--ink); }
 .featwrap svg g.edge.shares-code path { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 3; }
@@ -535,8 +534,11 @@ function lensKey() {
 function lensView() {
   const M = S.map, Ls = S.lenses, big = M.components.length + Ls.services.length > 12, d = M.drift || {};
   const found = Ls.services.filter(s => s.status === "found").length;
+  const hasF = !!(S.features_view && S.features_view.has_features);
+  const lensBtns = Object.entries(LENSES).filter(([k]) => k !== "features" || hasF)
+    .map(([k, v]) => `<button data-lens="${k}" class="${k === LENS ? "on" : ""}">${v[0]}</button>`).join("");
   return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/unravel</code> to refresh it.</div>` : ""}
-    <div class="card"><div class="lenses">${Object.entries(LENSES).map(([k, v]) => `<button data-lens="${k}" class="${k === LENS ? "on" : ""}">${v[0]}</button>`).join("")}</div>
+    <div class="card"><div class="lenses">${lensBtns}</div>
     <p class="muted" style="margin:4px 0 8px">${LENSES[LENS][1]}</p>${lensKey()}${LENS === "runs" ? runsHead() : ""}${LENS === "features" ? featureHead() : ""}
     <p class="muted">${M.components.length} Components · ${found} Outside services · ${Ls.code_edges.length} code links · ${Ls.comp_coupling.length} pairs that change together · drawn at <code>${esc(M.commit || "?")}</code>
       ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover anything for its evidence; click a Component to open it.</p>
@@ -632,7 +634,7 @@ function featureHead() {
   return `<div class="lenses feats">${FEATS().map(f => `<button data-feat="${esc(f.slug)}" title="${esc(f.page.title)}" class="${f.slug === FEAT ? "on" : ""}">${esc(f.slug)}</button>`).join("")}</div>`;
 }
 function featurePage() {
-  const f = featureNow(); if (!f) return `<div class="card" id="featpage"><p class="muted">Pick a Feature above to see its page.</p></div>`;
+  const f = featureNow(); if (!f) return `<div class="card" id="featpage"><p class="muted">Click a Feature box above to see its page.</p></div>`;
   const p = f.page;
   return `<div class="card" id="featpage"><b>${esc(p.title)}</b> <span class="muted">${esc(f.slug)}${(p.joined || []).length ? " · joined to it: " + p.joined.map(esc).join(", ") : ""}</span>
     <p><b>Components</b> ${p.components.map(esc).join(", ") || '<span class="muted">none known yet</span>'}${p.components.length && !p.confirmed ? ' <span class="muted">(suggested; tell /weave if they are right)</span>' : ""}</p>

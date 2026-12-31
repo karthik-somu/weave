@@ -37,7 +37,7 @@ def code_stamp() -> str:
     """Changes when this module or the services list changes, so cached links are redrawn after an upgrade."""
     import hashlib
     h = hashlib.sha1()
-    for p in (Path(__file__), HERE / "services.json", HERE / "cited.py", HERE / "nodes.py", HERE / "picture.py", HERE / "features_view.py"):
+    for p in (Path(__file__), HERE / "services.json", HERE / "cited.py", HERE / "nodes.py", HERE / "picture.py"):
         with contextlib.suppress(OSError):
             h.update(p.read_bytes())
     return h.hexdigest()[:12]
