@@ -187,17 +187,23 @@ class TrialTests(unittest.TestCase):
         self.assertRegex(r.stdout, r"app\.git\n[0-9a-f]{40}\s+refs/heads/main")
         self.assert_nothing_left()
 
+    def assert_the_files_are_there(self):
+        """A scan of nothing finds nothing, so each file it is about has to be there."""
+        for name in ("README.md", "common.py", "computers.py", "projects.py", "test_common.py"):
+            f = HERE / name
+            self.assertTrue(f.is_file() and f.stat().st_size, f"{name} is missing or empty")
+
     def test_readme_names_each_script(self):
+        self.assert_the_files_are_there()
         readme = (HERE / "README.md").read_text(encoding="utf-8")
-        scripts = [f.name for f in HERE.glob("*.py")]
-        self.assertIn("computers.py", scripts)
-        for name in scripts:
+        for name in (f.name for f in HERE.glob("*.py")):
             with self.subTest(script=name):
                 self.assertIn(name, readme)
 
     def test_nothing_private(self):
         private = {"an address": r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "an e-mail or ssh address": r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*",
                    "a home folder": r"(?:/Users|/home|[A-Za-z]:[\\/]+Users)[\\/]+\w"}
+        self.assert_the_files_are_there()
         for f in HERE.rglob("*"):
             if f.is_file() and "__pycache__" not in f.parts:
                 for what, pattern in private.items():
