@@ -93,7 +93,7 @@ def limits(d: dict, names: list[str]) -> list[str]:
     """What isn't held, whatever the switch says."""
     out = [x for n in names if n in HI.ABLE and not HI.cannot(n) and (x := HI.loose(n))]
     if cant := [n for n in names if HI.cannot(n)]:
-        out.append(f"{', '.join(map(HI.title, cant))} can't keep agents from a file here. weave starts no autorun Session of {'it' if len(cant) == 1 else 'them'} in a "
+        out.append(f"{', '.join(map(HI.title, cant))} can't keep agents from a file here. weave starts no Session of {'it' if len(cant) == 1 else 'them'} with nobody there in a "
                    "project with secrets; in one you start yourself, its agents can read them")
     if system.WINDOWS and "claude-code" in names:
         out.append("On Windows its settings still keep Claude Code's file tools from the files, but not its commands")

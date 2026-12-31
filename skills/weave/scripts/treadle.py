@@ -1098,7 +1098,7 @@ def begin(loom, api, a) -> None:
           + (f", or on {AL.clock(until)}" if until else "") + ".")
     app = shown.started_from(loom.harness)
     if app:
-        print(f"Its Sessions show in {shown.TITLES[app]}, where you start it, and in the same app on your other computers. Where that can't be, they run in the "
+        print(f"Its Sessions show in {shown.TITLES[app]}, where you start it, and in the same app ({AL.PLAIN['app']}) on your other computers. Where that can't be, they run in the "
               "background: `weave status watch` shows one live." if app != "claude" else
               "Its Claude Code Sessions show in `claude agents` on this computer. Every other one runs in the background: `weave status watch` shows one live.")
         for n in good:

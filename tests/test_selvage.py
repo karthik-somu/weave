@@ -274,7 +274,7 @@ class LoomTests(Case):
         with mock.patch.multiple(E.hubs, session_var=lambda: None, harness_pid=lambda: None):
             rc, out, _ = self.loom.sh("echo hi > ran.txt", self.wt)
             self.assertEqual(rc, E.FAILED)
-            self.assertIn("loom selvage --approve", out)
+            self.assertIn("weave settings secrets tests", out)
             self.assertFalse((self.wt / "ran.txt").exists())
             self.assertEqual(self.loom.sh("echo ok > made.txt", self.wt, setup=True)[0], 0)      # setup is approved with the switch
             HI.save({**HI.of(self.root), "on": False})

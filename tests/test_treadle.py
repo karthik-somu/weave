@@ -349,6 +349,7 @@ class WordsTests(unittest.TestCase):
                                "`weave autorun stop` ends the autorun; /weave-autorun starts one",
                                "x's plan limit (what is left of your subscription until it resets), and the plan limit"])
         self.assertEqual(AL.explained(got), got)
+        self.assertEqual(AL.explained(["Fix the app", "the agent's log"]), ["Fix the app", "the agent's log"])
 
 
 class AnswerTests(QueueCase):
@@ -393,7 +394,7 @@ class RunTests(QueueCase):
         self.assertIn("Nothing has started", self.loom("treadle", "--start", "now"))        # an example holds no secret
         (self.repo / ".env").write_text("API_KEY=madeup-1234567890\n")
         out = self.loom("treadle", "--start", "now", "--yes", ok=False)
-        for x in ("nobody there", ".env", "loom selvage --on --yes", "loom selvage --try --yes"):
+        for x in ("nobody there", ".env", "weave settings secrets on --yes", "weave settings secrets try --yes"):
             self.assertIn(x, out)
         self.assertNotIn("no subscription", out)
         self.assertNotIn("madeup", out)
@@ -406,7 +407,7 @@ class RunTests(QueueCase):
         (home / ".weave" / "secrets").mkdir(parents=True, exist_ok=True)
         (home / ".weave" / "secrets" / "x.json").write_text(json.dumps({"root": root, "repos": {}, "files": [".env"], "vars": [], "out": [], "commands": [], "setup": [], "on": True}))
         out = self.loom("treadle", "--start", "now", "--yes", ok=False)
-        self.assertIn("loom selvage --approve", out)
+        self.assertIn("weave settings secrets tests", out)
         self.assertFalse(self.timer())
 
     def test_computer_use_waits_for_a_person(self):
@@ -569,13 +570,13 @@ class RunTests(QueueCase):
 class GuardTests(QueueCase):
     def test_a_timer_the_system_dropped_is_shown_and_started_again(self):
         self.plan("Login form")
-        self.assertIn("no Unattended run", self.loom("treadle", "--timer", ok=False))
+        self.assertIn("no autorun", self.loom("treadle", "--timer", ok=False))
         fake_scheduler(self.bin, self.ctl)
         self.start()
         self.assertIn("timer: running, every 10 minutes", self.loom("treadle"))
         self.assertIn("runs already", self.loom("treadle", "--timer"))
         (self.ctl / "loaded").unlink()
-        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: loom treadle --timer", self.loom("treadle"))
+        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: weave autorun timer", self.loom("treadle"))
         self.assertIn("The run's timer runs again", self.loom("treadle", "--timer"))
         self.assertIn("timer: running", self.loom("treadle"))
         self.assertIn("its timer is gone", self.loom("treadle", "--stop"))
@@ -614,7 +615,7 @@ class GuardTests(QueueCase):
         self.assertIn("The run is over", self.loom("treadle", "--stop"))
         (self.ctl / "go").touch()
         self.sessions_over()
-        self.assertIn("no Unattended run", self.loom("treadle", "--step"))
+        self.assertIn("no autorun", self.loom("treadle", "--step"))
         self.assertEqual({c["role"] for c in self.calls()}, {"implementer"})
         self.loom("collect")
         self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")
@@ -660,7 +661,7 @@ class GuardTests(QueueCase):
         self.assertIn("builds = 2", (self.repo / ".orchestrator/config.toml").read_text())
         self.loom("treadle", "--rule", "prefer.code=codex,claude-code", "--yes")
         self.assertIn("prefer.code = codex then claude-code", self.loom("treadle"))
-        self.assertIn("no Harness profile for nope", self.loom("treadle", "--rule", "prefer.code=nope", ok=False))
+        self.assertIn("no agent profile for nope", self.loom("treadle", "--rule", "prefer.code=nope", ok=False))
         self.step()
         self.assertEqual(self.calls()[0]["name"], "codex")
 
@@ -697,7 +698,7 @@ class GuardTests(QueueCase):
             A.note(A.Reading("codex", charges="credits", at=now - 9999))
             turn.readings = {}
             with mock.patch.object(A, "read", side_effect=lambda n, *_: A.Reading(n, error="no answer")):
-                self.assertIn("not used unattended: credits", turn.out("codex", "mid"))     # what it said before still counts
+                self.assertIn("not used in an autorun: credits", turn.out("codex", "mid"))     # what it said before still counts
         self.assertIn("weave can't check whether it costs money", turn.out("cursor", "x"))
 
 
@@ -729,7 +730,7 @@ class PaidTests(QueueCase):
         self.usage()
         (self.ctl / "codex").write_text("5")
         self.plan("Login form")
-        self.assertIn("no Harness called nobody", self.loom("treadle", "--start", "now", "--only", "nobody", ok=False))
+        self.assertIn("no agent called nobody", self.loom("treadle", "--start", "now", "--only", "nobody", ok=False))
         out = self.loom("treadle", "--start", "now", "--only", "codex")
         self.assertIn("It uses only codex", out)
         self.assertIn("--only codex --yes", out)
@@ -764,7 +765,7 @@ class PaidTests(QueueCase):
         self.plan("Login form")
         self.assertIn("paid use isn't allowed", self.loom("treadle", "--start", "now", "--spend", "5", "--yes", ok=False))
         self.assertIn("at least 0.5", self.loom("treadle", "--start", "now", "--spend", "0", "--yes", ok=False))
-        self.assertIn("go with --start", self.loom("treadle", "--spend", "5", ok=False))
+        self.assertIn("go with `weave autorun now`", self.loom("treadle", "--spend", "5", ok=False))
 
     def test_the_subscription_goes_first_and_the_amount_ends_it(self):
         self.plan("Login form", "Footer")

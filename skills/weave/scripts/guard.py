@@ -388,7 +388,7 @@ def lines(names: list[str], known: dict) -> list[str]:
         out.append("CODEX_API_KEY is in the environment: weave leaves it out of the background Sessions it starts")
     if rest := [n for n in names if n not in CHECKED]:
         out.append(f"weave can't check {', '.join(rest)}: {'it' if len(rest) == 1 else 'they'} may use a key or credits of {'its' if len(rest) == 1 else 'their'} own, "
-                   "so none is used in an autorun. Look at their settings yourself")
+                   "so none is used with nobody there. Look at their settings yourself")
     return out
 
 

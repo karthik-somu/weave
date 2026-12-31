@@ -339,11 +339,12 @@ def latest_start(r: Reading, share: float | None, now: float, margin: float = 3,
 
 def explain(text: str, said: set[str]) -> str:
     """`text` with the explanation beside each word of `PLAIN` that no earlier part of the answer had, which `said` collects.
-    A word in a command, such as `weave autorun`, is left as it is."""
+    A word in a command, such as `weave autorun`, is left as it is. So are "agent" and "app": a Ticket's title may mean
+    something else by them, so weave's own texts write their explanations out."""
     for word, why in PLAIN.items():
         if why in text:
             said.add(word)
-        if word in said:
+        if word in said or word in ("agent", "app"):
             continue
         for m in re.finditer(rf"(?<!weave )(?<![\w/-]){word}s?\b(?![\w/-])", text):
             if text.count("`", 0, m.start()) % 2 == 0:
@@ -458,7 +459,7 @@ def clock(at: float) -> str:
 
 def describe(r: Reading, now: float) -> list[str]:
     if r.error:
-        return [f"{r.harness}: not known: {r.error}. So it isn't used in an autorun"]
+        return [f"{r.harness}: not known: {r.error}. So it isn't used with nobody there"]
     out = [f"{r.harness}: {w.name} {w.used:g}% used" + (f", resets {clock(w.resets)}" if w.resets else "") for w in sorted(r.windows, key=lambda w: w.minutes)]
     share, measured = share_of(r.harness)
     if share and r.quick() and r.long():

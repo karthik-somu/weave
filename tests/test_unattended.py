@@ -252,7 +252,7 @@ class StopTests(RunCase):
         out = self.loom("thread", "auth", "--stops").splitlines()
         self.assertRegex(out[0], r"auth/01 .*your review \(Risk: high\) · 1 Ticket behind it")
         self.assertRegex(out[1], r"auth/03 .*kept out of a run: it sends the newsletter")
-        self.assertIn("0 of 3 Tickets can finish without you; in an Unattended run 2 can", "\n".join(out))
+        self.assertIn("0 of 3 Tickets can finish without you; in an autorun 2 can", "\n".join(out))
 
     def test_rules_are_checked(self):
         self.assertEqual(U.check("builds", "2"), 2)

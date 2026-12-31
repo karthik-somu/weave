@@ -153,7 +153,7 @@ class FoundTests(Case):
     def test_a_stray_key_counts_only_without_the_lock(self):
         env = {"ANTHROPIC_API_KEY": FAKE}
         self.assertEqual(G.found("claude-code", (), env), ["ANTHROPIC_API_KEY in the environment"])
-        self.assertIn("loom guard --on", G.why_not("claude-code", (), env))
+        self.assertIn("weave settings spending on", G.why_not("claude-code", (), env))
         self.assertNotIn(FAKE, G.why_not("claude-code", (), env))
         self.assertEqual(G.why_not("claude-code", (), {}), "")
         G.lock(True)
@@ -218,7 +218,7 @@ class RouteTests(Case):
             d = G.summary(["claude-code", "opencode"])
         self.assertNotIn("/home", json.dumps(d))
         line = G.there("box", d)
-        for x in ("the lock is off", "paid use off", "found for claude-code", "can't check opencode", "on box: loom guard --on"):
+        for x in ("the lock is off", "paid use off", "found for claude-code", "can't check opencode", "on box: weave settings spending on"):
             self.assertIn(x, line)
 
 

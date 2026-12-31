@@ -31,7 +31,7 @@ RULES = {
 }
 KINDS = ("code", "infra", "data", "doc", "review")
 ALWAYS = ("only the Tickets in the Queue, as you approved them; one that changes since then leaves it",
-          "a new Session for each build and each review, on another agent or model for the review where one can take it",
+          f"a new Session for each build and each review, on another agent ({AL.PLAIN['agent']}) or model for the review where one can take it",
           "one Change at a time in a repo; within it, a second build only when its files, test stack and outside services provably don't overlap",
           "test suites run one after the other, by the Queue script",
           "nothing beyond the subscriptions, unless you gave the run an amount: then no more than that, and only once they are used up",
@@ -272,7 +272,7 @@ def decided(loom, api) -> list[str]:
             t.set_field("Provisional", new or None)
             loom.event("provisional", t.id, owes=new)
             out.append(f"{t.id}: " + (f"still waiting for your review: {new}" if new else "no longer waiting for your review"))
-    return out
+    return AL.explained(out)
 
 
 DROP = {"state", "attempts", "tests by", "planned with", "provisional", "rejected", "snag", "last try", "source", "fixes", "machine", "hold"}
