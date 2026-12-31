@@ -90,6 +90,22 @@ class NewsTests(unittest.TestCase):
         out, _ = news.decide([problem_end], now="2026-06-10T17:00:00Z", project="shop", quiet="off")
         self.assertEqual(out, ["shop: stopped"])
 
+        # Rework limit escalation outside autorun (to: BLOCKED, reason: "rework limit reached") counts as needs_you.
+        rework_esc = {
+            "ts": "2026-06-10T16:40:00Z",
+            "ev": "transition",
+            "ticket": "shop/03",
+            "data": {"frm": "REWORK", "to": "BLOCKED", "reason": "rework limit reached"},
+        }
+        out, _ = news.decide(
+            [rework_esc],
+            now="2026-06-10T17:00:00Z",
+            project="shop",
+            titles={"shop/03": "Fix checkout"},
+            quiet="off",
+        )
+        self.assertEqual(out, ["shop: needs you — Fix checkout"])
+
     def test_nothing_private(self):
         events = [
             {

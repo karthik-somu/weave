@@ -188,7 +188,7 @@ def _classify(event: dict) -> str | None:
     if ev == "transition":
         to_state = str(data.get("to") or "").upper()
         detail = str(data.get("reason") or data.get("note") or "").lower()
-        if to_state == "BLOCKED" and "parked" in detail:
+        if to_state == "BLOCKED" and ("parked" in detail or "rework limit reached" in detail):
             return "needs_you"
         return None
     if ev == "queue-end":
