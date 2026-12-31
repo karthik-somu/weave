@@ -477,6 +477,8 @@ def read(argv: list[str]) -> Call:
     rest = argv[len(row.words.split()):] if row else []
     if (at := next((i for i, x in enumerate(argv) if x in ("-h", "--help")), 0)) and (told := about(every, row.words.split() if row else argv[:at])):
         return Call(say=told)
+    if argv[0] == "settings" and not (row and row.module) and (shown := _setting(argv, row, every)):
+        return shown
     if row and row.module:
         return Call(row=row)
     if row and not rest and row.words in SHOWN:
@@ -490,6 +492,15 @@ def read(argv: list[str]) -> Call:
     if argv[0] == "unravel" and len(argv) > 1 and argv[1].startswith("-"):
         return Call(argv)                   # its options may come first, as before
     return Call(say=f"weave: there is no command `weave {' '.join(argv[:3])}`. The nearest is `weave {nearest(every, argv)}`", code=2)
+
+
+def _setting(argv: list[str], row: Row | None, every: list[Row]) -> Call | None:
+    """`weave settings`, a topic alone, or a setting with or without a value: settings.py's, unless a module brought its own
+    row for these words. A word behind a topic that has a row in the table goes on to that row."""
+    if "settings" not in modules() or not importlib.import_module("settings").takes(argv[1:]):
+        return None
+    old = old_of(every, row, []) if row and row.old and row.words == " ".join(argv) else None      # what it showed before
+    return Call(old, Row("settings", "", "", _TERMINAL["settings"], TERMINAL, module="settings"))
 
 
 def old_of(every: list[Row], row: Row, rest: list[str]) -> list[str]:

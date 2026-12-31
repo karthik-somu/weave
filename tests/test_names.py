@@ -165,9 +165,9 @@ class HelpTests(NamesCase):
         self.assertNotIn("--also NAME", self.run_("settings").stdout)          # its options come with `--help`
 
     def test_a_word_that_is_missing_is_named_in_new_words(self):
-        r = self.run_("settings", "detail")
+        r = self.run_("settings", "repos", "add")
         self.assertEqual(r.returncode, 2)
-        self.assertIn("weave settings detail low|high", r.stderr)
+        self.assertIn("weave settings repos add NAME=FOLDER", r.stderr)
 
 
 class MentionTests(NamesCase):
