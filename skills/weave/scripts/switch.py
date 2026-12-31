@@ -307,10 +307,20 @@ def reach(e: dict, to: str = "", **kw) -> S.Ssh:
     return S.connect(e["to"], batch=not S.terminal(), **kw)
 
 
+def state_of(ssh, e: dict) -> dict:
+    """What a copy says of itself. When a break hid that it had taken over what was sent last, the two part from there on."""
+    look = lambda: ssh.call("state", id=e["base"], folder=e["folder"], wts=e["wts"])  # noqa: E731
+    st = look()
+    if (base := st["copy"].get("base")) and base != e["base"] and st["copy"].get("id") == e["id"]:
+        e["base"] = base
+        st = look()
+    return st
+
+
 def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
     """(the copy's own state, the files changed there since the last refresh). Refuses a folder that isn't that copy."""
     ssh.find()
-    look = lambda: ssh.call("state", id=e["base"], folder=e["folder"], wts=e["wts"])  # noqa: E731
+    look = lambda: state_of(ssh, e)  # noqa: E731
     st = look()
     if e.get("lost") and st["copy"].get("id") == e["id"] and st["copy"]["kind"] == C.LIVE:       # it was out of reach when this copy became live
         ssh.call("turn", folder=e["folder"], wts=e["wts"], ends=[], move={"id": e["base"], "role": "old", "locked": True, "at": today(), "to": F.platform.node(), "folder": e["live"], "wts": e["wts"], "volumes": []},
@@ -320,9 +330,6 @@ def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
     if st["copy"].get("id") != e["id"]:
         raise SpoolError(f"{e['folder']} on {e['to']} isn't the Test copy {e['name']} any more, so weave leaves it alone. "
                          f"To take it off the list: loom spool --remove {e['name']} --gone")
-    if (base := st["copy"].get("base")) and base != e["base"]:           # a break hid from this copy that it had taken over a refresh
-        e["base"] = base
-        st = look()
     if st["changed"] is None:
         return st, ["weave can't tell what was changed there"]
     files = [S.far_label(k) for k in st["files"]]

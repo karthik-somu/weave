@@ -178,7 +178,7 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
     if stops := here.stops():
         raise SpoolError("not yet:\n" + "\n".join(f"  - {x}" for x in stops))
     ssh.find()
-    st = ssh.call("state", id=e["base"], folder=e["folder"], wts=e["wts"])
+    st = W.state_of(ssh, e)
     if st["copy"].get("id") != e["id"]:
         raise SpoolError(f"{e['folder']} isn't the Test copy {e['name']} any more")
     sv = ssh.call("survey", folder=e["folder"], wts=e["wts"])

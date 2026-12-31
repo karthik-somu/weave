@@ -74,14 +74,16 @@ class SwitchTests(LiveCase):
 
     def test_a_break_just_after_the_files_went_over(self):
         self.make()
-        (self.test / "there.txt").write_text("there\n")
+        (self.test / "there.txt").write_text("there\n")            # an edit that wasn't committed goes on a branch of its own
         self.trouble("finish", "after")
         self.switch("mini", ok=False)
         self.assertEqual(self.kinds(), ("live", "test"))
         (self.repo / "here.txt").write_text("here\n")
         self.switch("mini")
         self.assertEqual(self.kinds(), ("test", "live"))
-        self.assertEqual([(self.test / n).read_text() for n in ("there.txt", "here.txt")], ["there\n", "here\n"])
+        self.assertEqual((self.test / "here.txt").read_text(), "here\n")
+        saved = [b for b in sh("git for-each-ref --format='%(refname)' refs/heads/weave-saved", self.test).split() if sh(f"git show {b}:there.txt || true", self.test).strip() == "there"]
+        self.assertTrue(saved)
 
     def test_secret_files_that_wait_to_be_put_back_come_first(self):
         self.make()
