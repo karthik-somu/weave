@@ -11,6 +11,7 @@ from collections import defaultdict
 import changes
 import draft
 import loom
+import unattended
 
 STATE_STYLE: dict[str, tuple[str, str]] = {
     "blocked": ("blocked", "#b3261e"),
@@ -107,7 +108,9 @@ def _feature_state(f: dict, rows: list[dict], tix: dict[str, dict], home: dict[s
     page_changes = (f.get("page") or {}).get("changes") or []
     change_states = [c.get("state") for c in page_changes]
     kept = [s for s in change_states if s != "cancelled"]
-    if "BLOCKED" in states:
+    if any(t["state"] == "BLOCKED" and unattended.parked(t) for t in mine):
+        key = "stopped"
+    elif "BLOCKED" in states:
         key = "blocked"
     elif "REWORK" in states:
         key = "rework"

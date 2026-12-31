@@ -421,6 +421,13 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertEqual(label(["INTEGRATED"]), "ready for PR")
         self.assertEqual(label(["CANCELLED"]), "cancelled")
 
+        # A Ticket set aside with a question waits for the user; any other blocked one is just blocked
+        asks = {"snag": "Parked (question): which colour? (was IN_PROGRESS)"}
+        self.assertEqual(label(["BLOCKED"], asks), "stopped, waiting for your answer")
+        self.assertEqual(label(["BLOCKED", "IN_PROGRESS"], asks), "stopped, waiting for your answer")
+        self.assertEqual(label(["BLOCKED"], {"snag": "the staging server is down"}), "blocked")
+        self.assertEqual(label(["BLOCKED"], {"snag": None}), "blocked")
+
         # A cancelled Change doesn't hide that the others are merged
         partly = make_feature("one", "one", tickets=["one/01", "one/02"], done=True,
                               changes=[{"key": "one", "state": "merged"}, {"key": "one.2", "state": "cancelled"}])
