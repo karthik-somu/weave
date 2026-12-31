@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import features_view
+import settings_page
 import textio as T
 
 PAGE = r"""<!doctype html>
@@ -324,6 +326,8 @@ TABS.decisions = () => {
       <tr><td>${d.accepted}</td><td>${d.proposed}</td><td>${d.superseded + d.retired}</td><td>${n(fs, "stale tag")}</td><td>${n(fs, "unknown id", "broken link", "not self-contained")}</td></tr></table>
       ${a.entries.length ? `<details data-k="area-${esc(a.path)}"><summary>${a.entries.length} Decision${a.entries.length > 1 ? "s" : ""}</summary><table><tr><th>Id</th><th>Decision</th><th>Status</th><th>Date</th><th></th><th>Where</th></tr>${a.entries.map(row).join("")}</table></details>` : '<p class="muted">No Decisions yet.</p>'}</div>`; }).join("");
 };
+/* v0.34: every setting, made by settings_page.py; the page only shows it */
+TABS.settings = () => S.settings_page;
 /* v0.32: everything still to do and whose it is, read from where it is; the page only shows it */
 function taskCard(rows, title) {
   const who = {you: ["You", "var(--s-ready)"], both: ["You and an agent", "var(--s-progress)"], agent: ["Agents", "var(--s-planned)"]};
@@ -332,7 +336,7 @@ function taskCard(rows, title) {
       <td>${/^https:\/\//.test(r.now) ? `<a href="${esc(r.now)}">${esc(r.now)}</a>` : esc(r.now)}${r.do ? ` <code>${esc(r.do)}</code>` : ""}</td></tr>`).join("") : ""; };
   return `<div class="card"><b>${esc(title)}</b>${rows.length ? `<table>${Object.keys(who).map(part).join("")}</table>` : ' <span class="muted">· nothing to do</span>'}</div>`;
 }
-const TAB_ON = k => (k !== "start" || S.welcome) && (k !== "tasks" || S.tasks) && (k !== "decisions" || (S.areas || []).length);
+const TAB_ON = k => (k !== "start" || S.welcome) && (k !== "tasks" || S.tasks) && (k !== "decisions" || (S.areas || []).length) && (k !== "settings" || S.settings_page);
 const HOST = {native: "sub-agent", sequential: "this Session", manual: "pasted", t3: "T3 Code", orca: "Orca", herdr: "herdr", hermes: "Hermes kanban", acp: "ACP", vscode: "VS Code"};
 function noteLine(t) { const n = t.note; return n ? `<br>${n.final ? '<span class="bad">stopped, not yet checked</span>' : esc(n.status || "no note yet")} · ${ago(n.changed)}` : ""; }
 const BCOL = {"open": "var(--s-ready)", "in progress": "var(--s-progress)", "done": "var(--s-integrated)", "other": "var(--s-planned)"};
@@ -1192,11 +1196,19 @@ def render_shell(viz: bool = True) -> str:
 
 def render_state(state: dict) -> str:
     """state.js: one call to weaveState(...). `version` ignores the timestamp, so idle rebuilds announce nothing."""
-    full = dict(state, features_view=features_view.build(state))
+    full = dict(state, features_view=features_view.build(state), settings_page=_settings(state))
     body = {k: v for k, v in full.items() if k not in ("generated", "dashboard")}
     version = hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
     data = json.dumps(dict(full, version=version)).replace("</", "<\\/")
     return f"weaveState({data});\n"
+
+
+def _settings(state: dict) -> str:
+    try:
+        return settings_page.of(state.get("root", ""))
+    except Exception as exc:  # one tab must never cost the whole dashboard
+        print(f"warning: the dashboard's settings not rebuilt: {exc}", file=sys.stderr)
+        return ""
 
 
 def read_state(text: str) -> dict | None:
