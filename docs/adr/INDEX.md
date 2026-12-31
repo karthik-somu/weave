@@ -60,6 +60,7 @@ generated: weave
 | 0049-what-the-cost-estimate-of-a-ticket-or-feature-is.md | What the cost estimate of a Ticket or Feature is, since weave records none | human | proposed |
 | 0050-a-command-has-one-plain-name-turned-into-its-old.md | A command has one plain name, turned into its old one before any guard looks | human | proposed |
 | 0051-one-question-at-a-terminal-stands-for-the-second-run.md | One question at a terminal stands for the second run | human | proposed |
+| 0052-what-weave-made-for-a-test-is-listed-before-it.md | What weave made for a test is listed before it is made, and only the list decides what goes | human | proposed |
 | 0053-weave-settings-changes-a-guarded-switch-only-through-its-own.md | `weave settings` changes a guarded switch only through its own command | human | proposed |
 | 0054-weave-settings-changes-a-guarded-switch-behind-the-same-guard.md | `weave settings` changes a guarded switch behind the same guard as before | human | proposed |
 
@@ -117,5 +118,6 @@ generated: weave
 - ADR-0049 What the cost estimate of a Ticket or Feature is, since weave records none (proposed)
 - ADR-0050 A command has one plain name, turned into its old one before any guard looks (proposed)
 - ADR-0051 One question at a terminal stands for the second run (proposed)
+- ADR-0052 What weave made for a test is listed before it is made, and only the list decides what goes (proposed)
 - ADR-0053 `weave settings` changes a guarded switch only through its own command (proposed)
 - ADR-0054 `weave settings` changes a guarded switch behind the same guard as before (proposed)
