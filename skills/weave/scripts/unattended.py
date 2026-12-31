@@ -61,7 +61,7 @@ def state(loom) -> dict | None:
     if getattr(loom.top, "_run", (None,))[0] == key:
         return loom.top._run[1]
     run = None
-    for e in loom.top.events()[0] if '"queue-start"' in T.read(p) else []:
+    for e in loom.top.events()[0] if '"queue-start"' in T.read(p, "replace") else []:
         ev, d = e.get("ev"), e.get("data") or {}
         if ev == "queue-start":
             run = {**d, "rules": {**defaults(), **(d.get("rules") or {})}, "tickets": dict(d.get("tickets") or {}), "at": e["ts"], "over": "", "ended": ""}
@@ -329,7 +329,7 @@ def reject(loom, api, t, note: str) -> object:
     t.set_field("Rejected", f"fixed by {fix.id}")
     loom.event("rejected", t.id, fix=fix.id)
     # the rejection is the user's yes to its fix
-    loom.event("approve", None, feature=t.feature, by="the user, by rejecting " + t.id, **({"tickets": [fix.id], "scope": {fix.id: fix.scope}} if loom.name else {}))
+    loom.event("approve", None, feature=t.feature, by="the user, by rejecting " + t.id, **({"changes": [t.change]} if t.change != t.feature else {}), **({"tickets": [fix.id], "scope": {fix.id: fix.scope}} if loom.name else {}))
     loom.move(fix, "READY", f"the user rejected {t.id}")
     if active(loom):
         queue(loom, [fix])
@@ -350,20 +350,20 @@ def recheck(loom, t) -> list[str]:
 def undo(loom, api, t, note: str) -> list[str]:
     """The user rejects the whole approach: the Feature branch is built again without this Ticket and what rests on it, by
     replaying the other merges. Everything is tried apart from the branch first, so a failure changes nothing."""
-    tix = loom.tickets()
+    tix = {i: x for i, x in loom.tickets().items() if x.feature != t.feature or x.change == t.change}     # its Feature's other Changes stay
     repo = loom.repo_of(t)
     gone = {t.id} | behind(tix, {t.id})
     gone |= {i for i, x in tix.items() if x.get("fixes").strip("` ") in gone}
     gone = {i for i in gone if tix[i].state != "CANCELLED"}
-    if other := sorted(i for i in gone if tix[i].feature != t.feature or loom.repo_of(tix[i]) != repo):
+    if other := sorted(i for i in gone if tix[i].change != t.change or loom.repo_of(tix[i]) != repo):
         raise api.LoomError(f"{', '.join(other)} rest{'s' if len(other) == 1 else ''} on {t.id} from another Feature or repo; "
                             f"cancel {'it' if len(other) == 1 else 'them'} first (`loom cut <ID> --reason …`)")
-    if live := [i for i, x in tix.items() if x.feature == t.feature and x.state == "IN_PROGRESS"]:
+    if live := [i for i, x in tix.items() if x.change == t.change and x.state == "IN_PROGRESS"]:
         raise api.LoomError(f"a Session works on {', '.join(live)}; wait for it to end, then run this again")
     git, run = api.git, api.run
-    fb, base = loom.feature_branch(t.feature), loom.base_of(repo)
+    fb, base = loom.feature_branch(t.change), loom.base_of(repo)
     old = git(repo.path, "rev-parse", fb)
-    iw = loom.integration_worktree(t.feature, repo)
+    iw = loom.integration_worktree(t.change, repo)
     if iw.exists() and git(iw, "status", "--porcelain", check=False):
         raise api.LoomError(f"{iw} has uncommitted changes; nothing was undone")
     start = git(repo.path, "merge-base", base, fb)
@@ -377,7 +377,7 @@ def undo(loom, api, t, note: str) -> list[str]:
         todo.append((sha, parents, subject, bool(m) and m[1] in gone))
     if not any(cut for *_, cut in todo):
         raise api.LoomError(f"no merge of {t.id} on {fb}; nothing was undone")
-    tmp = loom.wt_root(repo) / f"{t.feature}--undo"
+    tmp = loom.wt_root(repo) / f"{t.change}--undo"
     loom.drop_worktree(tmp, repo)
     tmp.parent.mkdir(parents=True, exist_ok=True)
     first = next(i for i, x in enumerate(todo) if x[3])
@@ -393,7 +393,7 @@ def undo(loom, api, t, note: str) -> list[str]:
         if areas.has_any(tmp) and (wrote := areas.write(tmp, areas.load(loom.root))):
             api.commit_in(tmp, wrote, f"weave: refresh indexes without {t.id}")
         new = git(tmp, "rev-parse", "HEAD")
-        keep = [x for x in tix.values() if x.id not in gone and x.state == "INTEGRATED" and x.feature == t.feature and loom.repo_of(x) == repo]
+        keep = [x for x in tix.values() if x.id not in gone and x.state == "INTEGRATED" and x.change == t.change and loom.repo_of(x) == repo]
         loom.setup_worktree(tmp, repo)
         for cmd in loom.suite_of(repo) or list(dict.fromkeys(c for x in keep for c in x.verify)):
             rc, out, _ = loom.sh(cmd, tmp, repo)
@@ -401,7 +401,7 @@ def undo(loom, api, t, note: str) -> list[str]:
                 raise api.LoomError(f"without {t.id} the suite fails on `{cmd}`, so nothing was undone:\n{out}")
         for x in tix.values():     # an unfinished branch that already holds the removed work would bring it back
             b = loom.ticket_branch(x)
-            if x.id in gone or x.state in FINAL or x.feature != t.feature or not loom.branch_exists(b, repo) or \
+            if x.id in gone or x.state in FINAL or x.change != t.change or not loom.branch_exists(b, repo) or \
                     run(["git", "merge-base", "--is-ancestor", todo[first][0], b], repo.path, False).returncode != 0:
                 continue
             if (wt := loom.ticket_worktree(x)).exists() and git(wt, "status", "--porcelain", check=False):
@@ -510,7 +510,7 @@ def returns(loom) -> list[tuple[str, list[str]]]:
             if (owes := t.get("provisional")) and t.state in ("VERIFIED", "INTEGRATED"):
                 n = len(behind(tix, {i}))
                 do = f"loom inspect {i} --human pass, or --human fail --note F" if "review" in owes or "sign-off" in owes else "loom weft --accept <id>… or --leave <id>…"
-                review.append((-n, i, f"{name(i)} {t.title}: {owes} · {n} Ticket{' rests' if n == 1 else 's rest'} on it · {rec.feature_branch(t.feature)} → {do}"))
+                review.append((-n, i, f"{name(i)} {t.title}: {owes} · {n} Ticket{' rests' if n == 1 else 's rest'} on it · {rec.feature_branch(t.change)} → {do}"))
             if t.state == "BLOCKED" and (p := parked(t)):
                 (denied if p[0] == "permission" else ask).append(f"{name(i)} {t.title} ({p[0]}): {p[1]}" + ("" if p[0] == "away" else f" → loom snag {i} --answer F"))
             if run and not run["over"] and name(i) in run["tickets"] and t.state not in FINAL and run["tickets"][name(i)] != t.scope:

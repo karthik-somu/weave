@@ -61,6 +61,8 @@ import breaking as B  # noqa: E402  (sibling module: reviews that try to break t
 import install  # noqa: E402  (sibling module: weave on this computer, ADR-0042)
 import unattended as U  # noqa: E402  (sibling module: the record of an Unattended run, ADR-0037)
 import pulls  # noqa: E402  (sibling module: pull requests, and the merge switch, ADR-0040)
+import changes as CH  # noqa: E402  (sibling module: the Changes of a Feature, one at a time in a repo, ADR-0045)
+import motif  # noqa: E402  (sibling module: Features that last, and their pages, ADR-0045)
 import treadle  # noqa: E402  (sibling module: the Queue script and its timer, ADR-0038)
 import system  # noqa: E402  (sibling module: what differs between a Mac, Windows and Linux, ADR-0041)
 import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is said about a file loom can't use)
@@ -116,6 +118,10 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   warp --token-mode low|high   low token use, or high for more detail (ADR-0021) (token mode)
   adopt <repo> [--clean]       an older Hub: move a child repo's weave state into it (migrate)
   thread <feature> [--approve] validate a Feature's Tickets / approve plan  (lint, approve)
+  motif [FEATURE]              the product's Features, or the page of one: what it does now, its Changes, ideas (Feature, ADR-0045)
+  motif --find C|PATH|WORD...  which Features are there already, before a new one is planned
+  motif FEATURE --components A,B | --now F | --idea TEXT | --join F... | --apart F...   write on its page
+  motif CHANGE --pull URL | --merged | --reject WHY | --keep   what became of one Change, such as auth.2
   pattern [--json | --component C]  status / one Component's work       (status)
   tapestry [--show | --open]   write the dashboard / show it in a browser   (dashboard)
   draft [--outline | --new] [--progress]
@@ -166,6 +172,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   treadle --attack [features…] one Session of another agent looks for what would make the run fail, before the user says yes
   treadle --start now|week [features…] [--until TIME]   what a run would do, or with --yes start it: a script works the
                                Queue and a timer keeps it going; week: at the latest useful start of each subscription
+  treadle --add FEATURE|ID... [--next]   approved Tickets join the run that goes on, at the end or next; with --yes
   treadle --rule KEY=VALUE     the exact change to a rule, or with --yes make it
   treadle --stop               end the run and remove its timer · --step: one start of the script (its timer runs this)
   treadle --timer              start the timer of a run that goes on again, when the system dropped it
@@ -398,6 +405,16 @@ class Ticket:
     @property
     def tier(self) -> str:
         return self.get("tier", "standard").lower()
+
+    @property
+    def change_no(self) -> int:
+        """`**Change:** 2`: which round of work on its Feature it is part of (ADR-0045); without the line, the first."""
+        n = self.get("change").strip("` ")
+        return int(n) if re.fullmatch(r"[1-9]\d*", n) else 1
+
+    @property
+    def change(self) -> str:
+        return CH.key(self.feature, self.change_no)
 
     @property
     def types(self) -> list[str]:
@@ -697,6 +714,7 @@ class Loom:
         self.waiting: dict[str, str] = {}       # Tickets the last frontier held back for a Machine, and why
         self.held: dict[str, str] = {}          # Features held back for a Hub task's order, and Tickets for the user's part of a task, and why
         self._kids: list[Loom] | None = None
+        self.want = ""                          # the Change the user asks for, when none is under way in its repo
         self.queue = None                       # the Queue script's turn (treadle.Turn), only inside that script
         self.only: list[str] | None = None      # with it: the Tickets the next frontier may give, in this order
         self.left_there: dict[str, list[str]] = {}   # uncommitted files in a Ticket's worktree on a worker
@@ -1350,9 +1368,9 @@ class Loom:
         out = set()
         for e in self.events()[0]:
             if e.get("ev") == "approve" and "data" in e:
-                out.add(e["data"]["feature"])
+                out |= set(e["data"].get("changes") or [e["data"]["feature"]])      # the Changes it was for (ADR-0045)
             elif e.get("ev") == "records-moved":   # they went to another repo's record; the slug may be used again here
-                out -= set((e.get("data") or {}).get("features") or [])
+                out = {k for k in out if CH.feature_of(k) not in ((e.get("data") or {}).get("features") or [])}
             elif e.get("ev") == "rejoin":          # plans that mix two copies' work, which nobody has seen as one (ADR-0032)
                 out -= set((e.get("data") or {}).get("unapproved") or [])
         return out
@@ -1422,7 +1440,7 @@ class Loom:
 
     def refuse_without_yes(self, t: Ticket) -> None:
         if (changed := self.waits_for_yes({t.id: t}).get(t.id)) is not None:
-            why = f"its {changed} since the last one" if changed else "no approval of its Feature names it" if t.feature in self.approved_features() else "its Feature isn't approved"
+            why = f"its {changed} since the last one" if changed else "no approval of its Feature names it" if t.change in self.approved_features() else "its Feature isn't approved"
             raise LoomError(f"{t.id} waits for the user's yes: {why}. {self.how_yes(t.feature)}")
 
     # -- tickets
@@ -1430,8 +1448,14 @@ class Loom:
         d = self.orch / "features"
         return sorted(p.name for p in d.iterdir() if p.is_dir()) if d.exists() else []
 
+    def in_change(self, key: str) -> dict[str, Ticket]:
+        """The Tickets of one Change (ADR-0045): `auth` is the first of the Feature auth, `auth.2` the second."""
+        return {i: t for i, t in self.tickets(CH.feature_of(key)).items() if t.change == key}
+
     def tickets(self, feature: str | None = None) -> dict[str, Ticket]:
         out = {}
+        if feature and "." in feature:
+            return self.in_change(feature)
         for f in [feature] if feature else self.features():
             d = self.orch / "features" / f / "issues"
             if not d.exists():
@@ -1518,6 +1542,7 @@ class Loom:
 
     # -- git layout
     def feature_branch(self, feature: str) -> str:
+        """The branch of a Change; `feature` is its key, for the first one the Feature's own name (ADR-0045)."""
         return f"weave/{feature}"
 
     def ticket_branch(self, t: Ticket) -> str:
@@ -1536,8 +1561,7 @@ class Loom:
     def ensure_feature_branch(self, feature: str, repo: Repo | None = None) -> None:
         fb = self.feature_branch(feature)
         if not self.branch_exists(fb, repo):
-            git(repo.path if repo else self.root, "branch", fb, self.base_of(repo))
-            self.event("branch", None, branch=fb, **({"repo": repo.name} if self.ws else {}))
+            CH.begin(self, feature, repo or workspace.hub(self.root))
 
     def ensure_worktree(self, path: Path, branch: str, start: str | None = None, repo: Repo | None = None) -> None:
         repo = repo or workspace.hub(self.root)
@@ -1855,7 +1879,8 @@ class Loom:
         return None
 
     def feature_record_path(self, feature: str) -> Path:
-        return self.rec_dir("verification", feature) / "feature.json"
+        n = CH.number(feature)
+        return self.rec_dir("verification", CH.feature_of(feature)) / ("feature.json" if n == 1 else f"feature-{n}.json")
 
     def feature_record(self, feature: str) -> dict:
         p = self.feature_record_path(feature)
@@ -1865,7 +1890,7 @@ class Loom:
 
     def spec_proof(self, feature: str) -> tuple[list[str], list[str]]:
         """A Feature's journey: the **Journey:** commands and **Journey owns:** globs in its spec."""
-        spec = self.orch / "features" / feature / "spec.md"
+        spec = CH.spec(self, feature)
         if not spec.exists():
             return [], []
         text = T.read(spec)
@@ -1884,7 +1909,7 @@ class Loom:
         rec = self.feature_record(f["slug"])
         fts = [tix[i] for i in f["tickets"]]
         if journey and not self.journey_repo(f["slug"], fts):
-            return f"human: name the repo the journey runs in → **Journey repo:** in {f['slug']}'s spec.md"
+            return f"human: name the repo the journey runs in → **Journey repo:** in {f['slug']}'s {CH.spec(self, f['slug']).name}"
         if journey and not rec.get("journey_start"):
             return f"verify: Feature journey → loom inspect --feature {f['slug']} --brief (dispatch the Prover)"
         head = self.feature_head(f["slug"], self.feature_proof_repos(f["slug"], fts))
@@ -1899,7 +1924,7 @@ class Loom:
         """Where a Feature's journey runs: **Journey repo:** in its spec, else its only repo (the hub alone, single-repo)."""
         if not self.ws or self.split:
             return workspace.hub(self.root)
-        spec = self.orch / "features" / feature / "spec.md"
+        spec = CH.spec(self, feature)
         named = next((m["v"] for l in (T.read(spec).splitlines() if spec.exists() else [])
                       if (m := FIELD_RE.match(l)) and m["k"].strip().lower() == "journey repo"), "")
         if named:
@@ -1953,7 +1978,7 @@ class Loom:
         if promote:
             waits = self.waits_for_yes(tickets)
             for t in tickets.values():
-                if t.id not in waits and t.state == "PLANNED" and (t.feature in approved or not self.gate("plan_approval")):
+                if t.id not in waits and t.state == "PLANNED" and (t.change in approved or not self.gate("plan_approval")):
                     if all(d in tickets and tickets[d].state == "INTEGRATED" for d in t.deps):
                         self.move(t, "READY", "dependencies integrated, plan approved")
         state = self.snapshot(tickets, approved)
@@ -2027,17 +2052,20 @@ class Loom:
                 "note": self.note_state(t, c),
                 **({"needs": t.needs, "evidence": t.evidence} if t.needs or t.evidence else {}),
                 **({"area": t.area} if t.area and self.name else {}),
+                **({"change": t.change} if t.change != t.feature else {}),
                 **{k: v for k in ("provisional", "fixes", "hold", "rejected") if (v := t.get(k).strip("` "))},
             }
         feats = []
         no_yes = self.waits_for_yes(tickets)
-        for f in self.features():
-            ids = [i for i in tix if tix[i]["feature"] == f]
-            spec = self.orch / "features" / f / "spec.md"
+        for f in [k for x in self.features() for k in dict.fromkeys([x, *CH.groups({i: t for i, t in tix.items() if t["feature"] == x})])]:
+            ids = [i for i in tix if CH.of(tix[i]) == f]
+            spec = CH.spec(self, f)
             title = f
             if spec.exists():
                 m = re.search(r"^#\s+(.+)$", T.read(spec), re.M)
                 title = m.group(1).strip() if m else f
+            elif "." in f:
+                title = CH.title(self, f, [tix[i] for i in ids])
             counts = {s: sum(1 for i in ids if tix[i]["state"] == s) for s in STATES}
             feats.append({"slug": f, "title": title, "approved": f in approved,
                           "tickets": ids, "counts": counts,
@@ -2050,6 +2078,7 @@ class Loom:
                 feats[-1]["added"] = added
             feats[-1]["proof_step"] = self.feature_proof_step(feats[-1], tix)
             feats[-1]["proof"] = self.feature_record(f) or None
+        feats = [CH.whole(x, [r for r in feats if CH.feature_of(r["slug"]) == x]) for x in self.features()]
         last_seen: dict[str, dict] = {}
         for e in evs:
             last_seen[e.get("agent", "?")] = e
@@ -2064,6 +2093,7 @@ class Loom:
             tab = "roadmap"
         else:
             tab = "map" if mp or not tix else "roadmap"
+        motif.facts(self, feats, tix, mp)
         un = self.unravel_state(mp)
         ars, decided = self.area_state()
         wo = lenses.work_order(tix)
@@ -2130,6 +2160,7 @@ class Loom:
         no_yes = self.waits_for_yes()
         order_of = functools.cache(lambda f: hubs.waits(self, f))
         yours = creel.waits(self)
+        turn = CH.Turn(self, tix, self.want)
 
         def st(t: dict, on: MA.Machine | None = None) -> dict | None:
             key = f"{t['id']}@{on.name if on else ''}"
@@ -2144,14 +2175,14 @@ class Loom:
             if (x := r.stack_of({"id": t.id, "repo": "", "owns": t.owns}, on)):
                 up.append((on.name if on else MA.MAIN, x))
         out = []
-        order = sorted(tix.values(), key=lambda t: ({"REWORK": 0, "PAUSED": 1, "READY": 2}.get(t["state"], 9), t["id"]))
+        order = sorted(tix.values(), key=lambda t: ({"REWORK": 0, "PAUSED": 1, "READY": 2}.get(t["state"], 9), turn.rank(t), t["id"]))
         if self.only is not None:
             order = [tix[i] for i in self.only if i in tix]
         for t in order:
             if t["state"] not in DISPATCHABLE or t["claim_live"] or t["id"] in no_yes or t["id"] in rest:
                 continue
-            if (why := order_of(t["feature"])):
-                self.held[t["feature"]] = why
+            if (why := order_of(CH.of(t)) or turn.why_not(t)):
+                self.held[CH.of(t)] = why
                 continue
             if t["id"] in yours:
                 self.held[t["id"]] = yours[t["id"]]
@@ -2177,6 +2208,7 @@ class Loom:
             if mine and any(runtime.clash(mine, o) for m, o in up if m == where):
                 continue
             out.append(t["id"])
+            turn.take(t)
             taken += t["owns"]
             given[where] = given.get(where, 0) + 1
             if MA.SCREEN in (t.get("needs") or []):
@@ -2188,7 +2220,8 @@ class Loom:
 
     def next_steps(self, tix: dict, feats: list[dict], mp: dict | None = None, prog: dict | None = None) -> list[str]:
         nxt = []
-        for f in feats:
+        merged = CH.Log(self, tix).merged if any(f["done"] for f in CH.each(feats)) else {}
+        for f in CH.each(feats):
             if not f["approved"] and self.gate("plan_approval") and f["tickets"]:
                 nxt.append(f"human: approve plan for '{f['slug']}' → loom thread {f['slug']} --approve")
             if f.get("added"):
@@ -2197,12 +2230,15 @@ class Loom:
                 nxt.append(f"human: review {', '.join(f['provisional'])}, merged into {f['branch']} as Provisional → STATUS.md lists what each needs")
             if f["done"] and f.get("proof_step"):
                 nxt.append(f["proof_step"])
+            elif f["slug"] in merged:
+                continue
             elif f["done"] and not self.ws:
                 nxt.append(f"human: open a PR {f['branch']} → {self.c('git', 'base', 'main')}")
             elif f["done"]:  # one PR per repo the Feature changed, in that repo, to its own base
                 for r in self.feature_repos([tix[i] for i in f["tickets"] if tix[i]["state"] == "INTEGRATED"]):
                     nxt.append(f"human: open a PR in {r.name} ({workspace.origin(r) or 'no origin remote'}): "
                                f"{f['branch']} → {self.base_of(r)}  (cd {system.quote(r.path)})")
+        nxt += [f"human: {q}" for q in CH.questions(self, tix)]
         for t in tix.values():
             if t.get("note") and t["note"]["final"]:
                 nxt.append(f"collect: {t['id']}'s {t['note']['role']} has finished its note → loom collect {t['id']}")
@@ -2837,14 +2873,18 @@ def cmd_thread(loom: Loom, a) -> None:
         return
     by = ""
     if a.approve and leads.governed(loom):
-        shown = loom.tickets(feature)
+        shown = motif.planned(loom, feature)
         new = [f"{i} {shown[i].title}" + (f" ({why})" if why else "") for i, why in loom.waits_for_yes(shown).items()]
         what = f"Approve in '{feature}' in {loom.name}: {'; '.join(new)}?" if new else f"Approve '{feature}' in {loom.name} again?"
         by = leads.approver(loom, lambda: spool.ask(what) if spool.terminal() else None)
     with loom.lock():
-        tix = loom.tickets(feature)
-        if not tix:
+        if not loom.tickets(feature):
             raise LoomError(f"no Tickets under .orchestrator/features/{feature}/issues/")
+        fresh = not any(t.get("state") for t in loom.tickets(feature).values())
+        if wrong := CH.twice(loom, CH.feature_of(feature)) + CH.place(loom, loom.tickets(CH.feature_of(feature))):
+            print("\n".join(["thread: fix these before approval:"] + [f"  - {p}" for p in wrong]))
+            sys.exit(1)
+        tix = motif.planned(loom, feature)         # a finished Change isn't checked or approved again (ADR-0045)
         if by and {i: t.scope for i, t in tix.items()} != {i: t.scope for i, t in shown.items()}:
             raise LoomError(f"the Tickets of '{feature}' changed while the user was asked, so nothing was approved. Run it again")
         everything = loom.tickets()
@@ -2938,6 +2978,7 @@ def cmd_thread(loom: Loom, a) -> None:
 
         for n in tix:
             visit(n)
+        warnings += CH.circles(loom, feature, everything) + motif.hints(loom, feature, tix, comps, fresh)
         # parallel conflicts are fine (scheduler serialises them) but worth showing
         overlaps = [(x, y) for x in tix for y in tix if x < y and owns_overlap(tix[x].owns, tix[y].owns)]
         for w in warnings:
@@ -2949,18 +2990,21 @@ def cmd_thread(loom: Loom, a) -> None:
         if a.approve:
             live = {i: t.scope for i, t in tix.items() if t.state != "CANCELLED"}
             ids = {"tickets": list(live), "scope": live} if loom.name else {}   # only a Hub has Leads
-            loom.event("approve", None, feature=feature, **ids, **({"by": by} if by else {}))
+            changes = list(CH.groups(tix))
+            loom.event("approve", None, feature=feature, **ids, **({"changes": changes} if changes != [feature] else {}), **({"by": by} if by else {}))
             from_tasks = creel.approved(loom, live) if loom.gate("plan_approval") else []
             loom.rebuild()
+            if CH.running(loom):
+                print(f"  note: a run goes on. On the user's yes these can join it: loom treadle --add {feature}")
             print(f"approved '{feature}' ({len(tix)} Tickets)" + (f"; new in this yes: {'; '.join(new)}" if by and new else ""))
             print("".join(f"  task {x}\n" for x in from_tasks), end="")
         else:
             loom.rebuild(promote=not loom.gate("plan_approval"))
             print(f"'{feature}': {len(tix)} Tickets valid"
                   + ("" if loom.gate("plan_approval") else " (autonomous: no approval needed)"))
-            if feature in loom.approved_features() and (late := loom.waits_for_yes(tix)):
+            if set(CH.groups(tix)) & loom.approved_features() and (late := loom.waits_for_yes(tix)):
                 print(f"  {', '.join(i + (f' ({why})' if why else '') for i, why in sorted(late.items()))}: added or changed after the approval, waiting for the user's yes. {loom.how_yes(feature)}")
-        if (why := hubs.waits(loom, feature)):
+        if (why := next((w for k in CH.groups(tix) if (w := hubs.waits(loom, k))), "")):
             print(f"  note: it can't start yet: {why}")
         for x, y in overlaps:
             print(f"  note: {x} and {y} share files; they will run one after the other")
@@ -3147,7 +3191,7 @@ def cmd_pattern(loom: Loom, a) -> None:
         pf = pipeline_facts(loom)
         if pf["offer"]:
             print("pipeline · no CI yet; /weave offers a Pipeline Feature while planning (loom pipeline)")
-    for f in s["features"]:
+    for f in CH.each(s["features"]):
         n = len(f["tickets"])
         print(f"\n{f['slug']}  {'approved' if f['approved'] else 'NOT APPROVED'}  "
               f"{f['counts']['INTEGRATED']}/{n} integrated  [{f['branch']}]")
@@ -3530,11 +3574,11 @@ def cmd_checklist(loom: Loom, a) -> None:
     """The Release checklist for a Feature: Impact of its real diff, grouped Must / Should / FYI (ADR-0013)."""
     loom.require_orch()
     f = a.feature
-    if f not in loom.features():
+    if CH.feature_of(f) not in loom.features():
         raise LoomError(f"no Feature '{f}'; Features: {', '.join(loom.features()) or 'none'}")
     changed: list[str] = []
     heads = []
-    tix = [t for t in loom.tickets(f).values()]
+    tix = [t for t in loom.in_change(f).values()]
     if owe := [t.id for t in tix if t.get("provisional") and t.state == "INTEGRATED"]:
         raise LoomError(f"{', '.join(owe)} still wait{'s' if len(owe) == 1 else ''} for the user's review, so '{f}' isn't ready for a release checklist")
     for r in loom.feature_repos(tix):
@@ -3549,13 +3593,9 @@ def cmd_checklist(loom: Loom, a) -> None:
         print(f"checklist: {f} changes no files yet")
         return
     imp, m = impact_of(loom, [], changed)
-    spec = loom.orch / "features" / f / "spec.md"
-    title = f
-    if spec.exists():
-        mt = re.search(r"^#\s+(.+)$", T.read(spec), re.M)
-        title = mt.group(1).strip() if mt else f
+    title = CH.title(loom, f, tix) if tix else f
     flows = (loom.unravel_state(None) or {}).get("flows", [])
-    path = loom.orch / "features" / f / "release-checklist.md"
+    path = loom.orch / "features" / CH.feature_of(f) / "release-checklist.md"
     loom.ensure_gitignore()
     T.write(path, lenses.checklist_md(title, imp, m, flows, a.base or "base", "+".join(heads)))
     if loom.warped:
@@ -4705,7 +4745,7 @@ def reading_tokens(loom: Loom, t: Ticket, role: str) -> int:
     """What a brief makes its Session read before any code: the files it names, at 4 characters a token."""
     ref = {"implementer": "implementer.md", "test-author": "test-author.md", "reviewer": "reviewer.md",
            "prover": "prover.md"}.get(role, "implementer.md")
-    files = [t.path, loom.orch / "features" / t.feature / "spec.md", REFERENCE / ref]
+    files = [t.path, CH.to_read(loom, t.change), REFERENCE / ref]
     files += [Path(x) for x in guide_paths(loom, t).split(", ") if x]
     cps = loom.records("checkpoints", t)
     darns = [x for x in loom.records("verification", t) if x.name.endswith("-darn.md")]
@@ -4766,11 +4806,12 @@ def cmd_shuttle(loom: Loom, a) -> None:
     refuse_queued(loom, loom.ticket(a.id))
     with loom.dispatching(), loom.lock():
         t = loom.ticket(a.id)
-        if (why := hubs.waits(loom, t.feature)):   # --force doesn't get past it (ADR-0035)
+        if (why := hubs.waits(loom, t.change)):   # --force doesn't get past it (ADR-0035)
             raise LoomError(f"{t.id} can't start yet: {why}")
         loom.refuse_without_yes(t)                 # nor past this (ADR-0036)
         if (why := creel.waits(loom).get(t.id)):
             raise LoomError(f"{t.id} can't start yet: {why}")
+        loom.want = t.change
         s = loom.snapshot()
         c = loom.claim(t.id)
         again = a.force and t.state == "IN_PROGRESS" and c and c.get("by") == "loom"
@@ -4787,13 +4828,17 @@ def cmd_shuttle(loom: Loom, a) -> None:
         ready = loom.frontier(s["tickets"])
         if t.id in loom.waiting and not a.force:
             raise LoomError(f"{t.id} waits{' for a Machine' if loom.machines else ''}: {loom.waiting[t.id]}")
+        if t.change in loom.held:                  # nor past one Change at a time (ADR-0045)
+            raise LoomError(f"{t.id} can't start yet: {loom.held[t.change]}")
         if a.id and t.id not in ready and not a.force:
             raise LoomError(f"{t.id} is not on the frontier (dependencies, file overlap or concurrency); "
                             f"see `loom shuttle --frontier`")
         r = loom.repo_of(t)
-        loom.ensure_feature_branch(t.feature, r)
+        loom.ensure_feature_branch(t.change, r)
+        for line in CH.catch_up(loom, t.change, r):
+            print(f"note: {line}", file=sys.stderr)
         wt = loom.ticket_worktree(t)
-        loom.ensure_worktree(wt, loom.ticket_branch(t), loom.feature_branch(t.feature), r)
+        loom.ensure_worktree(wt, loom.ticket_branch(t), loom.feature_branch(t.change), r)
         role = "test-author" if needs_test_author(loom, s["tickets"][t.id]) else "implementer"
         avoid = loom.dispatched(t, ("implementer",)) if role == "test-author" else ("", "")
         d = plan_dispatch(loom, t, role, avoid)
@@ -4990,7 +5035,7 @@ def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", 
 def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path, d: Dispatch | None = None) -> str:
     cps = loom.records("checkpoints", t)
     darns = [p for p in loom.records("verification", t) if p.name.endswith("-darn.md")]
-    spec = loom.orch / "features" / t.feature / "spec.md"
+    spec = CH.to_read(loom, t.change)
     ref = REFERENCE / ("test-author.md" if role == "test-author" else "implementer.md")
     lines = [
         f"You are the {role} for Ticket {t.id} ({t.title}). You have no other context: "
@@ -5212,7 +5257,8 @@ def cmd_pick(loom: Loom, a) -> None:
         if c and loom.claim_live(c) and c["agent"] != loom.agent and c.get("by") != "loom":
             raise LoomError(f"{t.id} is claimed by {c['agent']} (last beat {ago(c['beat'])})")
         if t.state != "IN_PROGRESS":
-            if (why := hubs.waits(loom, t.feature) or creel.waits(loom).get(t.id)):
+            tix = loom.snapshot()["tickets"]
+            if (why := hubs.waits(loom, t.change) or creel.waits(loom).get(t.id) or CH.Turn(loom, tix, t.change).why_not(tix[t.id])):
                 raise LoomError(f"{t.id} can't start yet: {why}")
         loom.refuse_without_yes(t)                 # whatever State its file says: a Ticket really started is on record
         if t.state != "IN_PROGRESS":
@@ -5232,7 +5278,7 @@ def git_facts(loom: Loom, t: Ticket) -> str:
     wt = loom.ticket_worktree(t)
     if not wt.exists():
         return "_worktree missing_"
-    fb = loom.feature_branch(t.feature)
+    fb = loom.feature_branch(t.change)
     head = git(wt, "rev-parse", "--short", "HEAD", check=False)
     status = git(wt, "status", "--short", check=False) or "(clean)"
     stat = git(wt, "diff", "--stat", f"{fb}...HEAD", check=False) or "(no commits yet)"
@@ -5376,13 +5422,13 @@ def collect_work(loom: Loom, t: Ticket, ended: bool = False) -> str:
         return f"{t.id}: still working" + (f" ({first})" if first else " (no note yet)")
     wt = loom.ticket_worktree(t)
     dirty = unsaved(loom, t)
-    commits = int(git(wt, "rev-list", "--count", f"{loom.feature_branch(t.feature)}..HEAD", check=False) or 0) \
+    commits = int(git(wt, "rev-list", "--count", f"{loom.feature_branch(t.change)}..HEAD", check=False) or 0) \
         if wt.exists() else 0
     said, wrong = [], ""
     if kind == "done" and role == "implementer" and not dirty and wt.exists():
         text, said, wrong = record_block(loom, t, text)
         if said:
-            commits = int(git(wt, "rev-list", "--count", f"{loom.feature_branch(t.feature)}..HEAD", check=False) or 0)
+            commits = int(git(wt, "rev-list", "--count", f"{loom.feature_branch(t.change)}..HEAD", check=False) or 0)
     if kind == "working":
         body = (f"## Summary\nThe Session ended without a final note. Last status: {first or 'none'}.\n\n" + text)
         say = (f"{t.id} stopped without finishing: its Session ended without a final note"
@@ -5479,7 +5525,7 @@ def loom_wrote(loom: Loom, t: Ticket, path: str) -> bool:
     """Every commit on the Ticket's branch that touches this file is one loom made, so it isn't out of scope."""
     shas = {(e.get("data") or {}).get("commit") for e in loom.events()[0]
             if e.get("ticket") == t.id and e.get("ev") in {"weft", "accept"}} - {None, ""}
-    touched = git(loom.ticket_worktree(t), "log", "--format=%H", f"{loom.feature_branch(t.feature)}..HEAD", "--", path,
+    touched = git(loom.ticket_worktree(t), "log", "--format=%H", f"{loom.feature_branch(t.change)}..HEAD", "--", path,
                   check=False).split() if shas else []
     return bool(touched) and set(touched) <= shas
 
@@ -5491,7 +5537,7 @@ def ticket_state(loom: Loom, t: Ticket) -> "areas.State | None":
 
 def ticket_decisions(loom: Loom, t: Ticket, st: "areas.State") -> list[tuple["areas.Entry", "areas.Entry | None"]]:
     """(entry, how the Feature branch has it) for each Decision this Ticket adds or whose status it changes."""
-    was = {(e.key, e.ident): e for e in areas.entries_at(loom.repo_of(t).path, loom.feature_branch(t.feature), bodies=True)}
+    was = {(e.key, e.ident): e for e in areas.entries_at(loom.repo_of(t).path, loom.feature_branch(t.change), bodies=True)}
     out = []
     for a in st.areas:
         for e in a.entries:
@@ -5540,8 +5586,8 @@ def places(loom: Loom) -> list[tuple[str, Ticket | None, Path]]:
     """Where a proposal can wait: this checkout, then each Feature branch's worktree, then each open Ticket's."""
     out: list[tuple[str, Ticket | None, Path]] = [("this checkout", None, loom.root)]
     tix = loom.tickets()
-    for f in loom.features():
-        for r in loom.feature_repos([t for t in tix.values() if t.feature == f]):
+    for f, ts in CH.groups(tix).items():
+        for r in loom.feature_repos(ts):
             iw = loom.integration_worktree(f, r)
             if iw.exists():
                 out.append((loom.feature_branch(f), None, iw))
@@ -5682,7 +5728,7 @@ def weft_answer(loom: Loom, wanted: list[str], yes: bool, note: str) -> None:
                 loom.move(t, "VERIFIED", "a person answered its Decisions")
                 said.append(f"{t.id} is VERIFIED: loom bind {t.id}")
         said += U.decided(loom, sys.modules[__name__])
-        for f in {t.feature for t in loom.tickets().values() if t.state == "INTEGRATED"}:
+        for f in sorted({t.change for t in loom.tickets().values() if t.state == "INTEGRATED"}):
             said += file_tickets(loom, f)
         loom.rebuild(promote=False)
     print("\n".join(said + [f"  {x}" for x in out]))
@@ -5691,10 +5737,10 @@ def weft_answer(loom: Loom, wanted: list[str], yes: bool, note: str) -> None:
 def file_tickets(loom: Loom, feature: str) -> list[str]:
     """When a Feature's last Ticket is integrated or cancelled, copy each Ticket into its Area on the Feature branch
     (ADR-0029). The originals go once that branch reaches the checkout (`settle_filed`)."""
-    tix = loom.tickets(feature)
+    tix = loom.in_change(feature)
     if not tix or any(t.state not in {"INTEGRATED", "CANCELLED"} or t.get("provisional") for t in tix.values()) or loom.private:
         return []
-    have, out = loom.filed(feature), []
+    have, out = loom.filed(CH.feature_of(feature)), []
     by_repo: dict[str, list[Ticket]] = {}
     for t in tix.values():
         if t.id not in have:
@@ -5848,7 +5894,7 @@ def cmd_collect(loom: Loom, a) -> None:
 
 def changed_files(loom: Loom, t: Ticket) -> tuple[list[str], list[str], list[str]]:
     wt = loom.ticket_worktree(t)
-    rng = f"{loom.feature_branch(t.feature)}...HEAD"
+    rng = f"{loom.feature_branch(t.change)}...HEAD"
     changed = [l for l in git(wt, "diff", "--name-only", rng, check=False).splitlines() if l]
     deleted = [l for l in git(wt, "diff", "--name-only", "--diff-filter=D", rng, check=False).splitlines() if l]
     globs = loom.test_globs(loom.repo_of(t))
@@ -5896,10 +5942,10 @@ def cmd_inspect(loom: Loom, a) -> None:
             "",
             f"- Instructions: {REFERENCE / 'reviewer.md'}  (read first, follow exactly)",
             f"- Ticket: {t.path}",
-            f"- Feature spec: {loom.orch / 'features' / t.feature / 'spec.md'}",
+            f"- Feature spec: {CH.to_read(loom, t.change)}",
             f"- Worktree: {wt}",
             *repo_lines(loom, t), *context_lines(loom, loom.repo_of(t), t.owns, "reviewer"),
-            f"- Diff to review: git -C {system.quote(wt)} diff {loom.feature_branch(t.feature)}...HEAD",
+            f"- Diff to review: git -C {system.quote(wt)} diff {loom.feature_branch(t.change)}...HEAD",
             f"- Machine checks: {loom.round_path(t) if rnd else 'not run yet'}",
             *([f"- Implementer handover: {loom.records('handovers', t)[-1] if loom.records('handovers', t) else 'none'}"]
               if not B.applies(loom, t) or MA.SCREEN in t.needs else []),     # a breaking review judges the work, not its reasons
@@ -5998,9 +6044,11 @@ def answer_provisional(loom: Loom, t: Ticket, a) -> None:
     with loom.lock():
         if a.human == "pass":
             out.append(U.accept(loom, api, t, note, loom.agent))
-            out += file_tickets(loom, t.feature)
+            out += file_tickets(loom, t.change)
         elif a.undo:
             out += U.undo(loom, api, t, note)
+            if ks := CH.stop_above(loom, t.change, f"'{t.change}', from which the user took {t.id} out"):
+                out.append(f"stopped, since they rest on it: {', '.join(ks)}. What they ask: loom pattern")
         elif t.state == "VERIFIED":      # not merged yet: ordinary rework
             t.set_field("Provisional", None)
         else:
@@ -6201,11 +6249,11 @@ def cmd_bind(loom: Loom, a) -> None:
             raise LoomError(f"{t.id} is {t.state}; only VERIFIED Tickets can be bound")
         loom.refuse_without_yes(t)
         repo = loom.repo_of(t)
-        loom.ensure_feature_branch(t.feature, repo)
-        iw = loom.integration_worktree(t.feature, repo)
-        loom.ensure_worktree(iw, loom.feature_branch(t.feature), repo=repo)
+        loom.ensure_feature_branch(t.change, repo)
+        iw = loom.integration_worktree(t.change, repo)
+        loom.ensure_worktree(iw, loom.feature_branch(t.change), repo=repo)
         branch = loom.ticket_branch(t)
-        if (taken := areas.merge_clashes(repo.path, branch, loom.feature_branch(t.feature), [loom.base_of(repo)])):
+        if (taken := areas.merge_clashes(repo.path, branch, loom.feature_branch(t.change), [loom.base_of(repo)])):
             rows = [f"{x['id']} {x['title']} (`{x['file']}`) is taken by {x['taken']} → use {x['free']}" for x in taken]
             rework_without_penalty(loom, t, f"Merging `{branch}` would give one Decision id to two Decisions (ADR-0028). "
                                    "On this branch, renumber each one and every mention of it, then re-run Verify:\n\n"
@@ -6216,8 +6264,8 @@ def cmd_bind(loom: Loom, a) -> None:
         r = run(["git", "merge", "--no-ff", "--no-commit", branch], iw, check=False)
         if r.returncode != 0:
             run(["git", "merge", "--abort"], iw, check=False)
-            note = (f"Merging `{branch}` into `{loom.feature_branch(t.feature)}` conflicts. "
-                    f"Rebase your branch onto `{loom.feature_branch(t.feature)}`, resolve, re-run Verify.\n\n"
+            note = (f"Merging `{branch}` into `{loom.feature_branch(t.change)}` conflicts. "
+                    f"Rebase your branch onto `{loom.feature_branch(t.change)}`, resolve, re-run Verify.\n\n"
                     f"```\n{tail(r.stdout + r.stderr, 20)}\n```")
             rework_without_penalty(loom, t, note)
             loom.rebuild()
@@ -6240,7 +6288,7 @@ def cmd_bind(loom: Loom, a) -> None:
             if rc != 0:
                 run(["git", "merge", "--abort"], iw, check=False)
                 loom.stack_down(iw, repo, t.id)
-                note = (f"After merging into `{loom.feature_branch(t.feature)}`, {'the suite' if cmd in suite else 'what was built on ' + t.get('fixes')} fails on `{cmd}`:\n\n"
+                note = (f"After merging into `{loom.feature_branch(t.change)}`, {'the suite' if cmd in suite else 'what was built on ' + t.get('fixes')} fails on `{cmd}`:\n\n"
                         f"```\n{out}\n```")
                 rework_without_penalty(loom, t, note)
                 loom.rebuild()
@@ -6252,7 +6300,7 @@ def cmd_bind(loom: Loom, a) -> None:
             raise LoomError(r.stderr or r.stdout)
         sha = git(iw, "rev-parse", "--short", "HEAD")
         where = f" in {repo.name}" if loom.ws else ""
-        loom.move(t, "INTEGRATED", f"merged into {loom.feature_branch(t.feature)}{where} @ {sha}", commit=sha)
+        loom.move(t, "INTEGRATED", f"merged into {loom.feature_branch(t.change)}{where} @ {sha}", commit=sha)
         # stacks stop before their worktrees go, and never with -v: volumes keep their data (ADR-0025)
         after = loom.stack_down(iw, repo, t.id) + loom.stack_down(loom.ticket_worktree(t), repo, t.id)
         with contextlib.suppress(LoomError):
@@ -6261,9 +6309,9 @@ def cmd_bind(loom: Loom, a) -> None:
             after += leave_machines(loom, t)
             outpost.send_latest(loom, sys.modules[__name__], t)
         after += bind_cleanup(loom, t)
-        after += file_tickets(loom, t.feature)
+        after += file_tickets(loom, t.change)
         loom.rebuild()
-    print(f"{t.id} INTEGRATED into {loom.feature_branch(t.feature)}{where} @ {sha}")
+    print(f"{t.id} INTEGRATED into {loom.feature_branch(t.change)}{where} @ {sha}")
     for n in after:
         print(f"  {n}")
 
@@ -6379,7 +6427,7 @@ def cmd_cut(loom: Loom, a) -> None:
         loom.move(t, "CANCELLED", a.reason)
         with contextlib.suppress(FileNotFoundError):
             loom.claim_path(t.id).unlink()
-        filed = file_tickets(loom, t.feature)
+        filed = file_tickets(loom, t.change)
         loom.rebuild()
     for x in filed:
         print(x)
@@ -6440,7 +6488,7 @@ def cmd_rethread(loom: Loom, a) -> None:
         report += [f"  {x}" for x in look_after_all(loom) + retry_left(loom)]
     with loom.lock():
         report += move_records(loom)
-        report += [f"  {x}" for x in settle_filed(loom)]
+        report += [f"  {x}" for x in settle_filed(loom) + motif.look(loom)]
         for t in loom.tickets().values():  # verdicts recorded by Reviewers and Provers in other Harnesses
             if t.state == "AWAITING_VERIFICATION" and decide(loom, t, loom.round(t)) == "VERIFIED":
                 loom.move(t, "VERIFIED", "machine checks and recorded verdicts passed")
@@ -6453,7 +6501,7 @@ def cmd_rethread(loom: Loom, a) -> None:
                 if wt.exists():
                     facts["uncommitted"] = len(git(wt, "status", "--porcelain", check=False).splitlines())
                     facts["commits"] = git(wt, "rev-list", "--count",
-                                           f"{loom.feature_branch(t.feature)}..HEAD", check=False) or "0"
+                                           f"{loom.feature_branch(t.change)}..HEAD", check=False) or "0"
                 cps = loom.records("checkpoints", t)
                 loom.move(t, "PAUSED", "Claim stale; session presumed ended", **facts)
                 with contextlib.suppress(FileNotFoundError):
@@ -6741,11 +6789,11 @@ def take_result(loom: Loom, t: Ticket, role: str, s: dict, m: MA.Machine, ended:
             d.mkdir(parents=True, exist_ok=True)
             (d / n).write_bytes(mail.raw(data))
     if r.get("conflict"):
-        out.append(f"{t.id}: {m.name} couldn't resolve its conflict with the newest {loom.feature_branch(t.feature)}: {', '.join(r['conflict'][:4])}")
+        out.append(f"{t.id}: {m.name} couldn't resolve its conflict with the newest {loom.feature_branch(t.change)}: {', '.join(r['conflict'][:4])}")
     if r.get("pull") and pulls.github(repo):
         with loom.lock():
             loom.event("pushed", None, repo=repo.name, branch=loom.ticket_branch(t), head=r["head"])
-            loom.event("pull", None, repo=repo.name, branch=loom.ticket_branch(t), base=loom.feature_branch(t.feature), url=r["pull"], of=t.id)
+            loom.event("pull", None, repo=repo.name, branch=loom.ticket_branch(t), base=loom.feature_branch(t.change), url=r["pull"], of=t.id)
         out.append(f"{t.id}: pull request {r['pull']}")
     elif r.get("pull_why"):
         out.append(f"{t.id}: {m.name} couldn't open its pull request ({r['pull_why']}); this computer does")
@@ -7034,7 +7082,7 @@ def make_ready(loom: Loom, t: Ticket, d: Dispatch, wt: Path, text: str) -> str:
                    key=lambda s: s.get("dispatched", ""), default={})
         fetch_work(loom, t, m, last.get("pushed", ""))
     d.pushed = git(wt, "rev-parse", "HEAD")
-    heads = [b for b in dict.fromkeys([loom.base_of(repo), loom.feature_branch(t.feature)]) if loom.branch_exists(b, repo)]
+    heads = [b for b in dict.fromkeys([loom.base_of(repo), loom.feature_branch(t.change)]) if loom.branch_exists(b, repo)]
     if m.windows:
         MA.send_commits(repo.path, m, clone, {**{f"refs/heads/{b}": git(repo.path, "rev-parse", f"refs/heads/{b}") for b in heads},
                                               MA.incoming(branch): git(repo.path, "rev-parse", f"refs/heads/{branch}")})
@@ -7141,7 +7189,7 @@ def start_there(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: P
 
 def left_item(loom: Loom, t: Ticket, m: MA.Machine, rwt: str, refs: list[str]) -> dict:
     repo = loom.repo_of(t)
-    stack = bool(loom.c("runtime", "isolate", True)) and bool(loom.compose_of(loom.integration_worktree(t.feature, repo)))
+    stack = bool(loom.c("runtime", "isolate", True)) and bool(loom.compose_of(loom.integration_worktree(t.change, repo)))
     return {"machine": m.name, "hc": m.hc, "refs": refs, "there": rwt, "name": loom.ticket_worktree(t).name, "clone": MA.clone_rel(repo.path),
             "stack": loom.project_of(loom.ticket_worktree(t), repo) if stack else ""}
 
@@ -7487,9 +7535,9 @@ def can_fail(loom: Loom, t: Ticket, cmds: list[str], expect_pass: set[str], file
     r, branch = loom.repo_of(t), loom.ticket_branch(t)
     present = [f for f in files if run(["git", "cat-file", "-e", f"{branch}:{f}"], r.path, False).returncode == 0]
     if (m := checker(loom, t)):
-        return can_fail_result(run_there(loom, m, cmds, loom.ticket_worktree(t), r, git(r.path, "rev-parse", loom.feature_branch(t.feature)),
+        return can_fail_result(run_there(loom, m, cmds, loom.ticket_worktree(t), r, git(r.path, "rev-parse", loom.feature_branch(t.change)),
                                          "can-fail", (branch, present), t), present, expect_pass)
-    with apart(loom, t, "--can-fail", loom.feature_branch(t.feature)) as wt:
+    with apart(loom, t, "--can-fail", loom.feature_branch(t.change)) as wt:
         if present:
             git(wt, "checkout", branch, "--", *present)
         checks = run_cmds(loom, cmds, wt, r)
@@ -7527,7 +7575,7 @@ def prover_brief(loom: Loom, t: Ticket, wt: Path, agent: str, d: Dispatch | None
         "",
         f"- Instructions: {REFERENCE / 'prover.md'}  (read first, follow exactly)",
         f"- Ticket: {t.path}",
-        f"- Feature spec: {loom.orch / 'features' / t.feature / 'spec.md'}",
+        f"- Feature spec: {CH.to_read(loom, t.change)}",
         f"- Worktree (work only here): {wt}",
         f"- Branch: {loom.ticket_branch(t)}",
         *repo_lines(loom, t), *context_lines(loom, loom.repo_of(t), t.owns, "prover"),
@@ -7619,8 +7667,8 @@ def inspect_feature(loom: Loom, a) -> None:
     """Once every Ticket is integrated: re-run each Proof on weave/<slug> (free), plus the opted-in journey.
 
     In a workspace each repo the Feature changed has its own weave/<slug>, and each Proof re-runs in its Ticket's repo."""
-    slug = a.feature
-    tix = loom.tickets(slug)
+    slug = a.feature          # a Change's key (ADR-0045): with one Change, the Feature's name
+    tix = loom.in_change(slug)
     if not tix:
         raise LoomError(f"no Tickets in '{slug}'")
     left = [t.id for t in tix.values() if t.state not in {"INTEGRATED", "CANCELLED"}]
@@ -7645,13 +7693,13 @@ def inspect_feature(loom: Loom, a) -> None:
         if a.brief:
             loom.refuse_new_session()   # the journey Prover is a Session too
             if not journey:
-                raise LoomError(f"'{slug}' has no journey (**Journey:** in its spec.md)")
+                raise LoomError(f"'{slug}' has no journey (**Journey:** in its {CH.spec(loom, slug).name})")
             iw = iws[jr.name][1]
             if "journey_start" not in rec:
                 rec["journey_start"] = git(iw, "rev-parse", "HEAD")
                 T.write(rec_path, json.dumps(loom.clean_obj(rec), indent=2) + "\n")
                 loom.event("prover", None, feature=slug, journey=True)
-            spec = loom.orch / "features" / slug / "spec.md"
+            spec = CH.spec(loom, slug)
             agent = f"prover-{slug}-journey"
             where = (f"inside Journey owns ({', '.join(jowns)})" if jowns else
                      f"matching a test glob ({', '.join(loom.test_globs(jr))})")
@@ -8481,6 +8529,11 @@ def cmd_treadle(loom: Loom, a) -> None:
         raise LoomError(str(exc)) from None
 
 
+def cmd_motif(loom: Loom, a) -> None:
+    """Features that last: their pages, Components and Changes (ADR-0045)."""
+    motif.command(loom, sys.modules[__name__], a)
+
+
 def cmd_skein(loom: Loom, a) -> None:
     """Each Harness with a profile: its Allowance now. Asking costs no tokens."""
     loom.require_warped()
@@ -8561,9 +8614,10 @@ def hub_facts(loom: Loom) -> dict:
         tix, ok = list(k.tickets().values()), k.approved_features()
         n = {s: sum(t.state == s for t in tix) for s in STATES}
         feats = [f for f in k.features() if any(t.feature == f for t in tix)]
-        waiting_plan = [f for f in feats if f not in ok and k.gate("plan_approval")]
+        rounds = CH.groups({t.id: t for t in tix})             # a yes is for one Change (ADR-0045)
+        waiting_plan = [f for f in rounds if f not in ok and k.gate("plan_approval")]
         no_yes = k.waits_for_yes({t.id: t for t in tix})
-        added = {f: x for f in feats if f in ok and (x := [t.id for t in tix if t.feature == f and t.id in no_yes])}
+        added = {f: x for f, ts in rounds.items() if f in ok and (x := [t.id for t in ts if t.id in no_yes])}
         p = k.paused()
         recs.append({"name": r.name, "path": r.prefix, "features": len(feats), "tickets": len(tix), "counts": n,
                      "unapproved": waiting_plan, "added": [i for x in added.values() for i in x], "paused": pause_line(p) if p else "", "seats": seat_facts(k),
@@ -8571,7 +8625,7 @@ def hub_facts(loom: Loom) -> dict:
         there = f"(cd {system.quote(r.path)})"
         nxt += [f"human: {r.name}: approve plan for '{f}' → loom thread {f} --approve  {there}" for f in waiting_plan]
         nxt += [f"human: {r.name}: approve {', '.join(x)}, added or changed after the approval of '{f}' → loom thread {f} --approve  {there}" for f, x in added.items()]
-        todo = [t.id for t in tix if t.state in DISPATCHABLE | {"VERIFIED", "AWAITING_VERIFICATION"} and t.id not in no_yes and not hubs.waits(k, t.feature)]
+        todo = [t.id for t in tix if t.state in DISPATCHABLE | {"VERIFIED", "AWAITING_VERIFICATION"} and t.id not in no_yes and not hubs.waits(k, t.change)]
         if todo and not p:
             nxt.append(f"{r.name}: {len(todo)} Ticket{'s' if len(todo) != 1 else ''} can go on → /weave-run {there}")
     tasks = task_facts(loom)
@@ -8677,7 +8731,7 @@ def cmd_braid(loom: Loom, a) -> None:
             t.parts = [hubs.Part(p.repo, p.feature, [y for y in p.after if y != x]) for p in t.parts if p.repo != x]
         for x in a.part:
             repo, _, feature = x.partition("=")
-            if repo not in names or not hubs.SLUG_RE.fullmatch(feature):
+            if repo not in names or not CH.KEY.fullmatch(feature):
                 raise LoomError(f"--part takes REPO=FEATURE, with a repo of this Hub ({', '.join(names)}) and a Feature's name, not '{x}'")
             if (p := t.part(repo)):
                 p.feature = feature
@@ -8698,7 +8752,7 @@ def cmd_braid(loom: Loom, a) -> None:
             p, rec = t.part(a.merged), hubs.record_named(loom, a.merged)
             if not p or not rec:
                 raise LoomError(f"'{t.slug}' has no part in '{a.merged}'")
-            tix = rec.tickets(p.feature)
+            tix = rec.in_change(p.feature)
             if not tix or any(x.state not in {"INTEGRATED", "CANCELLED"} for x in tix.values()):
                 raise LoomError(f"{a.merged}'s Feature {p.feature} still has open Tickets, so it can't be merged yet")
             rec.event("merged", None, feature=p.feature, said="the user")
@@ -9017,7 +9071,7 @@ def resume_checks(loom: Loom, pause: dict | None) -> list[str]:
                 elif old[b] != cur[b]:
                     tid = ticket_of_branch(b)
                     shown = recs[repo].mark(tid) if tid and repo in recs else tid
-                    if (tid and shown in had) or (not tid and b.removeprefix("weave/") in bound_in.get(repo, bound)):
+                    if (tid and shown in had) or (not tid and CH.feature_of(b.removeprefix("weave/")) in bound_in.get(repo, bound)):
                         continue   # its own Session, or a bind
                     out.append(f"branch {b}{where} moved since the pause ({old[b]} → {cur[b]}), not by loom")
         for repo, n in dirty_counts(loom).items():
@@ -9236,6 +9290,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("thread"); p.add_argument("feature", nargs="?"); p.add_argument("--approve", action="store_true")
     p.add_argument("--proofs", action="store_true"); p.add_argument("--stops", action="store_true", help="where a run could need the user")
     p.add_argument("--suggested", nargs="?", const="", metavar="S1", help="faults a Reviewer found outside its Ticket"); p.add_argument("--done", metavar="WHY")
+    p = sp.add_parser("motif"); p.add_argument("feature", nargs="?")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--find", nargs="+", metavar="COMPONENT|PATH|WORD", help="which Features are there already")
+    g.add_argument("--components", metavar="A,B", help="the user confirmed them"); g.add_argument("--now", metavar="FILE", help="what it does now")
+    g.add_argument("--idea", metavar="TEXT"); g.add_argument("--join", nargs="+", metavar="FEATURE", help="only on the user's yes")
+    g.add_argument("--apart", nargs="+", metavar="FEATURE", help="the user says these don't belong together")
+    g.add_argument("--pull", metavar="URL"); g.add_argument("--merged", action="store_true", help="the user says it is merged")
+    g.add_argument("--reject", metavar="WHY", help="the user rejects a built Change"); g.add_argument("--keep", action="store_true", help="go on with a stopped Change")
     p = sp.add_parser("pattern"); p.add_argument("--json", action="store_true"); p.add_argument("--component")
     p = sp.add_parser("tapestry"); p.add_argument("--open", action="store_true")
     p.add_argument("--show", action="store_true"); p.add_argument("--no-launch", action="store_true")
@@ -9297,6 +9359,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--start", choices=("now", "week")); g.add_argument("--stop", action="store_true")
     g.add_argument("--timer", action="store_true", help="start the run's timer again, when the system dropped it")
     g.add_argument("--attack", action="store_true", help="one Session looks for what would make the run fail")
+    g.add_argument("--add", action="store_true", help="approved Tickets join the run that goes on"); p.add_argument("--next", action="store_true", help="with --add: before the others")
     g.add_argument("--rule", metavar="KEY=VALUE"); g.add_argument("--step", action="store_true")
     p.add_argument("--root", metavar="DIR", help="with --step, which the timer runs: the project")
     p.add_argument("--until", metavar="TIME"); p.add_argument("--yes", action="store_true")
@@ -9364,6 +9427,7 @@ COMMANDS = {
     "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect, "tie": cmd_tie, "workspace": cmd_workspace,
     "frame": cmd_frame, "ply": cmd_ply, "creel": cmd_creel, "weft": cmd_weft, "migrate": cmd_migrate,
     "spool": cmd_spool, "braid": cmd_braid, "seat": cmd_seat, "lead": cmd_lead, "skein": cmd_skein, "watch": cmd_watch, "treadle": cmd_treadle,
+    "motif": cmd_motif,
 }
 
 

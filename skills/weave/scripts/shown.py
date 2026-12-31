@@ -56,7 +56,7 @@ def why_not(app: str, harness: str, paid: bool = False, builds: bool = False) ->
         return f"{name} hasn't passed weave's test on {system.TITLE}"
     if app == "claude":
         return "only Claude Code has background sessions of its own" if harness != "claude-code" else "they can't be held to an amount" if paid else ""
-    if not H.host_running(app):
+    if not (H.host_running(app) or H.host_running(app)):          # a busy computer can miss the first answer (seen 2026-12-31)
         return f"{name} isn't open"
     if app == "herdr":
         return ""

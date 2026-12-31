@@ -42,7 +42,7 @@ class RejoinCase(SpoolCase):
         super().setUp()
         for k in [k for k in self.env if k in hubs.SESSION_VARS or k == "CLAUDE_PID"]:      # the tests' own Session isn't one of these copies'
             del self.env[k]
-        self.env.update(self.ME)
+        self.env.update(self.ME, TEST_BEFORE_V32="1")        # the copies hold work on two Features, as v0.31 left them
         made = quick.scratch() / f"rejoin-{type(self).__name__}"
         if not made.exists():
             self.part()

@@ -759,7 +759,7 @@ def plan_files(loom) -> list[str]:
     root, out = loom.root, set()
     for rec in loom.every_record()[1:]:      # each Child repo's own record (ADR-0035), by its path in the project
         out |= {(rec.root / f).relative_to(root).as_posix() for f in plan_files(rec)}
-    for g in ("weave-map.md", "PROGRESS.md", "features/*/spec.md", "features/*/issues/*.md", "lead-note*.md", *(["tasks/*.md", "leads/*.md"] if loom.split else [])):
+    for g in ("weave-map.md", "PROGRESS.md", "features/*/spec.md", "features/*/change-*.md", "features/*/feature.md", "features/*/issues/*.md", "lead-note*.md", *(["tasks/*.md", "leads/*.md"] if loom.split else [])):
         out |= {p.relative_to(root).as_posix() for p in loom.orch.glob(g)}
     for p in external.tracker_plans(root):
         out |= {t["path"] for t in p["tickets"]} | {f"{p['path']}/map.md"}

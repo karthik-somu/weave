@@ -21,6 +21,7 @@ from pathlib import Path
 
 import areas
 import breaking
+import changes as CH
 import hubs
 import pulls
 import spool
@@ -175,7 +176,7 @@ def waits(rec) -> dict[str, str]:
                     out[tid] = f"{r.mark(t.id)} comes first, which only the user can do: {t.part}"
                 elif rec.gate("plan_approval"):
                     ok = rec.approved_features() if ok is None else ok
-                    if n.live[i].feature not in ok:
+                    if n.live[i].change not in ok:
                         out.setdefault(tid, f"it comes from {r.mark(t.id)}, and the user hasn't approved its plan yet")
     return out
 
@@ -222,11 +223,8 @@ def tickets_of(rec) -> dict:
 
 
 def by_feature(tix: dict) -> dict[str, list]:
-    """What is merged as a whole: today a Feature, with its branch and pull request."""
-    out: dict[str, list] = {}
-    for t in tix.values():
-        out.setdefault(t.feature, []).append(t)
-    return out
+    """What is merged as a whole: a Change, with its branch and pull request (ADR-0045). A Feature's first has its name."""
+    return CH.groups(tix)
 
 
 def refs(path: Path) -> dict[str, str]:
@@ -248,10 +246,10 @@ def unmerged(rec, tix: dict) -> list[dict]:
     for e in rec.events()[0]:
         d = e.get("data") or {}
         if e.get("ev") == "transition" and d.get("to") == "INTEGRATED" and (t := tix.get(e.get("ticket"))):
-            last[t.feature, t.repo if rec.ws and not rec.split else ""] = d.get("commit") or ""
-            said.discard(t.feature)          # the user's word covers what was integrated when they gave it
-        elif e.get("ev") == "merged":
-            said.add(d.get("feature"))
+            last[t.change, t.repo if rec.ws and not rec.split else ""] = d.get("commit") or ""
+            said.discard(t.change)          # the user's word covers what was integrated when they gave it
+        elif e.get("ev") in ("merged", "change-merged", "change-rejected"):      # one that was rejected isn't waited for either
+            said.add(d.get("change") or d.get("feature"))
     p = rec.orch / "merged.json"
     try:
         kept = T.load_json(p)
@@ -291,7 +289,7 @@ def ticket_rows(rec, api, tix: dict, held: dict[str, str]) -> list[dict]:
         new = [t.id for t in left if t.id in late] if f in ok else []
         if left and (f not in ok or new):
             what = f"Approve {', '.join(new)}, added or changed since your last yes to '{f}'" if new else f"Approve the plan of '{f}' ({hubs.many(len(left), 'Ticket')})"
-            out.append(row("you", "plan", f, what, "waits for your yes", f"loom thread {f} --approve"))
+            out.append(row("you", "plan", f, what, "waits for your yes", f"loom thread {CH.feature_of(f)} --approve"))
     for t in tix.values():
         owes = t.get("provisional")
         if owes and t.state in ("VERIFIED", "INTEGRATED") and ("review" in owes or "sign-off" in owes):

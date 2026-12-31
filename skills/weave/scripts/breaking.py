@@ -409,6 +409,7 @@ def argv_for(p, model: str, root: Path | str, settings: Path | None = None) -> l
 
 def attack(loom, api, features: list[str]) -> None:
     """`loom treadle --attack [features…]`: run it now and keep what it says."""
+    import changes as CH
     import unattended as U
     if not loom.gate(GATE):
         raise api.LoomError(f"the plan attack is switched off ([gates] {GATE} = false)")
@@ -416,10 +417,10 @@ def attack(loom, api, features: list[str]) -> None:
     tix, about = {}, []
     for rec in loom.every_record():
         for i, t in rec.tickets().items():
-            if t.state not in U.FINAL and (not features or t.feature in features or rec.mark(t.feature) in features):
+            if t.state not in U.FINAL and (not features or {t.feature, t.change, rec.mark(t.feature), rec.mark(t.change)} & set(features)):
                 tix[rec.mark(i)] = t.scope
                 about.append(f"- {rec.mark(i)} {t.title}: {t.path}" + (f" (needs {', '.join(t.deps)})" if t.deps else ""))
-        about += [f"- spec of {rec.mark(f)}: {s}" for f in rec.features() if any(x.startswith(f"{rec.mark(f)}/") for x in tix) and (s := rec.orch / "features" / f / "spec.md").exists()]
+        about += [f"- spec of {rec.mark(f)}: {s}" for f, ts in CH.groups(rec.tickets()).items() if any(rec.mark(t.id) in tix for t in ts) and (s := CH.spec(rec, f)).exists()]
     if not tix:
         raise api.LoomError("no open Ticket to look at" + (f" in {', '.join(features)}" if features else ""))
     why, now = [], time.time()

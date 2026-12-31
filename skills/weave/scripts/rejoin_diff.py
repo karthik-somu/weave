@@ -411,7 +411,7 @@ class Diff:
         """One side of a Ticket in a line: how far, its commits, its files, its last results."""
         t, out = x["t"], [x["t"].state]
         if x["sha"]:
-            fb = (side.repos[x["key"]]["refs"]).get("refs/heads/" + side.records[p].feature_branch(t.feature), "")
+            fb = (side.repos[x["key"]]["refs"]).get("refs/heads/" + side.records[p].feature_branch(t.change), "")
             start = self.git(x["key"], "merge-base", x["sha"], self.base_ref(x["key"], x["branch"]) or fb or x["sha"])
             merged = next((c for c, i in self.merges(side, x["key"], p) if i == t.id), "")
             if merged:

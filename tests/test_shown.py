@@ -139,7 +139,7 @@ class RunTests(Shown):
         for app, what in (("orca", ("terminal", "create")), ("herdr", ("run", "--bg"))):
             with self.subTest(app):
                 f = f"f{app}"
-                self.plan("Login form", feature=f)
+                self.plan(f"Login {app}", feature=f)
                 self.begin(app)
                 out = self.steps()
                 self.assertEqual(self.state(f"{f}/01")["state"], "INTEGRATED", out)
@@ -165,7 +165,7 @@ class RunTests(Shown):
                 ("", lambda: (self.ctl / "untrusted").touch(), "isn't trusted in Claude Code yet"))):
             with self.subTest(why):
                 broken()
-                self.plan("Login form", feature=f"f{n}")
+                self.plan(f"Login {n}", feature=f"f{n}")
                 self.begin(app)
                 out = self.steps()
                 self.assertIn(why, out)

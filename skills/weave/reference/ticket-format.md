@@ -43,6 +43,7 @@ A Ticket is Matt Pocock's local ticket (`# NN: Title`, `**What to build:**`, `**
 - **Verify: evidence**: write `**Verify:** evidence` in place of commands on a `computer-use` Ticket none of whose criteria ask for a file change, and leave Owns out. Its Test contract lines say what must be seen. A `DONE` note with evidence then needs no commits, and the Reviewer judges the evidence.
 - **Migrates** (written by `loom migrate --tickets`): `move` or `links`. The brief then gives the worker the one loom command that does the mechanical part.
 - **A Ticket in an Area** (`pattern` prints `areas ·`): Type `doc`, with Owns inside one Area's folder (`pricing/**`), so it is filed there when the Feature is done. In a `product` or `study` Area it is verified when the free Decision checks pass on its branch and the user has answered each Decision it proposed.
+- **Change** (loom writes it when you leave it out): which Change of its Feature the Ticket is in, a number. No line means the first. Write it only to plan two Changes at once ([changes.md](changes.md)).
 - **Blocked by**: Ticket numbers in this Feature (`01, 03`) or `<feature>/<NN>` across Features.
 - **Checks by Type** (`[verify] by_type = true`, the default): the Test contract needs at least one line for each Type listed. Start a line with its Type; an untagged line is a code test.
   - **code**: a test, as above, with the can-fail check.

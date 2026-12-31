@@ -50,6 +50,8 @@ if argv[:1] == ["app-server"]:
     sys.exit(0)
 if name == "codex" and argv[:1] != ["exec"]:
     sys.exit(1)
+if "--bg" in argv:                    # its background sessions have their own tests, in test_shown.py
+    sys.exit("no --bg here")
 text = sys.stdin.read()
 p = next((x for x in re.findall(r"((?:\b[A-Za-z]:)?[/\\].*?[/\\](?:[a-z-]+-)?issues[/\\-][^/\\\s]+\.md)", text) if Path(x).exists()), None)
 if p:
@@ -317,9 +319,10 @@ class RunTests(QueueCase):
         self.assertNotIn("lifted", self.step())                  # the Allowance is still used up
         self.assertEqual(len(self.calls()), 2)
         self.usage(short=0)                                      # an upgrade, or a reset by the provider
+        (self.ctl / "codex").write_text("100")
         out = self.step()
         self.assertIn("claude-code's limit has lifted early", out)
-        self.assertNotIn("codex's limit has lifted", out)        # that one can't be read, so it waits as before
+        self.assertNotIn("codex's limit has lifted", out)
         self.assertEqual([c["name"] for c in self.calls()[2:]], ["claude"])
         (self.ctl / "usage").write_text("no answer")             # a later start that can't read it doesn't wait again
         (self.home / ".weave/allowances.json").unlink()

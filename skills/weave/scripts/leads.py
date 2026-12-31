@@ -266,6 +266,7 @@ def looks(a) -> bool:
     if a.cmd == "draft":
         return not any(getattr(a, k) for k in DRAFT_WRITES) and (any(getattr(a, k) for k in DRAFT_LOOKS) or a.areas is not None or a.offers is not None)
     return a.cmd in LOOK or a.cmd == "shuttle" and a.frontier or a.cmd == "weft" and not a.file and a.accept is None and a.leave is None \
+        or a.cmd == "motif" and not any(getattr(a, k) for k in ("components", "now", "idea", "join", "apart", "pull", "merged", "reject", "keep")) \
         or a.cmd == "host" and not a.allow or a.cmd == "pipeline" and not a.decide or a.cmd == "creel" and not any(getattr(a, k) for k in CREEL_WRITES) or a.cmd == "selvage" and not a.write
 
 
@@ -284,7 +285,7 @@ def _named(loom, a) -> dict:
     ids = [x for x in [getattr(a, "id", None), *(getattr(a, "ids", None) or [])] if x]
     f = getattr(a, "feature", None)
     tix = loom.tickets() if ids or f else {}
-    return {i: t for i, t in tix.items() if i in ids or (f and t.feature == f)}
+    return {i: t for i, t in tix.items() if i in ids or (f and f in (t.feature, t.change))}
 
 
 def guard(loom, a, area_of) -> None:
