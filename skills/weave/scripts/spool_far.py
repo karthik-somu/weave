@@ -1309,6 +1309,101 @@ def op_id(q, _):
     return {"id": computer_id()}
 
 
+def _memory_bytes():
+    """Physical memory in bytes, or 0 when it can't be read. Works on macOS, Linux and Windows."""
+    if WINDOWS:
+        with contextlib.suppress(OSError, AttributeError, ImportError):
+            import ctypes
+            import ctypes.wintypes as W
+
+            class _Mem(ctypes.Structure):
+                _fields_ = [("length", W.DWORD), ("load", W.DWORD), ("phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64),
+                            ("page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("virt", ctypes.c_uint64),
+                            ("avail_virt", ctypes.c_uint64), ("avail_ext", ctypes.c_uint64)]
+
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            fn = k.GlobalMemoryStatusEx
+            fn.restype, fn.argtypes = W.BOOL, [ctypes.POINTER(_Mem)]
+            m = _Mem(length=ctypes.sizeof(_Mem))
+            if fn(ctypes.byref(m)) and m.phys > 0:
+                return int(m.phys)
+        return 0
+    if sys.platform == "darwin":
+        with contextlib.suppress(OSError, AttributeError, ImportError):
+            import ctypes
+            val = ctypes.c_uint64()
+            size = ctypes.c_size_t(ctypes.sizeof(val))
+            if ctypes.CDLL(None).sysctlbyname(b"hw.memsize", ctypes.byref(val), ctypes.byref(size), None, 0) == 0 and val.value > 0:
+                return int(val.value)
+        for exe in (shutil.which("sysctl"), "/usr/sbin/sysctl"):
+            if exe:
+                with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
+                    r = subprocess.run([exe, "-n", "hw.memsize"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+                    txt = decode(r.stdout).strip()
+                    if r.returncode == 0 and txt.isdigit():
+                        return int(txt)
+        return 0
+    with contextlib.suppress(OSError, ValueError):
+        with open("/proc/meminfo", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1]) * 1024
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        pages, size = os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and size > 0:
+            return pages * size
+    return 0
+
+
+def op_strength(q, _):
+    """This computer's system, processors, memory, Session limit, running Sessions and what is left of each Allowance."""
+    cpus = max(1, os.cpu_count() or 1)
+    total = _memory_bytes()
+    gb = max(1, round(total / (1024 ** 3))) if total and total > 0 else None
+    weave = os.path.join(os.path.expanduser("~"), ".weave")
+    own = load(os.path.join(weave, "limits.json")).get("sessions")
+    if isinstance(own, int) and not isinstance(own, bool) and own >= 1:
+        limit = own
+    elif gb and gb > 0:
+        limit = max(1, min(cpus // 2, int(gb) // 4, 6))
+    else:
+        limit = max(1, min(cpus // 2, 6))
+    busy_n, now_t = 0, time.time()
+    busy_dir = os.path.join(weave, "busy")
+    for name in sorted(os.listdir(busy_dir)) if os.path.isdir(busy_dir) else []:
+        if not name.endswith(".json"):
+            continue
+        d = load(os.path.join(busy_dir, name))
+        with contextlib.suppress(KeyError, TypeError, ValueError):
+            if d["until"] > now_t and (d["root"] == "helper" or os.path.isdir(d["root"])):
+                busy_n += max(0, int(d["sessions"]))
+    allowances = {}
+    for h, entry in load(os.path.join(weave, "allowances.json")).items():
+        if not isinstance(h, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,30}", h) or not isinstance(entry, dict):
+            continue
+        last = entry.get("last")
+        if not isinstance(last, dict):
+            continue
+        wins = []
+        for w in last.get("windows") or []:
+            if not isinstance(w, dict):
+                continue
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                mins, used, resets = int(w["minutes"]), float(w["used"]), float(w.get("resets") or 0)
+                if mins > 0:
+                    left = round(max(0.0, min(100.0, 100.0 - used)), 1)
+                    scope = re.sub(r"[^A-Za-z0-9 ._-]+", "", str(w.get("scope") or ""))[:30]
+                    wins.append({"minutes": mins, "left": left, "resets": resets, "scope": scope})
+        if wins or last.get("refused"):
+            at_ts = 0.0
+            with contextlib.suppress(TypeError, ValueError):
+                at_ts = float(last.get("at") or 0)
+            allowances[h] = {"windows": wins, "at": at_ts, "refused": bool(last.get("refused"))}
+    return {"system": platform.system(), "cpus": cpus, "memory_gb": gb, "limit": limit, "busy": busy_n, "allowances": allowances}
+
+
 # ---------------------------------------------------------------- Docker volumes
 
 def docker(*args, **kw):
