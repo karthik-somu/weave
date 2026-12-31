@@ -136,7 +136,7 @@ _ROWS = [
     ("tasks merged", "creel --merged", "FEATURE", "this Feature is merged", USER),
     ("tasks in-git", "creel --in-git", "on|off", "may git have the tasks that were added?", USER),
 
-    ("review plan", "thread", "[FEATURE]", "check the plan of a Feature"),
+    ("review plan", "thread", "FEATURE", "check the plan of a Feature"),
     ("--approve", "", "say yes to it"),
     ("--proofs", "", "which Tickets could be proved by running the product, and what that costs"),
     ("--stops", "", "where an autorun could need the user"),

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import quick
 from quick import RUN_LOOM
@@ -250,6 +251,78 @@ class ModuleTests(NamesCase):
         self.assertEqual((r.returncode, r.stdout), (2, ""))
         self.assertIn("only the user", r.stderr)
         self.assertEqual(self.run_("pattern", **own).returncode, 0)
+
+
+class UserOnlyTests(NamesCase):
+    """What only the user may run: the command that has the guard says no, whichever name was typed."""
+    MORE = {"settings secrets on": ["--yes"], "settings secrets off": ["--yes"], "settings secrets try": ["--yes"], "settings secrets tests": ["--also", "make check", "--yes"],
+            "copies move --go": ["--to", "mini"], "copies join --go": ["--to", "mini"], "computers --pair": ["--through", "herdr"]}
+
+    def ready(self) -> None:
+        """A project in which each of these commands has something to do, so that only the guard is in its way."""
+        quick.fake_bin(quick.bin_of(self.env), "claude")
+        (self.repo / ".env").write_text("TOKEN=made-up\n")
+        (self.repo / ".gitignore").write_text(".env\n")
+        cfg = self.repo / ".orchestrator" / "config.toml"
+        cfg.write_text(cfg.read_text() + "\n[machine.mini]\nhelper = true\n")
+        (self.repo / ".orchestrator" / "copies.json").write_text(json.dumps({"copies": [{"name": "mini", "to": "mini", "folder": "/x", "id": "1", "refreshed": "today"}]}))
+        pair = self.base / "a home" / ".weave" / "helper" / "pair.json"
+        pair.parent.mkdir(parents=True, exist_ok=True)
+        pair.write_text(json.dumps({"code": "made-up", "way": "folder", "places": ["/x"], "name": "this computer"}))
+
+    def hidden(self, on: bool) -> None:
+        with mock.patch.dict(os.environ, {**quick.home(self.base / "a home"), "WEAVE_ROLE": "orchestrator"}):
+            d = L.selvage.project(L.Loom(self.repo))
+            L.hidden.save({**d, "on": on, "files": [".env"], "commands": []})
+
+    def tail(self, r) -> tuple[list[str], list[str]]:
+        new, old = typed(r)
+        more = self.MORE.get(r.words, [])
+        if r.words.startswith("computers -"):
+            new, old = [x.replace("some machine", "mini") for x in new], [x.replace("some machine", "mini") for x in old]
+        if r.words == "copies remove --gone":
+            new, old = [x.replace("some remove", "mini") for x in new], [x.replace("some remove", "mini") for x in old]
+        new, old = (["claude-code" if x == "some try" else x for x in y] for y in (new, old))
+        return new + more, old + more
+
+    def test_user_only_refuses_an_agent_under_both(self):
+        self.ready()
+        rows = [r for r in OLD_ROWS if r.user]
+        self.assertGreater(len(rows), 20)
+        for r in rows:
+            self.hidden(r.words in ("settings secrets off", "settings secrets tests"))
+            new, old = self.tail(r)
+            with self.subTest(new=new, old=old):
+                said = [self.run_(*argv, TEST_TERMINAL="1", TEST_PERSON="1", CLAUDE_CODE_SESSION_ID="s1") for argv in (new, old)]
+                self.assertEqual([x.returncode for x in said], [2, 2], said[0].stdout + said[0].stderr)
+                self.assertRegex(said[0].stderr, r"(?i)only the user|for you to run in your own terminal")
+                self.assertEqual(said[0].stderr, said[1].stderr)
+
+    def test_every_guard_of_v033_is_marked(self):
+        """The ones that v0.33's own help and tests give to the user alone."""
+        want = """creel --done; creel --drop; creel --in-git; creel --merged; bind --base-merge on; selvage --on; selvage --off; selvage --approve; selvage --try;
+            spool --go; spool --rejoin --go; spool --unpack; spool --undo-rejoin; spool --live; spool --bring; spool --remove --gone; frame --pair; frame --go;
+            heddle --join; heddle --also; heddle --leave; heddle --on; heddle --app"""
+        self.assertEqual({r.old for r in OLD_ROWS if r.user}, {" ".join(x.split()) for x in want.split(";")})
+
+
+class ShownTests(NamesCase):
+    """The two of the eleven that had no command of their own."""
+
+    def test_review_shows_what_waits_for_the_user(self):
+        self.assertIn("Nothing waits for you", self.run_("review").stdout)
+        self.ticket("auth", 1, "Login form")
+        self.person("tasks", "add", "Call the bank")
+        out = self.run_("review").stdout
+        self.assertIn("Approve the plan of 'auth'", out)
+        self.assertNotIn("Call the bank", out)          # that is in `weave tasks`
+        self.assertEqual(self.run_("review", cwd=self.base).returncode, 2)
+
+    def test_computers_shows_the_others(self):
+        self.assertIn("only this computer", self.run_("computers").stdout)
+        cfg = self.repo / ".orchestrator" / "config.toml"
+        cfg.write_text(cfg.read_text() + "\n[machine.mini]\nhelper = true\n")
+        self.assertRegex(self.run_("computers").stdout, r"^machine mini · ")
 
 
 if __name__ == "__main__":
