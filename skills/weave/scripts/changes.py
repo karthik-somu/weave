@@ -644,7 +644,7 @@ def add(loom, api, a) -> None:
     loom = loom.top
     run = U.active(loom)
     if not run:
-        raise api.LoomError("no Unattended run goes on here, so there is nothing to join; `weave autorun now` starts one")
+        raise api.LoomError("no autorun goes on here, so there is nothing to join; `weave autorun now` starts one")
     if not a.features:
         raise api.LoomError("name what joins: weave autorun add <feature or Ticket>…")
     join, out, named = {}, [], set()

@@ -462,7 +462,7 @@ class LayoutTests(Case):
 
     def test_warp_repo_outside_the_hub_recommends_the_layout(self):
         out = self.loom("warp", "--repo", f"api={self.api}", ok=False)
-        self.assertIn("must be a folder inside the hub", out)
+        self.assertIn("must be a folder inside the group's folder", out)
         self.assertIn(f"mv {system.quote(self.api)} {system.quote(self.here / 'api')}", out)
 
 

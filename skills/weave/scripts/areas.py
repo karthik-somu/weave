@@ -755,7 +755,7 @@ def outputs(st: State) -> dict[str, str]:
         if same and not is_generated(old):
             continue   # a person's changelog: loom fills only a `changelog` region in it
         new = (f"{MARK}\n# Decision changelog\n\nEvery Decision in this repo by date, newest first. "
-               f"`weave refresh` writes this file.\n\n{changelog_md(st, prefix) or 'None yet.'}\n")
+               f"`loom mend` writes this file.\n\n{changelog_md(st, prefix) or 'None yet.'}\n")
         if new != old:
             out[path] = new
     trackers = [d.relative_to(st.root).as_posix() + "/" for d in external.tracker_dirs(st.root)]

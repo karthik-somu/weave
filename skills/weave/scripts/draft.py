@@ -551,7 +551,7 @@ def outline(root: Path, detail: str) -> str:
     depth, cap = cfg["depth"] + (1 if kids else 0), cfg["lines"]  # a child's folder is one more level
     lines = [f"# Outline of {root.name} ({len(files)} files, detail {detail}, folders to depth {depth})", ""]
     if kids:
-        lines.append("## Repos (a workspace: the hub plus child repos; every path below is hub-relative)")
+        lines.append("## Repos (a group of repos: this folder plus child repos; every path below is relative to this folder)")
         own = sum(1 for f in files if ws.repo_for(root, f, kids).is_hub)
         lines.append(f"  hub  (this folder)  {own} files")
         for k in kids:

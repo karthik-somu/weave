@@ -480,7 +480,7 @@ class RunChangeTests(QueueCase):
 
     def test_nothing_joins_when_no_run_goes_on(self):
         self.plan("Login form")
-        self.assertIn("no Unattended run goes on", self.loom("treadle", "--add", "auth", "--yes", ok=False))
+        self.assertIn("no autorun goes on", self.loom("treadle", "--add", "auth", "--yes", ok=False))
 
 
 # test_treadle's stand-in for `gh`, which also says how each pull request ended

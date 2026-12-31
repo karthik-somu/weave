@@ -413,7 +413,7 @@ class FrameTests(Case):
 
     def test_frame_recognises_a_pc(self):
         out = self.loom("frame", "pc")
-        self.assertIn("pc: connected · Windows · Harnesses: claude-code", out)
+        self.assertIn("pc: connected · Windows · agents: claude-code", out)
         self.assertIn("No other work goes there", out)
         self.assertNotIn("ssh", out)
         self.assertNotIn("GUI", out)
