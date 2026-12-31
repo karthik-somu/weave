@@ -458,9 +458,15 @@ def format_message(items: list[dict], *, short: bool = DEFAULT_SHORT) -> str:
     return _cut(prefix + "; ".join(out), MAX_LENGTH)
 
 
-def _unparked_times(events, default_at: float, tz=None) -> dict[str, float]:
-    """Return latest timestamp per Ticket for recorded transitions leaving BLOCKED."""
-    out: dict[str, float] = {}
+def _unparked_times(
+    events,
+    default_at: float,
+    *,
+    tz=None,
+    default_project: str | None = None,
+) -> dict[tuple[str, str], float]:
+    """Return latest timestamp per (project, Ticket) for recorded transitions leaving BLOCKED."""
+    out: dict[tuple[str, str], float] = {}
     for raw in events or ():
         if not isinstance(raw, dict):
             continue
@@ -474,22 +480,35 @@ def _unparked_times(events, default_at: float, tz=None) -> dict[str, float]:
         ticket = str(raw.get("ticket") or "").strip()
         if not ticket:
             continue
+        raw_project = raw.get("project") if raw.get("project") else default_project
+        project = _clean_project(str(raw_project or "")) or "weave"
         at = _timestamp(raw.get("at", raw.get("ts")), default_at, tz=tz)
-        if ticket not in out or at > out[ticket]:
-            out[ticket] = at
+        key = (project, ticket)
+        if key not in out or at > out[key]:
+            out[key] = at
     return out
 
 
-def _is_settled(item: dict, settled_set: set[str], unparked_at: dict[str, float] | None = None) -> bool:
+def _is_settled(
+    item: dict,
+    settled_set: set[str],
+    unparked_at: dict[tuple[str, str], float] | None = None,
+    settled_pairs: set[tuple[str, str]] | None = None,
+) -> bool:
     if item.get("settled"):
         return True
     if item["id"] in settled_set:
         return True
     ticket = item.get("ticket") or ""
+    project = item.get("project") or ""
     if ticket and ticket in settled_set:
         return True
-    if item.get("kind") == "needs_you" and ticket and unparked_at and ticket in unparked_at:
-        return unparked_at[ticket] >= item["at"]
+    if ticket and settled_pairs and (project, ticket) in settled_pairs:
+        return True
+    if item.get("kind") == "needs_you" and ticket and unparked_at:
+        key = (project, ticket)
+        if key in unparked_at:
+            return unparked_at[key] >= item["at"]
     return False
 
 
@@ -511,10 +530,19 @@ def decide(
     prev = state if isinstance(state, dict) else {}
     sent = list(prev.get("sent") or [])
     sent_set = set(sent)
-    settled_set = {str(x).strip() for x in (settled or ()) if str(x).strip()}
+    settled_set: set[str] = set()
+    settled_pairs: set[tuple[str, str]] = set()
+    for entry in settled or ():
+        if isinstance(entry, tuple) and len(entry) == 2:
+            p = _clean_project(str(entry[0] or "")) or "weave"
+            t = str(entry[1] or "").strip()
+            if t:
+                settled_pairs.add((p, t))
+        elif str(entry).strip():
+            settled_set.add(str(entry).strip())
     qmap = _question_index(questions)
     event_list = list(events or ())
-    unparked_at = _unparked_times(event_list, now_ts, tz=tz)
+    unparked_at = _unparked_times(event_list, now_ts, tz=tz, default_project=project)
 
     def _mark_sent(item_id: str) -> None:
         if item_id not in sent_set:
@@ -540,7 +568,7 @@ def decide(
         if item["id"] in sent_set or item["id"] in seen_batch:
             continue
         seen_batch.add(item["id"])
-        if _is_settled(item, settled_set, unparked_at):
+        if _is_settled(item, settled_set, unparked_at, settled_pairs):
             pending_map.pop(item["id"], None)
             _mark_sent(item["id"])
             continue
@@ -550,7 +578,7 @@ def decide(
 
     # Drop any pending items that have now been settled.
     for pid in list(pending_map):
-        if _is_settled(pending_map[pid], settled_set, unparked_at):
+        if _is_settled(pending_map[pid], settled_set, unparked_at, settled_pairs):
             pending_map.pop(pid)
             _mark_sent(pid)
 

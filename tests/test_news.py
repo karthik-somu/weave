@@ -468,6 +468,43 @@ class NewsTests(unittest.TestCase):
         self.assertNotIn("Answered overnight", msgs[0])
         self.assertIn("Still waiting overnight", msgs[0])
 
+        # In a group of repos, unparking x/01 in project alpha must not settle x/01 in project beta.
+        alpha_park = {
+            "ts": "2026-06-10T20:30:00Z",
+            "ev": "transition",
+            "project": "alpha",
+            "ticket": "x/01",
+            "title": "Alpha question",
+            "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "reason": "parked: question"},
+        }
+        beta_park = {
+            "ts": "2026-06-10T20:35:00Z",
+            "ev": "transition",
+            "project": "beta",
+            "ticket": "x/01",
+            "title": "Beta question",
+            "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "reason": "parked: question"},
+        }
+        alpha_unpark = {
+            "ts": "2026-06-10T21:00:00Z",
+            "ev": "transition",
+            "project": "alpha",
+            "ticket": "x/01",
+            "data": {"frm": "BLOCKED", "to": "IN_PROGRESS", "reason": "answered"},
+        }
+        msgs, m_state = news.decide([alpha_park, beta_park], now="2026-06-10T20:40:00Z", tz=tz)
+        self.assertEqual(msgs, [])
+        msgs, _ = news.decide(
+            [alpha_park, beta_park, alpha_unpark],
+            now="2026-06-11T05:00:00Z",
+            state=m_state,
+            tz=tz,
+        )
+        self.assertEqual(len(msgs), 1)
+        self.assertNotIn("Alpha question", msgs[0])
+        self.assertIn("beta", msgs[0])
+        self.assertIn("Beta question", msgs[0])
+
     def test_question_has_its_number(self):
         # Explicit number on the question event
         ev_explicit = [
