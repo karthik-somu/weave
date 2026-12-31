@@ -117,8 +117,18 @@ def known(loom, repo, branch: str) -> dict:
     return out
 
 
+def still_live(loom) -> None:
+    """Only the Live copy pushes and merges, and another one may have become live meanwhile (ADR-0047)."""
+    import mark             # it uses this module
+    try:
+        mark.check(loom)
+    except mark.SpoolError as exc:
+        raise PullError(str(exc)) from None
+
+
 def push(loom, repo, branch: str) -> str:
     """Push one of loom's own branches. Work someone else pushed there since is never overwritten."""
+    still_live(loom)
     here = sha(repo.path, f"refs/heads/{branch}")
     if not here:
         raise PullError(f"{branch} isn't in {repo.path.name}")
@@ -294,6 +304,7 @@ def into_base(loom, api, slug: str, repo, branch: str, base: str, url: str, tix:
         return "", "the checks on GitHub", False
     if pr.get("reviewDecision") in ("REVIEW_REQUIRED", "CHANGES_REQUESTED") or pr["mergeStateStatus"] in ("BLOCKED", "DIRTY", "DRAFT") or pr["mergeable"] != "MERGEABLE":
         return f"{url} isn't merged: the repo's own rules on GitHub want something from a person first", "", False
+    still_live(loom)
     can = gh_json(repo.path, "repo", "view", github(repo), "--json", "mergeCommitAllowed,squashMergeAllowed")
     how = "--merge" if can.get("mergeCommitAllowed") else "--squash" if can.get("squashMergeAllowed") else "--rebase"
     call(["gh", "pr", "merge", url, how, "--match-head-commit", head], repo.path)

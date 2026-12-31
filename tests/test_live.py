@@ -33,7 +33,7 @@ class SwitchTests(LiveCase):
     def test_the_test_copy_becomes_the_live_one_with_everything(self):
         self.make()
         sh("git add -A && git commit -qm later && git branch idea && echo loose > loose.txt", self.repo)
-        out = self.switch("mini")
+        out = self.switch("mini", answers="y\ny\nn\n")
         self.assertEqual(self.kinds(), ("test", "live"))
         self.assertEqual(sh("git rev-parse HEAD idea", self.test), sh("git rev-parse HEAD idea", self.repo))
         self.assertTrue((self.test / "loose.txt").exists())

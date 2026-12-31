@@ -842,6 +842,9 @@ def finish(loom, reason: str, last: list[str]) -> None:
     system.notify("weave: the run is over", f"{loom.root.name}: {reason}. " + (f"{n} thing{'s wait' if n != 1 else ' waits'} for you." if n else "Nothing waits for you."))
     claim_path().unlink(missing_ok=True)
     system.timer_remove()
+    import spool                    # it uses this module
+    for line in spool.switch.keep_up(loom, spool.switch.api_of()):
+        print(line)
 
 
 def stop(loom, reason: str) -> bool:

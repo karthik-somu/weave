@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 
 import copies as C
+import mark
 import rejoin as R
 import spool as S
 import spool_far as F
@@ -36,7 +37,7 @@ def act(loom, a, api) -> None:
     os.makedirs(work, mode=0o700, exist_ok=True)
     F.save(os.path.join(work, "state.json"), {"stage": "building"})
     try:
-        (from_test if C.test_copy(loom) else from_live)(loom, a, api, work)
+        (which if C.unsure(loom) else lost if a.lost else from_test if C.test_copy(loom) else from_live)(loom, a, api, work)
     except (SpoolError, F.Far, *api.error, OSError, KeyboardInterrupt) as exc:
         for d in ("there", "live", "new"):
             system.rmtree(os.path.join(work, d), ignore_errors=True)
@@ -214,18 +215,25 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
     listed = W.as_test(loom, here, old.c, mid, old.ssh.target if mirrored else knew.get("to", "") if knew.get("folder") == old.folder else "", old.folder)
     if listed["name"] == e["name"]:
         listed["name"] = "main" if e["name"] != "main" else "old"
-    new = {"kind": C.LIVE, "id": e["id"], "name": e["name"], "at": today()}
+    new = {"kind": C.LIVE, "id": e["id"], "name": e["name"], "at": today(), "docker": st["copy"].get("docker", "")}
+    mark.make(goes, new, old.c)
     turn = {"folder": e["folder"], "wts": e["wts"], "repos": list(going.repos), "ends": ends, "copy": new, "copies": [*known, listed],
             "move": {"id": mid, "role": "new", "at": today(), "checked": True, "from": old.c["name"]}}
     where = {"name": F.platform.node() if mirrored else e["to"], "to": "" if mirrored else e["to"], "folder": e["folder"]}
     done = {"e": {k: e[k] for k in ("name", "to", "folder")}, "turn": turn, "missing": missing(loom, here, sorted({*out, *only_there})), "closing": closing,
             "before": got["before"], "tops": here.tops if not mirrored else [], "at": old.folder}
-    test = {"kind": C.TEST, "id": old.c["id"], "name": listed["name"], "at": old.c["at"], "refreshed": W.now(), "base": mid, "secrets": bool(held or only_there), "live": where}
+    test = {"kind": C.TEST, "id": old.c["id"], "name": listed["name"], "docker": old.c.get("docker", ""), "at": old.c["at"], "refreshed": W.now(), "base": mid, "secrets": bool(held or only_there), "live": {**where, "id": e["id"]}}
     move = {"id": mid, "role": "old", "locked": True, "at": today(), "to": where["name"], "folder": e["folder"], "wts": here.specs, "volumes": []}
     old.turn(copy={**test, "handed": done}, move=move, ends=ends, record=F.record_of(str(loom.root), mid))
     ssh.call("turn", **turn)
     old.turn(copy=test, move=move, ends=ends)
+    mark.leave(goes, new)
     finished(loom, done)
+    went = {k: old.was["files"][k][5] for k in held if k not in out}
+    if went and ask(f"Remove the secret files from the old copy? The new Live copy has them: {names(map(S.far_label, went))}. While they are there, no agent works in it"):
+        q = {"folder": old.folder, "wts": here.specs, "copy": old.c["id"], "files": went, "rest": bool(out or only_there) or bool(W.in_history(here))}
+        left = (old.ssh.call("forget", **q) if mirrored else F.op_forget(q, None))["left"]
+        say("removed" + (f", but for {names(map(S.far_label, left))}: changed since" if left else ""))
 
 
 def joined(loom, here, ssh, e: dict, sv: dict, mine: dict, work: str, api):
@@ -237,12 +245,7 @@ def joined(loom, here, ssh, e: dict, sv: dict, mine: dict, work: str, api):
         raise SpoolError(f"weave holds no record of where this copy and {e['name']} parted. Refresh {e['name']} first; what is only there is kept beside it")
     there = R.tops_in(work, os.path.basename(e["folder"]), "there", e["wts"])
     R.mirror(ssh, here, sv, there, e["folder"], mine["files"], secrets=True)
-    R.lend(there, sv["repos"], here)
-    for r in sv["repos"]:                       # the snapshots of the split may be in one copy only
-        if r["at"] in here.repos:
-            for ref, sha in F.refs_of(F.at(here.tops, r["at"])).items():
-                if ref.startswith(f"{F.SPLIT_REFS}{e['base']}/"):
-                    F.git(F.at(there, r["at"]), "update-ref", ref, sha)
+    R.lend(there, sv["repos"], here, e["base"])
     diff = R.compare(loom, here, mine, sv, there, e["base"], api, True)
     clean = R.cleaner(diff)
     only, diff.only_there = diff.only_there, []            # they stay in the dated folder there
@@ -271,6 +274,75 @@ def missing(loom, here, kept: list[str]) -> list[str]:
     return out + [f"the Docker volume {v['name']}" for v in vols["take"]]
 
 
+def lost(loom, a, api, work: str) -> None:
+    """The Live copy can't be reached, and the user goes on in this Test copy."""
+    c = C.test_copy(loom)
+    if not c:
+        raise SpoolError("this is the Live copy already")
+    live = c.get("live") or {}
+    e = {"name": live.get("name") or "the Live copy", "to": live.get("to", ""), "folder": live.get("folder", "")}
+    if a.to or e["to"]:
+        with contextlib.closing(W.reach(e, a.to)) as ssh:
+            try:
+                ssh.find()
+            except SpoolError as exc:
+                say(f"the Live copy is out of reach: {exc}")
+            else:
+                raise SpoolError(f"{ssh.target} can be reached, so nothing has to be left out. Run it without `--lost`: loom spool --live --to {e['to']}:{e['folder']}")
+    say(f"This copy was last refreshed on {c.get('refreshed', '?')}. Whatever was done in the Live copy after that is missing here until that computer is back. "
+        "weave can then bring it in.")
+    if not ask("Make this the Live copy without it?"):
+        raise SpoolError("you said no")
+    here = S.Here(loom)
+    here.look()
+    row = {"name": "main" if c["name"] != "main" else "old", "id": live.get("id", ""), "to": e["to"], "folder": e["folder"], "wts": here.specs, "base": c.get("base", ""), "at": today(),
+           "refreshed": c.get("refreshed", "?"), "secrets": W.split_files(loom, here)[1], "lost": True, "live": F.slash(str(loom.root))}
+    new = {"kind": C.LIVE, "id": c["id"], "name": c["name"], "docker": c.get("docker", ""), "at": today()}
+    mark.make(loom, new, c)
+    F.op_turn({"folder": str(loom.root), "wts": here.specs, "repos": list(here.repos), "ends": [], "copy": new, "copies": [*c.get("replaced", []), row],
+               "move": {"id": c.get("base", ""), "role": "new", "at": today(), "checked": True, "from": e["name"]}}, None)
+    mark.leave(loom, new)
+    say(f"done: this is the Live copy now. When the other computer is back: `loom spool --bring {row['name']}` brings in what was only done there. Until then don't work there")
+
+
+def which(loom, a, api, work: str) -> None:
+    """Before v0.33 both copies of a Move could accept work. The user says once which one is live."""
+    m = F.load(str(loom.orch / "move.json"))
+    here = S.Here(loom)
+    here.look()
+    e = {"name": W.slug(m.get("to", "")), "to": m.get("to", ""), "folder": m.get("folder", "")}
+    if not ask(f"Is this the copy you go on with? The other one is on {e['to']}, in {e['folder']}"):
+        held = C.secrets_here(loom)
+        F.set_copy(str(loom.root), [F.at(here.tops, k) for k in here.repos], {"kind": C.TEST, "id": C.new_id(), "name": "main", "at": today(), "refreshed": m.get("at", ""), "base": m.get("id", ""),
+                   "live": {"name": e["to"], "to": e["to"], "folder": e["folder"]}, "secrets": bool(held)})
+        return say("noted: this is a Test copy now, and work goes on there")
+    new, theirs = {"kind": C.LIVE, "id": C.new_id(), "name": "main", "at": today()}, C.new_id()
+    with contextlib.closing(W.reach(e, a.to)) as ssh:
+        ssh.find()
+        ssh.call("turn", folder=e["folder"], wts=here.specs, ends=[], adopt=True,
+                 move={"id": m["id"], "role": "old", "locked": True, "at": today(), "to": F.platform.node(), "folder": F.slash(str(loom.root)), "wts": here.specs, "volumes": []},
+                 copy={"kind": C.TEST, "id": theirs, "name": e["name"], "at": today(), "refreshed": m.get("at", ""), "base": m["id"], "secrets": True,
+                       "live": {"name": F.platform.node(), "id": new["id"], "to": "", "folder": F.slash(str(loom.root))}})
+    F.op_turn({"folder": str(loom.root), "wts": here.specs, "repos": list(here.repos), "ends": [], "adopt": True, "copy": new, "move": {**m, "role": "new"},
+               "copies": [{**e, "id": theirs, "wts": here.specs, "base": m["id"], "at": today(), "refreshed": m.get("at", "?"), "secrets": []}]}, None)
+    say(f"done: this is the Live copy, and the one on {e['to']} is a Test copy. `loom spool --bring {e['name']}` brings in what was only done there")
+
+
+def bring(loom, a, api) -> None:
+    """What was done in one Test copy comes into this Live copy, joined and tested; that copy then gets the result."""
+    e = W.entry(loom, a.bring)
+    with contextlib.closing(W.reach(e, a.to)) as ssh:
+        W.looked_at(ssh, e)
+    W.keep(loom, e)
+    a.to = f"{e['to']}:{e['folder']}"
+    R.go(loom, a, api, e)
+    workspace.forget()
+    now = type(loom)(root=str(loom.root))
+    say(f"\n{e['name']} gets the joined work too:")
+    a.refresh, a.to = e["name"], ""
+    W.refresh(now, a, api)
+
+
 def finished(loom, done: dict) -> None:
     e, turn = done["e"], done["turn"]
     say(f"\ndone: {turn['copy']['name']} is the Live copy now, in {turn['folder']}. The one in {done['at']} is a Test copy. Nothing was pushed")
@@ -286,4 +358,5 @@ def finished(loom, done: dict) -> None:
     others = [c["name"] for c in turn["copies"][:-1]]
     if others:
         say(f"Not joined, since only these two were: {names(others)}. `loom spool --copies` in the new Live copy lists them")
-    say("Keep the Live copy on the computer you mainly use, so that it is never out of reach. To go on: open it in your coding app and type /weave-run")
+    say(("This is the computer you mainly use, and the Live copy isn't on it now. " if W.mine().get("main") == "yes" and done["tops"] else "")
+        + "Keep the Live copy on the computer you mainly use, so that it is never out of reach. To go on: open it in your coding app and type /weave-run")

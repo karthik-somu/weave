@@ -1151,8 +1151,10 @@ def op_turn(q, _):
     folder = the_folder(q["folder"])
     orch, tops, c = os.path.join(folder, ".orchestrator"), the_tops(folder, q["wts"]), q["copy"]
     now = load(copy_file(folder))
-    if now.get("id") != c["id"]:
+    if now.get("id") != c["id"] and (now or not q.get("adopt")):         # `adopt`: a copy from before v0.33, which says nothing of itself
         raise Far("the folder there isn't the copy this switch began with, so nothing was changed in it")
+    if q.get("repos") is None:
+        q["repos"] = [r["at"] for r in survey(tops, hashes=False)["repos"]]
     if q.get("record"):
         os.makedirs(os.path.join(orch, "moves"), mode=0o700, exist_ok=True)
         save(os.path.join(orch, "moves", f"{q['record']['id']}.json"), q["record"])
@@ -1166,6 +1168,23 @@ def op_turn(q, _):
             os.unlink(os.path.join(orch, "copies.json"))
     drop_records(folder, tops, q["repos"], q["move"]["id"], q["ends"])
     return {}
+
+
+def op_forget(q, _):
+    """Take secret files out of a Test copy: only the named ones, and only as they were when the Live copy got them."""
+    folder = the_folder(q["folder"])
+    tops, c, left = the_tops(folder, q["wts"]), load(copy_file(folder)), []
+    if c.get("id") != q["copy"] or c.get("kind") != "test":
+        raise Far("the folder there isn't that Test copy, so nothing was removed")
+    for k, h in q["files"].items():
+        path = at(tops, k)
+        if os.path.isfile(path) and not os.path.islink(path) and digest(path, raw=True) == h:
+            drop(path)
+        elif os.path.lexists(path):
+            left.append(k)
+    c["secrets"] = bool(left) or bool(q["rest"])
+    set_copy(folder, [], c)
+    return {"left": left}
 
 
 def op_copies(q, _):

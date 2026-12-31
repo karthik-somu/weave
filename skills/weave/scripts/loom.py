@@ -1647,6 +1647,11 @@ class Loom:
     def repo_label(self, repo: Repo | None) -> str:
         return self.root.name if not repo or repo.is_hub else repo.path.name
 
+    def docker_label(self, repo: Repo | None) -> str:
+        """A Test copy has a Docker setup of its own, also beside another copy on one computer, and keeps it when it becomes the Live copy (ADR-0047)."""
+        own = copies.state(self.top).get("docker")
+        return self.repo_label(repo) + (f"-{own}" if own else "")
+
     def compose_of(self, checkout: Path) -> dict:
         key = str(checkout)
         if key not in self._cf:
@@ -1663,7 +1668,7 @@ class Loom:
         return root / rel.parts[0] if rel.parts else None
 
     def project_of(self, wt: Path, repo: Repo | None) -> str:
-        return runtime.project_name(self.repo_label(repo), wt.name)
+        return runtime.project_name(self.docker_label(repo), wt.name)
 
     def stack_env(self, cwd: Path | None, repo: Repo | None = None, on: MA.Machine | None = None) -> dict[str, str]:
         """COMPOSE_PROJECT_NAME for a worktree loom made in a repo with a compose file, and WEAVE_PORT_<P> for each
@@ -1729,7 +1734,7 @@ class Loom:
             return None
         ports, over = runtime.ports_of(cf, files), []
         if (opted := runtime.opted_of(cf, files)):   # opted-in ports move per slot; one that would pass 65535 clashes
-            name = runtime.project_name(self.repo_label(repo), f"{t['id'].split('/')[0]}-{t['id'].split('/')[1]}")
+            name = runtime.project_name(self.docker_label(repo), f"{t['id'].split('/')[0]}-{t['id'].split('/')[1]}")
             _, over = runtime.port_env(opted, self.slot(name, keep=False, machine=on.name if on else ""))
             ports |= set(over)
         return {"repo": repo.name, "files": files, "ports": ports, "over": over, "opted": opted,
@@ -8491,6 +8496,9 @@ def cmd_tie(loom: Loom, a) -> None:
             print(f"  {loom.root.name if k == HUB else k}: {v} file{'s' if v != 1 else ''}")
     for v in loom.volumes_left():
         print(f"volumes kept by Compose project {v['project']}: {', '.join(v['volumes'])}")
+    if not a.checkpoint:
+        for line in spool.switch.keep_up(loom.top, spool_api()):
+            print(line)
     sendable = [x for x in sessions if H.can_send(x["route"], x["ref"], x["via"])]
     if a.checkpoint:
         sent = []
@@ -8577,15 +8585,19 @@ def cmd_watch(loom: Loom, a) -> None:
         shown.command(rows, a.ticket, loom.clean)
 
 
+def spool_api() -> argparse.Namespace:
+    """What the modules that copy a project use of this one."""
+    return argparse.Namespace(open_sessions=open_sessions, all_sessions=all_sessions, collect=collect, session_text=session_text, session_of=session_of,
+                              session_closed=session_closed, pause=start_pause, version=LOOM_VERSION,
+                              derived=DERIVED, file_tickets=file_tickets, send_back=rejoin_send_back, error=(LoomError, WorkspaceError))
+
+
 def cmd_spool(loom: Loom, a) -> None:
     """Move work in progress to another app or computer (v0.25, ADR-0031), or join two copies that both changed (v0.28, ADR-0032)."""
     if loom.hub:
         raise LoomError(f"a Move always takes the whole Hub. Run it there: cd {system.quote(loom.hub.root)} && loom spool")
-    api = argparse.Namespace(open_sessions=open_sessions, all_sessions=all_sessions, collect=collect, session_text=session_text, session_of=session_of,
-                             session_closed=session_closed, pause=start_pause, version=LOOM_VERSION,
-                             derived=DERIVED, file_tickets=file_tickets, send_back=rejoin_send_back, error=(LoomError, WorkspaceError))
     try:
-        spool.run(loom, a, api)
+        spool.run(loom, a, spool_api())
     except spool.Far as exc:
         raise LoomError(str(exc)) from None
 
@@ -9370,7 +9382,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--test", action="store_true", help="with --to: a Test copy, while work goes on here"); p.add_argument("--name", default="", help="with --test: what to call it")
     p.add_argument("--secrets", action="store_true", help="with --test: also the secret files the user approves by name")
     p.add_argument("--folder", metavar="COMPUTER:FOLDER", help="where Test copies go on a computer"); p.add_argument("--gone", action="store_true")
-    p.add_argument("--copies", action="store_true"); p.add_argument("--live", metavar="COPY", nargs="?", const="", help="make a Test copy the Live one: this one, or the one named (the user, in a terminal)"); p.add_argument("--refresh", metavar="COPY"); p.add_argument("--remove", metavar="COPY")
+    p.add_argument("--copies", action="store_true"); p.add_argument("--lost", action="store_true"); p.add_argument("--check-live", action="store_true"); p.add_argument("--bring", metavar="COPY"); p.add_argument("--auto", choices=("on", "off"))
+    p.add_argument("--default", choices=("test", "move")); p.add_argument("--main", choices=("yes", "no"), help="is this the computer you mainly use?")
+    p.add_argument("--live", metavar="COPY", nargs="?", const="", help="make a Test copy the Live one: this one, or the one named (the user, in a terminal)"); p.add_argument("--refresh", metavar="COPY"); p.add_argument("--remove", metavar="COPY")
     p.add_argument("--rejoin", action="store_true", help="join the copy there into this one, when both changed since a Move")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
     sp.add_parser("skein")

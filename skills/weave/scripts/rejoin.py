@@ -191,7 +191,7 @@ def stops_there(sv: dict, target: str) -> list[str]:
     return out
 
 
-def look(loom, here, ssh, folder: str, api) -> tuple[dict, str]:
+def look(loom, here, ssh, folder: str, api, copy: dict | None = None) -> tuple[dict, str]:
     """The other computer's facts and the shared Move. Raises when they can't be joined."""
     ssh.find()
     d = ssh.call("probe", folder=folder, wts=here.specs, docker=False)
@@ -199,6 +199,10 @@ def look(loom, here, ssh, folder: str, api) -> tuple[dict, str]:
         raise SpoolError(f"{ssh.target} has weave {names(sorted(d['weave'])) or 'not installed'} and this computer has {api.version}; make them the same first")
     if not d["git"]:
         raise SpoolError(f"install git on {ssh.target} first")
+    if copy:
+        if not F.record_of(str(loom.root), copy["base"]):
+            raise SpoolError(f"weave holds no record of where this copy and {copy['name']} parted, so it can't tell what each side did. Take what you need from there by hand")
+        return d, copy["base"]
     got = offer(loom, here, d)
     if not got:
         raise SpoolError(why_not(loom, here, d, ssh.target))
@@ -311,7 +315,7 @@ def mirror(ssh, here, sv: dict, tops: list[str], folder: str, mine: dict, secret
                 F.new_sizes(F.at(tops, key))
 
 
-def lend(tops: list[str], repos: list[dict], here) -> None:
+def lend(tops: list[str], repos: list[dict], here, mid: str = "") -> None:
     """The mirror's repos may read this copy's commits too. Nothing is written in this copy for that."""
     for r in repos:
         store = os.path.join(F.at(here.tops, r["at"]), ".git", "objects")
@@ -319,6 +323,9 @@ def lend(tops: list[str], repos: list[dict], here) -> None:
             info = os.path.join(F.at(tops, r["at"]), ".git", "objects", "info")
             os.makedirs(info, exist_ok=True)
             T.write(Path(info, "alternates"), store + "\n")
+            for ref, sha in F.refs_of(F.at(here.tops, r["at"])).items() if mid else ():       # the snapshots of a split may be in one copy only
+                if ref.startswith(f"{F.SPLIT_REFS}{mid}/"):
+                    F.git(F.at(tops, r["at"]), "update-ref", ref, sha)
 
 
 def compare(loom, here, mine: dict, sv: dict, tops: list[str], mid: str, api, secrets: bool) -> D.Diff:
@@ -340,7 +347,7 @@ def plan(loom, a, api) -> None:
     folder = S.default_folder(loom, folder)
     here = S.Here(loom)
     here.look()
-    with contextlib.closing(S.Ssh(target, batch=True)) as ssh, tempfile.TemporaryDirectory(prefix="weave-rejoin-") as tmp:
+    with contextlib.closing(S.connect(target, batch=True)) as ssh, tempfile.TemporaryDirectory(prefix="weave-rejoin-") as tmp:
         d, mid = look(loom, here, ssh, folder, api)
         sv = ssh.call("survey", folder=folder, wts=here.specs)
         stops = stops_here(loom, here, api) + stops_there(sv, target)
@@ -492,7 +499,8 @@ def ask_all(diff: D.Diff, ans: Answers) -> dict[str, dict[str, str]]:
 
 # ---------------------------------------------------------------- the run
 
-def go(loom, a, api) -> None:
+def go(loom, a, api, copy: dict | None = None) -> None:
+    """`copy`: one of this Live copy's Test copies (ADR-0047), which stays one; without it, the other copy of a Move."""
     target, folder = S.split_target(a.to)
     folder = S.default_folder(loom, folder)
     root = str(loom.root.resolve())
@@ -520,7 +528,7 @@ def go(loom, a, api) -> None:
         loom = type(loom)(root=root)            # another copy may be in place now
         if st.get("stage") == "swapped":
             say("the joined copy is in place already; finishing")
-            with contextlib.closing(S.Ssh(target, batch=False, log=Path(w, "log.txt"))) as ssh:
+            with contextlib.closing(S.connect(target, batch=False, log=Path(w, "log.txt"))) as ssh:
                 return finish(loom, ssh, w, st)
     if not split_records(loom):
         raise SpoolError("this copy holds no Split record of a Move, so there is nothing to compare with. A Rejoin can be done once per Move")
@@ -528,9 +536,9 @@ def go(loom, a, api) -> None:
     here.look()
     if stops := stops_here(loom, here, api):
         raise SpoolError("not yet:\n" + "\n".join(f"  - {x}" for x in stops))
-    with contextlib.closing(S.Ssh(target, batch=False)) as ssh:
+    with contextlib.closing(S.connect(target, batch=False)) as ssh:
         say(f"connecting to {target} (ssh may ask you to sign in) …")
-        d, mid = look(loom, here, ssh, folder, api)
+        d, mid = look(loom, here, ssh, folder, api, copy)
         work = f"{root}.rejoin-{mid}"
         need = here.total()[1] * 2
         if (free := shutil.disk_usage(os.path.dirname(root)).free) < need * 1.1:
@@ -539,7 +547,7 @@ def go(loom, a, api) -> None:
         os.chmod(work, 0o700)
         ssh.log = Path(work, "log.txt")
         try:
-            join(loom, here, ssh, d, mid, work, a.to, folder, api)
+            join(loom, here, ssh, d, mid, work, a.to, folder, api, copy)
         except (SpoolError, F.Far, *api.error, KeyboardInterrupt, OSError) as exc:
             stage = F.load(os.path.join(work, "state.json")).get("stage")
             if isinstance(exc, NotYet) and not os.path.isdir(os.path.join(work, "there")):
@@ -591,17 +599,17 @@ def later_work(was: dict, now: dict) -> list[str]:
     return list(dict.fromkeys(out)) or (["weave's history"] if a != b else [])
 
 
-def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, api) -> None:
+def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, api, copy: dict | None = None) -> None:
     state = os.path.join(work, "state.json")
     F.save(state, {"id": mid, "to": to, "stage": "reading", "at": today()})
     say("listing both copies …")
     sv = ssh.call("survey", folder=folder, wts=here.specs)
-    if stops := stops_there(sv, ssh.target):
+    if stops := stops_there({**sv, "paused": sv["paused"] or bool(copy)}, ssh.target):
         raise NotYet("not yet:\n" + "\n".join(f"  - {x}" for x in stops))
     mine = F.survey(here.tops)
     there = tops_in(work, os.path.basename(d["folder"]), "there", here.specs)
     mirror(ssh, here, sv, there, folder, mine["files"], secrets=True)
-    lend(there, sv["repos"], here)
+    lend(there, sv["repos"], here, mid)
     diff = compare(loom, here, mine, sv, there, mid, api, secrets=True)
     clean = cleaner(diff)
     for x in overview(diff):
@@ -613,10 +621,10 @@ def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, ap
     F.save(state, {"id": mid, "to": to, "stage": "building", "at": today()})
     b, tops, saved, again = assemble(loom, here, mine, diff, env, ans, work, api)
     new = b.loom
-    F.drop_snapshots([b.path(k) for k in b.shared], mid)
-    for m in split_records(new):
-        F.drop_snapshots([b.path(k) for k in b.shared], m)
-    system.rmtree(new.orch / "moves", ignore_errors=True)
+    if not copy:                        # the records of this copy's Test copies stay: each says where the two parted
+        for m in [mid, *split_records(new)]:
+            F.drop_snapshots([b.path(k) for k in b.shared], m)
+        system.rmtree(new.orch / "moves", ignore_errors=True)
 
     # both copies must still be what was read; then only renames are left
     if plain(F.survey(here.tops, False)) != plain(mine):
@@ -625,7 +633,7 @@ def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, ap
         raise SpoolError(f"the copy on {ssh.target} changed while the joined one was built. Close what writes in it there")
     F.save(os.path.join(work, "read.json"), work_in(sv))
     st = {"id": mid, "to": to, "stage": "swapping", "at": today(), "folder": folder, "wts": here.specs, "there": sv["tops"], "back": here.tops[0],
-          "closing": report(b, diff, saved, again, here)}
+          "closing": report(b, diff, saved, again, here), "copy": bool(copy)}
     let_go(loom, here.tops, "spool", "--to", to, "--rejoin", "--go")
     swap(work, here, tops, mine["repos"], F.survey(tops, False)["repos"], st)
     finish(type(loom)(root=here.tops[0]), ssh, work, st)
@@ -641,8 +649,9 @@ def assemble(loom, here, mine: dict, diff: D.Diff, env: dict, ans: Answers, work
             B.copy_tree(x, y, i == 0)
     B.join_all(tops, mine["repos"])
     for rec in loom.every_record():         # made for this copy, so a Move leaves it behind, but it is this copy that goes on
-        if (f := rec.orch / "claude-settings.json").exists():
-            B.copy_file(f, Path(tops[0], os.path.relpath(f, here.tops[0])))
+        for n in ("claude-settings.json", "copy.json", "copies.json", "COPY.md"):
+            if (f := rec.orch / n).exists():
+                B.copy_file(f, Path(tops[0], os.path.relpath(f, here.tops[0])))
     workspace.forget()
     new = type(loom)(root=tops[0])
     for rec in new.every_record():
@@ -747,7 +756,15 @@ def finish(loom, ssh, work: str, st: dict) -> None:
     orch = loom.orch
     if not F.load(str(orch / "rejoin.json")).get("id") == st["id"]:
         F.save(str(orch / "rejoin.json"), {k: st[k] for k in ("id", "at", "tops", "before", "links", "old_links", "mark")})
-        F.save(str(orch / "move.json"), {"id": st["id"], "role": "new", "at": st["at"], "checked": True, "from": ssh.target})
+        if not st.get("copy"):
+            F.save(str(orch / "move.json"), {"id": st["id"], "role": "new", "at": st["at"], "checked": True, "from": ssh.target})
+    if st.get("copy"):
+        system.rmtree(work, ignore_errors=True)
+        say(f"\ndone: the work from {ssh.target} is joined into {loom.root}. weave is paused here. Nothing was pushed")
+        for x in st["closing"]:
+            say(f"  {x}")
+        say(f"  this copy as it was is in {names(b for b in st['before'] if os.path.isdir(b))}. It holds secrets; delete it once the joined copy works")
+        return say(f"To go back to how this copy was: {S.outside_cmd(loom, 'spool', '--undo-rejoin')}")
     ssh.find()
     sv = ssh.call("survey", folder=st["folder"], wts=st["wts"], hashes=False)
     if sv["busy"]:

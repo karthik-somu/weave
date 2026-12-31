@@ -6,19 +6,23 @@ Printed are file names, counts and fixed text, never what is in a file.
 
   .orchestrator/copies.json   {copies: [{name, id, to, folder, wts, base, at, refreshed, secrets, history}]}
                               `secrets`: the files the user approved by name; `history`: what git holds that they called safe
-  ~/.weave/copies.json        {folders: {computer: parent folder}}
+  ~/.weave/copies.json        {folders: {computer: parent folder}, auto: [projects refreshed by themselves], default: test|move, main: yes|no}
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
+import io
 import os
 import re
+import sys
 import uuid
 from pathlib import Path
 
 import copies as C
 import helper
 import live
+import mark
 import spool as S
 import spool_far as F
 import textio as T
@@ -236,8 +240,8 @@ def put(loom, here, ssh, d: dict, e: dict, how: str, go: list[str]) -> dict:
     mid = uuid.uuid4().hex[:12]
     own(loom)
     e.update(folder=d["folder"], wts=here.specs, secrets=go)
-    state = {"kind": C.TEST, "id": e["id"], "name": e["name"], "at": e["at"], "refreshed": now(), "secrets": bool(go), "base": mid,
-             "live": {"name": F.platform.node(), "to": "", "folder": F.slash(str(loom.root))}, "beside": e["to"] == S.HERE}
+    state = {"kind": C.TEST, "id": e["id"], "name": e["name"], "docker": e["name"], "at": e["at"], "refreshed": now(), "secrets": bool(go), "base": mid,
+             "live": {"name": F.platform.node(), "id": own(loom)["id"], "to": "", "folder": F.slash(str(loom.root))}, "beside": e["to"] == S.HERE}
     base, records = here.stay, {f"0/.orchestrator/moves/{mid}.json", "0/.orchestrator/moves"}
     here.stay = lambda: base() - records               # of weave's records of copies, only the one of this copy goes along
     try:
@@ -269,7 +273,13 @@ def reach(e: dict, to: str = "", **kw) -> S.Ssh:
 def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
     """(the copy's own state, the files changed there since the last refresh). Refuses a folder that isn't that copy."""
     ssh.find()
-    st = ssh.call("state", id=e["base"], folder=e["folder"], wts=e["wts"])
+    look = lambda: ssh.call("state", id=e["base"], folder=e["folder"], wts=e["wts"])  # noqa: E731
+    st = look()
+    if e.get("lost") and st["copy"].get("id") == e["id"] and st["copy"]["kind"] == C.LIVE:       # it was out of reach when this copy became live
+        ssh.call("turn", folder=e["folder"], wts=e["wts"], ends=[], move={"id": e["base"], "role": "old", "locked": True, "at": today(), "to": F.platform.node(), "folder": e["live"], "wts": e["wts"], "volumes": []},
+                 copy={**{k: v for k, v in st["copy"].items() if k != "mark"}, "kind": C.TEST, "refreshed": e["refreshed"], "secrets": True, "live": {"name": F.platform.node(), "to": "", "folder": e["live"]}})
+        say(f"{e['name']} is back. It is a Test copy now. To bring in what was only done there: `loom spool --bring {e['name']}`")
+        st = look()
     if st["copy"].get("id") != e["id"]:
         raise SpoolError(f"{e['folder']} on {e['to']} isn't the Test copy {e['name']} any more, so weave leaves it alone. "
                          f"To take it off the list: loom spool --remove {e['name']} --gone")
@@ -325,6 +335,56 @@ def forget(loom, e: dict) -> None:
     keep(loom, None, gone=e["name"])
 
 
+def keep_up(loom, api) -> list[str]:
+    """At a pause and at the end of a run: how old each Test copy is, and a refresh for the projects where the user wants that by itself."""
+    out = []
+    if C.test_copy(loom) or not (rows := listed(loom)):
+        return out
+    auto = str(loom.root) in mine().get("auto", [])
+    for c in rows:
+        if auto and c["to"]:
+            text = io.StringIO()
+            try:
+                with S.only_one(loom), contextlib.redirect_stdout(text), headless():
+                    refresh(loom, argparse.Namespace(refresh=c["name"], secrets=False, to=""), api)
+                out.append(f"refreshed the Test copy {c['name']}")
+                continue
+            except (SpoolError, F.Far, OSError) as exc:
+                out.append(f"the Test copy {c['name']} wasn't refreshed: {str(exc).splitlines()[0]}")
+        out.append(f"the Test copy {c['name']} is from {c['refreshed']}: `loom spool --refresh {c['name']}` brings it up to date")
+    return out
+
+
+@contextlib.contextmanager
+def headless():
+    """Nobody is asked anything: what needs the user stays undone."""
+    was, S.terminal = S.terminal, lambda: False
+    try:
+        yield
+    finally:
+        S.terminal = was
+
+
+def api_of():
+    """The same for the Queue script, which loom.py itself started."""
+    return next(m for n in ("loom", "__main__") if (m := sys.modules.get(n)) and hasattr(m, "spool_api")).spool_api()
+
+
+def choices(loom, a) -> bool:
+    """What the user chose for this computer."""
+    if a.auto:
+        rest = [x for x in mine().get("auto", []) if x != str(loom.root)]
+        set_mine(auto=[*rest, *([str(loom.root)] if a.auto == "on" else [])])
+        say("this project's Test copies are refreshed by themselves at a pause and when a run ends, unless something was changed there" if a.auto == "on" else "weave only offers a refresh")
+    if a.default:
+        set_mine(default=a.default)
+        say(f"/weave-move offers {'a Test copy' if a.default == 'test' else 'a Move'} first")
+    if a.main:
+        set_mine(main=a.main)
+        say("noted: this is the computer you mainly use, so weave recommends the Live copy here" if a.main == "yes" else "noted: this isn't the computer you mainly use")
+    return bool(a.auto or a.default or a.main)
+
+
 def show(loom) -> None:
     rows = listed(loom)
     say("This is the Live copy." if rows else "This project has no Test copies. `loom spool --to COMPUTER --test` plans one")
@@ -339,6 +399,17 @@ def act(loom, a, api) -> bool:
     """The parts of `loom spool` that are about copies. False when it is something else."""
     if a.folder:
         set_folder(a.folder)
+    elif choices(loom, a):
+        pass
+    elif a.check_live:
+        mark.check(loom)
+        say("no other copy is known to be live")
+    elif a.bring:
+        for_the_user("what was done in a Test copy comes into this one")
+        if C.test_copy(loom):
+            raise SpoolError("this is a Test copy; bring work in where the Live copy is")
+        with S.only_one(loom):
+            live.bring(loom, a, api)
     elif a.live is not None:
         with S.only_one(loom):
             live.act(loom, a, api)
