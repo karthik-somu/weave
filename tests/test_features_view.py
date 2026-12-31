@@ -120,11 +120,15 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertNotIn("Legacy search", fv["dot"])
 
     def test_lines(self):
+        api_feat = make_feature("api", "API", tickets=["api/01", "api/02"])
+        api_feat["changes"] = [{"slug": "api.2", "rests_on": ["core"]}]
+        ui_feat = make_feature("ui", "UI", tickets=["ui/01"])
+        ui_feat["rests_on"] = ["api"]
         state = sample_state(
             features=[
                 make_feature("core", "Core", tickets=["core/01"]),
-                make_feature("api", "API", tickets=["api/01", "api/02"]),
-                make_feature("ui", "UI", tickets=["ui/01"]),
+                api_feat,
+                ui_feat,
                 make_feature("reports", "Reports", tickets=["reports/01", "reports/02"]),
             ],
             tickets={
@@ -135,10 +139,6 @@ class FeaturesViewTests(unittest.TestCase):
                 "reports/01": {"id": "reports/01", "feature": "reports", "title": "Export", "state": "PLANNED", "deps": [], "owns": ["src/api/**"]},
                 "reports/02": {"id": "reports/02", "feature": "reports", "title": "Dropped", "state": "CANCELLED", "deps": [], "owns": ["src/core.py"]},
             },
-            events_tail=[
-                {"ev": "branch", "data": {"change": "api.2", "rests_on": {"core": "abc123"}}},
-                {"ev": "branch", "data": {"change": "ui", "rests_on": {"api": "def456"}}},
-            ],
         )
         fv = features_view.build(state)
         builds = [(e["from"], e["to"]) for e in fv["edges"] if e["kind"] == "builds_on"]
@@ -147,6 +147,22 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertEqual(shares, [("api", "core"), ("api", "reports")])
         # none twice
         self.assertEqual(len(fv["edges"]), 4)
+        # uses the same glob-overlap rule as loom.globs_overlap (e.g. *.md vs docs/**)
+        glob_state = sample_state(
+            features=[
+                make_feature("docs", "Docs", tickets=["docs/01"]),
+                make_feature("notes", "Notes", tickets=["notes/01"]),
+            ],
+            tickets={
+                "docs/01": {"id": "docs/01", "feature": "docs", "title": "Guide", "state": "READY", "deps": [], "owns": ["docs/**"]},
+                "notes/01": {"id": "notes/01", "feature": "notes", "title": "Notes", "state": "READY", "deps": [], "owns": ["*.md"]},
+            },
+        )
+        glob_fv = features_view.build(glob_state)
+        self.assertEqual(
+            [(e["from"], e["to"]) for e in glob_fv["edges"] if e["kind"] == "shares_code"],
+            [("docs", "notes")],
+        )
         self.assertIn("builds on", fv["dot"])
         self.assertIn("shares code with", fv["dot"])
         # two lines between api and core must not lie on each other when rendered by vendored Graphviz

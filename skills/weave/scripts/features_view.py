@@ -6,9 +6,9 @@ vendored Graphviz, deterministic and offline. Standard library only.
 """
 from __future__ import annotations
 
-import fnmatch
-import re
 from collections import defaultdict
+
+import loom
 
 STATE_STYLE: dict[str, tuple[str, str]] = {
     "blocked": ("blocked", "#c62f26"),
@@ -58,29 +58,11 @@ def _norm_path(p: str) -> str:
     return s.lstrip("/")
 
 
-def _is_glob(s: str) -> bool:
-    return any(c in s for c in "*?[")
-
-
-def _literal_prefix(g: str) -> str:
-    m = re.search(r"[*?\[]", g)
-    return g if not m else g[: m.start()]
-
-
 def _globs_overlap(a: str, b: str) -> bool:
     a, b = _norm_path(a), _norm_path(b)
     if not a or not b:
         return False
-    if not _is_glob(a) and not _is_glob(b):
-        return a == b
-    if fnmatch.fnmatch(a, b) or fnmatch.fnmatch(b, a):
-        return True
-    if _is_glob(a) and _is_glob(b):
-        pa, pb = _literal_prefix(a), _literal_prefix(b)
-        if not pa or not pb:
-            return a.startswith("**") or b.startswith("**")
-        return pa.startswith(pb) or pb.startswith(pa)
-    return False
+    return loom.globs_overlap(a, b)
 
 
 def _feature_of(key: str) -> str:
@@ -187,7 +169,7 @@ def _edges(state: dict, visible: list[dict], home: dict[str, str], owns_by: dict
                 fb = None
             add_build(fa, fb, f"{tid} waits for {dep}")
 
-    # 2. Changes resting on Changes (from events_tail / events and from feature/change dicts)
+    # 2. Changes resting on Changes (from rests_on on Feature/Change rows in the snapshot)
     def add_rests(ch_name: str, rests) -> None:
         if not rests:
             return
@@ -196,14 +178,6 @@ def _edges(state: dict, visible: list[dict], home: dict[str, str], owns_by: dict
         for other in sorted(str(x) for x in others):
             fb = home.get(_feature_of(other))
             add_build(fa, fb, f"Change {ch_name} rests on {other}")
-
-    for ev in list(state.get("events_tail") or []) + list(state.get("events") or []):
-        if ev.get("ev") == "branch":
-            d = ev.get("data") or {}
-            ch = str(d.get("change") or "")
-            if not ch and isinstance(d.get("branch"), str) and d["branch"].startswith("weave/"):
-                ch = d["branch"][len("weave/"):]
-            add_rests(ch, d.get("rests_on"))
 
     for f in state.get("features") or []:
         slug = f.get("slug", "")
