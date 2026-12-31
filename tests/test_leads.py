@@ -189,7 +189,7 @@ class ApproveTests(LeadCase):
     def test_not_with_the_flag(self):
         out = self.refused(env=self.LEAD)
         self.assertIn("never approves its own plan", out)
-        self.assertIn("thread edge --approve", out)
+        self.assertIn("review plan edge --approve", out)
 
     def test_not_through_its_repos_settings(self):
         for text in ('autonomy = "autonomous"\n', ""):
