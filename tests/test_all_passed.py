@@ -491,6 +491,50 @@ class AllPassedTests(unittest.TestCase):
             self.assertEqual(calls["runs"], 5)
             self.assertEqual(slept, [5.0, 5.0, 5.0, 5.0])
 
+    def test_renamed_code_file_into_docs_requires_tests(self):
+        def routes(url):
+            if "/pulls/17/files" in url:
+                return [{"filename": "docs/moved.md", "previous_filename": "loom.py"}]
+            if "/actions/workflows/docs.yml/runs" in url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 90,
+                            "run_number": 1,
+                            "run_attempt": 1,
+                            "head_sha": "sha-rename",
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "success",
+                        }
+                    ]
+                }
+            if "/actions/runs/90/jobs" in url:
+                return {"jobs": [{"name": "Docs check", "status": "completed", "conclusion": "success"}]}
+            if "/actions/workflows/tests.yml/runs" in url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 91,
+                            "run_number": 1,
+                            "run_attempt": 1,
+                            "head_sha": "sha-rename",
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "success",
+                        }
+                    ]
+                }
+            if "/actions/runs/91/jobs" in url:
+                return {"jobs": [{"name": "Python 3.11, part 1/3", "status": "completed", "conclusion": "success"}]}
+            raise AssertionError(f"unexpected request: {url}")
+
+        with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
+            ok, message = all_passed.check_pr("owner/repo", 17, "sha-rename", sleep=lambda _: None)
+
+        self.assertTrue(ok, message)
+        self.assertEqual(message, "passed: docs.yml, tests.yml")
+
     def test_rights(self):
         self.assertTrue(WORKFLOW.is_file(), f"missing workflow file: {WORKFLOW}")
         text = WORKFLOW.read_text(encoding="utf-8")

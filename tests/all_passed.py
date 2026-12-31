@@ -46,7 +46,10 @@ def pr_files(repo: str, pr: int) -> list[str]:
         batch = _api_get(f"/repos/{repo}/pulls/{pr}/files?per_page=100&page={page}")
         if not batch:
             break
-        files.extend(item["filename"] for item in batch)
+        for item in batch:
+            files.append(item["filename"])
+            if item.get("previous_filename"):
+                files.append(item["previous_filename"])
         if len(batch) < 100:
             break
         page += 1
