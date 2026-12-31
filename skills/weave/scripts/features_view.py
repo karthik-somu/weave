@@ -132,7 +132,36 @@ def _feature_state(f: dict, tix: dict[str, dict]) -> tuple[str, str, str]:
     return key, label, color
 
 
-def _edges(state: dict, visible: list[dict], home: dict[str, str]) -> list[dict]:
+def _owns_by_feature(tix: dict[str, dict], home: dict[str, str]) -> dict[str, list[str]]:
+    owns_by: dict[str, list[str]] = defaultdict(list)
+    for tid in sorted(tix):
+        t = tix[tid]
+        if t.get("state") == "CANCELLED":
+            continue
+        fa = home.get(t.get("feature", ""))
+        if fa:
+            for pat in t.get("owns") or []:
+                norm = _norm_path(str(pat))
+                if norm and norm not in owns_by[fa]:
+                    owns_by[fa].append(norm)
+    return owns_by
+
+
+def _components_for(slug: str, f: dict, owns_by: dict[str, list[str]], map_comps: list[dict]) -> list[str]:
+    page_comps = (f.get("page") or {}).get("components") or []
+    if page_comps:
+        return list(dict.fromkeys(str(c) for c in page_comps))
+    mine = owns_by.get(slug) or []
+    if not mine or not map_comps:
+        return []
+    return [
+        str(c["name"])
+        for c in map_comps
+        if c.get("name") and any(_globs_overlap(o, str(p)) for o in mine for p in (c.get("paths") or []))
+    ]
+
+
+def _edges(state: dict, visible: list[dict], home: dict[str, str], owns_by: dict[str, list[str]]) -> list[dict]:
     """Compute deduplicated 'builds_on' and 'shares_code' edges between visible Features."""
     tix = state.get("tickets") or {}
     builds: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -179,18 +208,6 @@ def _edges(state: dict, visible: list[dict], home: dict[str, str]) -> list[dict]
             add_rests(str(c.get("key") or c.get("slug") or slug), c.get("rests_on"))
 
     # 3. Shares code with (from overlapping Ticket Owns, excluding CANCELLED tickets)
-    owns_by: dict[str, list[str]] = defaultdict(list)
-    for tid in sorted(tix):
-        t = tix[tid]
-        if t.get("state") == "CANCELLED":
-            continue
-        fa = home.get(t.get("feature", ""))
-        if fa:
-            for pat in t.get("owns") or []:
-                norm = _norm_path(str(pat))
-                if norm and norm not in owns_by[fa]:
-                    owns_by[fa].append(norm)
-
     slugs = [f.get("slug", "") for f in visible]
     out: list[dict] = []
     for (fa, fb) in sorted(builds):
@@ -226,7 +243,9 @@ def _dot(items: list[dict], edges: list[dict]) -> str:
             f'<<b>{_h(_cut(it["title"], 34))}</b>'
             f'<br/><font point-size="9" color="{it["color"]}">{_h(it["state_label"])}</font>>'
         )
-        tip = f'{it["title"]} ({it["state_label"]})'
+        tip = f'{it["title"]} ({it["state_label"]})' + (
+            f' · parts: {", ".join(it["components"])}' if it.get("components") else ""
+        )
         out.append(
             f'  {it["id"]} [id={_q("n-" + it["id"])}, class={_q("feat state-" + it["state"])}, '
             f'style="{style}", color="{it["color"]}", label={label}, tooltip={_q(tip)}];'
@@ -254,12 +273,15 @@ def build(state: dict) -> dict:
     """Build the Features view payload from a tapestry snapshot dict."""
     feats, home = _visible_features(state)
     tix = state.get("tickets") or {}
+    owns_by = _owns_by_feature(tix, home)
+    map_comps = (state.get("map") or {}).get("components") or []
     items: list[dict] = []
     for idx, f in enumerate(feats, 1):
         slug = f.get("slug", f"feature-{idx}")
         page = f.get("page") or {}
         title = str(page.get("title") or f.get("title") or slug)
         st_key, st_label, color = _feature_state(f, tix)
+        comps = _components_for(slug, f, owns_by, map_comps)
         items.append({
             "slug": slug,
             "id": f"f{idx}",
@@ -267,13 +289,20 @@ def build(state: dict) -> dict:
             "state": st_key,
             "state_label": st_label,
             "color": color,
+            "page": f"feature:{slug}",
+            "components": comps,
         })
-    edges = _edges(state, feats, home)
+    edges = _edges(state, feats, home, owns_by)
+    by_id = {
+        "n-" + it["id"]: {"slug": it["slug"], "page": it["page"], "components": it["components"]}
+        for it in items
+    }
     has_features = bool(items)
     return {
         "has_features": has_features,
         "default_lens": "features" if has_features else "deps",
         "features": items,
+        "by_id": by_id,
         "edges": edges,
         "dot": _dot(items, edges),
     }

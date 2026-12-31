@@ -538,16 +538,59 @@ const FEATS = () => { const fs = S.features.filter(f => f.page && !f.page.joined
 const featureNow = () => FEATS().find(f => f.slug === FEAT);
 const wlink = u => /^https:\/\//.test(u || "") ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\/[^/]+\//, ""))}</a>` : "";
 function featuresView() {
-  const fv = S.features_view || {features: [], edges: [], dot: ""};
-  const switcher = `<div class="lenses"><button data-lens="features" class="on">Features</button>${S.map ? `<button data-lens="deps">Parts of the code</button>` : ""}</div>`;
-  return `<div class="card">${switcher}<p class="muted" style="margin:4px 0 8px">${LENSES.features[1]}</p>
-    <div class="mapwrap vizwrap featwrap" id="featwrap"><p class="muted">Drawing…</p></div></div>${featurePage()}`;
+  const fv = S.features_view || {features: [], edges: [], by_id: {}, dot: ""};
+  const lenses = S.map && S.lenses
+    ? Object.entries(LENSES).map(([k, v]) => `<button data-lens="${k}" class="${k === LENS ? "on" : ""}">${v[0]}</button>`).join("")
+    : `<button data-lens="features" class="on">Features</button>${S.map ? `<button data-lens="deps">Parts of the code</button>` : ""}`;
+  const linesKey = `<div class="keyrow"><b>Lines</b>
+    <span>${shapeKey(`<line x1="1" y1="8" x2="19" y2="8" stroke="var(--ink)" stroke-width="1.6"/><polygon points="19,4 25,8 19,12" fill="var(--ink)"/>`)} builds on</span>
+    <span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="5 3"/>`)} shares code with</span></div>`;
+  const partsCard = FEAT && S.map && S.lenses && VIZ_OK
+    ? `<div class="card" id="featparts"><b>Parts of the code for ${esc(FEAT)}</b> <span class="muted">· marked in purple</span>
+        <div class="mapwrap vizwrap" id="featpartswrap"><p class="muted">Drawing…</p></div></div>`
+    : "";
+  return `<div class="card"><div class="lenses">${lenses}</div>
+    <p class="muted" style="margin:4px 0 8px">${LENSES.features[1]}</p>${linesKey}
+    <p class="muted">${fv.features.length} Feature${fv.features.length === 1 ? "" : "s"} · ${fv.edges.length} link${fv.edges.length === 1 ? "" : "s"} · click a Feature to open its page and mark its parts of the code.</p>
+    <div class="mapwrap vizwrap featwrap" id="featwrap"><p class="muted">Drawing…</p></div></div>${featurePage()}${partsCard}`;
 }
 async function drawFeatures() {
   document.querySelectorAll('.lenses button[data-lens]').forEach(b => b.onclick = () => { LENS = b.dataset.lens; show(); });
   const wrap = document.getElementById('featwrap'), fv = S.features_view;
   if (!wrap || !fv || !fv.dot || !VIZ_OK) return;
-  try { const svg = await vizSVG(fv.dot); if (document.body.contains(wrap)) wrap.replaceChildren(svg); } catch (e) {}
+  try {
+    const svg = await vizSVG(fv.dot);
+    if (!document.body.contains(wrap)) return;
+    svg.querySelectorAll('g.node').forEach(g => {
+      const info = (fv.by_id || {})[g.id];
+      if (!info) return;
+      g.dataset.feat = info.slug;
+      g.dataset.page = info.page;
+      if (FEAT === info.slug) g.classList.add('sel');
+      g.addEventListener('click', ev => {
+        ev.stopPropagation();
+        FEAT = FEAT === info.slug ? "" : info.slug;
+        show();
+        const pn = document.getElementById('featpage');
+        if (pn && FEAT) pn.scrollIntoView({behavior: "smooth", block: "nearest"});
+      });
+    });
+    wrap.replaceChildren(svg);
+  } catch (e) {}
+  const pwrap = document.getElementById('featpartswrap');
+  if (pwrap && FEAT && S.map && S.lenses && VIZ_OK) {
+    try {
+      const psvg = await vizSVG(S.lenses.dot);
+      if (!document.body.contains(pwrap)) return;
+      const names = {}; S.map.components.forEach((c, i) => names["n-c" + (i + 1)] = c.name);
+      psvg.querySelectorAll('g.node').forEach(g => { if (names[g.id]) g.dataset.n = names[g.id]; });
+      psvg.querySelectorAll('g.edge').forEach(g => { const m = g.id.match(/^[ek]-(\w+)-(\w+)$/);
+        if (m) g.dataset.e = `${names["n-" + m[1]] || ""}|${names["n-" + m[2]] || ""}`;
+        g.classList.toggle('hide', g.classList.contains('together')); });
+      lightFeature(psvg);
+      pwrap.replaceChildren(psvg);
+    } catch (e) {}
+  }
 }
 function featureHead() {
   return `<div class="lenses feats">${FEATS().map(f => `<button data-feat="${esc(f.slug)}" title="${esc(f.page.title)}" class="${f.slug === FEAT ? "on" : ""}">${esc(f.slug)}</button>`).join("")}</div>`;
@@ -563,8 +606,11 @@ function featurePage() {
     ${p.ideas.length ? `<h3>Ideas for later</h3><ul>${p.ideas.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`;
 }
 function lightFeature(svg) {
-  const f = featureNow(); if (!f) return;
-  const on = new Set(f.page.components);
+  const f = featureNow();
+  const fvItem = ((S.features_view || {}).features || []).find(x => x.slug === FEAT);
+  const comps = (f && f.page && f.page.components && f.page.components.length) ? f.page.components : (fvItem ? fvItem.components : []);
+  if (!comps.length) return;
+  const on = new Set(comps);
   svg.querySelectorAll('g.node').forEach(g => g.classList.add(on.has(g.dataset.n) ? 'lit' : 'dim'));
   svg.querySelectorAll('g.edge').forEach(g => { const [a, b] = (g.dataset.e || "|").split("|"); if (!(on.has(a) && on.has(b))) g.classList.add('dim'); });
 }

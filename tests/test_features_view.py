@@ -167,6 +167,42 @@ class FeaturesViewTests(unittest.TestCase):
             self.assertIsNotNone(m2, "shares-code edge SVG path missing")
             self.assertNotEqual(m1.group(1), m2.group(1))
 
+    def test_click_target(self):
+        state = sample_state(
+            features=[
+                make_feature("auth", "User login", tickets=["auth/01"], components=["Accounts", "API"]),
+                make_feature("billing", "Card billing", tickets=["billing/01"], components=[]),
+            ],
+            tickets={
+                "auth/01": {"id": "auth/01", "feature": "auth", "title": "Login", "state": "IN_PROGRESS", "deps": [], "owns": ["auth/login.py"]},
+                "billing/01": {"id": "billing/01", "feature": "billing", "title": "Charge", "state": "READY", "deps": [], "owns": ["pay/charge.py"]},
+            },
+            map_data={
+                "components": [
+                    {"name": "Accounts", "paths": ["auth/**"]},
+                    {"name": "Payments", "paths": ["pay/**"]},
+                    {"name": "Store", "paths": ["store/**"]},
+                ],
+                "edges": [],
+            },
+        )
+        fv = features_view.build(state)
+        by_slug = {f["slug"]: f for f in fv["features"]}
+        self.assertEqual(by_slug["auth"]["components"], ["Accounts", "API"])
+        self.assertEqual(by_slug["billing"]["components"], ["Payments"])
+        for f in fv["features"]:
+            node_id = "n-" + f["id"]
+            self.assertEqual(f["page"], f"feature:{f['slug']}")
+            self.assertIn(node_id, fv["by_id"])
+            self.assertEqual(fv["by_id"][node_id]["slug"], f["slug"])
+            self.assertEqual(fv["by_id"][node_id]["page"], f["page"])
+            self.assertEqual(fv["by_id"][node_id]["components"], f["components"])
+            self.assertIn(f'id="{node_id}"', fv["dot"])
+        html = tapestry.render_shell(viz=False)
+        self.assertIn("fv.by_id", html)
+        self.assertIn("featpage", html)
+        self.assertIn("lightFeature", html)
+
 
 if __name__ == "__main__":
     unittest.main()
