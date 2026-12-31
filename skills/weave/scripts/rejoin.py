@@ -673,6 +673,9 @@ def assemble(loom, here, mine: dict, diff: D.Diff, env: dict, ans: Answers, work
     for key in b.t.repos:
         if os.path.isdir(os.path.join(b.path(key), ".git")) and F.git(b.path(key), "fsck", "--connectivity-only", "--no-dangling", check=False) is None:
             raise SpoolError(f"git fsck found something missing in {'the joined copy' if key == '0/.' else key[2:]}, so it wasn't put in place")
+    for r in F.survey(tops, False)["repos"]:         # or git on Windows calls joined text files changed that aren't
+        for key in (r["at"], *(w["at"] for w in r["worktrees"])):
+            F.new_sizes(F.at(tops, key))
     return b, tops, saved, again
 
 

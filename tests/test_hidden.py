@@ -244,7 +244,7 @@ class ClaudeTests(Case):
         HI.save({"root": str(other), "repos": {"o": {"path": str(other), "trees": str(self.tmp / "other.weave")}}, "files": [".env"], "vars": [], "commands": [], "setup": [], "on": True})
         for name in ("claude-code", "codex", "antigravity"):
             argv = " ".join(H.headless_argv(name, name, "m", self.root, self.tmp / "brief.md", str(self.root / ".git"))[0]).replace("\\\\", "/")
-            self.assertIn((other / ".env").as_posix().lstrip("C:"), argv, name)
+            self.assertIn((other / ".env").as_posix().split(":", 1)[-1], argv, name)
 
     def test_what_undoes_the_block_elsewhere_is_seen_from_a_worktree(self):
         self.put(".env")

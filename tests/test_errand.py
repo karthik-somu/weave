@@ -250,7 +250,11 @@ class ProgramTests(Case):
     """From inside a sandbox: `outside` says no there."""
     def test_a_request_is_answered_by_the_program_outside(self):
         with mock.patch.object(E, "outside", lambda d: False), mock.patch.object(E, "EVERY", 1):
-            t = threading.Thread(target=lambda: (time.sleep(0.5), E.step(stay=0)))
+            def answer():
+                while not any(E.ask_dir().glob("*.json")):
+                    time.sleep(0.05)
+                E.step(stay=0)
+            t = threading.Thread(target=answer, daemon=True)
             t.start()
             r = E.run(self.wt, SHOW)
             t.join()

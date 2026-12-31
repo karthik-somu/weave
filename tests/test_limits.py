@@ -387,7 +387,7 @@ def wait_for_text(path: Path, needle: str, timeout: float = 15.0) -> str:
 class SuiteSerializationTests(LoomTestCase):
     def test_interactive_bind_waits_for_suite_turn(self):
         log, held, go, out_file = self.base / "suite.log", self.base / "held", self.base / "go", self.base / "bind.out"
-        suite_cmd = f'python3 -c "open({str(log)!r}, \'a\', encoding=\'utf-8\').write(\'bind:in\\nbind:out\\n\')"'
+        suite_cmd = f'python3 -c "open({log.as_posix()!r}, \'a\', encoding=\'utf-8\').write(\'bind:in\\nbind:out\\n\')"'
         self.set_config("suite = []", f"suite = [{json.dumps(suite_cmd)}]")
         self.ticket("auth", 1, "Login form", owns="src/login_form.py")
         self.loom("thread", "auth", "--approve")
@@ -420,7 +420,7 @@ class SuiteSerializationTests(LoomTestCase):
 class UnattendedSuiteSerializationTests(QueueCase):
     def test_unattended_verified_merge_waits_for_suite_turn(self):
         log, held, go, out_file = self.base / "suite.log", self.base / "held", self.base / "go", self.base / "run.out"
-        suite_cmd = f'python3 -c "open({str(log)!r}, \'a\', encoding=\'utf-8\').write(\'run:in\\nrun:out\\n\')"'
+        suite_cmd = f'python3 -c "open({log.as_posix()!r}, \'a\', encoding=\'utf-8\').write(\'run:in\\nrun:out\\n\')"'
         self.set_config('suite = ["true"]', f"suite = [{json.dumps(suite_cmd)}]")
         self.plan("Login form")
         self.loom("shuttle", "auth/01")
@@ -434,12 +434,12 @@ class UnattendedSuiteSerializationTests(QueueCase):
         self.addCleanup(lambda: (p.kill(), p.wait()) if p.poll() is None else None)
         self.assertTrue(held.exists())
 
-        env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator")
+        env = dict(self.env, WEAVE_ROLE="orchestrator", WEAVE_AGENT="orchestrator", PYTHONUNBUFFERED="1")
         with open(out_file, "w", encoding="utf-8") as fh:
             q = subprocess.Popen([sys.executable, str(RUN_LOOM), "treadle", "--step"], cwd=self.repo, env=env,
                                  stdout=fh, stderr=subprocess.STDOUT)
             self.addCleanup(lambda: (q.kill(), q.wait()) if q.poll() is None else None)
-            time.sleep(0.5)
+            wait_for_text(out_file, "waiting for another full test run")
             self.assertIsNone(q.poll())
             self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["other:in"])
             go.touch()
@@ -455,7 +455,7 @@ class UnattendedSuiteSerializationTests(QueueCase):
 class HelperSuiteSerializationTests(Pair):
     def test_helper_suite_run_waits_for_suite_turn(self):
         log, held, go, out_file = self.base / "suite.log", self.base / "held", self.base / "go", self.base / "helper.out"
-        suite_cmd = f'python3 -c "open({str(log)!r}, \'a\', encoding=\'utf-8\').write(\'helper:in\\nhelper:out\\n\')"'
+        suite_cmd = f'python3 -c "open({log.as_posix()!r}, \'a\', encoding=\'utf-8\').write(\'helper:in\\nhelper:out\\n\')"'
         self.set_config('suite = ["true"]', f"suite = [{json.dumps(suite_cmd)}]")
         self.pair()
         self.ticket("auth", 1, "Login form", verify=suite_cmd)

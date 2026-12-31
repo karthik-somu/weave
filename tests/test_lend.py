@@ -1,5 +1,6 @@
 """One Change built in a Test copy and brought back (v0.33, ADR-0047)."""
 import contextlib
+import io
 import unittest
 from unittest import mock
 
@@ -246,7 +247,7 @@ class BrokenOffTests(LendCase):
             self.build("auth/02")
         import lend
         with mock.patch.dict("os.environ", {**self.env, "WEAVE_ROLE": "orchestrator"}), mock.patch.object(lend, "over", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt), \
-                contextlib.redirect_stdout(None):
+                contextlib.redirect_stdout(io.StringIO()):
             lm = L.Loom(root=self.repo)
             lend.back(lm, mock.Mock(back=["mini"]))
         self.assertIn("src/login_form.py", self.on("weave/auth"))

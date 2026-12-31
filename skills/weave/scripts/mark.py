@@ -12,9 +12,10 @@ from __future__ import annotations
 import copies as C
 import mail
 import pulls
+import spool
 import spool_far as F
 import workspace
-from spool import SpoolError, ask, say, terminal
+from spool import SpoolError, ask, say
 
 REFS = "refs/weave/live/"
 SIGN = {f"GIT_{who}_{k}": v for who in ("AUTHOR", "COMMITTER") for k, v in (("NAME", "weave"), ("EMAIL", "weave@localhost"))}
@@ -58,7 +59,7 @@ def may(loom, c: dict, quiet: bool = False) -> bool:
         return True
     if "mark_ok" in c:
         return c["mark_ok"]
-    if quiet or not terminal():
+    if quiet or not spool.terminal():
         return False
     yes = ask(f"Leave a hidden mark in {', '.join(open_)}, whose repo isn't known to be private? It says only which copy is live, by a random id and a number, "
                        "so that a copy that was away finds out")
