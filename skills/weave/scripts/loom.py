@@ -47,6 +47,7 @@ import welcome  # noqa: E402  (sibling module: the pre-written Start here page, 
 import runtime  # noqa: E402  (sibling module: one Compose project per worktree, ADR-0025)
 import status as ST  # noqa: E402  (sibling module: STATUS.md, ADR-0024)
 import guard as G  # noqa: E402  (sibling module: nothing beyond the subscription unless the user allows it, ADR-0044)
+import limits  # noqa: E402  (sibling module: Sessions at once on this computer, and one full test suite at a time)
 import harness as H  # noqa: E402  (sibling module: Harness profiles, routing and Hosts, ADR-0018)
 import models as M  # noqa: E402  (sibling module: context windows from published data)
 import machines as MA  # noqa: E402  (sibling module: other computers through herdr, and placement, ADR-0023)
@@ -194,6 +195,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   guard                        what keeps this computer within the subscription, and which keys weave found (guards, ADR-0044)
   guard --on | --off [--yes]   the lock in the user's own Claude Code settings: show the change / make it
   guard --paid H | --unpaid H  may this Harness cost money here? Only the user allows it (paid use)
+  limits [--sessions N|auto]   this computer's processors, memory and Session limit (needs no repo)
   frame <machine>              check another computer and write its [machine.<name>] entry (machines)
   frame <machine> --pair --through folder:PATH|github|herdr   make the pairing code for a Helper there (the user, in a terminal)
   frame <machine> --go         the user's yes to copy this project there and to its commands (the user, in a terminal)
@@ -9425,6 +9427,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--on", action="store_true", help="the lock, in your own Claude Code settings"); g.add_argument("--off", action="store_true")
     g.add_argument("--paid", metavar="HARNESS", help="only when the user asked for it in the conversation"); g.add_argument("--unpaid", metavar="HARNESS")
     p.add_argument("--yes", action="store_true")
+    p = sp.add_parser("limits"); p.add_argument("--sessions", metavar="N|auto", help="Sessions at once on this computer (1 or more, or auto)")
     p = sp.add_parser("frame"); p.add_argument("machine")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--pair", action="store_true"); g.add_argument("--go", action="store_true")
@@ -9485,6 +9488,8 @@ def main(argv: list[str] | None = None) -> int:
             helper.command(sys.modules[__name__], args)
         elif args.cmd == "guard":        # one computer's, not one project's
             G.command(args, H.installed({}), H.KNOWN, treadle.run_here() or helper.unattended_here())
+        elif args.cmd == "limits":       # one computer's, not one project's
+            limits.command(args)
         elif args.cmd == "update":
             install.update(args.file)
         elif args.cmd == "uninstall":
@@ -9510,7 +9515,7 @@ def main(argv: list[str] | None = None) -> int:
             sit_down(loom, args)
             COMMANDS[args.cmd](loom, args)
     except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
-            mail.MailError, H.HarnessError, G.GuardError, *T.BAD_FILE) as exc:
+            mail.MailError, H.HarnessError, G.GuardError, limits.LimitsError, *T.BAD_FILE) as exc:
         if isinstance(exc, BrokenPipeError):     # `loom pattern | head`: nobody reads any more
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
             return 1
