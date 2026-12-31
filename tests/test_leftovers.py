@@ -169,6 +169,18 @@ class ListTests(Base):
 
         self.assertTrue(any((self.home / ".weave").rglob("*")), "the list is in ~/.weave")
 
+    def test_list_survives_a_crash_while_the_marker_is_written(self):
+        p = self.dir / "crashed-mid-make"
+        self.left.note("folder", p, "crash")
+        e = next(iter(self.left._listed().values()))
+        part = self.left._part(e)
+        part.mkdir()
+        (part / self.left.MARKER).write_text("", encoding="utf-8")      # the file is there, and the id isn't in it yet
+
+        _, stayed = self.left.clear("crash")
+        self.assertEqual(stayed, [])
+        self.assertFalse(part.exists())
+
     def test_only_what_is_listed(self):
         listed = self.folder("weave-trial-1")
         twin = self.dir / "weave-trial-1-copy"
@@ -309,6 +321,28 @@ class ListTests(Base):
         self.assertIn("made-up-app", named[0] + stayed[named[0]])
         self.assertTrue(stayed[named[0]].strip())
 
+    def test_app_records_leave_a_dotted_session_of_another_folder(self):
+        trial = self.left.folder(self.dir / "trial two", "t")
+        mine = self.claude_record(trial, "s1")
+        other = self.claude_record(trial, "s1.backup", ran_in=self.plain("trial-two"))
+        self.assertEqual(other.parent, mine.parent)
+        content = other.read_text(encoding="utf-8")
+
+        self.left.clear("t")
+
+        self.assertFalse(trial.exists())
+        self.assertTrue(other.exists(), "user session record for another folder was deleted")
+        self.assertEqual(other.read_text(encoding="utf-8"), content)
+
+    def test_app_records_include_a_dotted_session_of_the_folder(self):
+        trial = self.left.folder(self.dir / "trial dot", "t")
+        rec = self.claude_record(trial, "sess.1")
+
+        self.left.clear("t")
+
+        self.assertFalse(trial.exists())
+        self.assertFalse(rec.exists(), "trial session record with a dot in its id was left behind")
+
     def test_failed_tests_files_stay(self):
         failed = self.folder("of the failed test", "test a")
         _, stayed = self.clear("test a", passed=False)
@@ -329,6 +363,10 @@ class ListTests(Base):
         r = self.weave("settings", "leftovers", typed="y\n")    # or the user removes it
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(failed.exists())
+
+    def test_failed_tests_files_stay_with_nothing_noted_yet(self):
+        gone, stayed = self.left.clear("failed before setup", passed=False)
+        self.assertEqual((gone, stayed), ([], []))
 
 
 class EdgeTests(Base):
