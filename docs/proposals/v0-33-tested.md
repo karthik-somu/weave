@@ -10,6 +10,7 @@ Tried on 2026-12-31 on small throwaway projects: a Mac, a Windows 11 PC, and Ubu
 | Refresh, with and without edits in the Test copy | works; the edits are shown first and nothing is replaced without a yes |
 | Switch Mac → Ubuntu → Mac → Windows → Mac, with new work on both sides each time | works; the work of both was joined every time, in 6 to 10 seconds |
 | Secrets: kept back, approved one by one, and removed from the old copy after a switch | works; only names were shown |
+| A file that git ignores and only the Test copy had, at a switch | works; it was kept in a dated folder, and named |
 | `git push` in a Test copy | blocked |
 | The Live copy lost, a Test copy made live, and the lost one coming back | works; it became a Test copy, and its own work could be brought in |
 | The hidden mark in a private GitHub repo | works, also for a copy that was away and found out before its push |
@@ -18,4 +19,17 @@ Tried on 2026-12-31 on small throwaway projects: a Mac, a Windows 11 PC, and Ubu
 
 - A planned Change was built on Ubuntu, an idea was planned and built on Windows, and a third Change was built on the Mac at the same time. Both came back up to date and tested.
 - Each Test copy refused everything that wasn't lent to it.
+- Antigravity (Gemini) built a lent Change in a Test copy on Ubuntu, and a second Antigravity Session reviewed it there, both in Auto and on the subscription. It came back to the Mac, joined and tested, in 3 seconds.
+- `loom lend --suggest` left the Change under way on the Mac, gave a free one to Windows by its processors, memory and free Sessions, and left out the copy that was already building.
 - A Change was taken back early. What was committed there afterwards arrived on a branch of its own.
+
+## Limits
+
+The whole automatic test suite ran on Ubuntu, and once more with weave believing that the computer suits only one Session, as on a very small one.
+
+## Not tried on real computers
+
+- A switch straight between Windows and Ubuntu, and one started from a Test copy on the PC. The Mac was one side each time.
+- A project with Docker volumes. A switch leaves them and names them as missing.
+- An Unattended run in a copy that holds a lent Change, and `--auto on` over a night. Both have automatic tests only.
+- A Hub on three computers. Hubs have automatic tests, with a Change of one repo lent and brought back.
