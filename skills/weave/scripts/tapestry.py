@@ -457,6 +457,8 @@ function show() {
     `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k === "deploy" ? "Deployment" : k === "start" ? "Start here" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
   if (LENS === null) LENS = (S.features_view && S.features_view.default_lens) || "deps";
   const y = window.scrollY;
+  const prevFeat = document.getElementById('featwrap');
+  if (prevFeat) FEAT_SCROLL = {x: prevFeat.scrollLeft || 0, y: prevFeat.scrollTop || 0};
   document.getElementById('view').innerHTML = pausedBanner() + TABS[TAB]() + (TAB === "roadmap" ? runtimePanel() : "");
   if (TAB === "map") {
     if (LENS === "features" && S.features_view && S.features_view.has_features) drawFeatures();
@@ -545,7 +547,7 @@ function lensView() {
     ${LENS === "impact" ? impactPanel() : ""}${LENS === "runs" ? nodePanel() : ""}${LENS === "features" ? featurePage() : ""}`;
 }
 /* ---------- the Features Lens (ADR-0045): a Feature's Components, and its page ---------- */
-let FEAT = "";
+let FEAT = "", FEAT_SCROLL = null, FEAT_SCROLL_PAGE = false;
 const FEATS = () => { const fs = S.features.filter(f => f.page && !f.page.joined_to);
   return fs.filter(f => f.slug !== "upkeep").concat(fs.find(f => f.slug === "upkeep") || {slug: "upkeep", page: {title: "Upkeep: work that belongs to no other Feature, such as updates and clean-up", components: [], confirmed: true, now: "", ideas: [], changes: []}}); };
 const featureNow = () => FEATS().find(f => f.slug === FEAT);
@@ -592,12 +594,20 @@ async function drawFeatures() {
       g.addEventListener('click', ev => {
         ev.stopPropagation();
         FEAT = FEAT === info.slug ? "" : info.slug;
+        FEAT_SCROLL_PAGE = !!FEAT;
         show();
-        const pn = document.getElementById('featpage');
-        if (pn && FEAT) pn.scrollIntoView({behavior: "smooth", block: "nearest"});
       });
     });
     wrap.replaceChildren(svg);
+    if (FEAT_SCROLL) {
+      wrap.scrollLeft = FEAT_SCROLL.x;
+      wrap.scrollTop = FEAT_SCROLL.y;
+    }
+    if (FEAT_SCROLL_PAGE) {
+      FEAT_SCROLL_PAGE = false;
+      const pn = document.getElementById('featpage');
+      if (pn && FEAT) pn.scrollIntoView({behavior: "smooth", block: "nearest"});
+    }
   } catch (e) {
     if (document.body.contains(wrap)) wrap.innerHTML = featuresFallback(fv);
   }

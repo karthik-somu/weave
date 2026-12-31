@@ -48,11 +48,17 @@ const mkClassList = (init = []) => {
     list: () => Array.from(s),
   };
 };
+const scrollLog = [];
 const mkEl = (id = "", classes = []) => {
   const el = {
     id, textContent: "", title: "", innerHTML: "", dataset: {},
+    scrollLeft: 0, scrollTop: 0,
     classList: mkClassList(classes), children: [], listeners: {},
-    onclick: null, scrollIntoView() {},
+    onclick: null,
+    scrollIntoView() {
+      const fw = dynEls['featwrap'];
+      scrollLog.push({id: this.id, hasSvg: !!(fw && fw.children.length > 0)});
+    },
     addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
     replaceChildren(...cs) { this.children = cs; this.innerHTML = ""; },
     querySelectorAll(sel) {
@@ -101,6 +107,7 @@ const sandbox = {
   _getButtons: () => lensButtons,
   _getDyn: id => dynEls[id] || null,
   _getViewHtml: () => viewEl.innerHTML,
+  _getScrollLog: () => scrollLog,
   _state: payload.state,
 };
 if (payload.with_viz) {
@@ -487,15 +494,26 @@ class FeaturesViewTests(unittest.TestCase):
             window.weaveState(_state);
             await new Promise(r => setTimeout(r, 0));
             const wrap = _getDyn('featwrap');
+            wrap.scrollLeft = 180;
+            wrap.scrollTop = 95;
             const svg = wrap.children[0];
             const authNode = svg.children.find(g => g.id === 'n-f1');
             authNode.listeners.click[0]({ stopPropagation() {} });
             await new Promise(r => setTimeout(r, 0));
+            const wrapAfterClick = _getDyn('featwrap');
+            const clickScroll = [wrapAfterClick.scrollLeft, wrapAfterClick.scrollTop];
+            const scrollEventsAfterClick = _getScrollLog().slice();
             const pwrap = _getDyn('featpartswrap');
             const psvg = pwrap && pwrap.children[0];
             const lit = psvg ? psvg.children.filter(g => g.classList.contains('lit')).map(g => g.dataset.n) : [];
             const dim = psvg ? psvg.children.filter(g => g.classList.contains('dim')).map(g => g.dataset.n) : [];
-            return {feat: FEAT, html: _getViewHtml(), lit, dim};
+            // Live state update must also keep scroll position and not jump to #featpage
+            window.weaveState(_state);
+            await new Promise(r => setTimeout(r, 0));
+            const wrapAfterUpdate = _getDyn('featwrap');
+            const updateScroll = [wrapAfterUpdate.scrollLeft, wrapAfterUpdate.scrollTop];
+            const scrollEventsAfterUpdate = _getScrollLog().slice();
+            return {feat: FEAT, html: _getViewHtml(), lit, dim, clickScroll, scrollEventsAfterClick, updateScroll, scrollEventsAfterUpdate};
             """,
             state,
             with_viz=True,
@@ -506,6 +524,10 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertIn('id="featparts"', res["html"])
         self.assertEqual(res["lit"], ["Accounts"])
         self.assertEqual(res["dim"], ["Payments", "Store"])
+        self.assertEqual(res["clickScroll"], [180, 95])
+        self.assertEqual(res["scrollEventsAfterClick"], [{"id": "featpage", "hasSvg": True}])
+        self.assertEqual(res["updateScroll"], [180, 95])
+        self.assertEqual(res["scrollEventsAfterUpdate"], [{"id": "featpage", "hasSvg": True}])
 
     def test_same_input_same_picture(self):
         fa = make_feature("alpha", "Alpha", tickets=["alpha/01"])
