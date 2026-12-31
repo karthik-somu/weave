@@ -223,6 +223,51 @@ class BackupRestoreTests(LoomTestCase):
         self.assertIn("origin", text)
         self.assertIn(pushed_sha[:9], text)
 
+    def test_one_command_to_go_live(self):
+        self.pushed()
+        bk = self.make_backup()
+        dest = self.base / "restored"
+        res = self.restore_mod.restore(bk, dest)
+        text = self.restore_mod.report(res)
+
+        # The one command to go live is shown
+        self.assertEqual(res.live_command, "weave copies --live --lost")
+        self.assertIn(res.live_command, text)
+        self.assertIn("only you", text.lower())
+
+        # An agent running the live command is refused, and the copy stays a Test copy
+        agent_env = {**self.env, "CLAUDECODE": "1"}
+        r = subprocess.run(
+            ["python3", str(Path(L.__file__).resolve()), "spool", "--live", "--lost"],
+            cwd=dest,
+            env=agent_env,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Only the user", r.stdout + r.stderr)
+        self.assertIsNotNone(copies.test_copy(L.Loom(root=dest)))
+
+        # The user can actually make the restored copy live through live.py
+        import argparse
+        import contextlib
+        import io
+        import live as live_mod
+        import mark
+        import spool as S
+        restored_loom = L.Loom(root=dest)
+        args = argparse.Namespace(live="", lost=True, to="")
+        with (
+            mock.patch.object(S, "person", return_value=True),
+            mock.patch.object(live_mod, "ask", return_value=True),
+            mock.patch.object(mark, "ask", return_value=False),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            live_mod.act(restored_loom, args, L.spool_api())
+        self.assertIsNone(copies.test_copy(L.Loom(root=dest)))
+        self.assertEqual(copies.state(L.Loom(root=dest)).get("kind"), copies.LIVE)
+
 
 if __name__ == "__main__":
     unittest.main()
