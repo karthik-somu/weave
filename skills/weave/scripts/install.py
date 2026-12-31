@@ -329,9 +329,13 @@ def uninstall(go: bool) -> None:
     state = [base() / x for x in STATE if os.path.lexists(base() / x)]
     rest = sorted(p.name for p in base().iterdir() if p.name not in {*STATE, "app", "app.new", "app.old"})
     stays = f"{base()} stays, with work other computers sent here: {', '.join(rest)}" if rest else ""
+    import blocks
+    import hidden
+    held = [d for d in hidden.projects() if d.get("put")]
     if not go:
         print("\n".join(["this removes weave from this computer:", f"  {app()} (weave {was['version']})", *(f"  {x}" for x in links),
                          *(f"  {p}" for p in state), *(f"  the timer {system.timer_name(w)}" for w in TIMERS if system.timer_there(w)),
+                         *(f"  weave's settings in {d['root']}, so agents can read its secrets again" for d in held),
                          "Your projects keep their .orchestrator/ folders.", *([stays] if stays else []),
                          f"To do it, run it yourself: {loom_line('uninstall', '--go')}"]))
         return
@@ -341,6 +345,8 @@ def uninstall(go: bool) -> None:
             system.timer_remove(which)
             if system.timer_there(which):
                 raise InstallError(f"the timer {system.timer_name(which)} can't be removed, so nothing was")
+    for d in held:
+        blocks.take(d)
     os.chdir(Path.home())          # no folder that anything is in can be removed on Windows
     take_links(dests)
     for p in [base() / "app.new", base() / "app.old", app(), *state]:

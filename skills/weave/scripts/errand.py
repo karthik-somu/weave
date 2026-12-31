@@ -213,7 +213,7 @@ def _held():
     work_dir().mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(BL.errands(), 0o700)
-    with open(work_dir() / "lock", "a+") as fh:
+    with open(work_dir() / "lock", "a+b") as fh:
         system.lock(fh)
         yield
 
@@ -318,7 +318,7 @@ def step(stay: float = STAY) -> None:
     """Answer what is asked, and stay a while for the next one: a check of a Ticket often has several."""
     for p in (ask_dir(), done_dir(), work_dir()):
         p.mkdir(parents=True, exist_ok=True)
-    with open(BL.errands() / "work" / "step.lock", "a+") as fh:
+    with open(BL.errands() / "work" / "step.lock", "a+b") as fh:
         if not system.lock(fh, wait=False):
             return
         if not any(p.get("on") for p in HI.projects()):
