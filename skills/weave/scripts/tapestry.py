@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from pathlib import Path
 
 import features_view
+import settings_page
 import textio as T
 
 PAGE = r"""<!doctype html>
@@ -162,6 +164,18 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .btn { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
 .btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .dtree ul { margin: 2px 0; padding-left: 18px; }
+.settopic h3 { font-size: 14px; margin: 0 0 6px; }
+.settable { overflow-x: auto; }
+.settable table { min-width: 560px; table-layout: fixed; }
+.settable td:first-child { width: 48%; } .settable td:nth-child(2) { width: 22%; }
+.settable td { overflow-wrap: anywhere; }
+.settopic summary { cursor: pointer; padding: 6px 0 2px; }
+#setq { width: min(420px, 100%); }
+@media (max-width: 640px) {  /* one setting under the other, so that nothing is off the screen */
+  .settable table { min-width: 0; } .settable tr, .settable td { display: block; }
+  .settable tr { border-bottom: 1px solid var(--line); padding: 6px 0; } .settable tr[hidden] { display: none; }
+  .settable td { border: 0; padding: 2px 0; } .settable td:first-child, .settable td:nth-child(2) { width: auto; }
+}
 .welcome { max-width: 900px; font-size: 15px; line-height: 1.55; } .welcome h3 { border-top: 1px solid var(--line); padding-top: 12px; }
 .welcome a { color: var(--accent); } .welcome pre { overflow-x: auto; }
 .swatch { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 2px solid var(--c); vertical-align: -2px; margin-right: 4px; }
@@ -324,6 +338,28 @@ TABS.decisions = () => {
       <tr><td>${d.accepted}</td><td>${d.proposed}</td><td>${d.superseded + d.retired}</td><td>${n(fs, "stale tag")}</td><td>${n(fs, "unknown id", "broken link", "not self-contained")}</td></tr></table>
       ${a.entries.length ? `<details data-k="area-${esc(a.path)}"><summary>${a.entries.length} Decision${a.entries.length > 1 ? "s" : ""}</summary><table><tr><th>Id</th><th>Decision</th><th>Status</th><th>Date</th><th></th><th>Where</th></tr>${a.entries.map(row).join("")}</table></details>` : '<p class="muted">No Decisions yet.</p>'}</div>`; }).join("");
 };
+/* v0.34: every setting, made by settings_page.py; the page only shows it */
+TABS.settings = () => S.settings_page;
+/* what was typed in its search, and which advanced folds the user opened, kept while the page is drawn again */
+let SETQ = "", SETTYPING = false;
+const SETOPEN = new Set();
+function wireSettings() {
+  const q = document.getElementById('setq'); if (!q) return;
+  const folds = [...document.querySelectorAll('.settopic details')];
+  const filter = () => { const s = SETQ.trim().toLowerCase(); let any = false;
+    document.querySelectorAll('.settopic').forEach(card => { let here = false;
+      card.querySelectorAll('tr[data-find]').forEach(r => { r.hidden = !r.dataset.find.includes(s); here = here || !r.hidden; });
+      card.hidden = !here; any = any || here; });
+    folds.forEach((d, i) => d.open = s ? !![...d.querySelectorAll('tr[data-find]')].find(r => !r.hidden) : SETOPEN.has(i));
+    document.getElementById('setnone').hidden = any; };
+  folds.forEach((d, i) => d.querySelector('summary').addEventListener('click', () => { if (!SETQ.trim()) d.open ? SETOPEN.delete(i) : SETOPEN.add(i); }));
+  q.value = SETQ;
+  q.oninput = () => { SETQ = q.value; filter(); };
+  q.onfocus = () => SETTYPING = true;
+  q.onblur = () => { if (q.isConnected) SETTYPING = false; };
+  filter();
+  if (SETTYPING) q.focus();
+}
 /* v0.32: everything still to do and whose it is, read from where it is; the page only shows it */
 function taskCard(rows, title) {
   const who = {you: ["You", "var(--s-ready)"], both: ["You and an agent", "var(--s-progress)"], agent: ["Agents", "var(--s-planned)"]};
@@ -332,7 +368,7 @@ function taskCard(rows, title) {
       <td>${/^https:\/\//.test(r.now) ? `<a href="${esc(r.now)}">${esc(r.now)}</a>` : esc(r.now)}${r.do ? ` <code>${esc(r.do)}</code>` : ""}</td></tr>`).join("") : ""; };
   return `<div class="card"><b>${esc(title)}</b>${rows.length ? `<table>${Object.keys(who).map(part).join("")}</table>` : ' <span class="muted">· nothing to do</span>'}</div>`;
 }
-const TAB_ON = k => (k !== "start" || S.welcome) && (k !== "tasks" || S.tasks) && (k !== "decisions" || (S.areas || []).length);
+const TAB_ON = k => (k !== "start" || S.welcome) && (k !== "tasks" || S.tasks) && (k !== "decisions" || (S.areas || []).length) && (k !== "settings" || S.settings_page);
 const HOST = {native: "sub-agent", sequential: "this Session", manual: "pasted", t3: "T3 Code", orca: "Orca", herdr: "herdr", hermes: "Hermes kanban", acp: "ACP", vscode: "VS Code"};
 function noteLine(t) { const n = t.note; return n ? `<br>${n.final ? '<span class="bad">stopped, not yet checked</span>' : esc(n.status || "no note yet")} · ${ago(n.changed)}` : ""; }
 const BCOL = {"open": "var(--s-ready)", "in progress": "var(--s-progress)", "done": "var(--s-integrated)", "other": "var(--s-planned)"};
@@ -464,6 +500,7 @@ function show() {
   }
   if (TAB === "map" && SEL) drawInside();
   if (TAB === "deploy") drawDeploy();
+  if (TAB === "settings") wireSettings();
   const el = TAB === "start" && SEC ? document.getElementById(SEC) : null;
   if (el) { el.scrollIntoView(); SEC = ""; } else window.scrollTo(0, y);
 }
@@ -1192,11 +1229,19 @@ def render_shell(viz: bool = True) -> str:
 
 def render_state(state: dict) -> str:
     """state.js: one call to weaveState(...). `version` ignores the timestamp, so idle rebuilds announce nothing."""
-    full = dict(state, features_view=features_view.build(state))
+    full = dict(state, features_view=features_view.build(state), settings_page=_settings(state))
     body = {k: v for k, v in full.items() if k not in ("generated", "dashboard")}
     version = hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
     data = json.dumps(dict(full, version=version)).replace("</", "<\\/")
     return f"weaveState({data});\n"
+
+
+def _settings(state: dict) -> str:
+    try:
+        return settings_page.of(state.get("root", ""))
+    except Exception as exc:  # one tab must never cost the whole dashboard
+        print(f"warning: the dashboard's settings not rebuilt: {exc}", file=sys.stderr)
+        return ""
 
 
 def read_state(text: str) -> dict | None:

@@ -80,6 +80,7 @@ generated: weave
 | 0068-weave-suggests-only-a-model-of-the-same-agent.md | weave suggests only a model of the same agent | human | proposed |
 | 0069-a-feature-s-cost-or-estimate-is-unknown-when-any.md | A Feature's cost or estimate is unknown when any of its finished Tickets lacks it | human | proposed |
 | 0071-the-telegram-token-goes-to-the-system-s-password-store.md | The Telegram token goes to the system's password store or a private file, and only straight to Telegram | human | proposed |
+| 0073-the-dashboard-s-settings-tab-is-built-by-python-into.md | The dashboard's Settings tab is built by Python into state.js and cleaned of secrets | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -155,3 +156,4 @@ generated: weave
 - ADR-0068 weave suggests only a model of the same agent (proposed)
 - ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it (proposed)
 - ADR-0071 The Telegram token goes to the system's password store or a private file, and only straight to Telegram (proposed)
+- ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets (proposed)
