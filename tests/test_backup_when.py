@@ -452,6 +452,45 @@ class BackupWhenTests(LoomTestCase):
             self.assertGreater(unch.checked_at, r2.checked_at)
             self.assertEqual(W.checked_at(r2.backup), unch.checked_at)
 
+    def test_backward_clock_after_restart(self):
+        """After a restart (mono < prev_mono) with a backwards wall clock, WORK and failure reporting don't stall."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t_ahead, m_before = 1_900_000_000.0, 50_000.0
+
+        first = W.run(lm, W.END, now=t_ahead, mono=m_before)
+        self.assertEqual(first.status, "made")
+
+        # Computer restarts (mono resets to 100.0) with wall clock corrected backwards
+        t_now, m_after = 1_800_000_000.0, 100.0
+        self.put("after_boot.txt", "changed after reboot\n")
+        self.assertTrue(W.due(lm, W.WORK, now=t_now, mono=m_after))
+        second = W.run(lm, W.WORK, now=t_now, mono=m_after)
+        self.assertEqual(second.status, "made")
+
+        # Re-anchored: within the next hour WORK is not due again
+        self.assertFalse(W.due(lm, W.WORK, now=t_now + 60.0, mono=m_after + 60.0))
+
+        # Same for failure reporting: a failure said while the clock was ahead is said again after restart
+        def fail_make(loom_obj, place_obj):
+            raise backup.BackupError("disk full")
+
+        self.put("fail_boot.txt", "trigger failure\n")
+        f1 = W.run(lm, W.END, now=t_ahead, mono=m_before, make=fail_make)
+        self.assertEqual(f1.status, "failed")
+        self.assertIn("disk full", f1.note)
+
+        f2 = W.run(lm, W.END, now=t_now + 120.0, mono=m_after + 120.0, make=fail_make)
+        self.assertEqual(f2.status, "failed")
+        self.assertIn("disk full", f2.note)
+
+        # Re-anchored: immediate next failure stays silent
+        f3 = W.run(lm, W.END, now=t_now + 180.0, mono=m_after + 180.0, make=fail_make)
+        self.assertEqual(f3.status, "failed")
+        self.assertEqual(f3.note, "")
+
 
 if __name__ == "__main__":
     unittest.main()

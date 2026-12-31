@@ -183,7 +183,7 @@ def _elapsed(now: float, mono: float, prev_wall, prev_mono) -> float:
     if wall_dt < 0:
         if prev_mono is not None and mono >= float(prev_mono):
             return mono - float(prev_mono)
-        return 0.0
+        return float("inf")
     return wall_dt
 
 
