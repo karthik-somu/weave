@@ -57,6 +57,7 @@ generated: weave
 | 0046-one-task-list-read-from-where-things-are.md | One Task list, read from where things are | human | accepted |
 | 0047-a-project-has-one-live-copy-and-the-others-are-for-testing.md | A project has one Live copy, and its other copies are for testing | human | accepted |
 | 0048-a-backup-is-a-folder-of-contents-under-their-fingerprints.md | A backup is a folder of contents under their fingerprints, and gets its name only when it is whole | human | proposed |
+| 0049-a-backup-on-another-computer-is-made-here-first-and.md | A backup on another computer is made here first, and checked there by backup.py's own code | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -109,3 +110,4 @@ generated: weave
 
 **Still open:**
 - ADR-0048 A backup is a folder of contents under their fingerprints, and gets its name only when it is whole (proposed)
+- ADR-0049 A backup on another computer is made here first, and checked there by backup.py's own code (proposed)

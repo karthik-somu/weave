@@ -6,6 +6,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 ## 2027-01-01
 
 - ADR-0048 A backup is a folder of contents under their fingerprints, and gets its name only when it is whole · proposed
+- ADR-0049 A backup on another computer is made here first, and checked there by backup.py's own code · proposed
 
 ## 2026-12-31
 
