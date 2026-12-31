@@ -1,6 +1,6 @@
 # A Feature lasts, and each round of work on it is a Change
 
-**Status:** accepted, not built yet (decided in a grilling session on 2026-12-31, for v0.32). Details are in `docs/proposals/v0-32.md`. This amends ADR-0015, which called Features temporary, and ADR-0038, which let a second build start in a repo when its files don't overlap.
+**Status:** accepted, built in v0.32 (decided in a grilling session on 2026-12-31). Details are in `docs/proposals/v0-32.md`. This amends ADR-0015, which called Features temporary, and ADR-0038, which let a second build start in a repo when its files don't overlap.
 
 Until now a Feature was one round of planned work. Adding to something already built made a new Feature that had nothing to do with the first, so nothing said what the product does now or how it came to be.
 
@@ -12,6 +12,9 @@ Until now a Feature was one round of planned work. Adding to something already b
 - **New work finds its Feature through the Weave map,** by the Components it touches, and weave asks. Work that fits none goes to the standing Feature Upkeep.
 - **One Change at a time in a repo.** Its Tickets may still run side by side when their files don't overlap.
 - **An unmerged Change doesn't stop the next one.** When they share files or a Feature, the next starts from the earlier one's branch, and the pull requests are merged in order.
+- **A Change is named by its Feature and number.** `auth` is the first, `auth.2` the second. A Ticket without a `**Change:**` line is in the first, so older projects need no migration.
+- **A yes is for one Change,** not for the Feature's later ones.
+- **Joining moves nothing.** The Feature's page lists what was joined to it; Tickets and branches keep their names.
 - **Existing Features stay,** each as a Feature with one Change. weave joins related ones only on a yes.
 
 ## Considered options

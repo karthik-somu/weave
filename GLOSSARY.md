@@ -76,6 +76,10 @@ _Avoid_: epic, milestone, project, plan
 One addition or edit to a Feature, planned and approved as a whole: its Tickets, its branch and its pull request. Building a Feature for the first time is its first Change.
 _Avoid_: feature (for one round of work), sub-feature, phase
 
+**Feature page**:
+The one page of a Feature: what it does now, its Changes with their pull requests, ideas for later, and its Components. loom updates it when a Change is merged.
+_Avoid_: spec (that is one Change's plan)
+
 **Upkeep**:
 The one standing Feature for work that belongs to no other, such as updates and clean-up.
 _Avoid_: misc, chores, maintenance
@@ -83,6 +87,10 @@ _Avoid_: misc, chores, maintenance
 **Task list**:
 Everything still to do in a project, each item owned by the user, an agent or both. Tickets and what waits for the user are on it by themselves; other tasks are added, and are not Tickets until they are planned and approved.
 _Avoid_: backlog, to-do list, board
+
+**Your part**:
+What only the user can do in a task that was turned into Tickets, such as a sign-in or a payment. The Tickets behind it wait until the user says it is done.
+_Avoid_: blocker, manual step
 
 **Claim**:
 The record that a Session is working a Ticket right now. loom writes it when it dispatches the Ticket. It lives until the Session finishes its note, its Host says it ended, or it goes quiet for `session_timeout`. Before v0.15 a worker made it with `pick` and kept it fresh by heartbeats. A Claim is a fact about a Session, not a Ticket state.
@@ -175,6 +183,10 @@ _Avoid_: budget, quota, tokens, Token mode (that is how much detail weave pays f
 **Paid use**:
 Use of a Harness that costs money beyond its subscription, through an API key or through credits. Off unless the user allows it for that Harness; an Unattended run also needs its own yes and an amount.
 _Avoid_: overage, extra usage, API usage
+
+**Lock**:
+What weave adds to the user's own Claude Code settings, on their yes: no key is used and full access is off, in any app on that computer.
+_Avoid_: guard (that is the check before each Session), policy
 
 **Breaking review**:
 The part of a high-risk Ticket's review that tries to make the work fail. A problem it reports counts only with a failing test, or exact steps that reproduce it.
@@ -297,7 +309,7 @@ A link between two Components that a model found by reading the code, kept only 
 _Avoid_: inferred link, AI link, guessed link, read link
 
 **Lens**:
-One way of showing the Weave map that keeps every Component where it is and changes only which links and highlights are visible: Dependencies, Changes together, Impact or Runs on.
+One way of showing the Weave map that keeps every Component where it is and changes only which links and highlights are visible: Dependencies, Changes together, Impact, Features or Runs on.
 _Avoid_: view, diagram, tab, mode
 
 **Node**:
