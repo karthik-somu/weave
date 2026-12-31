@@ -519,6 +519,68 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(out2.status, "failed")
         self.assertIn("disk disappeared", out2.note)
 
+    def test_fingerprint_matches_make_coverage(self):
+        """Fingerprint change detection matches what backup.make captures (checkouts, records, non-records, stashes)."""
+        import json
+        import backup_when as W
+
+        # Set up worktree, untracked nested repo, skip-worktree file, and ignored .orchestrator record vs non-record
+        self.put(".gitignore", ".orchestrator/\n")
+        self.put("tracked.txt", "base\n")
+        self.put("cfg.txt", "cfg1\n")
+        subprocess.run(["git", "add", ".gitignore", "tracked.txt", "cfg.txt"], cwd=self.repo, check=True, env=self.env)
+        subprocess.run(["git", "commit", "-q", "-m", "setup"], cwd=self.repo, check=True, env=self.env)
+        subprocess.run(["git", "update-index", "--skip-worktree", "cfg.txt"], cwd=self.repo, check=True, env=self.env)
+
+        wt = self.base / "proj-wt"
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "wt-branch", str(wt)], cwd=self.repo, check=True, env=self.env)
+        nested = self.repo / "nested"
+        nested.mkdir()
+        for cmd in (
+            ["git", "init", "-q"],
+            ["git", "config", "user.name", "Test User"],
+            ["git", "config", "user.email", "test@example.com"],
+        ):
+            subprocess.run(cmd, cwd=nested, check=True, env=self.env)
+        (nested / "n.txt").write_text("n1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "n.txt"], cwd=nested, check=True, env=self.env)
+        subprocess.run(["git", "commit", "-q", "-m", "nested init"], cwd=nested, check=True, env=self.env)
+
+        self.put(".orchestrator/custom-record.md", "rec1\n")
+        self.put(".orchestrator/STATE.json", '{"v": 1}\n')
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t = 1_800_000_000.0
+
+        first = W.run(lm, W.END, now=t)
+        self.assertEqual(first.status, "made")
+        manifest = json.loads((first.backup.folder / backup.LIST).read_text(encoding="utf-8"))
+        checkout_paths = {c["path"] for c in manifest["checkouts"]}
+        self.assertIn(".", checkout_paths)
+        self.assertIn("nested", checkout_paths)
+        self.assertTrue(any(p.endswith("proj-wt") for p in checkout_paths))
+
+        # Editing a non-record that backup.make leaves out does not trigger a new backup
+        self.put(".orchestrator/STATE.json", '{"v": 2}\n')
+        t += 60.0
+        self.assertEqual(W.run(lm, W.END, now=t).status, "unchanged")
+
+        # Each kind of change that backup.make captures triggers a new backup
+        for mutate in (
+            lambda: self.put(".orchestrator/custom-record.md", "rec2\n"),
+            lambda: (wt / "wt-edit.txt").write_text("in worktree\n", encoding="utf-8"),
+            lambda: (nested / "n.txt").write_text("n2\n", encoding="utf-8"),
+            lambda: self.put("cfg.txt", "cfg2\n"),
+            lambda: (
+                self.put("tracked.txt", "stashed\n"),
+                subprocess.run(["git", "stash", "push", "-q", "-m", "wip"], cwd=self.repo, check=True, env=self.env),
+            ),
+        ):
+            mutate()
+            t += 60.0
+            self.assertEqual(W.run(lm, W.END, now=t).status, "made")
+
 
 if __name__ == "__main__":
     unittest.main()
