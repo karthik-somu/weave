@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import datetime as dt
 import fnmatch
 import functools
@@ -9641,12 +9642,34 @@ def main(argv: list[str] | None = None) -> int:
     typed = sys.argv[1:] if argv is None else argv
     if call.argv == typed and creel.is_person() and (new := NM.mention(typed)):
         print(new, file=sys.stderr)
+    if call.row or not NM.offers(call.argv) or not creel.is_person():
+        return carry_out(call, args, typed)
+    offer = NM.Offer(sys.stdout)             # a person at a terminal: one question in place of a second run
+    second = copy.deepcopy(args)             # a command changes its own
+    try:
+        with contextlib.redirect_stdout(offer):
+            code = carry_out(call, args, typed)
+    finally:
+        question = offer.finish()
+    if code or not question:
+        return code
+    if not NM.clear_yes(question):
+        print("Nothing was changed.")
+        return 0
+    hidden.forget()                          # files may have changed since they were shown
+    workspace.forget()
+    setattr(second, offer.flag, True)
+    return carry_out(call, second, typed)
+
+
+def carry_out(call: NM.Call, args: argparse.Namespace, typed: list[str]) -> int:
+    """Run one command, and say what went wrong in a line. The exit code."""
     loom = None
     try:
         if call.row:                     # new in v0.34: there is no old command that a guard would know
             with contextlib.suppress(LoomError):
                 loom = Loom()            # None outside a project
-            show_or_call(loom, call.row, sys.argv[1:] if argv is None else argv)
+            show_or_call(loom, call.row, typed)
         elif args.cmd == "fibre":
             cmd_fibre(None, args)
         elif args.cmd == "compare":

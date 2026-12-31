@@ -8,6 +8,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0048 What past work shows is kept as numbers under hashes, apart from project paths · proposed
 - ADR-0049 What the cost estimate of a Ticket or Feature is, since weave records none · proposed
 - ADR-0050 A command has one plain name, turned into its old one before any guard looks · proposed
+- ADR-0051 One question at a terminal stands for the second run · proposed
 
 ## 2026-12-31
 

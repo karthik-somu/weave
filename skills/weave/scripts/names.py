@@ -42,6 +42,7 @@ class Row(NamedTuple):
     user: bool = False    # only the user may run it; the command itself refuses an agent (with some, once --yes is there)
     option: bool = False
     module: str = ""      # the module that brought it, whose `command` is called
+    question: str = ""    # asked once at a terminal, after the command showed what it would do; a yes does it (`Offer`)
 
 
 USER = True
@@ -265,7 +266,7 @@ _ROWS = [
     ("settings merging", "bind --base-merge", "on|off", "may weave merge finished Features into the main branch? Only the user switches it on"),
     ("settings merging on", "bind --base-merge on", "", "let weave merge finished Features into the main branch", USER),
     ("settings secrets", "selvage", "", "which secrets agents could read here"),
-    ("settings secrets on", "selvage --on", "", "hide this project's secrets from agents; with --yes", USER),
+    ("settings secrets on", "selvage --on", "", "hide this project's secrets from agents, and try whether each app keeps to it; with --yes", USER),
     ("--leave", "NAME", "not this file, variable or command"),
     ("--also", "NAME", "this one too"),
     ("--yes", "", "do it"),
@@ -367,6 +368,26 @@ _ROWS = [
     ("--leave", "", "none"),
 ]
 
+# What a person is asked in place of a second run with `--yes` or `--go`, by the old command of the row
+_QUESTIONS = {
+    "treadle --start now": "Start this run?",
+    "treadle --start week": "Start this run?",
+    "treadle --add": "Let them join the run?",
+    "treadle --rule": "Change this rule?",
+    "spool": "Move the project there?",
+    "spool --test": "Make this Test copy?",
+    "spool --rejoin": "Join the two copies?",
+    "lend --suggest": "Lend them all?",
+    "guard --on": "Do this?",
+    "guard --off": "Do this?",
+    "guard --paid": "May it cost money on this computer?",
+    "selvage --on": "Do this?",
+    "selvage --off": "Stop hiding them?",
+    "selvage --approve": "May these commands use the secrets?",
+    "selvage --try": "Try it?",
+    "uninstall": "Remove weave from this computer?",
+}
+
 _SCRIPTS = [
     ("treadle --step", "", "one start of an autorun's script; its timer runs this"),
     ("treadle --root", "FOLDER", "with --step: the project"),
@@ -389,7 +410,7 @@ def _table() -> list[Row]:
             out.append(Row("settings", "", "", _TERMINAL["settings"], TERMINAL))
         top = Row(x[0], x[1], x[2], x[3] or _TERMINAL[x[0]], layer, USER in x[4:])
         out.append(top)
-    return out + [Row("", old, args, text, SCRIPTS) for old, args, text in _SCRIPTS]
+    return [r._replace(question=_QUESTIONS.get(r.old, "")) for r in out] + [Row("", old, args, text, SCRIPTS) for old, args, text in _SCRIPTS]
 
 
 TABLE = _table()
@@ -572,3 +593,76 @@ def mention(argv: list[str]) -> str:
     except OSError:
         pass                    # then it is said again
     return f"This is now called `weave {name}`. The old name goes on working."
+
+
+# ---------------------------------------------------------------- one question instead of a second run
+
+LEADS = re.compile(r"(On the user's yes|To do it|To do it, run it yourself|To lend them all|To make it|Only when the user asked for this in the conversation|"
+                   r"the user runs this in their own terminal, once everything above is settled):")
+NOT_YET = re.compile(r"before (this Move|it) can run:")
+
+
+class Offer:
+    """Stands for the terminal while a command shows what it would do. Such a command ends by naming its own second run, with `--yes`
+    or `--go`: that end is kept back, and `flag` is the word when it came. All else goes on to the terminal at once."""
+
+    def __init__(self, out):
+        self.out, self.line, self.end, self.not_yet = out, "", "", False
+
+    def __getattr__(self, name: str):           # `isatty`, `encoding` and the like are the terminal's
+        return getattr(self.out, name)
+
+    def write(self, text: str) -> int:
+        *lines, self.line = (self.line + text).split("\n")
+        for x in lines:
+            self.not_yet |= bool(NOT_YET.match(x))
+            if self.end or LEADS.search(x):
+                self.end += x + "\n"
+            else:
+                self.out.write(x + "\n")
+        return len(text)
+
+    def flush(self) -> None:
+        if not self.end:                        # a question of the command's own, which ends no line
+            self.out.write(self.line)
+            self.line = ""
+        self.out.flush()
+
+    def _second(self) -> tuple[str, str]:
+        """What was kept back: the text before the second run's name, and that name."""
+        at = max((m.start() for m in LEADS.finditer(self.end)), default=len(self.end))
+        return self.end[:at], self.end[at:]
+
+    @property
+    def flag(self) -> str:
+        """"yes", "go", or "" when nothing is offered: there is nothing to change, or something has to be settled first."""
+        m = re.search(r" --(yes|go)\b", self._second()[1])
+        return m[1] if m and not self.not_yet else ""
+
+    def question(self) -> str:
+        """Of the row that fits the second run best."""
+        have = {*re.findall(r"[\w-]+", self._second()[1])}
+        return max((r for r in TABLE if r.question and {*r.old.split()} <= have), key=lambda r: len(r.old.split()), default=Row("", "", "", "")).question
+
+    def finish(self) -> str:
+        """Print what was kept back, and return the question to ask, or "". With a question, the second run isn't named."""
+        ask, text = self.question() if self.flag else "", self.end + self.line
+        if ask:
+            text = re.sub(r"Nothing has (changed|started)\. ?", "", self._second()[0]).rstrip()
+            text += "\n" if text else ""
+        self.out.write(text)
+        self.out.flush()
+        return ask
+
+
+def offers(argv: list[str]) -> bool:
+    """May this old command end with an offer to run it again?"""
+    return any(r.question and r.old.split()[0] == argv[0] for r in TABLE)
+
+
+def clear_yes(question: str) -> bool:
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
