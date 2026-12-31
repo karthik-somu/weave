@@ -64,6 +64,17 @@ generated: weave
 | 0053-weave-settings-changes-a-guarded-switch-only-through-its-own.md | `weave settings` changes a guarded switch only through its own command | human | proposed |
 | 0054-weave-settings-changes-a-guarded-switch-behind-the-same-guard.md | `weave settings` changes a guarded switch behind the same guard as before | human | proposed |
 | 0055-a-telegram-message-carries-the-ticket-s-title-as-approved.md | A Telegram message carries the Ticket's title as approved, and no other project text | human | proposed |
+| 0056-a-backup-is-a-folder-of-contents-under-their-fingerprints.md | A backup is a folder of contents under their fingerprints, and gets its name only when it is whole | human | proposed |
+| 0057-a-backup-on-another-computer-is-made-here-first-and.md | A backup on another computer is made here first, and checked there by backup.py's own code | human | proposed |
+| 0058-backup-schedule-state-lives-under-weave-backup-and-renewed-check.md | Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar | human | proposed |
+| 0059-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, not their dates | human | proposed |
+| 0060-a-restored-copy-keeps-its-worktrees-inside-its-own-folder.md | A restored copy keeps its worktrees inside its own folder | human | proposed |
+| 0061-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, also for ones made by hand | human | proposed |
+| 0062-backup-schedule-state-lives-under-weave-backup-with-sidecar-files.md | Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup | human | proposed |
+| 0063-backup-schedule-state-lives-under-weave-backup-and-a-backup.md | Backup schedule state lives under ~/.weave/backup, and a backup's sidecar files stand in when it can't be saved | human | proposed |
+| 0064-a-restore-runs-no-git-hooks-and-refuses-a-link.md | A restore runs no git hooks and refuses a link that leads into .git | human | proposed |
+| 0065-every-repo-of-a-restored-copy-keeps-its-worktrees-inside.md | Every repo of a restored copy keeps its worktrees inside the copy | human | proposed |
+| 0066-a-restore-writes-links-last-and-checks-them-on-the.md | A restore writes links last and checks them on the disk | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -123,3 +134,14 @@ generated: weave
 - ADR-0053 `weave settings` changes a guarded switch only through its own command (proposed)
 - ADR-0054 `weave settings` changes a guarded switch behind the same guard as before (proposed)
 - ADR-0055 A Telegram message carries the Ticket's title as approved, and no other project text (proposed)
+- ADR-0056 A backup is a folder of contents under their fingerprints, and gets its name only when it is whole (proposed)
+- ADR-0057 A backup on another computer is made here first, and checked there by backup.py's own code (proposed)
+- ADR-0058 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar (proposed)
+- ADR-0059 Which backups are the newest seven follows the order they were made, not their dates (proposed)
+- ADR-0060 A restored copy keeps its worktrees inside its own folder (proposed)
+- ADR-0061 Which backups are the newest seven follows the order they were made, also for ones made by hand (proposed)
+- ADR-0062 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup (proposed)
+- ADR-0063 Backup schedule state lives under ~/.weave/backup, and a backup's sidecar files stand in when it can't be saved (proposed)
+- ADR-0064 A restore runs no git hooks and refuses a link that leads into .git (proposed)
+- ADR-0065 Every repo of a restored copy keeps its worktrees inside the copy (proposed)
+- ADR-0066 A restore writes links last and checks them on the disk (proposed)
