@@ -45,6 +45,7 @@ import picture  # noqa: E402  (sibling module: the Deployment picture, ADR-0020 
 import welcome  # noqa: E402  (sibling module: the pre-written Start here page, ADR-0022)
 import runtime  # noqa: E402  (sibling module: one Compose project per worktree, ADR-0025)
 import status as ST  # noqa: E402  (sibling module: STATUS.md, ADR-0024)
+import guard as G  # noqa: E402  (sibling module: nothing beyond the subscription unless the user allows it, ADR-0044)
 import harness as H  # noqa: E402  (sibling module: Harness profiles, routing and Hosts, ADR-0018)
 import models as M  # noqa: E402  (sibling module: context windows from published data)
 import machines as MA  # noqa: E402  (sibling module: other computers through herdr, and placement, ADR-0023)
@@ -171,6 +172,9 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   lead PLACE --join | --note F | --leave | --done   what that Session runs itself
   seat [AREA] [--take | --leave]  who manages this repo or Area; one Session at a time (managing Session)
   host [orca --allow]          Harness profiles and Hosts / set Orca up    (where work can run)
+  guard                        what keeps this computer within the subscription, and which keys weave found (guards, ADR-0044)
+  guard --on | --off [--yes]   the lock in the user's own Claude Code settings: show the change / make it
+  guard --paid H | --unpaid H  may this Harness cost money here? Only the user allows it (paid use)
   frame <machine>              check another computer and write its [machine.<name>] entry (machines)
   frame <machine> --pair --through folder:PATH|github|herdr   make the pairing code for a Helper there (the user, in a terminal)
   frame <machine> --go         the user's yes to copy this project there and to its commands (the user, in a terminal)
@@ -9226,6 +9230,11 @@ def build_parser() -> argparse.ArgumentParser:
     g = p.add_mutually_exclusive_group(); g.add_argument("--take", action="store_true", help="only when the user says the other Session is closed")
     g.add_argument("--leave", action="store_true")
     p = sp.add_parser("host"); p.add_argument("name", nargs="?"); p.add_argument("--allow", action="store_true")
+    p = sp.add_parser("guard")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--on", action="store_true", help="the lock, in your own Claude Code settings"); g.add_argument("--off", action="store_true")
+    g.add_argument("--paid", metavar="HARNESS", help="only when the user asked for it in the conversation"); g.add_argument("--unpaid", metavar="HARNESS")
+    p.add_argument("--yes", action="store_true")
     p = sp.add_parser("frame"); p.add_argument("machine")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--pair", action="store_true"); g.add_argument("--go", action="store_true")
@@ -9282,6 +9291,8 @@ def main(argv: list[str] | None = None) -> int:
             cmd_compare(args)
         elif args.cmd == "heddle":       # on a computer that works for another one: there is no record here (ADR-0043)
             helper.command(sys.modules[__name__], args)
+        elif args.cmd == "guard":        # one computer's, not one project's
+            G.command(args, H.installed({}), H.KNOWN, treadle.run_here())
         elif args.cmd == "update":
             install.update(args.file)
         elif args.cmd == "uninstall":
@@ -9307,7 +9318,7 @@ def main(argv: list[str] | None = None) -> int:
             sit_down(loom, args)
             COMMANDS[args.cmd](loom, args)
     except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
-            mail.MailError, H.HarnessError, *T.BAD_FILE) as exc:
+            mail.MailError, H.HarnessError, G.GuardError, *T.BAD_FILE) as exc:
         if isinstance(exc, BrokenPipeError):     # `loom pattern | head`: nobody reads any more
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
             return 1

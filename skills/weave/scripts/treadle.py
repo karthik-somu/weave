@@ -78,6 +78,12 @@ def other_project(loom) -> str:
     return root
 
 
+def run_here() -> str:
+    """The folder of the Unattended run that goes on, on this computer, or ''."""
+    root = claimed().get("root") or ""
+    return root if root and (Path(root) / ".orchestrator" / "config.toml").exists() else ""
+
+
 @contextlib.contextmanager
 def alone():
     """True inside when no other start of the Queue script is at work on this computer."""
