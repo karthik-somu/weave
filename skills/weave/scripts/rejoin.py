@@ -563,7 +563,7 @@ def work_in(survey: dict) -> dict:
     rec = lambda k: k.partition("/.orchestrator/")[2]  # noqa: E731
     return {"worktrees": [w["at"] for r in survey["repos"] for w in r["worktrees"]],
             "files": {k: v for k, v in plain(survey).items() if not F.in_git(k) and (
-                      not rec(k) or rec(k) == "events.jsonl" or (rec(k).startswith(("features/", "tasks/")) and not D.TICKET_SESSION.fullmatch(rec(k))))},
+                      not rec(k) or rec(k) == "events.jsonl" or (rec(k).startswith(("features/", "tasks/", "todo/")) and not D.TICKET_SESSION.fullmatch(rec(k))))},
             "repos": {r["at"]: [{x: y for x, y in r["refs"].items() if x.startswith(("refs/heads/", "refs/tags/"))}, r["stashes"]] for r in survey["repos"]}}
 
 

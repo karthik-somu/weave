@@ -23,6 +23,7 @@ from pathlib import Path
 
 import allowance as AL
 import breaking as B
+import creel
 import harness as H
 import hubs
 import machines as MA
@@ -790,6 +791,7 @@ def settle(loom, api, turn: Turn) -> None:
     left = turn.left()
     for r in turn.records:
         turn.needs += [f"{r.mark(i)}: {t.unread}" for i, t in r.tickets().items() if t.unread and r.mark(i) in turn.run["tickets"]]
+    turn.needs += creel.held_lines(loom, turn.run["tickets"])
     working = [r.mark(t.id) for r, t in left if at_work(r, t, api)]
     if not left and not turn.waits and not turn.needs:
         return finish(loom, "every Ticket in the Queue is done", turn.said)
@@ -881,6 +883,8 @@ def begin(loom, api, a) -> None:
     print(f"{len(tickets)} Ticket{'s' if len(tickets) != 1 else ''} for the Queue: {', '.join(tickets)}")
     for x in out_of:
         print(f"  kept out: {x}")
+    for x in creel.held_lines(loom, tickets):
+        print(f"  {x}")
     for n in good:
         at = starts.get(n)
         print("\n".join("  " + x for x in AL.describe(seen[n], now)) + (f"\n  {n}: starts {AL.clock(at) if at > now else 'at once: its latest useful start has passed'}" if a.start == "week" and at is not None else "")
@@ -905,6 +909,7 @@ def begin(loom, api, a) -> None:
         print(f"weave installs no timer, since {no_timer}. Have a scheduler of your own, such as cron, run this every {EVERY // 60} minutes: "
               + system.join(step_argv(loom)))
     if not a.yes:
+        print("".join(f"{x}\n" for x in creel.offer(loom)), end="")
         return print(f"\nNothing has started. On the user's yes: loom treadle --start {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "")
                      + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():

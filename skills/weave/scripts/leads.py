@@ -255,6 +255,7 @@ def this_is(hub) -> dict | None:
 LOOK = {"pattern", "tapestry", "unravel", "ply", "skein"}
 DRAFT_WRITES = ("approve", "new", "progress", "routing", "cite", "node", "declined")
 DRAFT_LOOKS = ("outline", "labels", "cited", "nodes")
+CREEL_WRITES = ("add", "tickets", "keep", "done", "drop", "in_git", "merged")
 NEVER = {"warp": "changes a repo's setup", "workspace": "changes the Hub's repos", "spool": "moves the whole Hub", "adopt": "changes the Hub's repos",
          "treadle": "starts or changes an Unattended run of the whole Hub"}
 
@@ -264,7 +265,7 @@ def looks(a) -> bool:
     if a.cmd == "draft":
         return not any(getattr(a, k) for k in DRAFT_WRITES) and (any(getattr(a, k) for k in DRAFT_LOOKS) or a.areas is not None or a.offers is not None)
     return a.cmd in LOOK or a.cmd == "shuttle" and a.frontier or a.cmd == "weft" and not a.file and a.accept is None and a.leave is None \
-        or a.cmd == "host" and not a.allow or a.cmd == "pipeline" and not a.decide or a.cmd == "selvage" and not a.write
+        or a.cmd == "host" and not a.allow or a.cmd == "pipeline" and not a.decide or a.cmd == "creel" and not any(getattr(a, k) for k in CREEL_WRITES) or a.cmd == "selvage" and not a.write
 
 
 def _repo_wide(a) -> str:

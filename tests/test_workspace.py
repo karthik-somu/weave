@@ -525,6 +525,14 @@ class AdoptTests(WorkspaceCase):
         self.assertTrue((self.plan / ".orchestrator").exists())  # without --clean the child is left alone
         self.loom("adopt", "plan", ok=False)  # a second adopt would duplicate the Feature
 
+    def test_adopt_brings_the_task_list_along(self):
+        self.loom("creel", "--add", "The Hub's own")
+        self.loom("creel", "--add", "The repo's own", "--asked", cwd=self.plan, env={"WEAVE_ROOT": str(self.plan)})
+        self.assertIn("Task list: 1 task added", self.loom("adopt", "plan", "--clean"))
+        got = [(r["id"], r["text"]) for r in json.loads(self.loom("creel", "--json"))["tasks"] if r["kind"] == "task"]
+        self.assertEqual(sorted(i for i, _ in got), ["T1", "T2"])
+        self.assertEqual({t for _, t in got}, {"The Hub's own", "The repo's own"})
+
     def test_adopt_merges_into_an_existing_hub_map_and_clean_strips_the_child(self):
         self.write_map(MAP.replace("| Plan | strategy docs and scripts | `northwind-plan/**` | built | strategy |\n", ""))
         self.loom("adopt", "plan", "--clean")

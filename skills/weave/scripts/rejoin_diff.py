@@ -545,6 +545,9 @@ class Diff:
         path = self.t.records[p].orch / rel
         text, old = read(path), self.plan_at_split(f"{p}.orchestrator/{rel}") or ""
         text = self.names[p].text(text, old)
+        if not p and rel.startswith("todo/"):         # a Hub's Task list names its repos' Tickets: `api:auth/01`
+            named = {r.name: self.names[q] for q, r in self.t.records.items() if q and q in self.names}
+            text = re.sub(r"(?<![\w:/-])([\w.-]+):([\w.-]+/\d+)(?![\w/-])", lambda m: f"{m[1]}:{named[m[1]].ticket(m[2])}" if m[1] in named else m[0], text)
         if not p and rel.startswith("tasks/"):
             t = hubs.read_task(path)
             for x in t.parts:
