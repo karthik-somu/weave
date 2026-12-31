@@ -72,6 +72,17 @@ class SwitchTests(LiveCase):
         self.assertEqual(self.kinds(), ("live", "test"))
         self.assertIn("extra", self.known(self.repo))
 
+    def test_a_break_just_after_the_files_went_over(self):
+        self.make()
+        (self.test / "there.txt").write_text("there\n")
+        self.trouble("finish", "after")
+        self.switch("mini", ok=False)
+        self.assertEqual(self.kinds(), ("live", "test"))
+        (self.repo / "here.txt").write_text("here\n")
+        self.switch("mini")
+        self.assertEqual(self.kinds(), ("test", "live"))
+        self.assertEqual([(self.test / n).read_text() for n in ("there.txt", "here.txt")], ["there\n", "here\n"])
+
     def test_secret_files_that_wait_to_be_put_back_come_first(self):
         self.make()
         d = self.repo / ".orchestrator/carried/files"
