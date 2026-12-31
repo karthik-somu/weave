@@ -331,6 +331,78 @@ class ListTests(Base):
         self.assertFalse(failed.exists())
 
 
+class EdgeTests(Base):
+    """What the contract doesn't name, and what would lose work or leave something behind."""
+
+    def test_work_that_status_does_not_show(self):
+        stash = self.repo(self.folder("stashed"))
+        quick.sh("echo more >> README.md && git stash -q", stash)
+        loose = self.repo(self.folder("on no branch"))
+        quick.sh("git checkout -q --detach && echo more >> README.md && git commit -qam more", loose)
+        ahead = self.repo(self.folder("on the branch itself"))
+        quick.sh("git checkout -q -b half-done && echo more >> README.md && git commit -qam more", ahead)
+        broken = self.folder("broken repo")
+        (broken / ".git").mkdir()
+        _, stayed = self.clear()
+        self.assertRegex(self.reason(stayed, stash.name), "stash")
+        self.assertRegex(self.reason(stayed, loose.name), "no branch")
+        self.assertRegex(self.reason(stayed, ahead.name), "half-done")
+        self.assertRegex(self.reason(stayed, broken.name), "can't read")
+        self.assertEqual([p for p in (stash, loose, ahead, broken) if not p.exists()], [])
+
+    def test_a_worktree_goes_before_its_repo(self):
+        repo = self.repo(self.folder("shop"))
+        trees = self.folder("shop trees")
+        quick.sh(f"git worktree add -q -b one '{quick.slash(trees)}/one'", repo)
+        self.assertEqual(self.clear()[1], {})
+        self.assertFalse(repo.exists() or trees.exists())
+
+    def test_a_removal_that_broke_off(self):
+        p = self.folder("half gone")
+        part = p.with_name(f".weave-{(p / self.left.MARKER).read_text(encoding='utf-8').strip()}")
+        p.rename(part)
+        self.assertEqual(self.clear()[1], {})
+        self.assertFalse(part.exists())
+
+    def test_a_failed_tests_folder_in_another(self):
+        outer = self.folder("outer", "test b")
+        inner = self.folder("outer/inner", "test a")
+        self.clear("test a", passed=False)
+        self.assertRegex(self.reason(self.clear("test b")[1], outer.name), "inner")
+        self.assertTrue((inner / "a file.txt").exists())
+        self.assertEqual((self.clear("test a")[1], self.clear("test b")[1]), ({}, {}))
+        self.assertFalse(outer.exists())
+
+    def test_records_of_a_folder_that_is_gone(self):
+        p = self.folder("gone already")
+        deeper = p / "shop"
+        deeper.mkdir()
+        mine, inside = self.claude_record(p, "made-up-1"), self.claude_record(deeper, "made-up-2")
+        before = self.claude_record(p, "made-up-3")             # the user ran one at this path before weave made it
+        os.utime(before, (1, 1))
+        notes = mine.parent / "memory" / "MEMORY.md"
+        notes.parent.mkdir()
+        notes.write_text("the user's\n", encoding="utf-8")
+        shutil.rmtree(p)
+        self.clear()
+        self.assertFalse(mine.exists() or inside.parent.exists())
+        self.assertTrue(before.exists() and notes.exists())
+
+    def test_an_app_that_can_delete(self):
+        log = self.dir / "codex.log"
+        quick.fake_bin(quick.bin_of(os.environ), "codex", f"echo \"$@\" >> '{quick.slash(log)}'")
+        ref = "0198c0de-0000-7000-8000-000000000001"
+        self.left.note("session", f"codex {ref}", "this test")
+        self.left.note("session", "codex my-plan", "this test")     # Codex would look for the user's Session with this name
+        gone, stayed = self.clear()
+        self.assertEqual(log.read_text(encoding="utf-8").split(), ["delete", "--force", ref])
+        self.assertIn(ref, gone)
+        self.assertEqual(list(stayed), ["codex my-plan"])
+        r = self.weave("settings", "leftovers", typed="y\ny\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("my-plan", self.weave("settings", "leftovers").stdout)       # deleted there by hand, the user said
+
+
 class CommandTests(Base):
     def test_by_hand(self):
         big = self.folder("big one", "test a")

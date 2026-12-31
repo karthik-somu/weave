@@ -237,6 +237,8 @@ def _not_ours(p: Path, e: dict) -> str:
 
 
 def _git(d, *args: str) -> subprocess.CompletedProcess:
+    if not shutil.which("git"):
+        raise OSError(f"there is a git repo in it ({d}), and git isn't on this computer to look for work")
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")}
     return subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(d), *args], capture_output=True, **T.TEXT,
                           stdin=subprocess.DEVNULL, timeout=120, env={**env, "LC_ALL": "C"})
@@ -296,8 +298,12 @@ def _keeps(p: Path, e: dict) -> str:
     return _work(p)
 
 
+def _failed(exc: Exception) -> str:
+    return f"it couldn't be removed: {getattr(exc, 'strerror', None) or exc}"
+
+
 def _folder(e: dict) -> Said:
-    p, part, gone = Path(e["what"]), _part(e), []
+    p, part, gone, kept = Path(e["what"]), _part(e), [], []
     if _is_folder(part):                        # an earlier making or removing broke off
         if _marked(part, e):
             _empty(part)
@@ -318,9 +324,12 @@ def _folder(e: dict) -> Said:
             raise
         gone.append(str(p))
     for r in _records(e):                       # last, since they stay as long as the folder does
-        _drop(r)
-        gone.append(str(r))
-    return gone, []
+        try:
+            _drop(r)
+            gone.append(str(r))
+        except OSError as exc:
+            kept.append((str(r), _failed(exc)))
+    return gone, kept
 
 
 # ---------------------------------------------------------------- a process
@@ -450,7 +459,7 @@ def _remove(things: list[dict]) -> Said:
             if not _there(e):                   # another program that clears the same was faster
                 went, kept = [], []
             else:
-                went, kept = [], [(_name(e), f"it couldn't be removed: {getattr(exc, 'strerror', None) or exc}")]
+                went, kept = [], [(_name(e), _failed(exc))]
         gone += went
         stayed += kept
         if not kept:
@@ -467,3 +476,59 @@ def clear(why: str, passed: bool = True) -> Said:
     if passed:
         return _remove(mine)
     return [], [(_name(e), "its test failed, so it stays until that test passes") for e in mine if _there(e)]
+
+
+# ---------------------------------------------------------------- by hand: weave settings leftovers
+
+ROWS = [("settings leftovers", "", "what weave made for tests and is still on this computer, with its size; removes it after your yes", 3, False)]
+
+
+def _bytes(p: Path) -> int:
+    """Of all in it; what can't be read counts for nothing, since this only shows."""
+    total = 0
+    for d, ds, fs in os.walk(p) if _is_folder(p) else [(p.parent, [], [p.name])]:
+        ds[:] = [x for x in ds if not _link(os.path.join(d, x))]
+        for f in fs:
+            with contextlib.suppress(OSError):
+                total += os.lstat(os.path.join(d, f)).st_size
+    return total
+
+
+def _line(e: dict) -> str:
+    """One thing that is left, as the user sees it."""
+    what, more = _name(e), f"for {e['why']}" + (", which failed" if e.get("failed") else "")
+    if e["kind"] != "folder":
+        return f"  {what} ({more})"
+    here = [p for p in (Path(e["what"]), _part(e)) if os.path.lexists(p)]
+    n = sum(map(_bytes, here + _records(e)))
+    if not here:
+        what = f"what Claude Code keeps of its Sessions in {what}"
+    return f"  {what}: {f'{n / 1e6:.1f} MB' if n >= 100_000 else f'{n / 1000:.1f} kB'} ({more})"
+
+
+def command(loom, args: list[str]) -> None:
+    import creel
+    import names
+    import spool
+    if args[2:]:
+        raise names.Problem(f"`weave settings leftovers` takes nothing after it, and got: {' '.join(args[2:])}")
+    left = [e for e in _listed().values() if _there(e)]
+    if not left:
+        return print("Nothing that weave made for a test is left on this computer.")
+    print("weave made these for tests, and they are still on this computer:\n" + "\n".join(map(_line, left)))
+    print("\nWork that isn't committed or merged and the record of a build Session stay, also when they are listed here.")
+    if not creel.is_person():
+        return print("Nothing was removed. The user can do that in a terminal of their own: weave settings leftovers")
+    if not spool.ask("Remove them?"):
+        return print("Nothing was removed.")
+    gone, stayed = _remove(left)
+    if gone:
+        print("\nRemoved:\n" + "\n".join(f"  {x}" for x in gone))
+    if stayed:
+        print("\nStill there:\n" + "\n".join(f"  {what}: {reason}" for what, reason in stayed))
+    if theirs := [e for e in left if e["kind"] == "session" and any(what == _name(e) for what, _ in stayed)]:
+        with contextlib.suppress(spool.SpoolError):         # no answer: they stay on the list
+            if spool.ask(f"\nDid you delete {'this Session' if len(theirs) == 1 else f'these {len(theirs)} Sessions'} in the app yourself? Then weave takes "
+                         f"{'it' if len(theirs) == 1 else 'them'} off its list."):
+                for e in theirs:
+                    _strike(e)
