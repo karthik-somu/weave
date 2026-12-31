@@ -9,9 +9,13 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0049 A backup on another computer is made here first, and checked there by backup.py's own code · proposed
 - ADR-0050 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar · proposed
 - ADR-0051 Which backups are the newest seven follows the order they were made, not their dates · proposed
+- ADR-0052 A restored copy keeps its worktrees inside its own folder · proposed
 - ADR-0053 Which backups are the newest seven follows the order they were made, also for ones made by hand · proposed · replaces ADR-0051
 - ADR-0054 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup · proposed · replaces ADR-0050
 - ADR-0055 Backup schedule state lives under ~/.weave/backup, and a backup's sidecar files stand in when it can't be saved · proposed · replaces ADR-0054
+- ADR-0056 A restore runs no git hooks and refuses a link that leads into .git · proposed
+- ADR-0057 Every repo of a restored copy keeps its worktrees inside the copy · proposed · replaces ADR-0052
+- ADR-0058 A restore writes links last and checks them on the disk · proposed
 
 ## 2026-12-31
 
