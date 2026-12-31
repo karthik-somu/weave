@@ -17,7 +17,8 @@ STATE_STYLE: dict[str, tuple[str, str]] = {
     "rework": ("rework", "#e0652b"),
     "stopped": ("stopped, waiting for your answer", "#8f3f71"),
     "rejected": ("rejected", "#6e473b"),
-    "attention": ("waiting for your review", "#1f9fa6"),
+    "attention": ("waiting for your review", "#c2185b"),
+    "checking": ("being checked", "#1f9fa6"),
     "paused": ("paused", "#b07ad9"),
     "in_progress": ("in progress", "#d18a1f"),
     "ready": ("ready", "#2f7fd1"),
@@ -83,42 +84,55 @@ def _visible_features(state: dict) -> tuple[list[dict], dict[str, str]]:
     return visible, home
 
 
-def _feature_state(f: dict, tix: dict[str, dict], home: dict[str, str]) -> tuple[str, str, str]:
-    """Return (state_key, state_words, hex_color) for a Feature, including joined Features' Tickets."""
+def _waits_for_user(t: dict) -> bool:
+    """Whether the agents' checks of a Ticket all passed, so that only the user's review, sign-off or answer is left."""
+    if t.get("state") != "AWAITING_VERIFICATION" or not t.get("rounds"):
+        return False
+    r = t["rounds"][-1]
+    return (
+        bool((r.get("machine") or {}).get("pass"))
+        and (not t.get("proof") or bool((r.get("proof") or {}).get("pass")))
+        and (r.get("review") or {}).get("verdict") == "pass"
+        and (r.get("human") or {}).get("verdict", "pass") == "pass"
+    )
+
+
+def _feature_state(f: dict, rows: list[dict], tix: dict[str, dict], home: dict[str, str]) -> tuple[str, str, str]:
+    """Return (state_key, state_words, hex_color) for a Feature. `rows`: its own row and those of Features joined to it."""
     slug = f.get("slug", "")
-    ids = list(f.get("tickets") or [])
-    for tid, t in tix.items():
-        if home.get(t.get("feature", "")) == slug and tid not in ids:
-            ids.append(tid)
-    states = [tix[i]["state"] for i in ids if i in tix]
+    ids = set(f.get("tickets") or []) | {i for i, t in tix.items() if home.get(t.get("feature", "")) == slug}
+    mine = [tix[i] for i in ids if i in tix]
+    states = {t["state"] for t in mine}
+    final = states <= {"INTEGRATED", "CANCELLED"}
+    page_changes = (f.get("page") or {}).get("changes") or []
+    change_states = [c.get("state") for c in page_changes]
+    kept = [s for s in change_states if s != "cancelled"]
     if "BLOCKED" in states:
         key = "blocked"
     elif "REWORK" in states:
         key = "rework"
-    elif f.get("provisional") or "AWAITING_VERIFICATION" in states:
+    elif any(r.get("provisional") for r in rows) or any(_waits_for_user(t) for t in mine):
         key = "attention"
     elif "PAUSED" in states:
         key = "paused"
-    elif "IN_PROGRESS" in states or "VERIFIED" in states:
+    elif states & {"IN_PROGRESS", "VERIFIED"}:
         key = "in_progress"
+    elif "AWAITING_VERIFICATION" in states:
+        key = "checking"
+    elif "stopped" in change_states:
+        key = "stopped"
+    elif change_states and change_states[-1] == "rejected":
+        key = "rejected"
+    elif final and (all(s == "merged" for s in kept) if kept else f.get("merged")):
+        key = "merged"
+    elif final and "INTEGRATED" in states:
+        key = "done"
+    elif states == {"CANCELLED"}:
+        key = "cancelled"
+    elif "READY" in states or any(r.get("approved") for r in rows if not r.get("done")):
+        key = "ready"
     else:
-        page_changes = (f.get("page") or {}).get("changes") or []
-        change_states = [c.get("state") for c in page_changes]
-        all_merged = bool(page_changes) and all(s == "merged" for s in change_states)
-        if "stopped" in change_states:
-            key = "stopped"
-        elif change_states and change_states[-1] == "rejected":
-            key = "rejected"
-        elif f.get("merged") or all_merged:
-            key = "merged"
-        elif f.get("done") or (states and all(s in ("INTEGRATED", "CANCELLED") for s in states) and "INTEGRATED" in states):
-            key = "done"
-        elif states and all(s == "CANCELLED" for s in states):
-            key = "cancelled"
-        elif f.get("approved") or "READY" in states:
-            key = "ready"
-        else:
-            key = "planned"
+        key = "planned"
     label, color = STATE_STYLE[key]
     return key, label, color
 
@@ -171,8 +185,8 @@ def _edges(
     home: dict[str, str],
     owns_by: dict[str, list[str]],
     wide: set[str],
-) -> list[dict]:
-    """Compute deduplicated 'builds_on' and bounded 'shares_code' edges between visible Features."""
+) -> tuple[list[dict], int]:
+    """Return ('builds_on' and bounded 'shares_code' edges, none twice; how many 'shares_code' pairs the bound left out)."""
     tix = state.get("tickets") or {}
     builds: dict[tuple[str, str], list[str]] = defaultdict(list)
 
@@ -249,7 +263,7 @@ def _edges(
             "label": "shares code with",
             "reasons": [f"shares {p}" for p in shared[:5]],
         })
-    return out
+    return out, len(candidates) - len(kept)
 
 
 def _dot(items: list[dict], edges: list[dict]) -> str:
@@ -299,12 +313,15 @@ def build(state: dict) -> dict:
     map_comps = (state.get("map") or {}).get("components") or []
     slugs = [f.get("slug", "") for f in feats]
     wide, common_files = _common_files(slugs, owns_by)
+    rows_of: dict[str, list[dict]] = defaultdict(list)
+    for row in state.get("features") or []:
+        rows_of[home.get(row.get("slug", ""), "")].append(row)
     items: list[dict] = []
     for idx, f in enumerate(feats, 1):
         slug = f.get("slug", f"feature-{idx}")
         page = f.get("page") or {}
         title = str(page.get("title") or f.get("title") or slug)
-        st_key, st_label, color = _feature_state(f, tix, home)
+        st_key, st_label, color = _feature_state(f, rows_of[slug], tix, home)
         comps = _components_for(slug, f, owns_by, map_comps)
         item = {
             "slug": slug,
@@ -319,7 +336,7 @@ def build(state: dict) -> dict:
         if feat_common:
             item["common_files"] = feat_common
         items.append(item)
-    edges = _edges(state, feats, home, owns_by, wide)
+    edges, left_out = _edges(state, feats, home, owns_by, wide)
     by_id = {
         "n-" + it["id"]: {"slug": it["slug"], "components": it["components"]}
         for it in items
@@ -332,5 +349,6 @@ def build(state: dict) -> dict:
         "by_id": by_id,
         "edges": edges,
         "common_files": common_files,
+        "shares_left_out": left_out,
         "dot": _dot(items, edges),
     }

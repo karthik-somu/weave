@@ -313,6 +313,21 @@ class FeaturesViewTests(unittest.TestCase):
             without_feat_with_map,
             with_viz=True,
         )
+        without_feat_with_map["map"]["drift"] = {"stale": False}
+        # An open Features view whose last Feature goes away falls back to the parts of the code
+        res_gone = _run_page_js(
+            """
+            window.weaveState({..._state, version: "before", features_view: {has_features: true, default_lens: "features", features: [], edges: [], by_id: {}, dot: ""}});
+            const before = LENS;
+            window.weaveState(_state);
+            await new Promise(r => setTimeout(r, 0));
+            return {before, after: LENS, html: _getViewHtml()};
+            """,
+            without_feat_with_map,
+            with_viz=True,
+        )
+        self.assertEqual([res_gone["before"], res_gone["after"]], ["features", "deps"])
+        self.assertIn('data-lens="deps" class="on"', res_gone["html"])
         self.assertEqual(res_no_feat_lens["openLens"], "deps")
         self.assertNotIn("features", res_no_feat_lens["btns"])
 
@@ -380,6 +395,67 @@ class FeaturesViewTests(unittest.TestCase):
             self.assertIn(f'class="feat state-{f["state"]}"', fv["dot"])
         self.assertNotIn("Legacy login", fv["dot"])
         self.assertNotIn("Legacy search", fv["dot"])
+
+        # The user is only told to act when nothing is left for an agent to do
+        label = self._one_state
+        ok, no = {"pass": True}, {"pass": False}
+        passed, failed = {"verdict": "pass"}, {"verdict": "fail"}
+        yours, checked = "waiting for your review", "being checked"
+        for want, extra in [
+            (checked, {}),
+            (checked, {"sign_off": "Asha"}),
+            (checked, {"risk": "high", "rounds": [{"machine": ok}]}),
+            (checked, {"rounds": [{"machine": no, "review": passed}]}),
+            (checked, {"rounds": [{"machine": ok, "review": failed}]}),
+            (checked, {"proof": ["tests/p.py"], "rounds": [{"machine": ok, "review": passed}]}),
+            (checked, {"rounds": [{"machine": ok, "review": passed, "human": failed}]}),
+            (checked, {"rounds": [{"machine": ok, "review": passed}, {"machine": ok}]}),
+            (yours, {"sign_off": "Asha", "rounds": [{"machine": ok, "review": passed}]}),
+            (yours, {"risk": "high", "rounds": [{"machine": ok, "review": passed}]}),
+            (yours, {"proof": ["tests/p.py"], "rounds": [{"machine": ok, "proof": ok, "review": passed}]}),
+        ]:
+            with self.subTest(want=want, extra=extra):
+                self.assertEqual(label(["AWAITING_VERIFICATION"], extra), want)
+        self.assertEqual(label(["AWAITING_VERIFICATION", "IN_PROGRESS"]), "in progress")
+        self.assertEqual(label(["INTEGRATED"], provisional=["one/01"]), yours)
+        self.assertEqual(label(["INTEGRATED"]), "ready for PR")
+        self.assertEqual(label(["CANCELLED"]), "cancelled")
+
+        # A cancelled Change doesn't hide that the others are merged
+        partly = make_feature("one", "one", tickets=["one/01", "one/02"], done=True,
+                              changes=[{"key": "one", "state": "merged"}, {"key": "one.2", "state": "cancelled"}])
+        partly_fv = features_view.build(sample_state(features=[partly], tickets={
+            "one/01": {"id": "one/01", "feature": "one", "state": "INTEGRATED"},
+            "one/02": {"id": "one/02", "feature": "one", "state": "CANCELLED"}}))
+        self.assertEqual(partly_fv["features"][0]["state_label"], "merged")
+
+        # A joined Feature's work counts as the home Feature's own
+        self.assertEqual(label(["INTEGRATED"], joined=["READY"]), "ready")
+        self.assertEqual(label(["INTEGRATED"], joined=["READY"], merged=True), "ready")
+        self.assertEqual(label(["INTEGRATED"], joined=["PLANNED"], joined_approved=False), "planned")
+        self.assertEqual(label(["INTEGRATED"], joined=["INTEGRATED"]), "ready for PR")
+        self.assertEqual(label(["INTEGRATED"], joined=["INTEGRATED"], joined_provisional=["old/01"]), yours)
+
+    def _one_state(self, states, extra=None, provisional=None, merged=False, joined=(), joined_approved=True, joined_provisional=None):
+        """The words on the box of Feature `one`, with a Feature `old` joined to it when `joined` has states."""
+        feats, tix = [], {}
+        for slug, sts, owes, yes in (("one", states, provisional, True), ("old", joined, joined_provisional, joined_approved)):
+            if not sts:
+                continue
+            ids = [f"{slug}/{n:02d}" for n in range(1, len(sts) + 1)]
+            done = all(x in ("INTEGRATED", "CANCELLED") for x in sts) and not owes     # as loom.snapshot() sets it
+            f = make_feature(slug, slug, tickets=ids, done=done, approved=yes, merged=merged and slug == "one")
+            if owes:
+                f["provisional"] = owes
+            if slug == "old":
+                f["page"]["joined_to"] = "one"
+            feats.append(f)
+            for i, x in zip(ids, sts):
+                tix[i] = {"id": i, "feature": slug, "title": i, "state": x, "deps": [], "owns": [f"{i}.py"],
+                          "risk": "low", "sign_off": "", "proof": [], "rounds": [], **(extra or {})}
+        fv = features_view.build(sample_state(features=feats, tickets=tix))
+        self.assertEqual([f["slug"] for f in fv["features"]], ["one"])
+        return fv["features"][0]["state_label"]
 
     def test_lines(self):
         api_feat = make_feature("api", "API", tickets=["api/01", "api/02"])
@@ -452,6 +528,21 @@ class FeaturesViewTests(unittest.TestCase):
             self.assertIsNotNone(m1, "builds-on edge SVG path missing")
             self.assertIsNotNone(m2, "shares-code edge SVG path missing")
             self.assertNotEqual(m1.group(1), m2.group(1))
+
+        # 6 Features that own one file make 15 pairs: those not drawn are counted, and the page says so
+        six = [f"six-{i}" for i in range(6)]
+        six_state = sample_state(
+            features=[make_feature(x, x, tickets=[f"{x}/01"]) for x in six],
+            tickets={f"{x}/01": {"id": f"{x}/01", "feature": x, "title": x, "state": "READY", "deps": [], "owns": ["one.py"]} for x in six},
+        )
+        six_fv = features_view.build(six_state)
+        self.assertGreater(six_fv["shares_left_out"], 0)
+        self.assertEqual(len(six_fv["edges"]) + six_fv["shares_left_out"], 15)
+        self.assertEqual(fv["shares_left_out"], 0)
+        if shutil.which("node"):
+            open_page = "window.weaveState(_state); return {html: _getViewHtml()};"
+            self.assertIn(f"{six_fv['shares_left_out']} more pairs of Features share code", _run_page_js(open_page, six_state)["html"])
+            self.assertNotIn("of Features share code", _run_page_js(open_page, state)["html"])
 
         # Real loom record: Change resting on Change survives more than 60 later events
         with tempfile.TemporaryDirectory() as td:
