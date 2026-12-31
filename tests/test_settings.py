@@ -1,15 +1,21 @@
 """Every setting, with its value and meaning (settings.py). Run: python3 -m unittest discover -s tests -p "test_settings.py" """
 from __future__ import annotations
 
+import contextlib
+import difflib
+import io
 import os
 import re
+import shutil
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import quick
 from quick import RUN_LOOM
-from test_loom import L, LoomTestCase
+from test_loom import LOOM, L, LoomTestCase
 
 import settings as S  # noqa: E402  (test_loom put the scripts folder on sys.path)
 
@@ -36,8 +42,6 @@ class SettingsCase(LoomTestCase):
 
     def run_(self, *args, cwd=None, **env):
         """As typed in a terminal, with no Session of an agent around it."""
-        import subprocess
-        import sys
         return subprocess.run([sys.executable, str(self.SCRIPT), *args], cwd=cwd or self.repo, env={**self.env, **env}, capture_output=True,
                               encoding="utf-8", stdin=subprocess.DEVNULL)
 
@@ -114,8 +118,6 @@ class TopicTests(SettingsCase):
         self.assertIn("origin isn't on GitHub", self.person("settings", "merging", "on").stdout)
 
     def test_a_modules_own_row_wins(self):
-        import shutil
-        from test_loom import LOOM
         scripts = self.base / "app" / "skills" / "weave" / "scripts"
         shutil.copytree(LOOM.parent, scripts, ignore=shutil.ignore_patterns("__pycache__"))
         (scripts / "phone.py").write_text('ROWS = [("settings phone", "", "news on your phone", 3, False), ("settings leftovers", "", "x", 3, False)]\n'
@@ -126,6 +128,104 @@ class TopicTests(SettingsCase):
             r = self.run_(*words)
             self.assertEqual(r.stdout, f"own: {words}\n", r.stderr)
         self.assertEqual(self.run_("settings", "spending").stdout, "settings.py: ['settings', 'spending']\n")
+
+
+class ChangeTests(SettingsCase):
+    def files(self) -> dict:
+        roots = (self.repo / ".orchestrator", self.base / "a home" / ".weave", self.base / "a home" / ".claude")
+        return {str(p): p.read_bytes() for r in roots for p in r.rglob("*") if p.is_file() and p.suffix in (".toml", ".json") and p.name != "STATE.json"}
+
+    def changed(self, before: str) -> tuple[list[str], list[str]]:
+        d = list(difflib.ndiff(before.split("\n"), self.cfg.read_text().split("\n")))
+        return [x[2:] for x in d if x.startswith("- ")], [x[2:] for x in d if x.startswith("+ ")]
+
+    def test_change_keeps_the_file(self):
+        self.cfg.write_text(self.cfg.read_text() + '\n# my own note\n[mine]\nkept = "#1"  # and this\n')
+        for key, value, gone, new in (
+                ("run.concurrency", "5", "concurrency = 3       # Tickets in flight at once", "concurrency = 5       # Tickets in flight at once"),
+                ("verify.test_globs", "a/**,b/#*", 'test_globs = ["**/*test*", "**/*spec*", "test/**", "tests/**", "__tests__/**"]', 'test_globs = ["a/**", "b/#*"]'),
+                ("autonomy", "autonomous", 'autonomy = "supervised"   # "supervised" | "autonomous" (autonomous skips plan + scope gates)',
+                 'autonomy = "autonomous"   # "supervised" | "autonomous" (autonomous skips plan + scope gates)'),
+                ("map.detail", "full", None, 'detail = "full"'),                      # only a commented line of the template so far
+                ("queue.reserve", "20", None, "reserve = 20"),                       # a table that is only there as a comment
+                ("queue.prefer.code", "codex,claude-code", None, 'code = ["codex", "claude-code"]')):
+            with self.subTest(key):
+                before = self.cfg.read_text()
+                r = self.person("settings", key, value)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                removed, added = self.changed(before)
+                self.assertEqual(removed, [gone] if gone else [])
+                self.assertIn(new, added)
+                self.assertEqual([x for x in added if x.strip() and not x.startswith("[")], [new])
+        got = self.every()
+        self.assertEqual((got["run.concurrency"].value, got["map.detail"].value, got["queue.reserve"].value), (5, "full", 20))
+        self.cfg.write_bytes(self.cfg.read_bytes().replace(b"\n", b"\r\n"))
+        before = self.cfg.read_bytes()
+        self.assertEqual(self.person("settings", "run.concurrency", "4").returncode, 0)
+        self.assertEqual(self.cfg.read_bytes(), before.replace(b"concurrency = 5", b"concurrency = 4"))
+        self.assertEqual(self.person("settings", "token_mode", "high").returncode, 0)
+        self.assertEqual(self.every()["token_mode"].value, "high")
+
+    def test_wrong_value(self):
+        before = self.files()
+        for key, value, allowed in (
+                ("run.concurrency", "many", "a whole number, 1 or more"), ("run.concurrency", "0", "1 or more"),
+                ("gates.plan_approval", "maybe", "on or off"), ("autonomy", "wild", "supervised or autonomous"),
+                ("run.hosts", "t3,emacs", "t3, orca, herdr, hermes"), ("run.home", "nobody", "claude-code"), ("run.room", "XL=1", "XS=12000"),
+                ("queue.reserve", "200", "0 to 100"), ("sessions", "-1", "auto"), ("lock", "perhaps", "on or off"),
+                ("base_merge", "1", "on or off"), ("unravel.ai_patterns", "(", "regular expressions"), ("copies.default", "both", "test or move"),
+                ("secrets.names", "X", "weave settings secrets on")):
+            with self.subTest(key=key, value=value):
+                r = self.person("settings", key, value)
+                self.assertEqual((r.returncode, r.stdout), (2, ""), r.stdout)
+                self.assertIn(allowed, r.stderr)
+        self.assertEqual(self.files(), before)
+        self.assertEqual(self.person("settings", "run.concurrencyy", "5").returncode, 2)
+
+    def test_user_only_stays_so(self):
+        quick.fake_bin(quick.bin_of(self.env), "claude")
+        (self.repo / ".env").write_text("TOKEN=made-up-value\n")
+        (self.repo / ".gitignore").write_text(".env\n")
+        before = self.files()
+        agent = {"CLAUDE_CODE_SESSION_ID": "s1", "WEAVE_UNATTENDED": "1"}
+        for typed_, old in ((["lock", "off", "--yes"], ["guard", "--off", "--yes"]),
+                            (["paid.claude-code", "on", "--yes"], ["guard", "--paid", "claude-code", "--yes"]),
+                            (["secrets.hidden", "on", "--yes"], ["selvage", "--on", "--yes"]),
+                            (["base_merge", "on"], ["bind", "--base-merge", "on"]),
+                            (["tasks.in_git", "on"], ["creel", "--in-git", "on"])):
+            with self.subTest(typed_[0]):
+                new, was = self.person("settings", *typed_, **agent), self.person(*old, **agent)
+                self.assertEqual((new.returncode, was.returncode), (2, 2), new.stdout + new.stderr)
+                self.assertEqual(new.stderr, was.stderr)
+        self.assertEqual(self.files(), before)
+
+    def test_no_secret_values(self):
+        secret = "sk-made-up-0123456789abcdef"
+        (self.repo / ".env").write_text(f"SERVICE_TOKEN={secret}\n")
+        (self.repo / ".gitignore").write_text(".env\n")
+        self.cfg.write_text(self.cfg.read_text().replace("[verify]\nsuite = []", f'[verify]\nsuite = ["TOKEN_HERE={secret} make test"]')
+                            + f'\n[machine.main]\nlabels = ["from-the-environment-0987654321"]\n')
+        self.assertIn(secret, self.cfg.read_text())
+        env = {"OTHER_API_KEY": "from-the-environment-0987654321"}
+        said = [self.person("settings", *x, **env) for x in ([], ["advanced"], ["secrets"], ["tests"], ["verify.suite"], ["computers"],
+                                                             ["fibre.pack", secret], ["run.concurrency", secret])]
+        for r in said:
+            self.assertNotIn(secret, r.stdout + r.stderr)
+            self.assertNotIn(env["OTHER_API_KEY"], r.stdout + r.stderr)
+        self.assertIn("file: .env", said[2].stdout)                # names are shown
+        self.assertIn("variable: OTHER_API_KEY", said[2].stdout)
+
+    def test_offline(self):
+        with mock.patch.dict(os.environ, {**quick.home(self.base / "a home"), "WEAVE_ROLE": "orchestrator"}), mock.patch.object(L, "fibre_pack") as pack, contextlib.redirect_stdout(io.StringIO()):
+            S.command(L.Loom(self.repo), ["settings", "offline"])
+            S.command(L.Loom(self.repo), ["settings", "offline", str(self.base / "pack")])
+            self.assertEqual([c.args[0] for c in pack.call_args_list], [self.base / "a home" / ".weave" / "skill-pack", self.base / "pack"])
+        help_ = self.run_("help", "--all").stdout
+        self.assertIn("weave settings offline [FOLDER]", help_)
+        self.assertIn("weave settings advanced", help_)
+
+    def test_no_name_means_two_things(self):
+        self.assertEqual(set(S.BY_KEY) & {*S.TOPICS, "advanced", "offline"}, set())
 
 
 if __name__ == "__main__":
