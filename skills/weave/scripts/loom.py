@@ -2225,6 +2225,8 @@ class Loom:
         return out
 
     def next_steps(self, tix: dict, feats: list[dict], mp: dict | None = None, prog: dict | None = None) -> list[str]:
+        if c := copies.test_copy(self.top):
+            return [f"try things and run tests: {'only the user, since this copy holds secrets' if c.get('secrets', True) else 'an edit made here stays here'}"]
         nxt = []
         merged = CH.Log(self, tix).merged if any(f["done"] for f in CH.each(feats)) else {}
         for f in CH.each(feats):

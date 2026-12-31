@@ -201,7 +201,7 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
         if e["to"] == S.HERE:
             R.let_go(loom, F.the_tops(e["folder"], e["wts"]), "spool", "--live")
         pending = {**st["copy"], "refreshed": W.now(), "base": mid, "secrets": True}
-        got = S.deliver(goes, going, ssh, d, mid, "in-place", pending, whole=True, ends=ends)
+        got = S.deliver(goes, going, ssh, d, mid, "in-place", pending, whole=True, ends=ends, tidy=e["base"])
         if not old.same():
             raise SpoolError("the Live copy changed while this ran. Close what writes in it")
     except BaseException:
@@ -221,8 +221,8 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
             "move": {"id": mid, "role": "new", "at": today(), "checked": True, "from": old.c["name"]}}
     where = {"name": F.platform.node() if mirrored else e["to"], "to": "" if mirrored else e["to"], "folder": e["folder"]}
     done = {"e": {k: e[k] for k in ("name", "to", "folder")}, "turn": turn, "missing": missing(loom, here, sorted({*out, *only_there})), "closing": closing,
-            "before": got["before"], "tops": here.tops if not mirrored else [], "at": old.folder}
-    test = {"kind": C.TEST, "id": old.c["id"], "name": listed["name"], "docker": old.c.get("docker", ""), "at": old.c["at"], "refreshed": W.now(), "base": mid, "secrets": bool(held or only_there), "live": {**where, "id": e["id"]}}
+            "before": got["before"], "tops": [t for t in here.tops if os.path.isdir(t)] if not mirrored else [], "at": old.folder}
+    test = {"kind": C.TEST, "id": old.c["id"], "name": listed["name"], "docker": old.c.get("docker", ""), "at": old.c["at"], "refreshed": W.now(), "base": mid, "secrets": bool(held or only_there), "live": {**where, "called": e["name"], "id": e["id"]}, "others": known}
     move = {"id": mid, "role": "old", "locked": True, "at": today(), "to": where["name"], "folder": e["folder"], "wts": here.specs, "volumes": []}
     old.turn(copy={**test, "handed": done}, move=move, ends=ends, record=F.record_of(str(loom.root), mid))
     ssh.call("turn", **turn)
@@ -233,6 +233,9 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
     if went and ask(f"Remove the secret files from the old copy? The new Live copy has them: {names(map(S.far_label, went))}. While they are there, no agent works in it"):
         q = {"folder": old.folder, "wts": here.specs, "copy": old.c["id"], "files": went, "rest": bool(out or only_there) or bool(W.in_history(here))}
         left = (old.ssh.call("forget", **q) if mirrored else F.op_forget(q, None))["left"]
+        turn["copies"][-1]["secrets"] = left            # so that a refresh doesn't bring them back
+        ssh.call("turn", **turn)
+        ssh.call("unlist", folder=e["folder"], id=mid, files=[k for k in went if k not in left])
         say("removed" + (f", but for {names(map(S.far_label, left))}: changed since" if left else ""))
 
 
@@ -291,15 +294,18 @@ def lost(loom, a, api, work: str) -> None:
                 raise SpoolError(f"{ssh.target} can be reached, so nothing has to be left out. Run it without `--lost`: loom spool --live --to {e['to']}:{e['folder']}")
     say(f"This copy was last refreshed on {c.get('refreshed', '?')}. Whatever was done in the Live copy after that is missing here until that computer is back. "
         "weave can then bring it in.")
+    if gone := [k for k in c.get("removed", []) if not os.path.exists(F.at(F.the_tops(str(loom.root), S.Here(loom).specs), k))]:
+        say(f"missing here: {names(map(S.far_label, gone))}, removed after the switch. Put them back yourself, or have them brought in later")
     if not ask("Make this the Live copy without it?"):
         raise SpoolError("you said no")
     here = S.Here(loom)
     here.look()
-    row = {"name": "main" if c["name"] != "main" else "old", "id": live.get("id", ""), "to": e["to"], "folder": e["folder"], "wts": here.specs, "base": c.get("base", ""), "at": today(),
+    called = live.get("called") or "main"
+    row = {"name": called if called != c["name"] else "old", "id": live.get("id", ""), "to": e["to"], "folder": e["folder"], "wts": here.specs, "base": c.get("base", ""), "at": today(),
            "refreshed": c.get("refreshed", "?"), "secrets": W.split_files(loom, here)[1], "lost": True, "live": F.slash(str(loom.root))}
     new = {"kind": C.LIVE, "id": c["id"], "name": c["name"], "docker": c.get("docker", ""), "at": today()}
     mark.make(loom, new, c)
-    F.op_turn({"folder": str(loom.root), "wts": here.specs, "repos": list(here.repos), "ends": [], "copy": new, "copies": [*c.get("replaced", []), row],
+    F.op_turn({"folder": str(loom.root), "wts": here.specs, "repos": list(here.repos), "ends": [], "copy": new, "copies": [*c.get("others", []), row],
                "move": {"id": c.get("base", ""), "role": "new", "at": today(), "checked": True, "from": e["name"]}}, None)
     mark.leave(loom, new)
     say(f"done: this is the Live copy now. When the other computer is back: `loom spool --bring {row['name']}` brings in what was only done there. Until then don't work there")
@@ -333,14 +339,15 @@ def bring(loom, a, api) -> None:
     e = W.entry(loom, a.bring)
     with contextlib.closing(W.reach(e, a.to)) as ssh:
         W.looked_at(ssh, e)
+        was = R.work_in(ssh.call("survey", folder=e["folder"], wts=e["wts"]))
     W.keep(loom, e)
-    a.to = f"{e['to']}:{e['folder']}"
+    to, a.to = a.to, a.to or f"{e['to']}:{e['folder']}"
     R.go(loom, a, api, e)
     workspace.forget()
     now = type(loom)(root=str(loom.root))
     say(f"\n{e['name']} gets the joined work too:")
-    a.refresh, a.to = e["name"], ""
-    W.refresh(now, a, api)
+    a.refresh, a.to = e["name"], to
+    W.refresh(now, a, api, brought=was)
 
 
 def finished(loom, done: dict) -> None:
@@ -353,8 +360,8 @@ def finished(loom, done: dict) -> None:
     if done["missing"]:
         say(f"The old copy isn't ready to be deleted. These are only here in it: {names(done['missing'], 20)}")
     else:
-        say("Every file was checked, so the old copy is safe to delete" + (f": {system.deleting(done['tops'])}" if done["tops"] else ". Its own computer: loom spool --remove "
-            + turn["copies"][-1]["name"] + ", from the new Live copy"))
+        say("Every file was checked, so the old copy is safe to delete" + (f": {system.deleting(done['tops'])}" if done["tops"] else ". `loom spool --remove "
+            + turn["copies"][-1]["name"] + "` in the new Live copy does that"))
     others = [c["name"] for c in turn["copies"][:-1]]
     if others:
         say(f"Not joined, since only these two were: {names(others)}. `loom spool --copies` in the new Live copy lists them")

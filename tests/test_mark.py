@@ -56,6 +56,14 @@ class LostTests(MarkCase):
         self.assertEqual(self.kind(self.test), "live")
         self.assertTrue(self.pushes(self.test))
 
+    def test_it_still_knows_the_others_and_calls_the_lost_one_by_its_name(self):
+        self.make()
+        self.loom("spool", "--to", "mini:~/tests/second", "--test", "--name", "second", "--go")
+        self.switch("mini", answers="y\ny\nn\n")
+        out = self.tty("spool", "--live", "--lost", "--to", f"down:{self.test}", answers="y\ny\n")
+        self.assertIn("--bring mini", out)
+        self.assertEqual(self.known(self.repo), ["second", "mini"])
+
     def test_the_one_that_comes_back_becomes_a_test_copy_and_its_work_can_be_brought(self):
         self.make()
         self.tty("spool", "--live", "--lost", "--to", f"down:{self.repo}", cwd=self.test, home=self.far, answers="y\ny\n")
@@ -95,6 +103,28 @@ class SecretsLeftTests(MarkCase):
         self.assertFalse((self.repo / ".env").exists())
         self.assertIn(SECRET, (self.test / ".env").read_text())
         self.assertIn("**Secrets:** none", self.note(self.repo))
+        self.assertEqual(F.load(str(self.test / ".orchestrator/copies.json"))["copies"][0]["secrets"], [])     # a refresh doesn't bring them back
+
+    def test_their_removal_isnt_work_that_comes_back_into_the_live_copy(self):
+        self.make()
+        self.switch("mini", answers="y\ny\ny\n")
+        sh("git add -A && echo fix > fix.txt && git add fix.txt && git commit -qm 'a fix'", self.repo)
+        env = {"FAR_HOME": str(self.base)}
+        self.tty("tie", "--reason", "x", cwd=self.test, home=self.far, answers="")
+        out = self.tty("spool", "--bring", "main", "--to", f"mac:{self.repo}", cwd=self.test, home=self.far, env=env, answers="y\n" * 6)
+        self.assertTrue((self.test / "fix.txt").exists())
+        self.assertIn(SECRET, (self.test / ".env").read_text())
+        self.assertNotIn("Replace it?", out)                    # it was just brought in
+
+    def test_a_lost_copy_gives_them_back(self):
+        self.make()
+        self.switch("mini", answers="y\ny\ny\n")
+        out = self.tty("spool", "--live", "--lost", "--to", f"down:{self.test}", answers="y\ny\n")
+        self.assertIn("missing here: .env", out)
+        self.loom("tie", "--reason", "x")
+        self.tty("spool", "--bring", "mini", "--to", f"mini:{self.test}", answers="y\n" * 6)
+        self.assertIn(SECRET, (self.repo / ".env").read_text())
+        self.assertEqual(F.load(str(self.test / ".orchestrator/copy.json"))["docker"], "mini")
 
 
 class UnlockedTests(MarkCase):

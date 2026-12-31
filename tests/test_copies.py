@@ -59,7 +59,7 @@ class KindTests(CopyCase):
         sh("git remote add up ../hub.git && git remote set-url --push up ../elsewhere.git", self.repo)
         self.go()
         for name in ("origin", "up"):
-            self.assertIn("weave-test-copy:", sh(f"git remote get-url --push {name}", self.repo))
+            self.assertIn("this-is-a-test-copy", sh(f"git remote get-url --push {name}", self.repo))
         self.assertEqual(sh("git remote get-url --push up", self.there).strip(), "../elsewhere.git")
 
     def test_agents_md_sends_every_session_to_the_note(self):
@@ -206,6 +206,13 @@ class RefreshTests(TestCopyCase):
         self.assertTrue((self.test / "out/run.txt").exists())          # what git ignores there stays there
         self.assertFalse(self.pushes(self.test))
         self.assertEqual(len(list((self.repo / ".orchestrator/moves").glob("*.json"))), 1)
+        self.assertEqual([p.name for p in self.test.parent.iterdir()], ["proj"])        # nothing was its own, so nothing is kept beside it
+
+    def test_a_stash_there_counts_as_work(self):
+        self.make()
+        sh("git stash -q -u", self.test)
+        sh("git stash apply -q", self.test)
+        self.assertIn("stashes", self.loom("spool", "--refresh", "mini", ok=False))
 
     def test_it_shows_what_was_changed_there_and_only_the_user_replaces_it(self):
         self.make()

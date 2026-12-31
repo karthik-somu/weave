@@ -213,8 +213,8 @@ def make(loom, a, api) -> None:
             return say("  " + S.loom_cmd(loom, "spool", "--to", a.to, "--test", *(["--name", a.name] if a.name else []), *(["--secrets"] if a.secrets else []), "--go"))
         put(loom, here, ssh, d, e, "", go)
     say(f"done: the Test copy {name} is on {target}, in {d['folder']}, checked. Work goes on here, in the Live copy")
-    if here.other or here.skipped:
-        say(f"Install its packages there before you test: `loom spool --set-up` in {d['folder']}")
+    if here.skipped:
+        say(f"Install its packages there before you test ({names(map(S.far_label, here.skipped))} stayed here): `loom spool --set-up` in {d['folder']} runs the project's own setup steps")
 
 
 def prepared(loom, e: dict, ask_more: bool):
@@ -235,17 +235,18 @@ def prepared(loom, e: dict, ask_more: bool):
     return here, go
 
 
-def put(loom, here, ssh, d: dict, e: dict, how: str, go: list[str]) -> dict:
+def put(loom, here, ssh, d: dict, e: dict, how: str, go: list[str], docker: str | None = None) -> dict:
     """Deliver this copy's work to a Test copy, and write down where the two part."""
     mid = uuid.uuid4().hex[:12]
     own(loom)
     e.update(folder=d["folder"], wts=here.specs, secrets=go)
-    state = {"kind": C.TEST, "id": e["id"], "name": e["name"], "docker": e["name"], "at": e["at"], "refreshed": now(), "secrets": bool(go), "base": mid,
-             "live": {"name": F.platform.node(), "id": own(loom)["id"], "to": "", "folder": F.slash(str(loom.root))}, "beside": e["to"] == S.HERE}
+    state = {"kind": C.TEST, "id": e["id"], "name": e["name"], "docker": e["name"] if docker is None else docker, "at": e["at"], "refreshed": now(), "secrets": bool(go), "base": mid,
+             "others": [x for x in listed(loom) if x["id"] != e["id"]],         # for when this copy is lost
+             "live": {"name": F.platform.node(), "called": own(loom)["name"], "id": own(loom)["id"], "to": "", "folder": F.slash(str(loom.root))}, "beside": e["to"] == S.HERE}
     base, records = here.stay, {f"0/.orchestrator/moves/{mid}.json", "0/.orchestrator/moves"}
     here.stay = lambda: base() - records               # of weave's records of copies, only the one of this copy goes along
     try:
-        got = S.deliver(loom, here, ssh, d, mid, how, state)
+        got = S.deliver(loom, here, ssh, d, mid, how, state, tidy=e.get("base", ""))
     except BaseException:
         S.forget(loom, here, mid)
         raise
@@ -289,12 +290,17 @@ def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
     return st, files + [x for x in st["changed"] if not re.fullmatch(r"\d+ files?", x)]
 
 
-def refresh(loom, a, api) -> None:
+def work_there(ssh, e: dict) -> dict:
+    return live.R.work_in(ssh.call("survey", folder=e["folder"], wts=e["wts"]))
+
+
+def refresh(loom, a, api, brought: dict | None = None) -> None:
+    """`brought`: that copy's work as it was just brought in here. While it is the same, replacing it loses nothing."""
     e = entry(loom, a.refresh)
     here, go = prepared(loom, e, a.secrets)
     with contextlib.closing(reach(e, a.to)) as ssh:
-        _, changed = looked_at(ssh, e)
-        if changed:
+        st, changed = looked_at(ssh, e)
+        if changed and (brought is None or brought != work_there(ssh, e)):
             say(f"changed in {e['name']} since {e['refreshed']}: {names(changed, 40)}")
             for_the_user("a refresh replaces what was changed there")
             if not ask(f"Replace it? What was there is kept beside {e['folder']}, under a dated name."):
@@ -302,7 +308,7 @@ def refresh(loom, a, api) -> None:
         d, stops, lines = S.far_plan(loom, here, ssh, e["folder"], None, api)
         if stops:
             raise SpoolError("nothing was changed. First:\n" + "\n".join(f"  - {x}" for x in stops))
-        got = put(loom, here, ssh, d, e, "in-place", go)
+        got = put(loom, here, ssh, d, e, "in-place", go, st["copy"].get("docker", e["name"]))
     for x in staying(here, go):
         say(x)
     say(f"done: {e['name']} is as this copy is now" + ("" if changed else "; nothing was changed there"))

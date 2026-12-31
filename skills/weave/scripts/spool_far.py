@@ -386,6 +386,11 @@ def changed_since(rec, tops, seen=None):
         now = {k: v for k, v in (refs_of(path) if os.path.isdir(path) else {}).items() if k.startswith("refs/heads/")}
         if now != {k: v for k, v in r["refs"].items() if k.startswith("refs/heads/")}:
             out.append(f"branches{'' if key == '0/.' else ' in ' + key.split('/', 1)[1]}")
+        if os.path.isdir(path) and "stashes" in r and stashes(path) != r["stashes"]:
+            out.append(f"stashes{'' if key == '0/.' else ' in ' + key.split('/', 1)[1]}")
+        head = (git(path, "rev-parse", "--verify", "-q", "HEAD", check=False) or "").strip() if os.path.isdir(path) else ""
+        if head and head != r.get("heads", {}).get(key, head) and head not in now.values():
+            out.append(f"commits on no branch{'' if key == '0/.' else ' in ' + key.split('/', 1)[1]}")
     kids = rec.get("records", {})
     if event_count(tops[0]) != rec["events"]:
         out.append("weave's history")
@@ -507,7 +512,7 @@ def record_of(folder, mid):
 
 # ---------------------------------------------------------------- the Live copy and its Test copies (ADR-0047)
 
-NO_PUSH = "weave-test-copy://push-from-the-live-copy"       # git knows no such address, so every push to the remote's name fails
+NO_PUSH = "this-is-a-test-copy.push-from-the-live-copy://"       # git knows no such kind of address, so a push to the remote's name fails, and says this
 
 
 def values(repo, key):
@@ -1124,7 +1129,12 @@ def op_finish(q, _):
     if q.get("copies") is not None:
         save(os.path.join(orch, "copies.json"), {"copies": q["copies"]})
     if q["mode"] == "in-place":
-        for new, old in j.get("moved", []):
+        aside = dict(map(tuple, j.get("moved", [])))
+        rec = record_of(aside[tops[0]], q["tidy"]) if q.get("tidy") and tops[0] in aside else {}
+        if rec and not changed_since(rec, [aside.get(t, t + ".none") for t in tops]):
+            for old in aside.values():
+                drop_tree(old)              # a Test copy as weave made it: nothing in it was its own
+        for new, old in aside.items():
             if os.path.isdir(old) and os.path.isdir(new):
                 thin(old, new)
     drop_records(tops[0], tops, q["repos"], q["id"], q["ends"])
@@ -1170,6 +1180,17 @@ def op_turn(q, _):
     return {}
 
 
+def op_unlist(q, _):
+    """Secret files taken out of one copy on the user's word: out of the Split record too, or a later joining takes that for a deletion."""
+    folder = the_folder(q["folder"])
+    if rec := record_of(folder, q["id"]):
+        for k in q["files"]:
+            rec["files"].pop(k, None)
+        rec["ignored"] = [k for k in rec.get("ignored", []) if k not in q["files"]]
+        save(os.path.join(folder, ".orchestrator", "moves", f"{q['id']}.json"), rec)
+    return {}
+
+
 def op_forget(q, _):
     """Take secret files out of a Test copy: only the named ones, and only as they were when the Live copy got them."""
     folder = the_folder(q["folder"])
@@ -1182,7 +1203,9 @@ def op_forget(q, _):
             drop(path)
         elif os.path.lexists(path):
             left.append(k)
-    c["secrets"] = bool(left) or bool(q["rest"])
+    out = [k for k in q["files"] if k not in left]
+    op_unlist({"folder": q["folder"], "id": c["base"], "files": out}, None)
+    c.update(secrets=bool(left) or bool(q["rest"]), removed=out)
     set_copy(folder, [], c)
     return {"left": left}
 

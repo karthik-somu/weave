@@ -35,25 +35,31 @@ def marked(loom) -> list:
     return [r for r in loom.repos() if workspace.origin(r)]
 
 
+def called(loom, r) -> str:
+    return loom.root.name if r.is_hub else r.name
+
+
 def may(loom, c: dict) -> bool:
-    """Does the user want marks? A private repo needs no question, and one answer counts for the project."""
-    if "mark_ok" in c:
-        return c["mark_ok"]
-    open_ = []
+    """Does the user want marks? A private repo needs no question. For the others one answer counts, if GitHub could be asked at all."""
+    open_, asked = [], True
     for r in marked(loom):
         try:
             private = bool(slug := pulls.github(r)) and mail.visibility(slug) == "private"
         except mail.MailError:
-            private = False
+            private = asked = False
         if not private:
-            open_.append(r.name)
+            open_.append(called(loom, r))
     if not open_:
         return True
+    if "mark_ok" in c:
+        return c["mark_ok"]
     if not terminal():
         return False
-    c["mark_ok"] = ask(f"Leave a hidden mark in {', '.join(open_)}, whose repo isn't known to be private? It says only which copy is live, by a random id and a number, "
+    yes = ask(f"Leave a hidden mark in {', '.join(open_)}, whose repo isn't known to be private? It says only which copy is live, by a random id and a number, "
                        "so that a copy that was away finds out")
-    return c["mark_ok"]
+    if asked:
+        c["mark_ok"] = yes
+    return yes
 
 
 def make(loom, new: dict, old: dict) -> None:
@@ -66,7 +72,7 @@ def make(loom, new: dict, old: dict) -> None:
     for r in marked(loom):
         was = there(r)
         if was is None:
-            say(f"  {r.name}'s repo can't be reached now, so it gets no mark of the new Live copy yet; weave tries again before the next push")
+            say(f"  {called(loom, r)}'s repo can't be reached now, so it gets no mark of the new Live copy yet; weave tries again before the next push")
             was = ((old.get("mark") or {}).get(r.prefix) or {}).get("now", "")
         n = 0
         if was and git(r, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", workspace.origin(r), was) is not None:
@@ -110,6 +116,6 @@ def check(loom) -> None:
     held = C.secrets_here(top)
     known = F.load(str(top.orch / "copies.json")).get("copies", [])
     F.set_copy(str(top.root), [str(r.path) for r in top.repos()], {**{k: v for k, v in c.items() if k != "mark"}, "kind": C.TEST, "secrets": bool(held),
-               "refreshed": c.get("at", ""), "live": {"name": "another computer", "to": "", "folder": "?"}, "replaced": known})
+               "refreshed": c.get("at", ""), "live": {"name": "another computer", "to": "", "folder": "?"}, "others": known})
     raise SpoolError("another copy of this project has become the Live copy while this computer didn't hear of it, so this one is a Test copy now and nothing was "
                      "pushed. Nothing here is lost: in the Live copy, `loom spool --bring " + c.get("name", "main") + "` brings in what was only done here")

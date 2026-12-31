@@ -1379,11 +1379,11 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
 
 
 def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict, extras: list[dict] = (), no_snap: set[str] = frozenset(),
-            vols: dict | None = None, placed_=lambda before, finish: None, whole: bool | None = None, ends: list[str] | None = None, known: list | None = None) -> dict:
+            vols: dict | None = None, placed_=lambda before, finish: None, whole: bool | None = None, ends: list[str] | None = None, known: list | None = None, tidy: str = "") -> dict:
     """Put this project's files there, checked one by one, and say in that copy what it is (`copy`). Until the last step nothing there
     is replaced, and a break leaves both copies as they were. For a Test copy the work here goes on, so later changes are no fault.
     `whole`: it takes everything, to become the Live copy. `ends`: the Split record is written already, for these two folders.
-    `known`: the Test copies the new copy knows of."""
+    `known`: the Test copies the new copy knows of. `tidy`: the Split record of what is replaced, which goes if it had no work of its own."""
     folder, tops, live = d["folder"], d["tops"], copy["kind"] == copies.LIVE if whole is None else whole
     staging = F.staging_of(folder, mid)
     split = ends is None
@@ -1461,7 +1461,7 @@ def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict,
                              f"Until then, don't delete {staging}") from None
         raise
     finish = {"staging": staging, "tops": tops, "id": mid, "mode": how, "date": today(), "repos": list(here.repos), "ends": ends, "from": F.platform.node(),
-              "wts": here.specs, "copy": copy, "copies": known, **({} if live else {"secret": wtsetup.SECRET_GLOBS, "shared": redact.NOT_REAL})}
+              "wts": here.specs, "copy": copy, "copies": known, "tidy": tidy, **({} if live else {"secret": wtsetup.SECRET_GLOBS, "shared": redact.NOT_REAL})}
     placed_(placed["before"], finish)
     fin = ssh.call("finish", **finish)
     return {"ends": ends, "before": fin["before"], "kept": placed["kept"], "volumes": volumes_done}
@@ -1686,6 +1686,8 @@ def act(loom, a, api) -> None:
         need_terminal("loom spool --rejoin --go")
         with only_one(loom):
             return rejoin.go(loom, a, api)
+    if a.set_up:
+        return set_up(loom, api)
     if c := copies.test_copy(loom):
         if a.go or a.note:
             raise SpoolError(f"this is a Test copy: the newer work is on {copies.where(c)}, so moving from here would replace it with older work. "
@@ -1693,8 +1695,6 @@ def act(loom, a, api) -> None:
         return show_test_copy(loom, c)
     if a.note:
         return save_note(loom, a)
-    if a.set_up:
-        return set_up(loom, api)
     if carried_waiting(loom) and a.to:
         refuse_if_carried(loom)
     if a.go and not a.to:

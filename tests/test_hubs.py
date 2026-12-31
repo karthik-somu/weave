@@ -577,7 +577,7 @@ class PauseTests(HubCase):
         self.loom("shuttle", "edge/01", cwd=self.infra)
         self.assertIn("infra:edge/01", self.loom("spool"))
         (self.hub / ".orchestrator/move.json").write_text(json.dumps({"role": "old", "locked": True, "to": "mini", "at": "2026-01-01", "id": "x", "folder": "f"}))
-        self.assertIn("moved to mini", self.loom("shuttle", "--frontier", cwd=self.infra, ok=False))
+        self.assertIn("this is a Test copy", self.loom("shuttle", "--frontier", cwd=self.infra, ok=False))
 
 
 class SharedContextTests(HubCase):
