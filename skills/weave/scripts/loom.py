@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath
 
 LOOM_PATH = Path(__file__).resolve()
 sys.path.insert(0, str(LOOM_PATH.parent))
+import copies  # noqa: E402  (sibling module: the Live copy and its Test copies, ADR-0047)
 import draft  # noqa: E402  (sibling module: the Weave map)
 import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
 import areas  # noqa: E402  (sibling module: Areas and their Decisions, ADR-0028)
@@ -101,7 +102,7 @@ ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["cod
 LOOM_VERSION = "0.32.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
-           "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json", "todo.lock", "merged.json"]
+           "claude-settings.json", "copy.json", "copies.json", "COPY.md", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json", "todo.lock", "merged.json"]
 # keys whose values loom itself reads back or matches on (IDs, paths, states); redaction leaves them alone
 PLAIN_KEYS = frozenset("""id agent_id feature features slug state frm to worktree path branch root project ticket tickets deps
     owns commit start skill repo repos prefix base num name components files changed tests_touched deleted_tests out_of_scope
@@ -1999,7 +2000,7 @@ class Loom:
         """STATUS.md from the snapshot (ADR-0024); also gives the dashboard the pause and the Runtime facts."""
         try:
             facts = status_facts(self, state)
-            state["moved"], state["paused"], state["runtime"] = facts["moved"], facts["paused"], self.clean_obj(facts["runtime"])
+            state["copy"], state["paused"], state["runtime"] = facts["copy"], facts["paused"], self.clean_obj(facts["runtime"])
             T.write(self.orch / "STATUS.md", self.clean(ST.build(state, facts)))
         except Exception as exc:  # the status page must never block state changes
             print(f"warning: STATUS.md not rebuilt: {exc}", file=sys.stderr)
@@ -2499,7 +2500,8 @@ def agents_block(loom: Loom) -> str:
 Development is orchestrated by the weave skills; the repo is the source of truth.
 State lives in `.orchestrator/` and changes only through `loom` (`{system.loom(LOOM_PATH)} help`).
 Working a Ticket you were handed: follow `{REFERENCE / 'implementer.md'}`.
-Leave `.orchestrator/` files alone except through `loom`.{workspace_note(loom)}
+Leave `.orchestrator/` files alone except through `loom`.
+Before you change anything, read `.orchestrator/COPY.md` if it is there: it says whether this is the project's Live copy or a Test copy.{workspace_note(loom)}
 
 {ROUTING}{AREAS_BLOCK if areas.has_any(loom.root) else ""}
 <!-- weave:end -->"""
@@ -3159,8 +3161,10 @@ def cmd_pattern(loom: Loom, a) -> None:
         print("not set up for planning yet: run `loom warp` before planning a Feature")
     else:
         print(s["token_mode_line"])
-    if (mv := spool.lock_of(loom.top)):
-        print(f"Moved to {mv['to']} on {mv['at']}: this old copy is locked. `loom spool` says where it went and how to delete it.")
+    if (c := copies.test_copy(loom.top)):
+        print(f"This is a Test copy, last refreshed on {c.get('refreshed', '?')}. The Live copy is on {copies.where(c)}.")
+    elif copies.unsure(loom.top):
+        print("Two copies of this project accepted work, and weave doesn't know which one is the Live copy. The user says it once: loom spool --live")
     elif (p := loom.paused()):
         print(f"{pause_line(p)} `/weave-run` resumes.")
     elif loom.hub and (p := loom.hub.paused()):
@@ -8242,7 +8246,7 @@ def record_fibre(name: str, source: str) -> None:
         return
     with contextlib.suppress(LoomError, OSError):
         lm = Loom()
-        if lm.warped and not spool.lock_of(lm):   # a Locked copy's history stays as it was (ADR-0031)
+        if lm.warped and not copies.test_copy(lm.top):   # a Test copy's history stays as it was (ADR-0047)
             with lm.lock():
                 lm.event("fibre", tid, skill=name, source=source)
 
@@ -9131,8 +9135,8 @@ def status_facts(loom: Loom, state: dict) -> dict:
         if e.get("ev") == "transition" and dd.get("to") == "INTEGRATED" and e.get("ticket"):
             commits[e["ticket"]] = dd.get("commit", "")
     adr = loom.root / "docs" / "adr"
-    mv = spool.lock_of(loom.top)
-    facts = {"moved": {"to": mv["to"], "at": mv["at"]} if mv else None, "paused": {"since": pause_when(p), "reason": (p.get("data") or {}).get("reason", "")} if p else None,
+    c = copies.test_copy(loom.top)
+    facts = {"copy": {"live": copies.where(c), "refreshed": c.get("refreshed", "?")} if c else None, "paused": {"since": pause_when(p), "reason": (p.get("data") or {}).get("reason", "")} if p else None,
              "commits": commits, "adrs": sorted(f.relative_to(loom.root).as_posix() for f in adr.glob("*.md")) if adr.is_dir() else [],
              "worktree_of": {}, "worktrees": []}
     by_path = {}
@@ -9361,7 +9365,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--also", action="append", default=[]); p.add_argument("--note"); p.add_argument("--replace", action="store_true")
     g = p.add_mutually_exclusive_group(); g.add_argument("--set-aside", action="store_true"); g.add_argument("--in-place", action="store_true")
     g = p.add_mutually_exclusive_group()
-    for x in ("--go", "--unpack", "--unlock", "--undo-rejoin", "--set-up"):
+    for x in ("--go", "--unpack", "--undo-rejoin", "--set-up"):
         g.add_argument(x, action="store_true")
     p.add_argument("--rejoin", action="store_true", help="join the copy there into this one, when both changed since a Move")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
@@ -9479,7 +9483,7 @@ def main(argv: list[str] | None = None) -> int:
                 os.chdir(args.root)
             loom = Loom()
             _ = loom.own_cfg, loom.hub and loom.hub.own_cfg      # a mistake there is said once, before anything starts
-            spool.refuse_if_locked(loom.top, args)
+            spool.refuse_in_test_copy(loom.top, args)
             spool.rejoin.refuse_if_half(loom.top, args)
             rehome.refuse_if_moving(loom, args)
             leads.guard(loom, args, area_now)

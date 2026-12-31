@@ -27,11 +27,11 @@ def build(state: dict, facts: dict) -> str:
            f"_Written by loom from its state at {state.get('generated', '')}; rewritten whenever loom changes its state (`loom tapestry` rewrites it now). "
            "Don't edit it: the Ticket files are the record._", ""]
 
-    if mv := facts.get("moved"):
-        out += ["## Moved", "", f"Moved to {mv['to']} on {mv['at']}. This is the old copy, and it is locked: work there.", ""]
+    if copy := facts.get("copy"):
+        out += ["## Test copy", "", f"This is a Test copy, last refreshed on {copy['refreshed']}. The Live copy is on {copy['live']}: work goes on there.", ""]
 
     p = facts.get("paused")
-    if p and not mv:
+    if p and not copy:
         out += ["## Paused", "", f"Paused since {p['since']}: {p['reason'] or 'no reason given'}. "
                 "Running Sessions keep going; no new ones start. `/weave-run` resumes.", ""]
 

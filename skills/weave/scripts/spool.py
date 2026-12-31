@@ -1,6 +1,6 @@
 """spool: move work in progress to another app or computer (v0.25, ADR-0031). Standard library only; loom imports this.
 
-The agent runs the plan and saves the Move note. The user runs `--go`, `--unpack` and `--unlock` in their own
+The agent runs the plan and saves the Move note. The user runs `--go` and `--unpack` in their own
 terminal. Everything printed is a file name, a count, a size or fixed text: what ssh, git and docker say goes to a
 private log. What happens on the other computer is in spool_far.py, which is sent over the same SSH connection.
 """
@@ -23,6 +23,7 @@ from pathlib import Path
 import external
 import areas
 import base64
+import copies
 import harness as H
 import io
 import leads
@@ -42,9 +43,6 @@ ROUNDS = 3                        # one copy, then two more for what changed mea
 FAR_SOURCE = Path(F.__file__)
 BOOT = ('import sys;b=sys.stdin.buffer;n=int(b.readline());'
         'exec(compile(b.read(n),"spool_far","exec"),{"__name__":"__main__"})')
-# what still runs in a Locked copy: only what shows things. Anything not named here refuses, later commands too
-ALLOWED_LOCKED = {"help", "welcome", "pattern", "tapestry", "selvage", "fibre", "compare", "spool"}
-ALLOWED_UNRAVEL = {"glance", "impact"}
 # a Mac's own python3 is 3.9, and `ssh host command` doesn't read the profile that puts a newer one first
 FIND = r'''uname -s
 try() {
@@ -127,15 +125,10 @@ def far_label(rel_key: str) -> str:
     return rel if i == "0" else f"(worktrees) {rel}"
 
 
-# ---------------------------------------------------------------- the lock, read by every command
+# ---------------------------------------------------------------- which kind of copy this is, read by every command
 
 def move_file(loom) -> Path:
     return loom.orch / "move.json"
-
-
-def lock_of(loom) -> dict | None:
-    m = F.load(str(move_file(loom)))
-    return m if m.get("role") == "old" and m.get("locked") else None
 
 
 def loom_cmd(loom, *args: str) -> str:
@@ -152,12 +145,11 @@ def outside_cmd(loom, *args: str) -> str:
     return system.from_elsewhere(loom.root, system.loom(loom.script, *args))
 
 
-def refuse_if_locked(loom, a) -> None:
-    m = lock_of(loom)
-    if not m or a.cmd in ALLOWED_LOCKED or (a.cmd == "unravel" and a.action in ALLOWED_UNRAVEL):
-        return
-    raise SpoolError(f"this project moved to {m['to']} on {m['at']}. Work there. To use this old copy again, the user "
-                     f"runs this in their own terminal: {loom_cmd(loom, 'spool', '--unlock')}")
+def refuse_in_test_copy(loom, a) -> None:
+    if said := copies.adopt_old(loom):
+        print(f"loom: {said}", file=sys.stderr)
+    if why := copies.why_not(loom, a):
+        raise SpoolError(why)
 
 
 def carried_dir(loom) -> Path:
@@ -1260,7 +1252,7 @@ def go(loom, a, api) -> None:
             why = "you stopped it" if isinstance(exc, KeyboardInterrupt) else (f"{exc.strerror}" if isinstance(exc, OSError) else str(exc))
             raise SpoolError(
                 f"the Move stopped: {why}\n"
-                "  - this copy isn't locked, and you can go on using it. weave is paused here; /weave-run ends that\n"
+                "  - this is still the Live copy, and you can go on using it. weave is paused here; /weave-run ends that\n"
                 + ("  - the new copy may already be in place. Run the same command again to finish\n" if stage == "placed" else
                    "  - running the same command again carries on from here\n" + (
                    "" if "don't delete" in why else
@@ -1296,7 +1288,7 @@ def finish_only(loom, here: Here, ssh: Ssh, folder: str, old: dict, pending: Pat
         ssh.call("finish", **old["finish"])
     lock(loom, here, old["id"], old["to"], old["folder"], old.get("volumes", []), old["ends"])
     pending.unlink(missing_ok=True)
-    say(f"the copy on {ssh.target} was already checked, so this one is now locked")
+    say(f"the copy on {ssh.target} was already checked, so this one is a Test copy now")
     closing(loom, here, ssh, old["folder"], old.get("before", []), old.get("carried", 0), old.get("weave", ""), old.get("python", "python3"), old.get("behind", []))
     return True
 
@@ -1402,14 +1394,15 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
                              f"Until then, don't delete {staging}") from None
         raise
     weave = d["weave"][api.version]
-    finish = {"staging": staging, "tops": tops, "id": mid, "mode": how, "date": today(), "repos": list(here.repos), "ends": ends, "from": F.platform.node()}
+    finish = {"staging": staging, "tops": tops, "id": mid, "mode": how, "date": today(), "repos": list(here.repos), "ends": ends, "from": F.platform.node(),
+              "copy": {"kind": copies.LIVE, "id": copies.new_id(), "name": to, "at": today()}}
     F.save(str(pending), {"id": mid, "to": to, "folder": folder, "stage": "placed", "at": today(), "ends": ends, "before": placed["before"], "finish": finish,
                           "volumes": names_, "carried": len(extras), "weave": weave, "python": ssh.python, "behind": behind})
     fin = ssh.call("finish", **finish)
     # 6. only now is this the old copy
     lock(loom, here, mid, to, folder, names_, ends)
     pending.unlink(missing_ok=True)
-    say(f"done: {loom.root.name} is on {ssh.target}, checked, and this copy is locked")
+    say(f"done: {loom.root.name} is on {ssh.target}, checked, and it is the Live copy now. This one is a Test copy")
     if placed["kept"]:
         say(f"  kept there: {many(placed['kept'], 'folder')} of installed dependencies")
     for name, keep in volumes_done.items():
@@ -1420,7 +1413,10 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
 def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], ends: list[str]) -> None:
     F.drop_records(str(loom.root), here.tops, list(here.repos), mid, ends)
     F.save(str(move_file(loom)), {"id": mid, "role": "old", "locked": True, "at": today(), "to": split_target(to)[0], "folder": folder,
-                                  "wts": here.specs, "volumes": volumes})
+                                  "wts": here.specs, "volumes": volumes})      # an older weave sees a Locked copy, and accepts no work here
+    F.set_copy(str(loom.root), [F.at(here.tops, k) for k in here.repos], {
+        "kind": copies.TEST, "id": copies.state(loom).get("id") or copies.new_id(), "name": F.platform.node(), "at": today(), "refreshed": today(),
+        "live": {"name": split_target(to)[0], "to": split_target(to)[0], "folder": folder}, "secrets": True})
     with contextlib.suppress(Exception):       # STATUS.md and the dashboard say it moved; the lock doesn't depend on them
         loom.rebuild(promote=False)
 
@@ -1460,62 +1456,25 @@ def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried:
         say("  [machine.*] in .orchestrator/config.toml names computers this one reaches; check it there")
     for b in before:
         say(f"  The copy that was there is now {b}. It holds secrets; delete it when you're sure")
-    say("\nDon't use this folder any more. The lock stops weave, not an editor or an agent chat.")
+    say("\nThis folder is a Test copy now: weave takes no work here, and git's push is blocked. An editor isn't stopped, so go on working there.")
     say(f"Once the new copy works, `{loom_cmd(loom, 'spool')}` shows how to delete this one.")
 
 
-# ---------------------------------------------------------------- in a Locked copy
+# ---------------------------------------------------------------- in a Test copy
 
-def show_locked(loom, m: dict) -> None:
-    say(f"This project {'was joined into the copy on' if m.get('rejoined') else 'moved to'} {m['to']} ({m['folder']}) on {m['at']}. This is the old copy, and it is locked.")
-    say("Delete it once the new copy works. It goes stale, and it still holds the project's secrets. You run these yourself:")
-    say(f"  1. On {m['to']}: check that /weave-run works and the app starts")
-    here = Here(loom)
-    say("  2. Here: " + system.deleting([t for t in here.tops if os.path.isdir(t)]))
-    n = 3
-    if m.get("volumes"):
-        say(f"  {n}. Here: docker volume rm " + system.join(m["volumes"]))
-        n += 1
-    say(f"  {n}. On {m['to']}: delete any folder named {os.path.basename(m['folder'])}.before-… or {os.path.basename(m['folder'])}.incoming-… "
-        "beside the project; they hold secrets too")
-    say(f"To use this copy again instead: {loom_cmd(loom, 'spool', '--unlock')}")
-
-
-def unlock(loom, a) -> None:
-    need_terminal("loom spool --unlock")
-    m = lock_of(loom)
-    if not m:
-        raise SpoolError("this copy isn't locked")
-    say(f"looking at the copy on {m['to']} …")
-    why = ""
-    with contextlib.closing(Ssh(m["to"], batch=False)) as ssh:
-        try:
-            ssh.find()
-            st = ssh.call("state", id=m["id"], folder=m["folder"], wts=m["wts"])
-            if st["id"] != m["id"]:
-                why = f"the copy on {m['to']} is gone, or came from another Move"
-            elif st["role"] == "old" and st["locked"]:
-                why = f"the project moved on from {m['to']} to another computer"
-            elif st["changed"] is None:
-                why = f"loom can't tell whether {m['to']} has been worked on"
-            elif st["changed"]:
-                why = f"work has been done on {m['to']} since: {', '.join(st['changed'])}"
-        except SpoolError as exc:
-            why = f"loom couldn't look at the other copy: {exc}"
-    say(f"warning: {why}" if why else f"nothing has changed on {m['to']} since the Move")
-    if m.get("rejoined"):
-        say("This copy's work was joined into the other one, and that can be done once per Move. After this, both copies accept work, but weave can't join them again: "
-            "a later Move would have to set one side aside.")
-    else:
-        say("After this, both copies accept work. If both change, `/weave-move` can join them once (a Rejoin, ADR-0032).")
-    if not ask("Unlock this copy?", default=not why):
-        say("still locked")
-        return
-    m["locked"] = False
-    F.save(str(move_file(loom)), m)
-    with contextlib.suppress(Exception):
-        loom.rebuild(promote=False)
-    say("unlocked. weave is still paused here; /weave-run ends that")
+def show_test_copy(loom, c: dict) -> None:
+    """What this Test copy is, and how it goes or becomes the Live copy."""
+    live = c.get("live") or {}
+    say(f"This is a Test copy, last refreshed on {c.get('refreshed', '?')}. The Live copy is on {copies.where(c)}, and work goes on there.")
+    if c.get("secrets", True):
+        say("It holds secrets, or may, so no agent works in it.")
+    say(f"To make this the Live copy: {outside_cmd(loom, 'spool', '--live')}")
+    say("To delete it, once nothing here is missing in the Live copy. You run these yourself:")
+    say("  1. Here: " + system.deleting([t for t in Here(loom).tops if os.path.isdir(t)]))
+    if vols := F.load(str(move_file(loom))).get("volumes"):
+        say("  2. Here: docker volume rm " + system.join(vols))
+    if name := os.path.basename(live.get("folder", "")):
+        say(f"On {live.get('name')}, a folder named {name}.before-… or {name}.incoming-… beside the project holds secrets too")
 
 
 # ---------------------------------------------------------------- the project's setup steps, after a Move to another system
@@ -1646,16 +1605,13 @@ def run(loom, a, api) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
     a.how = "set-aside" if a.set_aside else "in-place" if a.in_place else ""
-    m = lock_of(loom)
     try:
-        return act(loom, a, api, m)
+        return act(loom, a, api)
     except KeyboardInterrupt:
         raise SpoolError("you stopped it") from None
 
 
-def act(loom, a, api, m: dict | None) -> None:
-    if a.unlock:
-        return unlock(loom, a)
+def act(loom, a, api) -> None:
     if a.unpack:
         return unpack(loom)
     if a.undo_rejoin:
@@ -1671,11 +1627,11 @@ def act(loom, a, api, m: dict | None) -> None:
         need_terminal("loom spool --rejoin --go")
         with only_one(loom):
             return rejoin.go(loom, a, api)
-    if m:
+    if c := copies.test_copy(loom):
         if a.go or a.note:
-            raise SpoolError(f"this is the old copy: the newer work is on {m['to']}, so moving from here would replace it with older work. "
-                             "Run the Move there")
-        return show_locked(loom, m)
+            raise SpoolError(f"this is a Test copy: the newer work is on {copies.where(c)}, so moving from here would replace it with older work. "
+                             f"Run the Move there, or make this the Live copy first: {outside_cmd(loom, 'spool', '--live')}")
+        return show_test_copy(loom, c)
     if a.note:
         return save_note(loom, a)
     if a.set_up:

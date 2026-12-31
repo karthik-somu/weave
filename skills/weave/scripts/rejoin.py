@@ -84,6 +84,7 @@ if __name__ == "__main__":      # python3 rejoin.py <project>.rejoin-<id>: only 
     take_back(os.path.join(sys.argv[1], "journal.json"))
     sys.exit("put back: the project is as it was before that command")
 
+import copies  # noqa: E402
 import harness as H  # noqa: E402
 import leads  # noqa: E402
 import rejoin_build as B  # noqa: E402
@@ -101,7 +102,7 @@ def refuse_if_half(loom, a) -> None:
     if a.cmd == "spool":
         if a.undo_rejoin or (a.rejoin and a.go):
             return
-    elif a.cmd in S.ALLOWED_LOCKED or (a.cmd == "unravel" and a.action in S.ALLOWED_UNRAVEL):
+    elif copies.only_shows(a):
         return
     for w in work_of(str(loom.root.resolve())):
         st = F.load(os.path.join(w, "state.json"))
@@ -546,7 +547,7 @@ def go(loom, a, api) -> None:
                 raise
             why = "you stopped it" if isinstance(exc, KeyboardInterrupt) else exc.strerror + (f": {exc.filename}" if exc.filename else "") if isinstance(exc, OSError) and exc.strerror else str(exc)
             raise SpoolError(f"the Rejoin stopped: {why}\n" + (
-                f"  - the joined copy is in place, but the copy on {target} isn't locked yet. Run the same command again to finish\n" if stage == "swapped" else
+                f"  - the joined copy is in place, but the copy on {target} isn't a Test copy yet. Run the same command again to finish\n" if stage == "swapped" else
                 "  - this copy is as it was, and nothing was changed on the other computer\n"
                 "  - running the same command again carries on, and asks only about what changed meanwhile\n"
                 f"  - {work} holds what was read, secrets included. If you give up, delete it: {system.deleting([work])}\n")
@@ -746,7 +747,9 @@ def finish(loom, ssh, work: str, st: dict) -> None:
         raise SpoolError(f"the joined copy is in place, but on {ssh.target} Sessions may still be running: {names(sv['busy'])}. Close them there, run `loom rethread`, "
                          "then run this command again")
     later = later_work(F.load(os.path.join(work, "read.json")), json.loads(json.dumps(work_in(sv))))
-    ssh.call("lock", id=st["id"], folder=st["folder"], wts=st["wts"], at=today(), to=F.platform.node() or "the other computer", back=st["back"])
+    ssh.call("lock", id=st["id"], folder=st["folder"], wts=st["wts"], at=today(), to=F.platform.node() or "the other computer", back=st["back"], repos=[r["at"] for r in sv["repos"]],
+             copy={"kind": copies.TEST, "id": copies.new_id(), "name": ssh.target, "at": today(), "refreshed": today(), "secrets": True,
+                   "live": {"name": F.platform.node(), "to": "", "folder": st["back"]}})
     workspace.forget()
     with contextlib.suppress(Exception):    # it shows paths, so it is drawn again where the project lives; the result doesn't depend on it
         for rec in loom.every_record():
@@ -762,10 +765,9 @@ def finish(loom, ssh, work: str, st: dict) -> None:
     before = [b for b in st["before"] if os.path.isdir(b)]
     say(f"  3. This copy as it was is in {names(before)}. It holds secrets. Once the joined copy works: {system.deleting(before)}")
     if later:
-        say(f"  4. Don't delete the copy on {t}: it changed after it was read, and that work isn't in the joined copy: {names(map(loom.clean, later), 20)}. That copy is locked now. "
-            f"To bring it too: go back with the command below, run `loom spool --unlock` on {t}, then do the Rejoin again")
+        say(f"  4. Don't delete the copy on {t}: it changed after it was read, and that work isn't in the joined copy: {names(map(loom.clean, later), 20)}. That copy is a Test copy now, and it stays as it is")
     else:
-        say(f"  4. The copy on {t} is locked now. First look there for what is named above as only there. Then delete it on {t}: "
+        say(f"  4. The copy on {t} is a Test copy now. First look there for what is named above as only there. Then delete it on {t}: "
             f"{system.deleting(st['there'], windows=ssh.windows)}")
     say(f"To go back to how this copy was: {S.outside_cmd(loom, 'spool', '--undo-rejoin')}")
 
@@ -833,4 +835,4 @@ def undo(loom, api) -> None:
         raise
     system.rmtree(work, ignore_errors=True)
     say(f"this copy is as it was before the Rejoin. The joined one is in {names(x for x in aside if os.path.isdir(x))}; it holds secrets, so delete it when you're sure")
-    say("The other computer's copy is still locked. To use it again, run `loom spool --unlock` there. As long as both keep their Split record, a Rejoin can be done again")
+    say("The other computer's copy is still a Test copy. As long as both keep their Split record, a Rejoin can be done again")

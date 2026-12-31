@@ -25,6 +25,7 @@ from pathlib import Path
 import allowance as AL
 import breaking as B
 import changes as CH
+import copies
 import creel
 import guard as G
 import harness as H
@@ -859,8 +860,8 @@ def step(loom, api) -> None:
                     claim_path().unlink(missing_ok=True)
                     system.timer_remove()
             return
-        if spool.lock_of(loom):
-            return print("this copy of the project has moved: nothing done")
+        if copies.test_copy(loom):
+            return print("this is a Test copy of the project: nothing done")
         if run["until"] and time.time() >= run["until"]:
             return finish(loom, "its end time has passed", [])
         if p := loom.paused():

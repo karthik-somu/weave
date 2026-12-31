@@ -160,6 +160,18 @@ class SpoolCase(LoomTestCase):
     def locked(self, repo=None):
         return bool(F.load(str((repo or self.repo) / ".orchestrator/move.json")).get("locked"))
 
+    def unlock(self, repo=None):
+        """A copy as v0.32 left it once the user had unlocked it: both copies then accepted work."""
+        repo = repo or self.repo
+        self.env["TEST_BEFORE_V33"] = "1"
+        m = F.load(str(repo / ".orchestrator/move.json"))
+        F.save(str(repo / ".orchestrator/move.json"), {**m, "locked": False})
+        for f in ("copy.json", "COPY.md"):
+            (repo / ".orchestrator" / f).unlink(missing_ok=True)
+        for g in [repo / ".git", *repo.glob("*/.git"), *repo.glob("*/*/.git")]:
+            if g.is_dir():
+                F.pushing(str(g.parent), True)
+
     def far_loom(self, *args, **kw):
         with mock.patch.dict(self.env, **quick.home(self.far)):
             return self.loom(*args, cwd=kw.pop("cwd", self.there), **kw)
@@ -244,8 +256,8 @@ class PlanTests(SpoolCase):
         self.assertFalse(self.there.exists())
         self.assertFalse(self.locked())
 
-    def test_go_unpack_unlock_need_a_terminal(self):
-        for x in (["--to", "mini", "--go"], ["--unpack"], ["--unlock"]):
+    def test_go_and_unpack_need_a_terminal(self):
+        for x in (["--to", "mini", "--go"], ["--unpack"]):
             self.assertIn("in your own terminal", self.loom("spool", *x, ok=False))
 
     def test_target_is_never_an_option(self):
@@ -274,7 +286,7 @@ class MoveTests(SpoolCase):
             (self.repo / d / f).write_text("x")
         sh(f"git remote add origin https://user:{SECRET}@example.invalid/x.git", self.repo)
 
-    def test_everything_arrives_and_only_then_is_the_old_copy_locked(self):
+    def test_everything_arrives_and_only_then_is_the_new_copy_live(self):
         self.busy()
         out = self.loom("spool", "--to", "mini")
         self.assertIn("node_modules", out)
@@ -303,16 +315,16 @@ class MoveTests(SpoolCase):
         self.assertIn("auth/01", self.far_loom("rethread", "--resume"))
         self.assertEqual(json.loads((self.there / ".orchestrator/STATE.json").read_text())["tickets"]["auth/01"]["state"], "PAUSED")
 
-    def test_locked_copy_refuses_changes_and_shows_things(self):
+    def test_the_old_copy_refuses_changes_and_shows_things(self):
         self.go()
         for a in (["rethread"], ["warp"], ["tie"], ["shuttle", "auth/01"], ["weft"], ["mend"], ["unravel", "check", "guide", "X"], ["unravel", "new", "guide", "X"]):
-            self.assertIn("this project moved to mini", self.loom(*a, ok=False))
+            self.assertIn("this is a Test copy", self.loom(*a, ok=False))
         before = (self.repo / ".orchestrator/events.jsonl").read_bytes()
-        self.assertIn("Moved to mini", self.loom("pattern"))
+        self.assertIn("This is a Test copy", self.loom("pattern"))
         self.assertIn("Remove-Item -Recurse" if system.WINDOWS else "rm -rf", self.loom("spool"))
         self.loom("tapestry")
         self.loom("selvage")
-        self.assertIn("Moved to mini", (self.repo / ".orchestrator/STATUS.md").read_text())
+        self.assertIn("This is a Test copy", (self.repo / ".orchestrator/STATUS.md").read_text())
         self.assertIn("moving from here would replace", self.loom("spool", "--to", "other", "--go", ok=False))
         self.assertEqual((self.repo / ".orchestrator/events.jsonl").read_bytes(), before)
 
@@ -322,28 +334,6 @@ class MoveTests(SpoolCase):
         with mock.patch.dict(self.env, WEAVE_TICKET="auth/01"):
             self.loom("fibre", "tdd")
         self.assertEqual((self.repo / ".orchestrator/events.jsonl").read_bytes(), before)
-
-    def test_unlock_says_what_changed_there(self):
-        self.go()
-        self.tty("spool", "--unlock", answers="\n")
-        self.assertFalse(self.locked())
-        self.assertTrue(list((self.repo / ".orchestrator/moves").glob("*.json")))     # Rejoin needs the record
-        self.loom("rethread", "--resume")
-
-    def test_unlock_asks_again_when_the_new_copy_moved_on(self):
-        self.go()
-        sh("echo more >> README.md && git commit -qam more", self.there)
-        out = self.tty("spool", "--unlock", answers="\n")
-        self.assertIn("work has been done on mini", out)
-        self.assertTrue(self.locked())
-        self.tty("spool", "--unlock", answers="y\n")
-        self.assertFalse(self.locked())
-
-    def test_unlock_when_the_other_computer_is_gone(self):
-        self.go()
-        self.trouble("look", "before")
-        self.assertIn("couldn't look at the other copy", self.tty("spool", "--unlock", answers="n\n"))
-        self.assertTrue(self.locked())
 
     def test_a_break_at_each_step_leaves_the_old_copy_usable_and_a_rerun_finishes(self):
         self.busy()
@@ -408,7 +398,7 @@ class MoveTests(SpoolCase):
                 self.assertTrue(self.locked(), out)
                 if how == "after":
                     self.assertNotIn("recv", self.ssh_log.read_text())
-                self.tty("spool", "--unlock", answers="y\n")
+                self.unlock()
                 system.rmtree(self.there)
 
     def test_a_changed_byte_on_arrival_is_sent_again_or_stops_the_move(self):
@@ -512,7 +502,7 @@ class ThereAlreadyTests(SpoolCase):
 
     def test_moving_back_onto_a_copy_that_was_worked_on(self):
         self.go()
-        self.tty("spool", "--unlock", answers="y\n")
+        self.unlock()
         self.loom("rethread", "--resume")
         sh("echo mine > mine.txt && git add . && git commit -qm mine", self.repo)
         out = self.back(answers="\n\n")
@@ -584,7 +574,7 @@ class RecordTests(SpoolCase):
 
     def test_a_second_move_that_breaks_off_keeps_the_first_record(self):
         self.go()
-        self.tty("spool", "--unlock", answers="y\n")
+        self.unlock()
         first = next((self.repo / ".orchestrator/moves").glob("*.json")).name
         self.trouble("gitcheck", "before")
         self.go("--set-aside", ok=False)
@@ -698,7 +688,7 @@ class OwnRecordsTests(SpoolCase):
         self.assertIn("features/auth/issues/01-login.md", sh(f"git ls-tree -r --name-only {ref}", self.there / "api"))
         tops = [str(self.there), str(self.there) + ".weave"]
         self.assertEqual(F.changed_since(rec, tops), [])
-        self.assertIn("moved to mini", self.loom("shuttle", "--frontier", cwd=api, ok=False))
+        self.assertIn("on mini", self.loom("shuttle", "--frontier", cwd=api, ok=False))
         self.far_loom("rethread", "--resume")
         self.far_loom("shuttle", "auth/01", cwd=self.there / "api")
         self.assertIn("weave's history in api", F.changed_since(rec, tops))

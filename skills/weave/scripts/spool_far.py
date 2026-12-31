@@ -34,7 +34,7 @@ TOOL_DIRS = ("%ProgramFiles%/Git/cmd", "%LOCALAPPDATA%/Programs/Git/cmd", "%Prog
     ("/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", "/bin", "/usr/sbin")
 SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.hermes/skills", "~/.gemini/config/skills")
 # weave's own files that belong to one copy only, relative to the project folder
-OWN = {".orchestrator/claude-settings.json", ".orchestrator/move.json", ".orchestrator/.lock", ".orchestrator/claims",
+OWN = {".orchestrator/claude-settings.json", ".orchestrator/move.json", ".orchestrator/copy.json", ".orchestrator/copies.json", ".orchestrator/COPY.md", ".orchestrator/.lock", ".orchestrator/claims",
        ".orchestrator/carried", ".orchestrator/carried.json", ".orchestrator/rejoin.json", ".orchestrator/moves/pending.json", ".orchestrator/moves/log.txt", ".orchestrator/moves/set-up.txt"}
 JOURNALS = {"journal.json", "volumes.json"}      # in the staging folder: what a swap did, so it can be put back
 SETUP_MARKER = "weave-setup.json"
@@ -476,6 +476,70 @@ def record_of(folder, mid):
     return load(os.path.join(folder, ".orchestrator", "moves", f"{mid}.json"))
 
 
+# ---------------------------------------------------------------- the Live copy and its Test copies (ADR-0047)
+
+NO_PUSH = "weave-test-copy://push-from-the-live-copy"       # git knows no such address, so every push to the remote's name fails
+
+
+def values(repo, key):
+    return (git(repo, "config", "--local", "--get-all", key, check=False) or "").splitlines()
+
+
+def set_values(repo, key, new):
+    if values(repo, key):
+        git(repo, "config", "--local", "--unset-all", key)
+    for v in new:
+        git(repo, "config", "--local", "--add", key, v)
+
+
+def pushing(repo, on):
+    """Let a repo push to its remotes, or stop it. Reading stays as it is, and an own push address comes back later."""
+    for name in (git(repo, "remote", check=False) or "").splitlines():
+        key, kept = f"remote.{name}.pushurl", f"weave-copy.{name}.pushurl"
+        blocked = NO_PUSH in values(repo, key)
+        if not on and not blocked:
+            set_values(repo, kept, values(repo, key))
+            set_values(repo, key, [NO_PUSH])
+        elif on and blocked:
+            set_values(repo, key, values(repo, kept))
+            set_values(repo, kept, [])
+
+
+def copy_file(folder):
+    return os.path.join(folder, ".orchestrator", "copy.json")
+
+
+def note_of(c):
+    """COPY.md: what a Session has to know of the copy it is in."""
+    live, out = c.get("live") or {}, ["<!-- Written by weave. Don't edit it: `loom` writes it again. -->", ""]
+    if c["kind"] == "live":
+        return "\n".join([*out, "# This is the Live copy", "",
+                          "It holds this project's newest work. Only here are plans approved, Tickets queued and merged, and branches pushed.",
+                          "Copies of it are for testing: `loom spool --copies` lists them.", ""])
+    out += ["# This is a Test copy", "",
+            f"- **The Live copy** is on {live.get('name') or 'another computer'}, in `{live.get('folder', '?')}`. Work goes on there.",
+            f"- **Last refreshed:** {c.get('refreshed') or c.get('at', '?')}. It may be behind.",
+            f"- **Secrets:** {'it holds some, or may' if c.get('secrets', True) else 'none'}.", "", "What a Session may do here:", ""]
+    if c.get("secrets", True):
+        out += ["- **No agent works in this copy**, since it holds secrets. Stop here and tell the user.",
+                "- From the Live copy, weave runs the approved test commands here: `loom spool --run COPY`."]
+    else:
+        out += ["- Try things and run tests. An edit made here stays here, unless the user has it brought into the Live copy."]
+    return "\n".join([*out, "- Approve, queue, merge and push nothing: weave refuses, and git's own push is blocked.",
+                      "- The user can make this the Live copy: `loom spool --live`, in their own terminal.", ""])
+
+
+def set_copy(folder, repos, c):
+    """Say which kind of copy this is. `repos`: the paths of its repos."""
+    save(copy_file(folder), c)
+    note = os.path.join(folder, ".orchestrator", "COPY.md")
+    with open(note + ".tmp", "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(note_of(c))
+    os.replace(note + ".tmp", note)
+    for r in repos:
+        pushing(r, c["kind"] == "live")
+
+
 # ---------------------------------------------------------------- operations
 
 def op_probe(q, _):
@@ -675,6 +739,9 @@ def op_lock(q, _):
         raise Far("the copy there isn't the one this Rejoin read")
     save(os.path.join(folder, ".orchestrator", "move.json"), {"id": q["id"], "role": "old", "locked": True, "rejoined": True, "at": q["at"], "to": q["to"],
                                                               "folder": q["back"], "wts": q["wts"], "volumes": []})
+    if q.get("copy"):
+        tops = the_tops(folder, q["wts"])
+        set_copy(folder, [at(tops, r) for r in q["repos"]], q["copy"])
     return {}
 
 
@@ -993,6 +1060,8 @@ def op_finish(q, _):
     orch = os.path.join(tops[0], ".orchestrator")
     j = load(os.path.join(st, "journal.json"))
     save(os.path.join(orch, "move.json"), {"id": q["id"], "role": "new", "at": q["date"], "checked": True, "from": q["from"]})
+    if q.get("copy"):
+        set_copy(tops[0], [at(tops, r) for r in q["repos"]], q["copy"])
     if q["mode"] == "in-place":
         for new, old in j.get("moved", []):
             if os.path.isdir(old) and os.path.isdir(new):
