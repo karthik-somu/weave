@@ -83,12 +83,8 @@ def _hold_lock(root: Path | str):
         lp = _lock_path(root)
         lp.parent.mkdir(parents=True, exist_ok=True)
         fh = open(system.lock_file(lp), "a+b")
-        if not system.lock(fh, wait=False):
-            yield False
-            return
-        yield True
-    except OSError:
-        yield False
+        acquired = system.lock(fh, wait=False)
+        yield acquired
     finally:
         if fh is not None:
             with contextlib.suppress(OSError):
@@ -102,12 +98,12 @@ def _iso(ts: float) -> str:
 
 def _load_state(root: Path | str) -> dict:
     p = _state_path(root)
-    if not p.exists():
-        return {}
     try:
+        if not p.exists():
+            return {}
         data = T.load_json(p)
         return data if isinstance(data, dict) else {}
-    except T.BAD_FILE:
+    except (T.BAD_FILE, OSError):
         return {}
 
 
@@ -415,18 +411,19 @@ def run(
     mono = time.monotonic() if mono is None else float(mono)
     root = Path(loom.root)
 
-    with _hold_lock(root) as acquired:
-        if not acquired:
-            return Outcome("busy")
-        st = _load_state(root)
-        if not _is_due(st, occasion, now, mono):
-            return Outcome("skipped", checked_at=st.get("checked_at", ""))
+    st: dict = {}
+    try:
+        with _hold_lock(root) as acquired:
+            if not acquired:
+                return Outcome("busy")
+            st = _load_state(root)
+            if not _is_due(st, occasion, now, mono):
+                return Outcome("skipped", checked_at=st.get("checked_at", ""))
 
-        make_fn = backup.make if make is None else make
-        listed_fn = backup.listed if listed is None else listed
-        drop_fn = backup.drop if drop is None else drop
+            make_fn = backup.make if make is None else make
+            listed_fn = backup.listed if listed is None else listed
+            drop_fn = backup.drop if drop is None else drop
 
-        try:
             existing = _project_backups(listed_fn, target, root)
             by_id = {b.id: b for b in existing}
             last_id = st.get("last_id")
@@ -461,17 +458,17 @@ def run(
             })
             _save_state(root, st)
             return Outcome("made", backup=made, checked_at=checked_iso, dropped=tuple(dropped))
-        except Exception as exc:
-            reason = str(exc) or type(exc).__name__
-            should_say = _elapsed(now, mono, st.get("said_at"), st.get("said_mono")) >= DAY
-            st["pending_retry"] = True
-            st["failed_at"] = now
-            st["last_error"] = reason
-            note = ""
-            if should_say:
-                st["said_at"] = now
-                st["said_mono"] = mono
-                note = f"Backup didn't finish: {reason}. Work goes on; weave will try again at the next occasion"
-            with contextlib.suppress(OSError):
-                _save_state(root, st)
-            return Outcome("failed", checked_at=st.get("checked_at", ""), note=note, error=reason)
+    except Exception as exc:
+        reason = str(exc) or type(exc).__name__
+        should_say = _elapsed(now, mono, st.get("said_at"), st.get("said_mono")) >= DAY
+        st["pending_retry"] = True
+        st["failed_at"] = now
+        st["last_error"] = reason
+        note = ""
+        if should_say:
+            st["said_at"] = now
+            st["said_mono"] = mono
+            note = f"Backup didn't finish: {reason}. Work goes on; weave will try again at the next occasion"
+        with contextlib.suppress(OSError):
+            _save_state(root, st)
+        return Outcome("failed", checked_at=st.get("checked_at", ""), note=note, error=reason)

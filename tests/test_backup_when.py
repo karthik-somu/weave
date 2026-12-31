@@ -491,6 +491,34 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(f3.status, "failed")
         self.assertEqual(f3.note, "")
 
+    def test_lock_setup_error_reports_failure(self):
+        """An OSError creating or opening the lock reports failed with a note, not silent busy."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0 = 1_800_000_000.0
+
+        # Block ~/.weave/backup with a regular file so lock creation fails with OSError on all platforms
+        blocker = self.home_dir / ".weave" / "backup"
+        blocker.parent.mkdir(parents=True, exist_ok=True)
+        blocker.write_text("not a directory\n", encoding="utf-8")
+
+        out = W.run(lm, W.END, now=t0)
+        self.assertEqual(out.status, "failed")
+        self.assertNotEqual(out.note, "")
+        self.assertNotEqual(out.error, "")
+
+        # Once the state folder is usable again, an OSError from inside make is reported as failed (never RuntimeError)
+        blocker.unlink()
+
+        def boom(loom_obj, place_obj):
+            raise OSError("disk disappeared")
+
+        out2 = W.run(lm, W.END, now=t0 + 60.0, make=boom)
+        self.assertEqual(out2.status, "failed")
+        self.assertIn("disk disappeared", out2.note)
+
 
 if __name__ == "__main__":
     unittest.main()
