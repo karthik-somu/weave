@@ -243,6 +243,19 @@ def _check_links(files: list[dict], staged: list[dict], committed: dict[str, tup
     return {key: (name, links[key]) for key, name in names.items()}
 
 
+def _behind_links(files: list[dict]) -> list[dict]:
+    """The checkout's files, where one that is listed behind a link of the same list is a removal. In the project a folder
+    was replaced by that link: git calls the folder's files removed, and the backup found others through the link. Only an
+    exactly equal name counts: `Docs` and `docs` can be two folders, and `docs\\a` can be a file."""
+    links = {e["path"] for e in files if "link" in e and not e.get("deleted")}
+    out = []
+    for e in files:
+        parts = e["path"].split("/")
+        behind = any("/".join(parts[:i]) in links for i in range(1, len(parts)))
+        out.append({"path": e["path"], "deleted": True, "behind": True} if behind else e)
+    return out
+
+
 def _commit_links(repo_dir: Path, head: str) -> dict[str, tuple[str, str]]:
     """The links that checking out `head` makes: key → (name, target)."""
     out: dict[str, tuple[str, str]] = {}
@@ -390,7 +403,8 @@ def _validate_backup(src: Path) -> dict:
                 or (entry.get("commit") is not None and not _is_oid(entry["commit"]))
             ):
                 raise RestoreError("this backup has an invalid staged entry. Nothing was written")
-        _check_links(c_files or [], c_staged or [], {}, src)
+        c["files"] = _behind_links(c_files or [])
+        _check_links(c["files"], c_staged or [], {}, src)
 
     return m
 
@@ -638,6 +652,11 @@ def _write_file(source: Path, target: Path, secret: bool, run: bool) -> None:
     os.chmod(target, 0o600 if secret else 0o755 if run else 0o644)
 
 
+def _project_name(checkout: dict, entry: dict) -> str:
+    """A file as the backup's `chosen` names it: from the original project's folder."""
+    return posixpath.normpath(posixpath.join(_norm_slash(checkout["path"]), entry["path"]))
+
+
 def _apply_files(src: Path, co_dir: Path, checkout: dict, chosen: set[str]) -> None:
     for entry in sorted(_to_apply(checkout), key=lambda e: not e.get("deleted")):
         rel = _norm_slash(entry["path"])
@@ -654,9 +673,7 @@ def _apply_files(src: Path, co_dir: Path, checkout: dict, chosen: set[str]) -> N
         if "link" in entry:
             F.make_link(entry["link"], str(target))
         elif "sha256" in entry:
-            # `chosen` names files from the original project's folder
-            name = posixpath.normpath(posixpath.join(_norm_slash(checkout["path"]), entry["path"]))
-            _write_file(src / backup._at(entry["sha256"]), target, name in chosen, bool(entry.get("run")))
+            _write_file(src / backup._at(entry["sha256"]), target, _project_name(checkout, entry) in chosen, bool(entry.get("run")))
             if mtime := entry.get("mtime"):
                 with contextlib.suppress(OSError):
                     os.utime(target, ns=(mtime, mtime))
@@ -834,6 +851,9 @@ def _check_out(src: Path, dest: Path, m: dict, c: dict, co_dir: Path, rdir: Path
             missing.append(f"what was staged in {what}: " + ", ".join(sorted({backup._text(e["path"]) for e in staged})))
     _apply_files(src, co_dir, c, chosen)
 
+    for entry in c.get("files") or []:
+        if entry.get("behind") and _project_name(c, entry) in chosen:
+            missing.append(f"{backup._text(_project_name(c, entry))} (a secret file that you added. Its folder is a link now)")
     for entry in [*(c.get("files") or []), *staged]:
         if "\\" in entry["path"] and not entry.get("deleted"):
             missing.append(

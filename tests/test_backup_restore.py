@@ -723,6 +723,50 @@ class BackupRestoreTests(LoomTestCase):
         self.restore_mod.restore(bk, dest)
         self.assertEqual(sh("git for-each-ref --format='%(refname)' refs/heads/", dest).split(), ["refs/heads/feat"])
 
+    @unittest.skipIf(system.WINDOWS, "Windows has no such links")
+    def test_a_folder_replaced_by_a_link(self):
+        for how in ("unstaged", "staged"):
+            with self.subTest(how):
+                self.repo = self.base / how
+                self.origin = self.base / f"{how}.git"
+                sh(f"git init -q -b main {system.quote(self.repo)}", self.base)
+                sh("git config user.name Tester && git config user.email tester@example.com", self.repo)
+                self.put("docs/a.md", "a\n")
+                self.put("docs/deep/b.md", "b\n")
+                self.put("documents/keep.md", "keep\n")
+                self.put(".orchestrator/config.toml", "")
+                self.pushed()
+                sh("mv docs documentation && ln -s documentation docs", self.repo)
+                if how == "staged":
+                    sh("git add -A", self.repo)
+                self.put("documentation/a.md", "edited\n")
+                res = self.restore_mod.restore(self.make_backup(), self.base / f"restored-{how}")
+                self.assertEqual(os.readlink(res.folder / "docs"), "documentation")
+                self.assertEqual((res.folder / "documentation" / "a.md").read_text(encoding="utf-8"), "edited\n")
+                self.assertEqual((res.folder / "documentation" / "deep" / "b.md").read_text(encoding="utf-8"), "b\n")
+                self.assertEqual(sh("git status --porcelain", res.folder), sh("git status --porcelain", self.repo))
+                self.assertEqual(res.missing, ())
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such links")
+    def test_a_chosen_secret_behind_a_new_link_is_named(self):
+        self.put(".gitignore", ".env\n")
+        self.pushed()
+        secret = self.put("conf/.env", "API_KEY=madeup-51c0ffee77\n")
+        with mock.patch.object(backup, "_is_user", return_value=True):
+            self.make_backup(add=[secret])
+        sh("mv conf settings && ln -s settings conf", self.repo)
+        res = self.restore_mod.restore(self.make_backup(), self.base / "restored")
+        self.assertFalse((res.folder / "settings" / ".env").exists())
+        self.assertIn("conf/.env", "\n".join(res.missing))
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such links")
+    def test_a_file_is_never_dropped_for_a_link_of_a_like_name(self):
+        self.pushed()
+        self.put("other/x.txt", "x\n")
+        os.symlink("other", self.repo / "linked")
+        self.put("linked\\a.md", "a file of its own\n")
+        self.refused(self.make_backup().folder, "dest")
+
     def test_from_another_system(self):
         self.pushed()
         pushed_sha = sh("git rev-parse HEAD", self.repo).strip()
