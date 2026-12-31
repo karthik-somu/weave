@@ -320,8 +320,9 @@ cp '{quick.slash(self.version(v))}' "$8/$6\"""")
         self.assertIn("python3 here is 3.10.12", self.starter("--from", self.zip, code=1))
         self.assertEqual(list(self.home.iterdir()), [])
 
+    @unittest.skipIf(system.WINDOWS, "PowerShell takes no proxy from the environment, so it would reach the real releases")
     def test_github_without_a_sign_in_says_nothing_confusing(self):
-        out = self.starter(code=0 if system.WINDOWS else 1)
+        out = self.starter(code=1)
         self.assertIn("can't be downloaded", out)
         self.assertNotIn("no network in tests", out)                      # what `gh` said
         self.assertFalse(self.app.exists())
