@@ -13,6 +13,7 @@ A Move is made for going on elsewhere: it copies everything and locks the copy i
 - **Every copy holds a note that says which kind it is.** A script writes it, git ignores it, and it is never copied along. A line in weave's block in `AGENTS.md` sends every Session to it. loom's own refusals don't depend on anyone reading it.
 - **Agents never work in a Test copy that holds secrets.** In the Live copy they work as before. They may make copies without secrets by themselves. Secret files go over by script, from a list that the user approved, and agents only start approved test commands there, through weave.
 - **A Test copy can read from GitHub but not push.** Without its link to GitHub, weave there couldn't see merged pull requests or newer code.
+- **A Change can be lent to a Test copy,** which then plans, approves and builds that one and nothing else. The Live copy leaves it alone meanwhile, and only the Live copy merges it. This is an exception to one Change at a time in a repo (ADR-0045), only for Changes that share no file.
 - **Copies aren't kept in step in the background.** weave shows how old each is and offers a refresh when the user pauses or a run ends.
 - **There are no Locked copies any more.** Those from earlier Moves become Test copies when the new weave first runs in them.
 

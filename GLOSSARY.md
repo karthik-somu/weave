@@ -216,6 +216,10 @@ _Avoid_: main copy, master, original (the Live copy can change), Kept copy (that
 A copy of a project on another computer, only for trying and testing. Work goes on in the Live copy meanwhile (v0.33, planned).
 _Avoid_: backup, mirror, clone, Locked copy (that one refuses to work)
 
+**Lent Change**:
+A Change that the user gave to a Test copy to plan and build there. The Live copy doesn't work on it until it is brought back or taken back (v0.33, planned).
+_Avoid_: remote feature, delegated Ticket (a Helper gets single Tickets), fork
+
 **Split record**:
 What a project looked like when a Move made two copies of it: branch tips, plan files, the event count and a fingerprint of every file. Both copies keep the same one, owner-only and never printed. Nothing to do with splitting an Area.
 _Avoid_: Checkpoint, manifest, backup
