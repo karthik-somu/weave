@@ -61,7 +61,7 @@ class PlanTests(LeadCase):
     def test_the_plan_shows_the_cost_and_starts_nothing(self):
         out = self.plan_lead()
         self.assertRegex(out, r"about \d+k tokens over \d+ Sessions")
-        self.assertIn("On their yes: loom lead infra --start", out)
+        self.assertIn("On their yes: weave lead infra --start", out)
         self.assertIn("waits for the user's yes", self.loom("lead", env=self.BOSS))
         self.assertFalse(list((self.hub / ".orchestrator/claims").glob("*.lead")))
 
@@ -71,7 +71,7 @@ class PlanTests(LeadCase):
         self.loom("lead", "infra", "--start", "--anyway", env=self.BOSS)
 
     def test_what_is_refused(self):
-        self.assertIn("runs the Hub itself", self.loom("lead", "hub", env=self.BOSS, ok=False))
+        self.assertIn("runs the group of repos itself", self.loom("lead", "hub", env=self.BOSS, ok=False))
         self.assertIn("no repo 'nope'", self.loom("lead", "nope", env=self.BOSS, ok=False))
         self.assertIn("no Area NOPE", self.loom("lead", "infra/NOPE", env=self.BOSS, ok=False))
         self.assertIn("no Lead is planned", self.loom("lead", "infra", "--start", env=self.BOSS, ok=False))
@@ -808,7 +808,7 @@ class LifeTests(LeadCase):
     def test_one_whose_repo_is_gone_can_be_shown_and_closed(self):
         self.lead("plan", where=self.plan)
         self.plan.rename(self.base / "away")
-        self.assertIn("isn't in this Hub now", self.loom("lead", "plan", env=self.BOSS))
+        self.assertIn("isn't in this group of repos now", self.loom("lead", "plan", env=self.BOSS))
         self.loom("lead", "plan", "--close", "--anyway", env=self.BOSS)
         self.assertIn("no Leads", self.loom("lead", env=self.BOSS))
 

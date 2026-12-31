@@ -372,7 +372,7 @@ class Diff:
                 theirs = self.entries.get(key, ({}, {}, {}))[2]
                 out += [f"Decision {theirs[k]['id']} → {k[0]}-{n:0{len(theirs[k]['id'].split('-')[1])}d}{at} ({theirs[k]['title']})"
                         for k, n in sorted(nm.decisions.items()) if k in theirs]
-        return out + [f"Hub task {a} → {b}" for a, b in sorted(self.tasks.items())]
+        return out + [f"group task {a} → {b}" for a, b in sorted(self.tasks.items())]
 
     # -- Tickets
     def ticket_facts(self, side: Copy, p: str, tid: str) -> dict:

@@ -167,7 +167,7 @@ def _children(root: Path, ws: dict) -> list[Repo]:
         parts = PurePosixPath(rel.strip().replace("\\", "/")).parts
         parts = tuple(x for x in parts if x != ".")
         if not parts or PurePosixPath(rel).is_absolute() or ".." in parts or parts[0] == ".orchestrator":
-            raise WorkspaceError(f"repo '{name}': '{rel}' must be a folder inside the hub")
+            raise WorkspaceError(f"repo '{name}': '{rel}' must be a folder inside the group's folder")
         folder = "/".join(parts)
         path = Path(root) / folder
         if not (path / ".git").exists() and ws.get("records") == "own":
@@ -361,7 +361,7 @@ def diff_text(root: Path, token: str, paths: list[str]) -> str:
             continue
         text = _git(r.path, "diff", sha, "--", *sel).stdout
         if text and kids:
-            text = f"# repo {r.name} (paths below are inside {r.prefix or 'the hub'})\n" + text
+            text = f"# repo {r.name} (paths below are inside {r.prefix or 'the folder of the group of repos'})\n" + text
         out.append(text)
     return "".join(out)
 
@@ -510,7 +510,7 @@ def move_plan(repos: list[Path], parent: Path | None = None) -> dict:
         if custom:
             out["pins"][r.name] = raw
             if hub_dir and hub_dir not in (wt_new.parents if not Path(raw).is_absolute() else ()):
-                out["notes"].append(f"{r.name}'s worktree_dir ({raw}) is outside the hub; it stays where it is")
+                out["notes"].append(f"{r.name}'s worktree_dir ({raw}) is outside the folder for these repos; it stays where it is")
         if (r / ".orchestrator").is_dir() and hub_dir and is_workspace(hub_dir) and not own_records(hub_dir):
             out["adopts"].append(r.name)      # an ADR-0011 hub takes its record; in any other hub it stays where it is
         out["gitignore"] += [f"/{r.name}/"] + ([] if custom else [f"/{r.name}.weave/"])
@@ -534,9 +534,9 @@ def plan_text(plan: dict, after_moves: bool = False) -> list[str]:
     if not after_moves:
         if not plan["hub"]:
             steps.append(["Name a new parent folder for these repos (their common folder holds other things): "
-                          "`loom workspace plan --parent <folder> …`"])
+                          "`weave settings repos plan --parent <folder> …`"])
         elif plan["in_place"]:
-            steps.append([f"The hub is {hub}, the folder that already holds them: nothing moves."])
+            steps.append([f"{hub} already holds them, so nothing moves."])
         else:
             steps.append([f"Move the repos, and each one's worktree folder, into {hub}:", f"     mkdir -p {system.quote(hub)}"]
                          + [f"     mv {system.quote(a)} {system.quote(b)}" for a, b in plan["moves"]])
@@ -544,26 +544,26 @@ def plan_text(plan: dict, after_moves: bool = False) -> list[str]:
             steps.append(["git records worktree paths as absolute paths, and both ends moved, so repair them:"]
                          + [f"     git -C {system.quote(r)} worktree repair {' '.join(system.quote(w) for w in ws)}" for r, ws in plan["repairs"]])
     if not plan["hub_is_repo"]:
-        steps.append(["Make the hub a git repo, so weave's state has history (you run these; loom never does):",
+        steps.append(["Make that folder a git repo, so weave's state has history (you run these; weave never does):",
                       f"     cd {system.quote(hub)} && git init",
                       "     add the .gitignore lines below, commit, and optionally create a remote for it "
                       "(for example on GitHub) and push"])
-    steps.append(["The hub's .gitignore keeps the children (and their worktrees) out of its history: "
+    steps.append(["Its .gitignore keeps the repos in it (and their worktrees) out of its history: "
                   + " ".join(plan["gitignore"])])
     pairs = " ".join(f"--repo {x['name']}={x['name']}" for x in plan["repos"])
-    warp = [f"Set up workspace mode in the hub: cd {system.quote(hub)} && loom warp {pairs}"]
+    warp = [f"Set up the group of repos (one folder over several git repos that belong together): cd {system.quote(hub)} && weave settings project {pairs}"]
     if plan["pins"]:
         warp += ["   " + x for x in pin_lines(plan)]
     steps.append(warp)
     if plan["adopts"]:
-        steps.append(["Move each child's own weave state into the hub: "
-                      + "; ".join(f"loom adopt {n}" for n in plan["adopts"])])
+        steps.append(["Move each repo's own weave state into the group's: "
+                      + "; ".join(f"weave settings repos adopt {n}" for n in plan["adopts"])])
     out = []
     for i, lines in enumerate(steps, 1):
         out += [f"{i}. {lines[0]}", *lines[1:]]
     out += [f"note: {n}" for n in plan["notes"]]
     if plan["moves"]:
-        out.append("note: Harness and IDE sessions opened on the old paths need reopening after the move.")
+        out.append("note: Sessions of agents and IDEs opened on the old paths need reopening after the move.")
     return out
 
 

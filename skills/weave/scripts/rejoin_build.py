@@ -142,7 +142,7 @@ class Build:
                     F.join(self.path(key), wt, w["name"])
                 for name in r["outside"]:
                     self.notes.append(f"{key[2:]}'s worktree {name} is outside the project's folders, so it stays in the other copy, with any uncommitted edits. Its commits are here")
-                self.notes.append(f"{key[2:]} is a repo only the other copy had. Its folder and worktrees are here now; `loom warp --repo {Path(key).name}={key[2:]}` adds it to this Hub")
+                self.notes.append(f"{key[2:]} is a repo only the other copy had. Its folder and worktrees are here now; `weave settings repos add {Path(key).name}={key[2:]}` adds it to this group of repos (one folder over several git repos that belong together)")
                 continue
             for i, s in enumerate(x for x in r["stashes"] if x not in self.d.rec["repos"].get(key, {"stashes": []})["stashes"]):
                 F.git(src, "update-ref", f"{IN}stash/{i + 1}", s)
@@ -1194,7 +1194,7 @@ class Build:
                     areas.write(lm.root, lm.wide_areas())
                 lm.rebuild(promote=True)
         if self.loom.split and (ring := hubs.circle(hubs.tasks(self.loom))):
-            self.notes.append(f"Hub tasks now wait for each other in a circle: {', '.join(ring)}. Change the order with `loom braid <task> --after REPO=REPO`")
+            self.notes.append(f"Tasks of the group of repos (one folder over several git repos that belong together) now wait for each other in a circle: {', '.join(ring)}. Change the order with `weave across-repos <task> --after REPO=REPO`")
 
     def was_done(self, p: str, f: str) -> bool:
         """One side alone had finished this Feature, so its Tickets were filed there, or never will be."""

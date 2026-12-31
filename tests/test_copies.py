@@ -107,7 +107,7 @@ class OldCopyTests(CopyCase):
     def test_one_that_was_unlocked_asks_which_is_live(self):
         self.before(locked=False)
         self.assertIn("which one is the Live copy", self.loom("pattern"))
-        self.assertIn("loom spool --live", self.loom("thread", "auth", "--approve", ok=False))
+        self.assertIn("weave copies live", self.loom("thread", "auth", "--approve", ok=False))
         self.assertEqual(self.kind(self.repo), "")
 
 
@@ -154,7 +154,7 @@ class MakeTests(TestCopyCase):
         self.assertIn("mini", self.loom("spool", "--copies"))
 
     def test_it_needs_a_folder_the_user_named(self):
-        self.assertIn("--folder", self.loom("spool", "--to", "other", "--test", ok=False))
+        self.assertIn("copies folder", self.loom("spool", "--to", "other", "--test", ok=False))
 
     def test_a_folder_that_is_there_is_never_touched(self):
         self.test.mkdir(parents=True)

@@ -285,7 +285,7 @@ class Step:
     def known(self, j: dict) -> dict:
         d = self.projects.get(j.get("project", ""))
         if not d or not d.get("ready"):
-            raise HelperError("refused: this project isn't set up here (`loom frame <name> --go` on the main computer)")
+            raise HelperError("refused: this project isn't set up here (`weave computers <name> --go` on the main computer)")
         return d
 
     def approved(self, j: dict, cmds: list[str]) -> None:
@@ -499,10 +499,10 @@ class Step:
             AL.note(r)
             r = last if r.error and last and time.time() - last.at < 24 * 3600 else r
             cost = [] if p.name == "claude-code" else G.found(p.name, [wt], {})       # also with paid use allowed: that is for the user's own work
-            why = f"it might cost money: {'; '.join(cost[:4])}" if cost else G.why_not(p.name, [wt], {}) or r.charges or (f"what is left of its Allowance isn't known ({r.error})" if r.error else "")
+            why = f"it might cost money: {'; '.join(cost[:4])}" if cost else G.why_not(p.name, [wt], {}) or r.charges or (f"what is left of its plan limit isn't known ({r.error})" if r.error else "")
             why = why or hidden.why_not(p.name, [wt], p.bin) or hidden.kept(keep_of(j["project"]))
             if why:
-                raise HelperError(f"refused: {p.name} on this computer isn't used unattended: {why}")
+                raise HelperError(f"refused: {p.name} on this computer isn't used in an autorun: {why}")
         elif why := G.may_cost(p.name, p.bin, [wt]):
             raise HelperError(f"refused: {p.name} isn't started on this computer: {why}")
         n = j.get("starts", 0) + 1
@@ -887,10 +887,10 @@ def ask_code() -> str:
 
 
 def join(api, a) -> None:
-    spool.need_terminal("loom heddle --join")
+    spool.need_terminal("weave computers this join")
     if p := mail.load(pair_file()):
-        raise HelperError(f"this computer already works for {p.get('main') or 'a main computer'}. `loom heddle --leave` ends that; "
-                          "`loom heddle --also PLACE` adds a project's folder or repo to it")
+        raise HelperError(f"this computer already works for {p.get('main') or 'a main computer'}. `weave computers this leave` ends that; "
+                          "`weave computers this also PLACE` adds a project's folder or repo to it")
     way, place = where(a.join)
     if way == "folder" and not Path(place).is_dir():
         raise HelperError(f"{place} isn't a folder here; give the shared folder as this computer sees it")
@@ -900,7 +900,7 @@ def join(api, a) -> None:
     p = {"code": code, "way": way, "places": [place] if place else [], "app": a.app or "", "name": "this computer", "main": "", "off": False, "at": time.time()}
     apps = H.HOSTS[a.app]["title"] if a.app else "T3 Code, Orca or herdr, whichever is open first"
     print(f"From then on this computer works for the one that made the code. It starts Sessions in {apps}, runs the commands you approve there, "
-          f"and looks for jobs every minute through {'herdr' if way == 'herdr' else place}. `loom heddle --off` turns it off."
+          f"and looks for jobs every minute through {'herdr' if way == 'herdr' else place}. `weave computers this off` turns it off."
           + (" weave adds each project to Orca, so that Orca shows its worktrees." if a.app in (None, "orca") else ""))
     if not spool.ask("Pair it?"):
         print("Nothing was done")
@@ -922,8 +922,8 @@ def join(api, a) -> None:
         raise HelperError(f"the timer can't be started: {why}. Nothing was changed")
     print(f"Paired. Its timer is {system.timer_name('helper')}, and its log is {top() / 'helper.log'}")
     if note := system.timer_note():
-        print(note.replace("`loom treadle`", "`loom heddle`"))
-    print("Now run `loom frame <name>` on your main computer, in the project")
+        print(note.replace("`loom treadle`", "`weave computers this`").replace("`weave autorun`", "`weave computers this`"))
+    print("Now run `weave computers <name>` on your main computer, in the project")
 
 
 def where(text: str) -> tuple[str, str]:
@@ -945,18 +945,18 @@ def command(api, a) -> None:
         return join(api, a)
     p = mail.load(pair_file())
     if not p:
-        print("This computer is no Helper. On your main computer, `loom frame <name> --pair --through folder:PATH|github|herdr` makes a pairing code; "
-              "`loom heddle --join PLACE` takes it here.")
+        print("This computer is no Helper. On your main computer, `weave computers <name> --pair --through folder:PATH|github|herdr` makes a pairing code; "
+              "`weave computers this join PLACE` takes it here.")
         return
     if a.watch is not None:
         return shown.command([(j["title"], Path(j["ref"]).with_suffix(".log")) for j in Step(api, p).jobs() if j.get("route") == "background" and j.get("ref")], a.watch, str)
     if a.leave or a.also or a.on or a.app:
-        spool.need_terminal("loom heddle")            # these change whom and what this computer obeys; --off may come from anyone here
+        spool.need_terminal("weave computers this")            # these change whom and what this computer obeys; --off may come from anyone here
     with alone(wait=not a.off) as _:
         p = mail.load(pair_file())
         if a.off:
             switch(False, p)
-            return print("Off: it takes no job and runs nothing until `loom heddle --on`. An unattended Session was ended; one that is open in an app goes on there.")
+            return print("Off: it takes no job and runs nothing until `weave computers this on`. A Session of an autorun was ended; one that is open in an app goes on there.")
         if a.leave:
             busy = [j for j in Step(api, p).jobs() if j["kind"] == "session"]
             if busy and not spool.ask(f"{busy[0]['title']} isn't finished, and its result won't reach the main computer. Leave anyway?"):
@@ -990,7 +990,7 @@ def show(api, p: dict) -> None:
     print(f"Helper {p['name']}{' of ' + p['main'] if p.get('main') else ''}: {'off' if p.get('off') else 'on'} · through "
           f"{', '.join(str(w) for w in s.ways) if p['way'] != 'herdr' else 'herdr'} · Sessions in "
           f"{H.HOSTS[p['app']]['title'] if p.get('app') else 'the first open of ' + ', '.join(H.HOSTS[a]['title'] for a in APPS)}")
-    print(f"timer: {system.timer_said('helper', 'minute', 'loom heddle --on')} · log: {top() / 'helper.log'}")
+    print(f"timer: {system.timer_said('helper', 'minute', 'weave computers this on')} · log: {top() / 'helper.log'}")
     last = max((sent.get("at") or {"": 0}).values(), default=0)
     print("last sign of life sent: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "none yet"))
     for n, d in s.projects.items():

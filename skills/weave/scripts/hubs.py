@@ -97,9 +97,9 @@ def ignored_limits(own: dict) -> list[str]:
 
 
 CHILD_CONFIG = """\
-# weave / loom configuration for this repo. It is part of a Hub (ADR-0035): a key missing here comes from the Hub's
-# config, and one you write here wins. The limits on Sessions ([run] concurrency, a Machine's cap) are the Hub's only.
-# Cloned without its Hub, this repo uses these keys and weave's defaults.
+# weave / loom configuration for this repo. It is part of a group of repos (ADR-0035): a key missing here comes from the group's
+# config, and one you write here wins. The limits on Sessions ([run] concurrency, a Machine's cap) are the group's only.
+# Cloned without its group, this repo uses these keys and weave's defaults.
 settings = "hub"
 """
 
@@ -277,11 +277,11 @@ def write_task(hub, t: Task) -> Path:
     out = [f"# {t.title}", "", f"**Status:** {'closed ' + t.closed if t.closed else 'open'}", ""]
     if t.about:
         out += [t.about, ""]
-    out += ["## Parts", "", "Each part is a Feature in its own repo, and its status is read there (`loom braid " + t.slug + "`).", "",
+    out += ["## Parts", "", "Each part is a Feature in its own repo, and its status is read there (`weave across-repos " + t.slug + "`).", "",
             "| Repo | Feature | After |", "|---|---|---|"]
     out += [f"| {p.repo} | `{folder_of(hub, p.repo)}.orchestrator/features/{p.feature}` | {', '.join(p.after)} |" for p in t.parts]
     if t.checks:
-        out += ["", "## Checks", "", "loom runs these in the Hub before the task can close.", "", *(f"- `{c}`" for c in t.checks)]
+        out += ["", "## Checks", "", "weave runs these in the group of repos before the task can close.", "", *(f"- `{c}`" for c in t.checks)]
     p = tasks_dir(hub) / f"{t.slug}.md"
     p.parent.mkdir(parents=True, exist_ok=True)
     workspace.put(p, "\n".join(out) + "\n")
@@ -365,7 +365,7 @@ def waits(loom, feature: str) -> str:
             done, words, _ = finished(rec, p.feature) if p and rec else (False, "this repo or its record isn't here", {})
             if not done:
                 fetch = f". If its pull request is merged, run `git fetch` in {rec.root}" if rec and "not merged" in words else ""
-                return f"{a}'s part of the Hub task '{t.slug}' comes first: {words}{fetch}"
+                return f"{a}'s part of the group task '{t.slug}' comes first: {words}{fetch}"
     return ""
 
 
@@ -471,7 +471,7 @@ def same(s: dict, m: dict) -> bool:
 
 
 def place_of(loom, area: str = "") -> str:
-    return (f"Area {area} of " if area else "") + (f"the Hub {loom.root.name}" if loom.split else loom.name or loom.root.name)
+    return (f"Area {area} of " if area else "") + (f"the group of repos {loom.root.name}" if loom.split else loom.name or loom.root.name)
 
 
 def _sit(loom, area: str, m: dict, iso: str) -> None:
@@ -483,9 +483,9 @@ def _sit(loom, area: str, m: dict, iso: str) -> None:
 
 def _taken(loom, area: str, s: dict) -> WorkspaceError:
     return WorkspaceError(
-        f"another Session manages {place_of(loom, area)} ({s.get('harness') or 'unknown Harness'}, since {s['at'][:16].replace('T', ' ')} UTC, "
+        f"another Session manages {place_of(loom, area)} ({s.get('harness') or 'unknown agent'}, since {s['at'][:16].replace('T', ' ')} UTC, "
         f"last active {int(_age(s) // 60)} min ago). You can look, but not approve a plan or start, check or change work here. If the user "
-        f"says that Session is closed: `loom seat {area + ' ' if area else ''}--take`")
+        f"says that Session is closed: `weave manager {area + ' ' if area else ''}--take`")
 
 
 def take(loom, area: str = "", force: bool = False, iso: str = "") -> str:
@@ -521,15 +521,15 @@ def guard(loom, areas_: list[str], iso: str, sit: bool = True) -> str:
     if held:
         if other := [a for a in areas_ if a not in held]:
             raise WorkspaceError(f"this Session manages Area {', '.join(held)} only, and that is work of {place_of(loom, other[0])}. "
-                                 f"`loom seat {held[0]} --leave` gives the Area up")
+                                 f"`weave manager {held[0]} --leave` gives the Area up")
         for a in held:
             _sit(loom, a, m, iso)
         return ""
     for a in dict.fromkeys(areas_):
         s = seat(loom, a) if a else None
         if s and not stopped(loom, s):
-            raise WorkspaceError(f"another Session manages {place_of(loom, a)} ({s.get('harness') or 'unknown Harness'}). Leave that Ticket to it, "
-                                 f"or, if the user says it is closed: `loom seat {a} --take`")
+            raise WorkspaceError(f"another Session manages {place_of(loom, a)} ({s.get('harness') or 'unknown agent'}). Leave that Ticket to it, "
+                                 f"or, if the user says it is closed: `weave manager {a} --take`")
     if not sit:
         if (s := seat(loom)) and not same(s, m) and not stopped(loom, s):
             raise _taken(loom, "", s)
