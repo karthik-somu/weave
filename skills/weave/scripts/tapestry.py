@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import features_view
 import textio as T
 
 PAGE = r"""<!doctype html>
@@ -98,7 +99,7 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .vizwrap svg text { fill: var(--ink); font-family: ui-sans-serif, system-ui, sans-serif; }
 .vizwrap svg g.node text[font-size="9.00"] { font-size: 9px; }  /* the sizes Graphviz laid the label out with */
 .vizwrap svg g.node text[font-size="8.00"] { font-size: 8px; fill: var(--muted); }  /* the Type word (ADR-0020) */
-.vizwrap svg g.node path, .vizwrap svg g.node polygon, .vizwrap svg g.node ellipse { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
+.vizwrap:where(:not(.featwrap)) svg g.node path, .vizwrap:where(:not(.featwrap)) svg g.node polygon, .vizwrap:where(:not(.featwrap)) svg g.node ellipse { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
 .vizwrap svg g.node polyline { fill: none; stroke: var(--muted); stroke-width: 1.2; }  /* box3d edges, a note's fold */
 .vizwrap svg g.svc path, .vizwrap svg g.svc polygon { fill: var(--bg); stroke: #2f8f9a; }
 .vizwrap svg g.cluster polygon, .vizwrap svg g.cluster path { fill: none; stroke: var(--muted); stroke-dasharray: 2 4; stroke-width: 1.2; }
@@ -148,6 +149,16 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .split .pane h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 6px; }
 .split .vizwrap { overflow: auto; max-height: 75vh; }
 .split .vizwrap svg { max-width: none; height: auto; }  /* drawn at Graphviz's own size: scroll rather than shrink to unreadable */
+.featwrap { overflow: auto; max-height: 75vh; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; -webkit-overflow-scrolling: touch; }
+.featwrap svg { max-width: none; height: auto; display: block; }
+.featwrap svg g.node path, .featwrap svg g.node polygon { fill: var(--panel); stroke-width: 2; }
+.featwrap svg g.edge.builds-on path { stroke: var(--ink); stroke-width: 1.6; }
+.featwrap svg g.edge.builds-on polygon { fill: var(--ink); stroke: var(--ink); }
+.featwrap svg g.edge.shares-code path { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 3; }
+.featwrap svg g.edge.shares-code text { fill: var(--accent); }
+@media (max-width: 640px) {
+  .featwrap { max-height: 65vh; }
+}
 .btn { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
 .btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .dtree ul { margin: 2px 0; padding-left: 18px; }
@@ -181,7 +192,11 @@ const TABS = {
   start() { return S.welcome ? `<div class="card welcome">${S.welcome}</div>` : `<div class="card">Run <code>loom welcome</code> to build the Start here page.</div>`; },
   tasks() { return taskCard(S.tasks || [], (S.repo_tasks || []).length ? "The Hub's own" : "Task list") + (S.repo_tasks || []).map(r => taskCard(r.tasks, r.name)).join("")
     + `<p class="muted">Only you close a task of yours, in a terminal of your own. An agent's closes when its Ticket is merged. <code>/weave tasks</code> goes through yours and the shared ones to see what an agent could do.</p>`; },
-  map() { return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : ""); },
+  map() {
+    const fv = S.features_view;
+    if (LENS === "features" && fv && fv.has_features) return featuresView();
+    return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : "");
+  },
   deploy() { return deployView(); },
   flows() { return flowsView(); },
   roadmap() {
@@ -437,9 +452,16 @@ function show() {
     + (S.warped ? ` · Token mode: ${S.token_mode || "low"}` : "");
   document.getElementById('tabs').innerHTML = Object.keys(TABS).filter(TAB_ON).map(k =>
     `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k === "deploy" ? "Deployment" : k === "start" ? "Start here" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
+  if (LENS === null || LENS === "features" && !(S.features_view && S.features_view.has_features)) LENS = (S.features_view && S.features_view.default_lens) || "deps";
   const y = window.scrollY;
+  const prevFeat = document.getElementById('featwrap');
+  if (prevFeat) FEAT_SCROLL = {x: prevFeat.scrollLeft || 0, y: prevFeat.scrollTop || 0};
   document.getElementById('view').innerHTML = pausedBanner() + TABS[TAB]() + (TAB === "roadmap" ? runtimePanel() : "");
-  if (TAB === "map") { if (S.map && S.lenses && VIZ_OK) drawLens(); else wireMap(); }
+  if (TAB === "map") {
+    if (LENS === "features" && S.features_view && S.features_view.has_features) drawFeatures();
+    else if (S.map && S.lenses && VIZ_OK) drawLens();
+    else wireMap();
+  }
   if (TAB === "map" && SEL) drawInside();
   if (TAB === "deploy") drawDeploy();
   const el = TAB === "start" && SEC ? document.getElementById(SEC) : null;
@@ -449,7 +471,7 @@ window.addEventListener('hashchange', () => { const [h, sec] = location.hash.sli
   if (h in TABS) { TAB = h; SEC = h === "start" ? (sec || "") : ""; show(); } });
 
 /* ---------- Lenses: one map, drawn by the vendored Graphviz (ADR-0012) ---------- */
-let VIZ = null, VIZ_OK = typeof Viz !== "undefined", LENS = "deps";
+let VIZ = null, VIZ_OK = typeof Viz !== "undefined", LENS = null;
 const SVG_CACHE = {};
 async function vizSVG(dot) {
   if (SVG_CACHE[dot]) return SVG_CACHE[dot].cloneNode(true);
@@ -465,11 +487,11 @@ function workNote() {
     <b style="color:var(--s-rework)">Thick red</b> is the critical path, the longest chain of unfinished work (${w.critical.length ? w.critical.map(esc).join(" → ") : "none"}).
     Dashed lines are still waiting; dotted lines are done. ${w.ready.length ? `Can start now: ${w.ready.map(esc).join(", ")}.` : ""}`;
 }
-const LENSES = {deps: ["Dependencies", "What uses what: Components, the Outside services they talk to, and how they connect."],
+const LENSES = {features: ["Features", "How the Features relate: what builds on what, and what shares code. Click a Feature to open its page and mark its parts of the code."],
+  deps: ["Dependencies", "What uses what: Components, the Outside services they talk to, and how they connect."],
   together: ["Changes together", "Files that usually change in the same commit, from git history. These links can exist even when no code imports the other."],
   impact: ["Impact", "Click a Component to see everything a change to it can reach, and why each one is listed."],
-  runs: ["Runs on", "Where each Component runs: the tags under it name its Nodes, from the Deployment and Runs on tables. Pick an environment to dim the Components not deployed there; click a tag to select its Node."],
-  features: ["Features", "Pick a Feature: the Components it uses light up, and its page opens."]};
+  runs: ["Runs on", "Where each Component runs: the tags under it name its Nodes, from the Deployment and Runs on tables. Pick an environment to dim the Components not deployed there; click a tag to select its Node."]};
 const shapeKey = (d, w = 26, h = 16) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${d}</svg>`;
 /* Shape shows Type (ADR-0020); colour still means state. Used by every legend and by the Graph's Tickets. */
 const TYPE_WORD = {code: "code", infra: "infra: deploys or runs things", data: "data: schema and migrations", doc: "doc: documents", area: "area: Decisions and their output"};
@@ -510,28 +532,104 @@ function lensKey() {
 function lensView() {
   const M = S.map, Ls = S.lenses, big = M.components.length + Ls.services.length > 12, d = M.drift || {};
   const found = Ls.services.filter(s => s.status === "found").length;
+  const hasF = !!(S.features_view && S.features_view.has_features);
+  const lensBtns = Object.entries(LENSES).filter(([k]) => k !== "features" || hasF)
+    .map(([k, v]) => `<button data-lens="${k}" class="${k === LENS ? "on" : ""}">${v[0]}</button>`).join("");
   return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/unravel</code> to refresh it.</div>` : ""}
-    <div class="card"><div class="lenses">${Object.entries(LENSES).map(([k, v]) => `<button data-lens="${k}" class="${k === LENS ? "on" : ""}">${v[0]}</button>`).join("")}</div>
-    <p class="muted" style="margin:4px 0 8px">${LENSES[LENS][1]}</p>${lensKey()}${LENS === "runs" ? runsHead() : ""}${LENS === "features" ? featureHead() : ""}
+    <div class="card"><div class="lenses">${lensBtns}</div>
+    <p class="muted" style="margin:4px 0 8px">${LENSES[LENS][1]}</p>${lensKey()}${LENS === "runs" ? runsHead() : ""}
     <p class="muted">${M.components.length} Components · ${found} Outside services · ${Ls.code_edges.length} code links · ${Ls.comp_coupling.length} pairs that change together · drawn at <code>${esc(M.commit || "?")}</code>
       ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover anything for its evidence; click a Component to open it.</p>
     ${big ? `<div class="mapctl"><input id="mapq" type="search" placeholder="Find a Component…" value="${esc(QUERY)}">
       <button data-z="1.25">+</button><button data-z="0.8">−</button><button data-z="fit">Fit</button></div>` : ""}
     <div class="mapwrap vizwrap${big ? " zoomable" : ""}" id="mapwrap"><p class="muted">Drawing…</p></div>
     <p class="muted" style="font-size:12px">Links found by: ${Object.entries(Ls.methods).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</p></div>
-    ${LENS === "impact" ? impactPanel() : ""}${LENS === "runs" ? nodePanel() : ""}${LENS === "features" ? featurePage() : ""}`;
+    ${LENS === "impact" ? impactPanel() : ""}${LENS === "runs" ? nodePanel() : ""}`;
 }
-/* ---------- the Features Lens (ADR-0045): a Feature's Components, and its page ---------- */
-let FEAT = "";
-const FEATS = () => { const fs = S.features.filter(f => f.page && !f.page.joined_to);
-  return fs.filter(f => f.slug !== "upkeep").concat(fs.find(f => f.slug === "upkeep") || {slug: "upkeep", page: {title: "Upkeep: work that belongs to no other Feature, such as updates and clean-up", components: [], confirmed: true, now: "", ideas: [], changes: []}}); };
-const featureNow = () => FEATS().find(f => f.slug === FEAT);
+/* ---------- the Features view: a box per Feature, and its page (ADR-0045) ---------- */
+let FEAT = "", FEAT_SCROLL = null, FEAT_SCROLL_PAGE = false;
+const featureNow = () => S.features.find(f => f.slug === FEAT && f.page);
 const wlink = u => /^https:\/\//.test(u || "") ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\/[^/]+\//, ""))}</a>` : "";
-function featureHead() {
-  return `<div class="lenses feats">${FEATS().map(f => `<button data-feat="${esc(f.slug)}" title="${esc(f.page.title)}" class="${f.slug === FEAT ? "on" : ""}">${esc(f.slug)}</button>`).join("")}</div>`;
+function featuresFallback(fv) {
+  const rows = ((fv && fv.features) || []).map(f =>
+    `<li><b>${esc(f.title)}</b> <span class="muted">· ${esc(f.state_label)}</span></li>`
+  ).join("");
+  return `<p class="muted">The map could not be drawn here.</p>${rows ? `<ul>${rows}</ul>` : ""}`;
+}
+function featuresView() {
+  const fv = S.features_view || {features: [], edges: [], by_id: {}, dot: ""};
+  const lenses = S.map && S.lenses && VIZ_OK
+    ? Object.entries(LENSES).map(([k, v]) => `<button data-lens="${k}" class="${k === LENS ? "on" : ""}">${v[0]}</button>`).join("")
+    : `<button data-lens="features" class="on">Features</button><button data-lens="deps">Parts of the code</button>`;
+  const linesKey = `<div class="keyrow"><b>Lines</b>
+    <span>${shapeKey(`<line x1="1" y1="8" x2="19" y2="8" stroke="var(--ink)" stroke-width="1.6"/><polygon points="19,4 25,8 19,12" fill="var(--ink)"/>`)} builds on</span>
+    <span>${shapeKey(`<line x1="1" y1="8" x2="25" y2="8" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="5 3"/>`)} shares code with</span></div>`;
+  const partsCard = FEAT && S.map && S.lenses && VIZ_OK
+    ? `<div class="card" id="featparts"><b>Parts of the code for ${esc(FEAT)}</b> <span class="muted">· marked in purple</span>
+        <div class="mapwrap vizwrap" id="featpartswrap"><p class="muted">Drawing…</p></div></div>`
+    : "";
+  const commonNote = (fv.common_files && fv.common_files.length)
+    ? `<p class="muted" style="font-size:12px">Shared by many Features (not drawn as lines): ${fv.common_files.map(c => `<code>${esc(c.path)}</code> (${c.count})`).join(", ")}</p>`
+    : "";
+  const more = fv.shares_left_out || 0;
+  const leftOut = more ? `<p class="muted" style="font-size:12px">${more} more pair${more === 1 ? "" : "s"} of Features share${more === 1 ? "s" : ""} code (not drawn, to keep the map readable).</p>` : "";
+  return `<div class="card"><div class="lenses">${lenses}</div>
+    <p class="muted" style="margin:4px 0 8px">${LENSES.features[1]}</p>${linesKey}
+    <p class="muted">${fv.features.length} Feature${fv.features.length === 1 ? "" : "s"} · ${fv.edges.length} link${fv.edges.length === 1 ? "" : "s"} · click a Feature to open its page and mark its parts of the code.</p>${commonNote}${leftOut}
+    <div class="mapwrap vizwrap featwrap" id="featwrap"><p class="muted">Drawing…</p></div></div>${featurePage()}${partsCard}`;
+}
+async function drawFeatures() {
+  document.querySelectorAll('.lenses button[data-lens]').forEach(b => b.onclick = () => { LENS = b.dataset.lens; show(); });
+  const wrap = document.getElementById('featwrap'), fv = S.features_view;
+  if (!wrap || !fv || !fv.dot) return;
+  if (!VIZ_OK) { wrap.innerHTML = featuresFallback(fv); return; }
+  try {
+    const svg = await vizSVG(fv.dot);
+    if (!document.body.contains(wrap)) return;
+    svg.querySelectorAll('g.node').forEach(g => {
+      const info = (fv.by_id || {})[g.id];
+      if (!info) return;
+      g.dataset.feat = info.slug;
+      if (FEAT === info.slug) g.classList.add('sel');
+      g.addEventListener('click', ev => {
+        ev.stopPropagation();
+        FEAT = FEAT === info.slug ? "" : info.slug;
+        FEAT_SCROLL_PAGE = !!FEAT;
+        show();
+      });
+    });
+    wrap.replaceChildren(svg);
+    if (FEAT_SCROLL) {
+      wrap.scrollLeft = FEAT_SCROLL.x;
+      wrap.scrollTop = FEAT_SCROLL.y;
+    }
+    if (FEAT_SCROLL_PAGE) {
+      FEAT_SCROLL_PAGE = false;
+      const pn = document.getElementById('featpage');
+      if (pn && FEAT) pn.scrollIntoView({behavior: "smooth", block: "nearest"});
+    }
+  } catch (e) {
+    if (document.body.contains(wrap)) wrap.innerHTML = featuresFallback(fv);
+  }
+  const pwrap = document.getElementById('featpartswrap');
+  if (pwrap && FEAT && S.map && S.lenses && VIZ_OK) {
+    try {
+      const psvg = await vizSVG(S.lenses.dot);
+      if (!document.body.contains(pwrap)) return;
+      const names = {}; S.map.components.forEach((c, i) => names["n-c" + (i + 1)] = c.name);
+      psvg.querySelectorAll('g.node').forEach(g => { if (names[g.id]) g.dataset.n = names[g.id]; });
+      psvg.querySelectorAll('g.edge').forEach(g => { const m = g.id.match(/^[ek]-(\w+)-(\w+)$/);
+        if (m) g.dataset.e = `${names["n-" + m[1]] || ""}|${names["n-" + m[2]] || ""}`;
+        g.classList.toggle('hide', g.classList.contains('together')); });
+      lightFeature(psvg);
+      pwrap.replaceChildren(psvg);
+    } catch (e) {
+      if (document.body.contains(pwrap)) pwrap.innerHTML = '<p class="muted">The map could not be drawn here.</p>';
+    }
+  }
 }
 function featurePage() {
-  const f = featureNow(); if (!f) return `<div class="card" id="featpage"><p class="muted">Pick a Feature above to see its page.</p></div>`;
+  const f = featureNow(); if (!f) return `<div class="card" id="featpage"><p class="muted">Click a Feature box above to see its page.</p></div>`;
   const p = f.page;
   return `<div class="card" id="featpage"><b>${esc(p.title)}</b> <span class="muted">${esc(f.slug)}${(p.joined || []).length ? " · joined to it: " + p.joined.map(esc).join(", ") : ""}</span>
     <p><b>Components</b> ${p.components.map(esc).join(", ") || '<span class="muted">none known yet</span>'}${p.components.length && !p.confirmed ? ' <span class="muted">(suggested; tell /weave if they are right)</span>' : ""}</p>
@@ -541,8 +639,11 @@ function featurePage() {
     ${p.ideas.length ? `<h3>Ideas for later</h3><ul>${p.ideas.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`;
 }
 function lightFeature(svg) {
-  const f = featureNow(); if (!f) return;
-  const on = new Set(f.page.components);
+  const f = featureNow();
+  const fvItem = ((S.features_view || {}).features || []).find(x => x.slug === FEAT);
+  const comps = (f && f.page && f.page.components && f.page.components.length) ? f.page.components : (fvItem ? fvItem.components : []);
+  if (!comps.length) return;
+  const on = new Set(comps);
   svg.querySelectorAll('g.node').forEach(g => g.classList.add(on.has(g.dataset.n) ? 'lit' : 'dim'));
   svg.querySelectorAll('g.edge').forEach(g => { const [a, b] = (g.dataset.e || "|").split("|"); if (!(on.has(a) && on.has(b))) g.classList.add('dim'); });
 }
@@ -741,7 +842,6 @@ function reveal(wrap, svg) {  // scroll a pane, not the page, to the first lit t
 }
 async function drawLens() {
   const M = S.map, Ls = S.lenses, wrap = document.getElementById('mapwrap');
-  document.querySelectorAll('.lenses button[data-feat]').forEach(b => b.onclick = () => { FEAT = b.dataset.feat === FEAT ? "" : b.dataset.feat; show(); });
   document.querySelectorAll('.lenses button[data-lens]').forEach(b => b.onclick = () => { LENS = b.dataset.lens; show(); });
   const es = document.getElementById('envsel'); if (es) es.onchange = () => { ENV = es.value; show(); };
   let svg;
@@ -768,7 +868,6 @@ async function drawLens() {
     svg.querySelectorAll('g.node').forEach(g => { const n = g.dataset.n || g.dataset.s; if (hit[n]) g.classList.add("hit-" + hit[n]); else g.classList.add('dim'); });
     svg.querySelectorAll('g.edge').forEach(g => { const [a, b] = (g.dataset.e || "|").split("|"); if (!(hit[a] && hit[b])) g.classList.add('dim'); });
   }
-  if (LENS === "features") lightFeature(svg);
   wrap.replaceChildren(svg);
   if (LENS === "runs") tagsUnder(svg);
   if (!wrap.classList.contains('zoomable')) { svg.removeAttribute('width'); svg.removeAttribute('height'); }
@@ -852,7 +951,10 @@ function mapLayout(M) {
 }
 function mapView() {
   const M = S.map;
-  if (!M) return `<div class="card"><b>No Weave map yet.</b><p class="muted">Run <code>/unravel</code> in your agent to draw one.
+  const swBar = (S.features_view && S.features_view.has_features)
+    ? `<div class="lenses"><button data-lens="features" class="${LENS === "features" ? "on" : ""}">Features</button><button data-lens="deps" class="${LENS !== "features" ? "on" : ""}">Parts of the code</button></div>`
+    : "";
+  if (!M) return `<div class="card">${swBar}<b>No Weave map yet.</b><p class="muted">Run <code>/unravel</code> in your agent to draw one.
     It reads the repo once (one sub-agent pass) and writes <code>.orchestrator/weave-map.md</code>, which is committed so every later Session reuses it.</p></div>`;
   const L = mapLayout(M), big = M.components.length > 12;
   let edges = "", nodes = "";
@@ -880,7 +982,7 @@ function mapView() {
   const loose = (M.unlinked || []).filter(i => i.kind !== "done");
   const d = M.drift || {};
   return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/unravel</code> to refresh it.</div>` : ""}
-    <div class="card"><div class="legend">${legend}</div><div class="keyrow"><b>Type</b>${typeKey()}</div>
+    <div class="card">${swBar}<div class="legend">${legend}</div><div class="keyrow"><b>Type</b>${typeKey()}</div>
     ${quiet ? `<p class="muted">Outlines turn blue, amber, red or green as weave Tickets or the repo's plans touch a Component; nothing does yet.</p>` : ""}
     <p class="muted">${M.components.length} Components · ${M.edges.length} edges · drawn at <code>${esc(M.commit || "?")}</code> · detail ${esc(M.detail)}
       ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover a Component for its paths and work; click it to unravel it.</p>
@@ -894,6 +996,7 @@ function mapView() {
       `<li>${esc(i.title)} <span class="muted">· ${esc(i.status)} · <code>${esc(i.source)}</code></span></li>`).join("")}</ul></details>` : ""}</div>`;
 }
 function wireMap() {
+  document.querySelectorAll('.lenses button[data-lens]').forEach(b => b.onclick = () => { LENS = b.dataset.lens; show(); });
   const svg = document.getElementById('mapsvg'), wrap = document.getElementById('mapwrap');
   if (svg) svg.querySelectorAll('g[data-n]').forEach(g => g.addEventListener('click', ev => {
     if (wrap.dataset.dragged === "1") return; SEL = SEL === g.dataset.n ? null : g.dataset.n; if (TAB === "deploy") { SELNODE = null; SELSVC = null; } show();
@@ -1089,9 +1192,10 @@ def render_shell(viz: bool = True) -> str:
 
 def render_state(state: dict) -> str:
     """state.js: one call to weaveState(...). `version` ignores the timestamp, so idle rebuilds announce nothing."""
-    body = {k: v for k, v in state.items() if k not in ("generated", "dashboard")}
+    full = dict(state, features_view=features_view.build(state))
+    body = {k: v for k, v in full.items() if k not in ("generated", "dashboard")}
     version = hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
-    data = json.dumps(dict(state, version=version)).replace("</", "<\\/")
+    data = json.dumps(dict(full, version=version)).replace("</", "<\\/")
     return f"weaveState({data});\n"
 
 

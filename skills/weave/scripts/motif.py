@@ -192,6 +192,8 @@ def facts(loom, feats: list[dict], tix: dict, mp: dict | None) -> None:
         for c in CH.each([f]):
             if c["slug"] in lg.merged:
                 c["merged"] = True
+            if rests := sorted({x for (ck, _), ps in lg.rests.items() if ck == c["slug"] for x in ps}):
+                c["rests_on"] = rests
         f["page"] = {"title": page.title or _title(loom, k), "components": names, "confirmed": sure, "now": now, "ideas": page.ideas, "changes": rows,
                      **({"joined_to": to[k]} if k in to else {}), **({"joined": xs} if (xs := family(loom, k, to)[1:]) else {})}
 
