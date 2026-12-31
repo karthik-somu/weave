@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -97,6 +98,122 @@ def _is_safe_rel(raw: str) -> bool:
         return False
     parts = s.split("/")
     return all(part not in ("", ".", "..", ".git") for part in parts)
+
+
+def _is_safe_link(file_path: str, target: str) -> bool:
+    t = _norm_slash(target)
+    if not t or t.startswith("/") or re.match(r"^[A-Za-z]:", t) or "\0" in t:
+        return False
+    parent = posixpath.dirname(_norm_slash(file_path))
+    resolved = posixpath.normpath(posixpath.join(parent, t)) if parent else posixpath.normpath(t)
+    return resolved != ".." and not resolved.startswith("../")
+
+
+def _no_symlinks_under(base: Path, rel: str) -> bool:
+    cur = base
+    parts = rel.split("/")
+    for part in parts[:-1]:
+        cur = cur / part
+        if not backup._real_folder(cur):
+            return False
+    return backup._real_file(cur / parts[-1])
+
+
+def _validate_backup(src: Path) -> dict:
+    """Verify fingerprints, schema, and every path and link before anything is written."""
+    if not backup._real_folder(src) or src.name.startswith(backup.PART) or os.path.lexists(src / backup.OPEN):
+        raise RestoreError(f"{backup._text(src)} isn't a finished backup folder. Nothing was written")
+    if not backup._real_file(src / backup.LIST) or not backup._real_file(src / backup.SUMS):
+        raise RestoreError(f"{backup._text(src)} is missing its backup list or fingerprints. Nothing was written")
+
+    try:
+        sum_lines = T.read(src / backup.SUMS).splitlines()
+    except T.BAD_FILE as exc:
+        raise RestoreError(f"can't read fingerprints: {T.explain(exc)}. Nothing was written") from None
+
+    sums: dict[str, str] = {}
+    for line in sum_lines:
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"([0-9a-f]{64})  (.+)", line)
+        if not match:
+            raise RestoreError("this backup's fingerprints file is malformed. Nothing was written")
+        sha, rel = match[1], match[2]
+        if rel != backup.LIST and (not rel.startswith("files/") or not _is_safe_rel(rel)):
+            raise RestoreError(f"this backup names an unsafe file path ({backup._text(rel)}). Nothing was written")
+        sums[rel] = sha
+
+    if backup.LIST not in sums or backup._fingerprint(src / backup.LIST) != sums[backup.LIST]:
+        raise RestoreError("this backup's fingerprint doesn't match, so it may be damaged or changed. Nothing was written")
+
+    try:
+        m = T.load_json(src / backup.LIST)
+    except T.BAD_FILE as exc:
+        raise RestoreError(f"can't read backup list: {T.explain(exc)}. Nothing was written") from None
+
+    if (
+        not isinstance(m, dict)
+        or m.get("weave") != "backup"
+        or m.get("format") != backup.FORMAT
+        or not isinstance(m.get("repos"), list)
+        or not isinstance(m.get("checkouts"), list)
+        or not isinstance(m.get("files"), dict)
+    ):
+        raise RestoreError("this folder isn't a valid weave backup. Nothing was written")
+
+    for rel, meta in m["files"].items():
+        if not isinstance(rel, str) or not rel.startswith("files/") or not _is_safe_rel(rel):
+            raise RestoreError(f"this backup names an unsafe stored file ({backup._text(rel)}). Nothing was written")
+        if not isinstance(meta, dict) or sums.get(rel) != meta.get("sha256"):
+            raise RestoreError("this backup's fingerprint doesn't match, so it may be damaged or changed. Nothing was written")
+        p = src / rel
+        if not _no_symlinks_under(src, rel) or os.lstat(p).st_size != meta.get("size") or backup._fingerprint(p) != meta["sha256"]:
+            raise RestoreError("this backup's fingerprint doesn't match, so it may be damaged or changed. Nothing was written")
+
+    for rel, sha in sums.items():
+        if rel == backup.LIST or rel in m["files"]:
+            continue
+        if not _no_symlinks_under(src, rel) or backup._fingerprint(src / rel) != sha:
+            raise RestoreError("this backup's fingerprint doesn't match, so it may be damaged or changed. Nothing was written")
+
+    repos = m["repos"]
+    for r in repos:
+        rname = _norm_slash(r.get("name") or "")
+        if rname != "." and not _is_safe_rel(rname):
+            raise RestoreError(f"this backup has a repo path that leads outside ({backup._text(rname)}). Nothing was written")
+        if (bsha := r.get("bundle")) and backup._at(bsha) not in m["files"]:
+            raise RestoreError("this backup is missing a repo bundle. Nothing was written")
+
+    for c in m["checkouts"]:
+        ridx = c.get("repo")
+        if not isinstance(ridx, int) or ridx < 0 or ridx >= len(repos):
+            raise RestoreError("this backup has an invalid checkout reference. Nothing was written")
+        link_paths: set[str] = set()
+        for entry in c.get("files") or []:
+            fpath = entry.get("path") or ""
+            if not _is_safe_rel(fpath):
+                raise RestoreError(f"this backup has a file path that leads outside ({backup._text(fpath)}). Nothing was written")
+            norm_f = _norm_slash(fpath)
+            if "link" in entry:
+                if not _is_safe_link(norm_f, entry["link"]):
+                    raise RestoreError(f"this backup has a link that points outside ({backup._text(fpath)} -> {backup._text(entry['link'])}). Nothing was written")
+                link_paths.add(norm_f)
+            elif "sha256" in entry and backup._at(entry["sha256"]) not in m["files"]:
+                raise RestoreError("this backup is missing a stored file. Nothing was written")
+        for entry in c.get("files") or []:
+            norm_f = _norm_slash(entry.get("path") or "")
+            parts = norm_f.split("/")
+            for i in range(1, len(parts)):
+                if "/".join(parts[:i]) in link_paths:
+                    raise RestoreError(f"this backup writes through a link ({backup._text(norm_f)}). Nothing was written")
+        for entry in c.get("staged") or []:
+            fpath = entry.get("path") or ""
+            if not _is_safe_rel(fpath):
+                raise RestoreError(f"this backup has a staged path that leads outside ({backup._text(fpath)}). Nothing was written")
+            if "sha256" in entry and backup._at(entry["sha256"]) not in m["files"]:
+                raise RestoreError("this backup is missing a staged file. Nothing was written")
+
+    return m
 
 
 def _wt_dest(dest: Path, raw_path: str, used: set[Path]) -> tuple[Path, bool]:
@@ -296,7 +413,7 @@ def restore(
     """Restore a finished backup into a new (or empty) folder `dest`."""
     src = _source(backup_folder)
     dest_path = _check_dest(dest, src)
-    m = T.load_json(src / backup.LIST)
+    m = _validate_backup(src)
     chosen = set(m.get("chosen") or [])
 
     repos = m.get("repos") or []

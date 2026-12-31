@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import datetime as dt
 import fnmatch
+import hashlib
+import json
 import os
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -267,6 +270,71 @@ class BackupRestoreTests(LoomTestCase):
             live_mod.act(restored_loom, args, L.spool_api())
         self.assertIsNone(copies.test_copy(L.Loom(root=dest)))
         self.assertEqual(copies.state(L.Loom(root=dest)).get("kind"), copies.LIVE)
+
+    @staticmethod
+    def _resign(folder: Path, m: dict) -> None:
+        text = json.dumps(m, indent=1).encode("utf-8")
+        (folder / backup.LIST).write_bytes(text)
+        sums = {backup.LIST: hashlib.sha256(text).hexdigest(), **{rel: x["sha256"] for rel, x in m["files"].items()}}
+        (folder / backup.SUMS).write_text("".join(f"{sha}  {rel}\n" for rel, sha in sums.items()), encoding="utf-8")
+
+    def test_a_bad_backup(self):
+        self.pushed()
+        self.put("edit.txt", "hello world\n")
+        bk = self.make_backup()
+
+        # 1. A changed byte in a stored file
+        bad_byte = self.base / "bad-byte"
+        shutil.copytree(bk.folder, bad_byte)
+        m = json.loads((bad_byte / backup.LIST).read_text(encoding="utf-8"))
+        some_rel = next(iter(m["files"]))
+        p = bad_byte / some_rel
+        raw = bytearray(p.read_bytes())
+        raw[0] ^= 0xFF
+        p.write_bytes(bytes(raw))
+
+        dest1 = self.base / "dest1"
+        with self.assertRaises(self.restore_mod.RestoreError):
+            self.restore_mod.restore(bad_byte, dest1)
+        self.assertFalse(dest1.exists())
+
+        # 2. A path that leads outside (../) with valid fingerprints
+        bad_path = self.base / "bad-path"
+        shutil.copytree(bk.folder, bad_path)
+        m2 = json.loads((bad_path / backup.LIST).read_text(encoding="utf-8"))
+        file_entry = next(f for f in m2["checkouts"][0]["files"] if "sha256" in f)
+        file_entry["path"] = "../escape.txt"
+        self._resign(bad_path, m2)
+
+        dest2 = self.base / "dest2"
+        with self.assertRaises(self.restore_mod.RestoreError):
+            self.restore_mod.restore(bad_path, dest2)
+        self.assertFalse(dest2.exists())
+        self.assertFalse((self.base / "escape.txt").exists())
+
+        # 3. A relative symlink pointing outside with valid fingerprints
+        bad_link = self.base / "bad-link"
+        shutil.copytree(bk.folder, bad_link)
+        m3 = json.loads((bad_link / backup.LIST).read_text(encoding="utf-8"))
+        m3["checkouts"][0]["files"].append({"path": "sub/escape", "link": "../../outside.txt"})
+        self._resign(bad_link, m3)
+
+        dest3 = self.base / "dest3"
+        with self.assertRaises(self.restore_mod.RestoreError):
+            self.restore_mod.restore(bad_link, dest3)
+        self.assertFalse(dest3.exists())
+
+        # 4. An absolute symlink pointing outside with valid fingerprints
+        bad_abs = self.base / "bad-abs"
+        shutil.copytree(bk.folder, bad_abs)
+        m4 = json.loads((bad_abs / backup.LIST).read_text(encoding="utf-8"))
+        m4["checkouts"][0]["files"].append({"path": "abs-link", "link": "/etc/passwd"})
+        self._resign(bad_abs, m4)
+
+        dest4 = self.base / "dest4"
+        with self.assertRaises(self.restore_mod.RestoreError):
+            self.restore_mod.restore(bad_abs, dest4)
+        self.assertFalse(dest4.exists())
 
 
 if __name__ == "__main__":
