@@ -136,9 +136,38 @@ def _normalize(event: dict, default_at: float) -> dict | None:
     }
 
 
+def _short_part(kind: str, count: int) -> str:
+    if kind == "needs_you":
+        return f"{count} question waits" if count == 1 else f"{count} questions wait"
+    if kind == "stopped":
+        return f"{count} run stopped" if count == 1 else f"{count} runs stopped"
+    return f"{count} run finished" if count == 1 else f"{count} runs finished"
+
+
+def _group_within_window(items: list[dict]) -> list[list[dict]]:
+    if not items:
+        return []
+    groups: list[list[dict]] = [[items[0]]]
+    start = items[0]["at"]
+    for item in items[1:]:
+        if item["at"] - start <= JOIN_SECONDS:
+            groups[-1].append(item)
+        else:
+            groups.append([item])
+            start = item["at"]
+    return groups
+
+
 def format_message(items: list[dict], *, short: bool = DEFAULT_SHORT) -> str:
     if not items:
         return ""
+    if short:
+        counts = {k: 0 for k in KINDS}
+        for item in items:
+            counts[item["kind"]] += 1
+        parts = [_short_part(k, counts[k]) for k in KINDS if counts[k]]
+        return _cut("weave: " + "; ".join(parts), MAX_LENGTH)
+
     item = items[0]
     label = _KIND_LABEL[item["kind"]]
     head = f"{item['project']}: {label}"
@@ -179,7 +208,7 @@ def decide(
         fresh.append(item)
 
     fresh.sort(key=lambda x: x["at"])
-    messages = [format_message([item], short=short) for item in fresh]
+    messages = [format_message(group, short=short) for group in _group_within_window(fresh)]
     for item in fresh:
         sent.append(item["id"])
         sent_set.add(item["id"])

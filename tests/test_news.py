@@ -107,6 +107,33 @@ class NewsTests(unittest.TestCase):
         self.assertIn("Refactor checkout flow", msgs[2])
         self.assertTrue(msgs[2].endswith("…") or msgs[2].endswith("..."))
 
+    def test_short_messages(self):
+        # Single question
+        one_q = [{"id": "s1", "kind": "needs_you", "project": "secretproj", "title": "Private title", "at": DAY}]
+        msgs, _ = news.decide(one_q, now=DAY, short=True, quiet="off")
+        self.assertEqual(msgs, ["weave: 1 question waits"])
+
+        # Two questions joined -> "weave: 2 questions wait"
+        two_q = [
+            {"id": "s2", "kind": "needs_you", "project": "secretproj", "title": "First title", "at": DAY},
+            {"id": "s3", "kind": "needs_you", "project": "otherproj", "title": "Second title", "at": DAY + dt.timedelta(minutes=1)},
+        ]
+        msgs, _ = news.decide(two_q, now=DAY + dt.timedelta(minutes=2), short=True, quiet="off")
+        self.assertEqual(msgs, ["weave: 2 questions wait"])
+
+        # Stopped and finished
+        stopped = [{"id": "s4", "kind": "stopped", "project": "secretproj", "title": "Broken", "at": DAY}]
+        msgs, _ = news.decide(stopped, now=DAY, short=True, quiet="off")
+        self.assertEqual(msgs, ["weave: 1 run stopped"])
+
+        finished = [{"id": "s5", "kind": "finished", "project": "secretproj", "title": "Done", "at": DAY}]
+        msgs, _ = news.decide(finished, now=DAY, short=True, quiet="off")
+        self.assertEqual(msgs, ["weave: 1 run finished"])
+
+        for text in (msgs[0],):
+            self.assertNotIn("secretproj", text)
+            self.assertNotIn("Done", text)
+
 
 if __name__ == "__main__":
     unittest.main()
