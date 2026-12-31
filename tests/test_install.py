@@ -389,6 +389,25 @@ class ProgramTests(InstallCase):
         for name in ("weave", "loom"):
             self.assertIn("weave help", self.typed(name, "help"), name)
 
+    def test_another_weave_is_left_alone(self):
+        theirs = fake_bin(self.bin, "weave", "echo theirs")
+        before = theirs.read_bytes()
+        out = self.install()
+        self.assertEqual(theirs.read_bytes(), before)
+        self.assertIn(f"Another program called weave is at {theirs}", out)
+        self.assertIn("only `loom`", out)
+        self.assertFalse(self.program("weave").exists())
+        self.assertIn("weave help", self.typed("loom", "help"))
+
+    def test_a_weave_that_comes_later_is_left_alone_too(self):
+        self.install()
+        theirs = fake_bin(self.bin, "weave", "echo theirs")
+        self.env["PATH"] = path_of(self.env["PATH"], self.programs)      # ours is on PATH by now
+        out = self.loom("update", "--from", self.version("99.1"))
+        self.assertIn(f"Another program called weave is at {theirs}", out)
+        self.assertFalse(self.program("weave").exists())
+        self.assertTrue(self.program("loom").exists() and theirs.exists())
+
     def test_arguments_pass_through(self):
         self.install()
         self.stub(self.app, "import json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(2)\n")

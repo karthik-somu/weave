@@ -193,14 +193,47 @@ def program_bytes(p: Path, to: Path) -> bytes:
     return "\r\n".join(lines).encode("oem", "replace")      # cmd reads its files in this code page
 
 
+def leads(p: Path) -> Path | None:
+    """The loom.py that a program of weave's starts; None for anything that weave didn't make."""
+    if p.is_symlink() or not p.is_file():
+        return None
+    with p.open("rb") as f:
+        head = f.read(2000)
+    said = head.decode("oem" if p.suffix == ".cmd" and system.WINDOWS else "utf-8", "surrogateescape").partition(MARK)[2]
+    return Path(said.splitlines()[0]) if said.strip() else None
+
+
+def others(name: str) -> list[Path]:
+    """Every program on PATH that goes by `name` and isn't weave's."""
+    ends = ["", ".ps1", *os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")] if system.WINDOWS else [""]
+    found = (Path(d) / f"{name}{e}" for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d) for e in ends)
+    return [p for p in found if p.is_file() and os.access(p, os.X_OK) and leads(p) is None]
+
+
 def place_programs(top: Path) -> list[str]:
-    to, said = top / "skills" / "weave" / "scripts" / "loom.py", []
+    to, said, made = top / "skills" / "weave" / "scripts" / "loom.py", [], []
     for name in PROGRAMS:
-        for p in program_files(name):
+        files = program_files(name)
+        theirs = [p for p in files if os.path.lexists(p) and leads(p) is None]
+        elsewhere = [p for p in others(name) if p not in theirs]
+        if name == "weave" and (theirs or elsewhere):
+            for p in files:
+                if leads(p):
+                    p.unlink()
+            said.append(f"Another program called weave is at {[*elsewhere, *theirs][0]}. It stays as it is, and weave sets up only `loom`")
+            continue
+        if theirs:
+            said.append(f"{theirs[0]} stays: weave didn't make it, so there is no `{name}` command")
+            continue
+        for p in files:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(program_bytes(p, to))
             p.chmod(0o755)
-        said.append(f"{bin_dir()}: {name}")
+        made.append(name)
+        if elsewhere:
+            said.append(f"Another program called {name} is at {elsewhere[0]}. The folder that comes first on PATH wins")
+    if made:
+        said.insert(0, f"{bin_dir()}: the command{'s' if made[1:] else ''} {' and '.join(made)}")
     return said
 
 
