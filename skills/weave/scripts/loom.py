@@ -3252,7 +3252,7 @@ def cmd_pattern(loom: Loom, a) -> None:
         how = "warp" if H.tables(loom.cfg) else "rethread"   # warp adds to profiles; only rethread makes the first ones
         print(f"new agent installed: {', '.join(new)} (`loom {how}` adds a profile, so it can take Tickets)")
     if s.get("workspace"):
-        print("group of repos · this folder + " + ", ".join(f"{r['name']} ({r['prefix']}, base {r['base']})" for r in s["workspace"][1:]))
+        print("workspace · this folder + " + ", ".join(f"{r['name']} ({r['prefix']}, base {r['base']})" for r in s["workspace"][1:]))
     if not s["warped"]:
         print("not set up for planning yet: run `weave settings project` before planning a Feature")
     else:
