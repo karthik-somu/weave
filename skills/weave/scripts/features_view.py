@@ -197,6 +197,8 @@ def _edges(
     # 1. Tickets waiting on Tickets
     for tid in sorted(tix):
         t = tix[tid]
+        if t.get("state") == "CANCELLED":
+            continue
         fa = home.get(t.get("feature", ""))
         for dep in sorted(t.get("deps") or []):
             if dep in tix:

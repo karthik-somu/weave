@@ -485,6 +485,12 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertEqual(shares, [("api", "core"), ("api", "reports")])
         # none twice
         self.assertEqual(len(fv["edges"]), 4)
+        # a cancelled Ticket waits for nothing
+        state["tickets"]["reports/02"]["deps"] = ["ui/01"]
+        self.assertEqual([(e["from"], e["to"]) for e in features_view.build(state)["edges"] if e["kind"] == "builds_on"], builds)
+        state["tickets"]["reports/02"]["state"] = "READY"
+        self.assertIn(("reports", "ui"), [(e["from"], e["to"]) for e in features_view.build(state)["edges"] if e["kind"] == "builds_on"])
+        state["tickets"]["reports/02"].update(state="CANCELLED", deps=[])
         # uses the same glob-overlap rule as loom.globs_overlap (e.g. *.md vs docs/**)
         glob_state = sample_state(
             features=[
