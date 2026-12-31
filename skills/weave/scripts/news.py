@@ -144,59 +144,59 @@ def _cut(text: str, limit: int) -> str:
     return text[: limit - 1].rstrip() + "…"
 
 
-def _question_index(questions: dict[int, str] | None) -> dict[str, int]:
-    """Invert {number: ticket_or_event_id} to {ticket_or_event_id: number}."""
-    out: dict[str, int] = {}
-    if not isinstance(questions, dict):
-        return out
-    for num, target in questions.items():
-        if isinstance(num, int) and not isinstance(num, bool) and num > 0 and target:
-            out[str(target).strip()] = num
+def _target(value) -> tuple[str, str] | str:
+    """What a caller points at: `(project, ticket)`, or a bare Ticket or event id."""
+    if isinstance(value, (tuple, list)) and len(value) == 2:
+        return _one_line(value[0]) or "weave", str(value[1] or "").strip()
+    return str(value or "").strip()
+
+
+def _question_index(questions: dict[int, object] | None) -> dict[object, int | None]:
+    """Turn {number: target} into {target: number}. A target with two numbers has None: nobody can tell which is meant."""
+    out: dict[object, int | None] = {}
+    for num, value in (questions or {}).items():
+        target = _target(value)
+        if _is_number(num) and target:
+            out[target] = None if target in out else num
     return out
 
 
-def _question_number(event: dict, qmap: dict[str, int], key: str, ticket: str) -> int | None:
-    val = event.get("number")
-    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
-        return val
-    for candidate in (ticket, key):
-        if candidate and candidate in qmap:
-            return qmap[candidate]
+def _is_number(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _look_up(table: dict, item: dict, projects: dict[str, set[str]], default_project: str):
+    """What `table` says about the item: by (project, ticket), by its id, or by the bare Ticket id.
+
+    The same Ticket id can be in two repos. A bare one then means the caller's own project, and nothing for any other."""
+    ticket = item["ticket"]
+    for target in ((item["project"], ticket), item["id"]):
+        if target in table:
+            return table[target]
+    if ticket and (item["project"] == default_project or projects.get(ticket, set()) <= {item["project"]}):
+        return table.get(ticket)
     return None
 
 
-def _normalize(
-    event: dict,
-    default_at: float,
-    *,
-    tz=None,
-    qmap: dict[str, int] | None = None,
-    default_project: str | None = None,
-    titles: dict[str, str] | None = None,
-) -> dict | None:
+def _normalize(event: dict, default_at: float, *, tz=None, default_project: str = "weave") -> dict | None:
     if not isinstance(event, dict):
         return None
     kind = _classify(event)
     if kind not in KINDS:
         return None
-    raw_project = event.get("project") if event.get("project") else default_project
-    project = _one_line(raw_project) or "weave"
-    ticket = str(event.get("ticket") or "").strip()
-    raw_title = event.get("title")
-    if not raw_title and ticket and isinstance(titles, dict):
-        raw_title = titles.get(ticket)
-    title = _one_line(raw_title)
+    project = _one_line(event.get("project")) or default_project
+    title = _one_line(event.get("title"))
     at = _timestamp(event.get("at", event.get("ts")), default_at, tz=tz)
-    key = _item_key(event, kind, project, title, at)
-    number = _question_number(event, qmap or {}, key, ticket) if kind == "needs_you" else None
+    number = event.get("number") if kind == "needs_you" and _is_number(event.get("number")) else None
     return {
-        "id": key,
+        "id": _item_key(event, kind, project, title, at),
         "kind": kind,
         "project": project,
         "title": title,
-        "ticket": ticket,
+        "ticket": str(event.get("ticket") or "").strip(),
         "at": at,
         "number": number,
+        "own": [name for name, value in (("title", title), ("number", number)) if value],
         "settled": bool(event.get("settled")),
     }
 
@@ -271,7 +271,7 @@ def _unparked_times(
     default_at: float,
     *,
     tz=None,
-    default_project: str | None = None,
+    default_project: str = "weave",
 ) -> dict[tuple[str, str], float]:
     """Return latest timestamp per (project, Ticket) for recorded transitions leaving BLOCKED."""
     out: dict[tuple[str, str], float] = {}
@@ -288,36 +288,12 @@ def _unparked_times(
         ticket = str(raw.get("ticket") or "").strip()
         if not ticket:
             continue
-        raw_project = raw.get("project") if raw.get("project") else default_project
-        project = _one_line(raw_project) or "weave"
+        project = _one_line(raw.get("project")) or default_project
         at = _timestamp(raw.get("at", raw.get("ts")), default_at, tz=tz)
         key = (project, ticket)
         if key not in out or at > out[key]:
             out[key] = at
     return out
-
-
-def _is_settled(
-    item: dict,
-    settled_set: set[str],
-    unparked_at: dict[tuple[str, str], float] | None = None,
-    settled_pairs: set[tuple[str, str]] | None = None,
-) -> bool:
-    if item.get("settled"):
-        return True
-    if item["id"] in settled_set:
-        return True
-    ticket = item.get("ticket") or ""
-    project = item.get("project") or ""
-    if ticket and ticket in settled_set:
-        return True
-    if ticket and settled_pairs and (project, ticket) in settled_pairs:
-        return True
-    if item.get("kind") == "needs_you" and ticket and unparked_at:
-        key = (project, ticket)
-        if key in unparked_at:
-            return unparked_at[key] >= item["at"]
-    return False
 
 
 def decide(
@@ -329,31 +305,25 @@ def decide(
     quiet: str | bool | None = DEFAULT_QUIET,
     tz=None,
     settled=None,
-    questions: dict[int, str] | None = None,
+    questions: dict[int, object] | None = None,
     project: str | None = None,
-    titles: dict[str, str] | None = None,
+    titles: dict[object, str] | None = None,
 ) -> tuple[list[str], dict]:
     """Work out which Telegram messages to send now from recorded run events.
 
     Returns the messages and the state for the next call. News that waits is in `state["pending"]`: held for the quiet hours
-    or for what may join it, or because one message had no room for it. Go on calling until that list is empty."""
+    or for what may join it, or because one message had no room for it. Go on calling until that list is empty.
+
+    `project` is for events that don't name theirs. `questions` ({number: target}), `titles` ({target: title}) and `settled`
+    (targets) point at a Ticket as `(project, ticket)`. A bare Ticket id does where only one project has it."""
     now_ts = _timestamp(now, tz=tz)
     prev = state if isinstance(state, dict) else {}
     sent = list(prev.get("sent") or [])
     sent_set = set(sent)
-    settled_set: set[str] = set()
-    settled_pairs: set[tuple[str, str]] = set()
-    for entry in settled or ():
-        if isinstance(entry, tuple) and len(entry) == 2:
-            p = _one_line(entry[0]) or "weave"
-            t = str(entry[1] or "").strip()
-            if t:
-                settled_pairs.add((p, t))
-        elif str(entry).strip():
-            settled_set.add(str(entry).strip())
-    qmap = _question_index(questions)
-    event_list = list(events or ())
-    unparked_at = _unparked_times(event_list, now_ts, tz=tz, default_project=project)
+    home = _one_line(project) or "weave"
+    settled_at = dict.fromkeys(map(_target, settled or ()), True)
+    event_list = [event for event in events or () if isinstance(event, dict)]
+    unparked_at = _unparked_times(event_list, now_ts, tz=tz, default_project=home)
 
     def _mark_sent(item_id: str) -> None:
         if item_id not in sent_set:
@@ -364,34 +334,51 @@ def decide(
     pending_map: dict[str, dict] = {}
     for p in prev.get("pending") or ():
         if isinstance(p, dict) and p.get("id") and p["id"] not in sent_set:
-            entry = dict(p)
-            if entry.get("kind") == "needs_you":
-                matched = qmap.get(str(entry.get("ticket") or "")) or qmap.get(entry["id"])
-                if matched:
-                    entry["number"] = matched
-            pending_map[entry["id"]] = entry
+            pending_map[p["id"]] = dict(p)
 
-    seen_batch: set[str] = set()
+    # Which projects have a Ticket with this id, and which have a question waiting on one.
+    having: dict[str, set[str]] = {}
+    asking: dict[str, set[str]] = {}
     for raw in event_list:
-        item = _normalize(raw, now_ts, tz=tz, qmap=qmap, default_project=project, titles=titles)
+        having.setdefault(str(raw.get("ticket") or "").strip(), set()).add(_one_line(raw.get("project")) or home)
+    for item in pending_map.values():
+        having.setdefault(item["ticket"], set()).add(item["project"])
+
+    def _is_settled(item: dict) -> bool:
+        if item["settled"] or _look_up(settled_at, item, having, home):
+            return True
+        answered = unparked_at.get((item["project"], item["ticket"]))
+        return item["kind"] == "needs_you" and answered is not None and answered >= item["at"]
+
+    seen = dict(pending_map)
+    for raw in event_list:
+        item = _normalize(raw, now_ts, tz=tz, default_project=home)
         if not item:
             continue
-        if item["id"] in sent_set or item["id"] in seen_batch:
-            continue
-        seen_batch.add(item["id"])
-        if _is_settled(item, settled_set, unparked_at, settled_pairs):
+        held = pending_map.get(item["id"], {})
+        item["from_quiet"] = bool(held.get("from_quiet")) or in_quiet(item["at"], quiet=quiet, tz=tz)
+        for name in ("title", "number"):
+            item[name] = item[name] or held.get(name)
+        seen[item["id"]] = item
+
+    for item in seen.values():
+        if _is_settled(item):
             pending_map.pop(item["id"], None)
             _mark_sent(item["id"])
             continue
-        was_quiet = bool(pending_map.get(item["id"], {}).get("from_quiet"))
-        item["from_quiet"] = was_quiet or in_quiet(item["at"], quiet=quiet, tz=tz)
-        pending_map[item["id"]] = item
+        if item["kind"] == "needs_you":
+            asking.setdefault(item["ticket"], set()).add(item["project"])
+        if item["id"] not in sent_set:
+            pending_map[item["id"]] = item
 
-    # Drop any pending items that have now been settled.
-    for pid in list(pending_map):
-        if _is_settled(pending_map[pid], settled_set, unparked_at, settled_pairs):
-            pending_map.pop(pid)
-            _mark_sent(pid)
+    title_of = {_target(key): _one_line(title) for key, title in (titles or {}).items()}
+    number_of = _question_index(questions)
+    for item in pending_map.values():
+        if "title" not in item["own"]:
+            item["title"] = _look_up(title_of, item, having, home) or item["title"] or ""
+        # The numbers may have changed since the last call, so an old one is only kept when the caller gives none.
+        if item["kind"] == "needs_you" and "number" not in item["own"] and questions is not None:
+            item["number"] = _look_up(number_of, item, asking, home)
 
     if in_quiet(now, quiet=quiet, tz=tz):
         for entry in pending_map.values():

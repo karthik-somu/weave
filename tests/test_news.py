@@ -489,6 +489,51 @@ class NewsTests(unittest.TestCase):
         self.assertIn("#2", msgs[0])
         self.assertIn("Choose cache", msgs[0])
 
+        # Two repos with the same Ticket id: each question has its own number and its own title.
+        def park(project: str, minute: int) -> dict:
+            return {
+                "ts": (DAY + dt.timedelta(minutes=minute)).isoformat(),
+                "ev": "transition",
+                "project": project,
+                "ticket": "x/01",
+                "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "reason": "parked: question"},
+            }
+
+        both = [park("alpha", 0), park("beta", 1)]
+        now = DAY + dt.timedelta(minutes=6)
+        by_repo = {("alpha", "x/01"): "Pick a colour", ("beta", "x/01"): "Pick a size"}
+        msgs, _ = news.decide(both, now=now, quiet="off", questions={1: ("beta", "x/01"), 2: ("alpha", "x/01")}, titles=by_repo)
+        self.assertEqual(msgs, ["alpha: question #2 — Pick a colour; beta: question #1 — Pick a size"])
+
+        # A bare id that could mean either question gives no number and no title: a wrong one is worse than none.
+        for questions in ({1: "x/01", 2: "x/01"}, {1: "x/01"}):
+            msgs, _ = news.decide(both, now=now, quiet="off", questions=questions, titles={"x/01": "Pick a colour"})
+            self.assertEqual(msgs, ["alpha: needs you; beta: needs you"])
+
+        # Also when the second question comes while the first is held.
+        msgs, state = news.decide(both[:1], now=DAY, quiet="off", questions={1: "x/01"})
+        self.assertEqual(msgs, [])
+        msgs, _ = news.decide(both[1:], now=now, state=state, quiet="off", questions={1: "x/01", 2: "x/01"})
+        self.assertEqual(msgs, ["alpha: needs you; beta: needs you"])
+
+        # Once the other repo's question is answered, the bare id is clear again.
+        answered = {**park("alpha", 2), "data": {"frm": "BLOCKED", "to": "IN_PROGRESS", "reason": "answered"}}
+        msgs, _ = news.decide([*both, answered], now=now, quiet="off", questions={4: "x/01"})
+        self.assertEqual(msgs, ["beta: question #4"])
+
+        # A bare id in `settled` never drops the question of another repo; the full one drops only its own.
+        msgs, _ = news.decide(both, now=now, quiet="off", settled=["x/01"])
+        self.assertEqual(msgs, ["alpha: needs you; beta: needs you"])
+        msgs, _ = news.decide(both, now=now, quiet="off", settled=[("alpha", "x/01")], questions={4: ("beta", "x/01")})
+        self.assertEqual(msgs, ["beta: question #4"])
+
+        # A question that waits through the quiet hours has the number it has when the message is made.
+        held = [park("alpha", 0)]
+        msgs, state = news.decide(held, now=DAY, quiet="off", questions={2: ("alpha", "x/01")})
+        self.assertEqual(msgs, [])
+        msgs, _ = news.decide(held, now=now, state=state, quiet="off", questions={1: ("alpha", "x/01")})
+        self.assertEqual(msgs, ["alpha: question #1"])
+
 
 if __name__ == "__main__":
     unittest.main()
