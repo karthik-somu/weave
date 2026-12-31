@@ -111,6 +111,62 @@ class FeaturesViewTests(unittest.TestCase):
             self.assertIn(f'class="feat state-{f["state"]}"', fv["dot"])
         self.assertNotIn("Legacy login", fv["dot"])
 
+    def test_lines(self):
+        state = sample_state(
+            features=[
+                make_feature("core", "Core", tickets=["core/01"]),
+                make_feature("api", "API", tickets=["api/01", "api/02"]),
+                make_feature("ui", "UI", tickets=["ui/01"]),
+                make_feature("reports", "Reports", tickets=["reports/01", "reports/02"]),
+            ],
+            tickets={
+                "core/01": {"id": "core/01", "feature": "core", "title": "Base", "state": "INTEGRATED", "deps": [], "owns": ["src/shared.py", "src/core.py"]},
+                "api/01": {"id": "api/01", "feature": "api", "title": "Endpoints", "state": "IN_PROGRESS", "deps": ["core/01"], "owns": ["src/shared.py", "src/api/routes.py"]},
+                "api/02": {"id": "api/02", "feature": "api", "title": "Auth", "state": "READY", "deps": ["core/01"], "owns": ["src/api_auth.py"]},
+                "ui/01": {"id": "ui/01", "feature": "ui", "title": "Screens", "state": "READY", "deps": [], "owns": ["web/app.ts"]},
+                "reports/01": {"id": "reports/01", "feature": "reports", "title": "Export", "state": "PLANNED", "deps": [], "owns": ["src/api/**"]},
+                "reports/02": {"id": "reports/02", "feature": "reports", "title": "Dropped", "state": "CANCELLED", "deps": [], "owns": ["src/core.py"]},
+            },
+            events_tail=[
+                {"ev": "branch", "data": {"change": "api.2", "rests_on": {"core": "abc123"}}},
+                {"ev": "branch", "data": {"change": "ui", "rests_on": {"api": "def456"}}},
+            ],
+        )
+        fv = features_view.build(state)
+        builds = [(e["from"], e["to"]) for e in fv["edges"] if e["kind"] == "builds_on"]
+        shares = [(e["from"], e["to"]) for e in fv["edges"] if e["kind"] == "shares_code"]
+        self.assertEqual(builds, [("api", "core"), ("ui", "api")])
+        self.assertEqual(shares, [("api", "core"), ("api", "reports")])
+        # none twice
+        self.assertEqual(len(fv["edges"]), 4)
+        self.assertIn("builds on", fv["dot"])
+        self.assertIn("shares code with", fv["dot"])
+        # two lines between api and core must not lie on each other when rendered by vendored Graphviz
+        import html as html_mod
+        import re
+        import shutil
+        import subprocess
+        if shutil.which("node"):
+            js = (
+                "const Viz = require(process.argv[1]);\n"
+                "let dot = ''; process.stdin.on('data', d => dot += d);\n"
+                "process.stdin.on('end', async () => {\n"
+                "  const v = await Viz.instance();\n"
+                "  process.stdout.write(v.renderString(dot, {format: 'svg'}));\n"
+                "});\n"
+            )
+            viz = ROOT / "skills" / "weave" / "scripts" / "vendor" / "viz-global.js"
+            out = subprocess.run(["node", "-e", js, str(viz)], input=fv["dot"], capture_output=True, encoding="utf-8", timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            svg = html_mod.unescape(out.stdout)
+            by_slug = {f["slug"]: f["id"] for f in fv["features"]}
+            a_id, c_id = by_slug["api"], by_slug["core"]
+            m1 = re.search(rf'id="e-bo-{a_id}-{c_id}".*?<path[^>]* d="([^"]+)"', svg, re.S)
+            m2 = re.search(rf'id="e-sc-{a_id}-{c_id}".*?<path[^>]* d="([^"]+)"', svg, re.S)
+            self.assertIsNotNone(m1, "builds-on edge SVG path missing")
+            self.assertIsNotNone(m2, "shares-code edge SVG path missing")
+            self.assertNotEqual(m1.group(1), m2.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,10 @@ vendored Graphviz, deterministic and offline. Standard library only.
 """
 from __future__ import annotations
 
+import fnmatch
+import re
+from collections import defaultdict
+
 STATE_STYLE: dict[str, tuple[str, str]] = {
     "blocked": ("blocked", "#c62f26"),
     "rework": ("rework", "#d1493f"),
@@ -47,10 +51,54 @@ def _cut(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-def _visible_features(state: dict) -> list[dict]:
+def _norm_path(p: str) -> str:
+    s = p.strip().replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s.lstrip("/")
+
+
+def _is_glob(s: str) -> bool:
+    return any(c in s for c in "*?[")
+
+
+def _literal_prefix(g: str) -> str:
+    m = re.search(r"[*?\[]", g)
+    return g if not m else g[: m.start()]
+
+
+def _globs_overlap(a: str, b: str) -> bool:
+    a, b = _norm_path(a), _norm_path(b)
+    if not a or not b:
+        return False
+    if not _is_glob(a) and not _is_glob(b):
+        return a == b
+    if fnmatch.fnmatch(a, b) or fnmatch.fnmatch(b, a):
+        return True
+    if _is_glob(a) and _is_glob(b):
+        pa, pb = _literal_prefix(a), _literal_prefix(b)
+        if not pa or not pb:
+            return a.startswith("**") or b.startswith("**")
+        return pa.startswith(pb) or pb.startswith(pa)
+    return False
+
+
+def _feature_of(key: str) -> str:
+    return str(key).partition(".")[0]
+
+
+def _visible_features(state: dict) -> tuple[list[dict], dict[str, str]]:
+    """Return (visible features sorted by slug, map of any slug -> its visible home slug)."""
     feats = state.get("features") or []
     visible = [f for f in feats if not ((f.get("page") or {}).get("joined_to"))]
-    return sorted(visible, key=lambda f: f.get("slug", ""))
+    visible.sort(key=lambda f: f.get("slug", ""))
+    home = {f.get("slug", ""): f.get("slug", "") for f in visible}
+    for f in feats:
+        slug = f.get("slug", "")
+        jt = (f.get("page") or {}).get("joined_to")
+        if jt and jt in home:
+            home[slug] = home[jt]
+    return visible, home
 
 
 def _feature_state(f: dict, tix: dict[str, dict]) -> tuple[str, str, str]:
@@ -84,9 +132,93 @@ def _feature_state(f: dict, tix: dict[str, dict]) -> tuple[str, str, str]:
     return key, label, color
 
 
+def _edges(state: dict, visible: list[dict], home: dict[str, str]) -> list[dict]:
+    """Compute deduplicated 'builds_on' and 'shares_code' edges between visible Features."""
+    tix = state.get("tickets") or {}
+    builds: dict[tuple[str, str], list[str]] = defaultdict(list)
+
+    def add_build(fa: str | None, fb: str | None, reason: str) -> None:
+        if fa and fb and fa != fb and reason not in builds[(fa, fb)]:
+            builds[(fa, fb)].append(reason)
+
+    # 1. Tickets waiting on Tickets
+    for tid in sorted(tix):
+        t = tix[tid]
+        fa = home.get(t.get("feature", ""))
+        for dep in sorted(t.get("deps") or []):
+            if dep in tix:
+                fb = home.get(tix[dep].get("feature", ""))
+            elif "/" in str(dep):
+                fb = home.get(str(dep).split("/", 1)[0])
+            else:
+                fb = None
+            add_build(fa, fb, f"{tid} waits for {dep}")
+
+    # 2. Changes resting on Changes (from events_tail / events and from feature/change dicts)
+    def add_rests(ch_name: str, rests) -> None:
+        if not rests:
+            return
+        fa = home.get(_feature_of(ch_name))
+        others = list(rests.keys()) if isinstance(rests, dict) else list(rests)
+        for other in sorted(str(x) for x in others):
+            fb = home.get(_feature_of(other))
+            add_build(fa, fb, f"Change {ch_name} rests on {other}")
+
+    for ev in list(state.get("events_tail") or []) + list(state.get("events") or []):
+        if ev.get("ev") == "branch":
+            d = ev.get("data") or {}
+            ch = str(d.get("change") or "")
+            if not ch and isinstance(d.get("branch"), str) and d["branch"].startswith("weave/"):
+                ch = d["branch"][len("weave/"):]
+            add_rests(ch, d.get("rests_on"))
+
+    for f in state.get("features") or []:
+        slug = f.get("slug", "")
+        add_rests(slug, f.get("rests_on"))
+        for c in list(f.get("changes") or []) + list((f.get("page") or {}).get("changes") or []):
+            add_rests(str(c.get("key") or c.get("slug") or slug), c.get("rests_on"))
+
+    # 3. Shares code with (from overlapping Ticket Owns, excluding CANCELLED tickets)
+    owns_by: dict[str, list[str]] = defaultdict(list)
+    for tid in sorted(tix):
+        t = tix[tid]
+        if t.get("state") == "CANCELLED":
+            continue
+        fa = home.get(t.get("feature", ""))
+        if fa:
+            for pat in t.get("owns") or []:
+                norm = _norm_path(str(pat))
+                if norm and norm not in owns_by[fa]:
+                    owns_by[fa].append(norm)
+
+    slugs = [f.get("slug", "") for f in visible]
+    out: list[dict] = []
+    for (fa, fb) in sorted(builds):
+        out.append({
+            "from": fa,
+            "to": fb,
+            "kind": "builds_on",
+            "label": "builds on",
+            "reasons": sorted(builds[(fa, fb)])[:6],
+        })
+    for i, a in enumerate(slugs):
+        for b in slugs[i + 1:]:
+            shared = sorted({p for p in owns_by[a] if any(_globs_overlap(p, q) for q in owns_by[b])})
+            if shared:
+                out.append({
+                    "from": a,
+                    "to": b,
+                    "kind": "shares_code",
+                    "label": "shares code with",
+                    "reasons": [f"shares {p}" for p in shared[:5]],
+                })
+    return out
+
+
 def _dot(items: list[dict], edges: list[dict]) -> str:
     if not items:
         return ""
+    fid = {it["slug"]: it["id"] for it in items}
     out = ["digraph features {", DOT_HEAD.rstrip("\n")]
     for it in items:
         style = "rounded,dashed,filled" if it["state"] == "planned" else "rounded,filled"
@@ -99,13 +231,28 @@ def _dot(items: list[dict], edges: list[dict]) -> str:
             f'  {it["id"]} [id={_q("n-" + it["id"])}, class={_q("feat state-" + it["state"])}, '
             f'style="{style}", color="{it["color"]}", label={label}, tooltip={_q(tip)}];'
         )
+    for e in edges:
+        a, b = fid.get(e["from"]), fid.get(e["to"])
+        if not a or not b:
+            continue
+        tip = "; ".join(e["reasons"]) or e["label"]
+        if e["kind"] == "builds_on":
+            out.append(
+                f'  {a} -> {b} [id={_q(f"e-bo-{a}-{b}")}, class="builds-on", '
+                f'label="builds on", tooltip={_q(tip)}];'
+            )
+        else:
+            out.append(
+                f'  {a} -> {b} [id={_q(f"e-sc-{a}-{b}")}, class="shares-code", '
+                f'style=dashed, dir=none, constraint=false, label="shares code with", tooltip={_q(tip)}];'
+            )
     out.append("}")
     return "\n".join(out)
 
 
 def build(state: dict) -> dict:
     """Build the Features view payload from a tapestry snapshot dict."""
-    feats = _visible_features(state)
+    feats, home = _visible_features(state)
     tix = state.get("tickets") or {}
     items: list[dict] = []
     for idx, f in enumerate(feats, 1):
@@ -121,7 +268,7 @@ def build(state: dict) -> dict:
             "state_label": st_label,
             "color": color,
         })
-    edges: list[dict] = []
+    edges = _edges(state, feats, home)
     has_features = bool(items)
     return {
         "has_features": has_features,
