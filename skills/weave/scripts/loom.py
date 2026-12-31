@@ -5078,7 +5078,7 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path, d: Dispatch | 
         *skill_lines(loom, t, role, ROLE_SKILLS[role]),
         *stack_line(loom, wt, loom.repo_of(t), d.machine if d else None),
         *(evidence_lines(loom, t) if role == "implementer" else []),
-        *picture_lines(loom, t, wt), *U.brief_lines(loom, t, REFERENCE),
+        *picture_lines(loom, t, wt), *U.brief_lines(loom, t, REFERENCE), *errand.brief_lines(wt),
         *(area_lines(loom, t) if role == "implementer" else []), *migrate_lines(t, role),
         report_line(wt, role),
         "",
@@ -5972,7 +5972,7 @@ def cmd_inspect(loom: Loom, a) -> None:
               if not B.applies(loom, t) or MA.SCREEN in t.needs else []),     # a breaking review judges the work, not its reasons
             *([d.line().split(", and also")[0].replace("checkpoint near", "plan to finish within")] if d.harness else []),
             *skill_lines(loom, t, "reviewer", ROLE_SKILLS["reviewer"]),
-            *reviewer_extras(loom, t), *B.brief_lines(loom, t, REFERENCE), *picture_lines(loom, t, wt),
+            *reviewer_extras(loom, t), *B.brief_lines(loom, t, REFERENCE), *picture_lines(loom, t, wt), *errand.brief_lines(wt),
             *([f"- Proof: passed (see `proof` in the machine-check record). Also check the Proof tests drive the "
                f"real surface the Ticket names (a command, an endpoint, the UI), not internals."]
               if loom.proofs_on(t) and rnd.get("proof") else []),

@@ -110,7 +110,11 @@ def snapshot(checkout: Path, d: dict) -> str:
     secret = [f":(top,literal){f}" for f in hidden_in(d, repo_of(d, checkout))]
     # git won't be told to leave out a file that it ignores already
     seen = _git(checkout, "ls-files", "-z", "--full-name", "--cached", "--others", "--exclude-standard", "--", *secret).split("\0") if secret else []
-    away = [f":(top,exclude,literal){f}" for f in seen if f]
+    # and in Claude Code's sandbox on Linux, devices stand where some files may not be made; git can't add those (tried 2026-12-31)
+    top = Path(_git(checkout, "rev-parse", "--show-toplevel"))
+    seen += [f for f in _git(checkout, "ls-files", "-z", "--full-name", "--others", "--exclude-standard", ":(top)").split("\0")
+             if f and not (top / f).is_symlink() and not (top / f).is_file()]
+    away = [f":(top,exclude,literal){f}" for f in dict.fromkeys(seen) if f]
     with tempfile.TemporaryDirectory() as tmp:
         mine = Path(tmp) / "index"
         if index.exists():                      # git then looks only at files that changed
@@ -185,6 +189,18 @@ def _wait(q: dict) -> Result:
         time.sleep(0.3)
     a = T.load_json(done)
     return Result(a["rc"], a["out"], a["names"])
+
+
+def brief_lines(wt: Path | str) -> list[str]:
+    """What an agent is told in a project whose secrets are hidden from it."""
+    if not (d := HI.on(wt)):
+        return []
+    out = ["- Secrets: this project's secret files are kept from you on purpose, so don't look for a way around that. Add files to git by name: `git add -A` can fail in a sandbox."]
+    if d.get("commands"):
+        ask = f"{system.quote(system.python())} {system.quote(Path(__file__).resolve())} run {system.quote(wt)}"
+        out.append(f"  A test that needs them fails in your shell. These run with them, outside your sandbox, on your files as they are, and print the result without the secrets "
+                   f"(it can take a minute to begin): {'; '.join(f'`{ask} {system.quote(c)}`' for c in d['commands'])}")
+    return out
 
 
 # ---------------------------------------------------------------- the side that can read the secrets

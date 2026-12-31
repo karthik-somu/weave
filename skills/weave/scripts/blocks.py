@@ -220,6 +220,7 @@ def codex_args(d: dict, wt: Path | None = None, common: str = "", own: str = "",
     fs = {str(p): "deny" for p in (*paths(d), *folders(d))}
     if not read_only:
         fs |= {str(p): "write" for p in (common, own) if p}
+        fs |= {str(errands() / "ask"): "write", str(errands() / "done"): "read"} if d.get("commands") else {}
         fs |= {str(Path(common) / x): "read" for x in ("hooks", "config") if common}      # they run, or name what runs, outside the sandbox
     table = "{" + ", ".join(f"{_toml(k)} = {_toml(v)}" for k, v in fs.items()) + "}"
     out = ['default_permissions = "weave"', f'permissions.weave.extends = "{":read-only" if read_only else ":workspace"}"',
@@ -237,21 +238,27 @@ def _toml(s: str) -> str:
 
 def flags(name: str, d: dict, wt: Path, common: str = "", own: str = "", pay: bool = False, brief: Path | str = "") -> list[str]:
     """What a Session of this app with nobody there gets on its command line, in a project whose switch is on."""
+    if d.get("commands"):        # a sandbox opens only folders that are there
+        for x in ("ask", "done"):
+            (errands() / x).mkdir(parents=True, exist_ok=True)
     if name == "claude-code":
         return ["--settings", json.dumps({**({} if pay else json.loads(G.blank())), **claude(d)})]
     if name == "codex":
         # not the user's settings and rules: either can start programs outside the sandbox, or switch the profile off
-        keep = [f"{k} = {_toml(v)}" for k in ("model", "model_reasoning_effort")
-                if isinstance(v := G._toml(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml").get(k), str)]
+        mine = G._toml(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml")
+        mine["windows.sandbox"] = (mine.get("windows") or {}).get("sandbox") if isinstance(mine.get("windows"), dict) else None
+        keep = [f"{k} = {_toml(mine[k])}" for k in ("model", "model_reasoning_effort", "windows.sandbox") if isinstance(mine.get(k), str)]
         return ["--ignore-user-config", "--ignore-rules", *(x for c in [*keep, *codex_args(d, wt, common, own)] for x in ("-c", c))]
     if name == "antigravity":
         user = G._json(G.antigravity_settings()).get("permissions")
         deny = [x for x in (user or {}).get("deny", []) if isinstance(x, str)] if isinstance(user, dict) else []
         # The user's allow rules stay out: what they allow may run outside the sandbox. Without a rule of its own, a look at a file
         # outside the worktree ends the whole Session, since nobody is there to say yes (tried 2026-12-31)
-        look = [f"read_file({system.slash(x)})" for x in dict.fromkeys([*([brief] if brief else []), d["root"], *(y for r in d["repos"].values() for y in (r["path"], r["trees"]))])]
+        look = [f"read_file({system.slash(x)})" for x in dict.fromkeys([*([brief] if brief else []), d["root"], *(y for r in d["repos"].values() for y in (r["path"], r["trees"])),
+                                                                             *([errands() / "done", HI.folder(), Path(__file__).resolve().parent] if d.get("commands") else [])])]
         rules = [*dict.fromkeys([*deny, *antigravity(d)["permissions"]["deny"], "unsandboxed(*)", "mcp(*)"])]
-        return ["--settings", json.dumps({"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": True, "permissions": {"allow": look, "deny": rules}})]
+        ask = ["--add-dir", str(errands() / "ask")] if d.get("commands") else []
+        return [*ask, "--settings", json.dumps({"toolPermission": "proceed-in-sandbox", "enableTerminalSandbox": True, "permissions": {"allow": look, "deny": rules}})]
     raise HiddenError(HI.cannot(name))
 
 

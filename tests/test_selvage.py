@@ -150,6 +150,13 @@ class LoomTests(Case):
             self.assertEqual(self.loom.sh('echo "[$SHOP_TOKEN]"', self.wt)[:2], (0, "[]"))
         self.assertNotEqual(self.loom.sh("cat .env", self.wt)[0], 0)
 
+    def test_an_agents_brief_says_how_to_ask_for_a_test(self):
+        said = "\n".join(E.brief_lines(self.wt))
+        self.assertIn(system.quote(SUITE), said)
+        self.selvage("--off", "--yes")
+        HI.forget()
+        self.assertEqual(E.brief_lines(self.wt), [])
+
     @unittest.skipIf(system.WINDOWS, "Claude Code itself is never used unattended there")
     def test_no_unattended_session_starts_in_an_app_that_was_not_tried(self):
         self.assertIn("wasn't tried", treadle.unfit("claude-code", {}, (self.root,)))
