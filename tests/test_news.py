@@ -167,9 +167,11 @@ class NewsTests(unittest.TestCase):
             {"id": "x10", "kind": "stopped", "project": "shop", "title": "Fix def secret(): return 42", "at": DAY + dt.timedelta(minutes=90)},
             {"id": "x11", "kind": "stopped", "project": "shop", "title": "Debug x = os.environ['HOME']; print(x)", "at": DAY + dt.timedelta(minutes=100)},
             {"id": "x12", "kind": "stopped", "project": "shop", "title": "Run check(token); send(data)", "at": DAY + dt.timedelta(minutes=110)},
+            {"id": "x13", "kind": "stopped", "project": "shop", "title": 'Use token: "topsecret" and password: s3cr3t and secret: abcdefghijklmnop', "at": DAY + dt.timedelta(minutes=120)},
+            {"id": "x14", "kind": "stopped", "project": "shop", "title": "Check client/src/auth and web/app.ts", "at": DAY + dt.timedelta(minutes=130)},
         ]
-        xmsgs, _ = news.decide(extra_private, now=DAY + dt.timedelta(minutes=120), quiet="off")
-        self.assertEqual(len(xmsgs), 12)
+        xmsgs, _ = news.decide(extra_private, now=DAY + dt.timedelta(minutes=140), quiet="off")
+        self.assertEqual(len(xmsgs), 14)
         for forbidden in (
             "password =",
             "[redacted:",
@@ -191,6 +193,11 @@ class NewsTests(unittest.TestCase):
             "print(x)",
             "check(token)",
             "send(data)",
+            "topsecret",
+            "s3cr3t",
+            "abcdefghijklmnop",
+            "client/src/auth",
+            "web/app.ts",
         ):
             for msg in xmsgs:
                 self.assertNotIn(forbidden, msg)
@@ -206,9 +213,18 @@ class NewsTests(unittest.TestCase):
             {"id": "n6", "kind": "finished", "project": "shop", "title": "Improve error: messages", "at": DAY + dt.timedelta(minutes=50)},
             {"id": "n7", "kind": "finished", "project": "Node.js", "title": "Support Node.js", "at": DAY + dt.timedelta(minutes=60)},
             {"id": "n8", "kind": "finished", "project": "next.js", "title": "Upgrade router", "at": DAY + dt.timedelta(minutes=70)},
+            {"id": "n9", "kind": "finished", "project": "shop", "title": "Support client/server mode", "at": DAY + dt.timedelta(minutes=80)},
+            {"id": "n10", "kind": "finished", "project": "shop", "title": "Add web/mobile layout", "at": DAY + dt.timedelta(minutes=90)},
+            {"id": "n11", "kind": "finished", "project": "shop", "title": "Add data/AI dashboard", "at": DAY + dt.timedelta(minutes=100)},
+            {"id": "n12", "kind": "finished", "project": "shop", "title": "Fix test/deploy docs", "at": DAY + dt.timedelta(minutes=110)},
+            {"id": "n13", "kind": "finished", "project": "shop", "title": "Speed up read/write/append", "at": DAY + dt.timedelta(minutes=120)},
+            {"id": "n14", "kind": "finished", "project": "shop", "title": "Support .NET", "at": DAY + dt.timedelta(minutes=130)},
+            {"id": "n15", "kind": "finished", "project": "shop", "title": "Add token: refresh flow", "at": DAY + dt.timedelta(minutes=140)},
+            {"id": "n16", "kind": "finished", "project": "shop", "title": "Add password: reset page", "at": DAY + dt.timedelta(minutes=150)},
+            {"id": "n17", "kind": "finished", "project": "shop", "title": "Rename secret: rotation", "at": DAY + dt.timedelta(minutes=160)},
         ]
-        nmsgs, _ = news.decide(normal, now=DAY + dt.timedelta(minutes=80), quiet="off")
-        self.assertEqual(len(nmsgs), 8)
+        nmsgs, _ = news.decide(normal, now=DAY + dt.timedelta(minutes=170), quiet="off")
+        self.assertEqual(len(nmsgs), 17)
         self.assertIn("Add CI/CD and read/write mode", nmsgs[0])
         self.assertIn("Show Warning: banner on top", nmsgs[1])
         self.assertIn("Handle TypeError in parser", nmsgs[2])
@@ -219,6 +235,15 @@ class NewsTests(unittest.TestCase):
         self.assertIn("Support Node.js", nmsgs[6])
         self.assertTrue(nmsgs[7].startswith("next.js:"), nmsgs[7])
         self.assertIn("Upgrade router", nmsgs[7])
+        self.assertIn("Support client/server mode", nmsgs[8])
+        self.assertIn("Add web/mobile layout", nmsgs[9])
+        self.assertIn("Add data/AI dashboard", nmsgs[10])
+        self.assertIn("Fix test/deploy docs", nmsgs[11])
+        self.assertIn("Speed up read/write/append", nmsgs[12])
+        self.assertIn("Support .NET", nmsgs[13])
+        self.assertIn("Add token: refresh flow", nmsgs[14])
+        self.assertIn("Add password: reset page", nmsgs[15])
+        self.assertIn("Rename secret: rotation", nmsgs[16])
 
         # Paths with spaces, UNC paths, backslash relative paths, and known source roots.
         path_cases = [

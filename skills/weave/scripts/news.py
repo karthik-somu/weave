@@ -48,7 +48,7 @@ _ERROR_PREFIX = re.compile(
 )
 _SECRET_ASSIGN = re.compile(
     r"(?<![A-Za-z0-9_-])(?:[A-Za-z0-9_-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|"
-    r"credential|passphrase)|[A-Z0-9_]+_(?:KEY|PASS|PWD|PAT|DSN|SALT))\s*(?:=>|[:=])\s*(?:\"[^\"]*\"|'[^']*'|\S+)",
+    r"credential|passphrase)|[A-Z0-9_]+_(?:KEY|PASS|PWD|PAT|DSN|SALT))\s*(=>|[:=])\s*(\"[^\"]*\"|'[^']*'|\S+)",
     re.I,
 )
 _TOKEN_PREFIX = re.compile(
@@ -68,16 +68,22 @@ _ABS_PATH_START = re.compile(
 )
 _REL_BACKSLASH_PATH = re.compile(r"\b[\w.\-]+\\[\w.\-]+(?:\\[\w.\-]+)*")
 _REL_MULTI_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+){2,}")
-_REL_EXT_PATH = re.compile(r"\b[\w.\-]+/[\w.\-]+\.[A-Za-z0-9]{1,8}\b")
-_SOURCE_ROOTS = (
-    r"src|tests?|apps?|libs?|pkgs?|cmd|internal|configs?|scripts|skills|docs?|bin|etc|var|tmp|"
-    r"home|users|public|static|assets|templates|views|models|controllers|services|routes|"
-    r"components|pages|utils|helpers|core|api|web|client|server|backend|frontend|packages|"
-    r"modules|include|build|dist|out|vendor|node_modules|migrations|fixtures|data|db|infra|"
-    r"deploy|ops|tools|examples|samples|bench(?:marks)?|crates"
+_REL_EXT_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+)+\.[A-Za-z0-9]{1,8}\b")
+_RARE_SOURCE_ROOTS = (
+    r"src|tests|apps?|libs?|pkgs?|cmd|internal|configs|scripts|skills|bin|etc|var|tmp|"
+    r"utils|helpers|include|dist|vendor|node_modules|migrations|fixtures|crates"
 )
-_SOURCE_ROOT_PATH = re.compile(r"\b(?:" + _SOURCE_ROOTS + r")/[\w.\-]+(?:/[\w.\-]+)*")
+_COMMON_SOURCE_ROOTS = (
+    r"test|config|docs?|home|users|public|static|assets|templates|views|models|controllers|"
+    r"services|routes|components|pages|core|api|web|client|server|backend|frontend|packages|"
+    r"modules|build|out|data|db|infra|deploy|ops|tools|examples|samples|bench(?:marks)?"
+)
+_RARE_SOURCE_ROOT_PATH = re.compile(r"\b(?:" + _RARE_SOURCE_ROOTS + r")/[\w.\-]+(?:/[\w.\-]+)*")
+_COMMON_SOURCE_ROOT_PATH = re.compile(
+    r"\b(?:" + _COMMON_SOURCE_ROOTS + r")/[\w.\-]+/[\w.\-]+(?:/[\w.\-]+)*"
+)
 _DOTFILE = re.compile(r"(?<!\w)\.[A-Za-z][A-Za-z0-9_.-]*\b")
+_DOT_PRODUCT_NAMES = frozenset({".net"})
 _BARE_FILE = re.compile(
     r"\b[\w\-]+\.(?:py|js|ts|tsx|jsx|go|rs|rb|java|kt|c|cc|cpp|h|hpp|cs|php|sh|bash|zsh|ps1|bat|cmd|sql|"
     r"html|css|scss|json|yaml|yml|toml|ini|cfg|conf|env|pem|key|crt|cer|pub|p12|pfx|jks|txt|log|md|xml|csv|db|sqlite|lock)\b",
@@ -244,6 +250,25 @@ def _strip_abs_paths(text: str) -> str:
     return "".join(out)
 
 
+def _replace_secret_assign(m: re.Match[str]) -> str:
+    sep, val = m.group(1), m.group(2)
+    if sep != ":":
+        return " "
+    if val[0] in "\"'":
+        return " "
+    core = val.rstrip(",.;)")
+    if core and len(core) < 16 and core.isalpha():
+        return m.group(0)
+    return " "
+
+
+def _replace_rel_multi_path(m: re.Match[str]) -> str:
+    parts = m.group(0).split("/")
+    if len(parts) == 3 and all(p.isalpha() for p in parts):
+        return m.group(0)
+    return " "
+
+
 def _clean_text(text: str, *, strip_filenames: bool) -> str:
     if not text:
         return ""
@@ -259,17 +284,18 @@ def _clean_text(text: str, *, strip_filenames: bool) -> str:
     s = _FILE_LINE.sub(" ", s)
     s = _EXCEPTION_TEXT.sub(" ", s)
     s = _ERROR_PREFIX.sub(" ", s)
-    s = _SECRET_ASSIGN.sub(" ", s)
+    s = _SECRET_ASSIGN.sub(_replace_secret_assign, s)
     s = _REDACTOR.clean(s)
     s = _TOKEN_PREFIX.sub(" ", s)
     s = _REDACTED_MARK.sub(" ", s)
     s = _strip_abs_paths(s)
     s = _REL_BACKSLASH_PATH.sub(" ", s)
-    s = _REL_MULTI_PATH.sub(" ", s)
     s = _REL_EXT_PATH.sub(" ", s)
-    s = _SOURCE_ROOT_PATH.sub(" ", s)
+    s = _RARE_SOURCE_ROOT_PATH.sub(" ", s)
+    s = _COMMON_SOURCE_ROOT_PATH.sub(" ", s)
+    s = _REL_MULTI_PATH.sub(_replace_rel_multi_path, s)
     if strip_filenames:
-        s = _DOTFILE.sub(" ", s)
+        s = _DOTFILE.sub(lambda m: m.group(0) if m.group(0).lower() in _DOT_PRODUCT_NAMES else " ", s)
         s = _BARE_FILE.sub(lambda m: m.group(0) if m.group(0).lower() in _PRODUCT_NAMES else " ", s)
     s = _SPACE.sub(" ", s).strip(" \t\r\n-:;,")
     return s
