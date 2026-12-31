@@ -223,6 +223,51 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertNotRegex(shell, r'<link[^>]+href=["\']https?://')
         self.assertIn("Viz", page)
 
+    def test_forty_features(self):
+        states = ["PLANNED", "READY", "IN_PROGRESS", "BLOCKED", "INTEGRATED"]
+        feats = []
+        tix = {}
+        for i in range(1, 41):
+            slug = f"feat-{i:02d}"
+            tid = f"{slug}/01"
+            feats.append(make_feature(slug, f"Feature {i:02d}", tickets=[tid], done=(states[i % len(states)] == "INTEGRATED")))
+            tix[tid] = {
+                "id": tid,
+                "feature": slug,
+                "title": f"Work {i:02d}",
+                "state": states[i % len(states)],
+                "deps": [f"feat-{i - 1:02d}/01"] if i > 1 and i % 4 == 0 else [],
+                "owns": [f"mod_{i // 5}/file.py"],
+            }
+        fv = features_view.build(sample_state(features=feats, tickets=tix))
+        self.assertEqual(len(fv["features"]), 40)
+        self.assertIn("digraph features {", fv["dot"])
+        self.assertIn("Feature 40", fv["dot"])
+
+        import shutil
+        import subprocess
+        if shutil.which("node"):
+            js = (
+                "const Viz = require(process.argv[1]);\n"
+                "let dot = ''; process.stdin.on('data', d => dot += d);\n"
+                "process.stdin.on('end', async () => {\n"
+                "  const v = await Viz.instance();\n"
+                "  process.stdout.write(v.renderString(dot, {format: 'svg'}));\n"
+                "});\n"
+            )
+            viz = ROOT / "skills" / "weave" / "scripts" / "vendor" / "viz-global.js"
+            out = subprocess.run(["node", "-e", js, str(viz)], input=fv["dot"], capture_output=True, encoding="utf-8", timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("<svg", out.stdout)
+
+        shell = tapestry.render_shell(viz=False)
+        self.assertIn(".featwrap {", shell)
+        self.assertIn("overflow: auto", shell)
+        self.assertIn(".featwrap svg { max-width: none;", shell)
+        self.assertIn("prefers-color-scheme: dark", shell)
+        self.assertIn('data-theme="dark"', shell)
+        self.assertIn("@media (max-width: 640px)", shell)
+
 
 if __name__ == "__main__":
     unittest.main()

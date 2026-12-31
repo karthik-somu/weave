@@ -149,6 +149,29 @@ svg text { fill: var(--ink); font: 11px ui-sans-serif, system-ui, sans-serif; }
 .split .pane h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 0 0 6px; }
 .split .vizwrap { overflow: auto; max-height: 75vh; }
 .split .vizwrap svg { max-width: none; height: auto; }  /* drawn at Graphviz's own size: scroll rather than shrink to unreadable */
+.featwrap { overflow: auto; max-height: 75vh; max-width: 100%; border: 1px solid var(--line); border-radius: 8px; -webkit-overflow-scrolling: touch; }
+.featwrap svg { max-width: none; height: auto; display: block; }
+.featwrap svg g.node path, .featwrap svg g.node polygon { fill: var(--panel); stroke-width: 2; }
+.featwrap svg g.node text { fill: var(--ink); }
+.featwrap svg g.node.state-blocked path, .featwrap svg g.node.state-blocked polygon { stroke: var(--m-blocked); }
+.featwrap svg g.node.state-rework path, .featwrap svg g.node.state-rework polygon { stroke: var(--s-rework); }
+.featwrap svg g.node.state-attention path, .featwrap svg g.node.state-attention polygon { stroke: var(--m-attention); }
+.featwrap svg g.node.state-paused path, .featwrap svg g.node.state-paused polygon { stroke: var(--s-paused); }
+.featwrap svg g.node.state-in_progress path, .featwrap svg g.node.state-in_progress polygon { stroke: var(--m-active); }
+.featwrap svg g.node.state-ready path, .featwrap svg g.node.state-ready polygon { stroke: var(--s-ready); }
+.featwrap svg g.node.state-planned path, .featwrap svg g.node.state-planned polygon { stroke: var(--m-planned); stroke-dasharray: 5 3; }
+.featwrap svg g.node.state-done path, .featwrap svg g.node.state-done polygon { stroke: var(--m-done); }
+.featwrap svg g.node.state-merged path, .featwrap svg g.node.state-merged polygon { stroke: var(--s-integrated); }
+.featwrap svg g.node.state-cancelled path, .featwrap svg g.node.state-cancelled polygon { stroke: var(--s-cancelled); }
+.featwrap svg g.edge.builds-on path { stroke: var(--ink); stroke-width: 1.6; }
+.featwrap svg g.edge.builds-on polygon { fill: var(--ink); stroke: var(--ink); }
+.featwrap svg g.edge.shares-code path { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 3; }
+.featwrap svg g.edge.shares-code text { fill: var(--accent); }
+@media (max-width: 640px) {
+  main { padding: 10px; }
+  .card { padding: 10px; }
+  .featwrap { max-height: 65vh; }
+}
 .btn { font: inherit; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); cursor: pointer; }
 .btn.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 .dtree ul { margin: 2px 0; padding-left: 18px; }
