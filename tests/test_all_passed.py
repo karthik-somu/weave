@@ -351,6 +351,82 @@ class AllPassedTests(unittest.TestCase):
         self.assertTrue(ok, message)
         self.assertEqual(message, "passed: docs.yml, tests.yml")
 
+    def test_ready_for_review_waits_for_new_tests_run(self):
+        for draft_conclusion in ("success", "cancelled"):
+            with self.subTest(draft_conclusion=draft_conclusion):
+                polls = {"tests": 0}
+                slept = []
+
+                def routes(url, conclusion=draft_conclusion):
+                    if "/pulls/15/files" in url:
+                        return [{"filename": "loom.py"}, {"filename": "README.md"}]
+                    if "/actions/workflows/docs.yml/runs" in url:
+                        # docs.yml does not re-run on ready_for_review; its earlier run must still count
+                        return {
+                            "workflow_runs": [
+                                {
+                                    "id": 70,
+                                    "run_number": 1,
+                                    "run_attempt": 1,
+                                    "head_sha": "sha-ready",
+                                    "event": "pull_request",
+                                    "created_at": "2026-12-31T16:40:00Z",
+                                    "status": "completed",
+                                    "conclusion": "success",
+                                }
+                            ]
+                        }
+                    if "/actions/runs/70/jobs" in url:
+                        return {"jobs": [{"name": "Docs check", "status": "completed", "conclusion": "success"}]}
+                    if "/actions/workflows/tests.yml/runs" in url:
+                        polls["tests"] += 1
+                        draft_run = {
+                            "id": 71,
+                            "run_number": 1,
+                            "run_attempt": 1,
+                            "head_sha": "sha-ready",
+                            "event": "pull_request",
+                            "created_at": "2026-12-31T16:40:00Z",
+                            "status": "completed",
+                            "conclusion": conclusion,
+                        }
+                        if polls["tests"] == 1:
+                            return {"workflow_runs": [draft_run]}
+                        ready_run = {
+                            "id": 72,
+                            "run_number": 2,
+                            "run_attempt": 1,
+                            "head_sha": "sha-ready",
+                            "event": "pull_request",
+                            "created_at": "2026-12-31T16:50:02Z",
+                            "status": "completed",
+                            "conclusion": "success",
+                        }
+                        return {"workflow_runs": [ready_run, draft_run]}
+                    if "/actions/runs/72/jobs" in url:
+                        return {
+                            "jobs": [
+                                {"name": "What has to run", "status": "completed", "conclusion": "success"},
+                                {"name": "Windows, Python 3.11, part 1/3", "status": "completed", "conclusion": "success"},
+                            ]
+                        }
+                    raise AssertionError(f"unexpected request: {url}")
+
+                with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
+                    ok, message = all_passed.check_pr(
+                        "owner/repo",
+                        15,
+                        "sha-ready",
+                        tests_after="2026-12-31T16:50:00Z",
+                        poll_interval=5.0,
+                        sleep=slept.append,
+                    )
+
+                self.assertTrue(ok, message)
+                self.assertEqual(message, "passed: docs.yml, tests.yml")
+                self.assertEqual(polls["tests"], 2)
+                self.assertEqual(slept, [5.0])
+
     def test_rights(self):
         self.assertTrue(WORKFLOW.is_file(), f"missing workflow file: {WORKFLOW}")
         text = WORKFLOW.read_text(encoding="utf-8")
@@ -391,6 +467,8 @@ class AllPassedTests(unittest.TestCase):
         # Names no secret and uses only GitHub's own token
         self.assertNotIn("secrets.", code.lower())
         self.assertIn("github.token", code)
+        self.assertIn("--tests-after", code)
+        self.assertIn("ready_for_review", code)
 
 
 if __name__ == "__main__":

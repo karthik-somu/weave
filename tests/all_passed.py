@@ -7,6 +7,7 @@ Uses GitHub's own read-only token (GITHUB_TOKEN) and standard library only.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import os
 import sys
@@ -82,11 +83,18 @@ def _run_jobs(repo: str, run_id: int) -> list[dict]:
     return jobs
 
 
-def _latest_run(runs: list[dict], sha: str) -> dict | None:
+def _parse_iso(ts: str) -> datetime:
+    return datetime.fromisoformat(ts)
+
+
+def _latest_run(runs: list[dict], sha: str, min_created_at: str = "") -> dict | None:
     """Return the newest pull_request run matching `sha`, ignoring older commits."""
+    cutoff = _parse_iso(min_created_at) if min_created_at else None
     matching = [
         r for r in runs
-        if r.get("head_sha") == sha and r.get("event", "pull_request") == "pull_request"
+        if r.get("head_sha") == sha
+        and r.get("event", "pull_request") == "pull_request"
+        and (cutoff is None or (r.get("created_at") and _parse_iso(r["created_at"]) >= cutoff))
     ]
     if not matching:
         return None
@@ -98,6 +106,7 @@ def check_pr(
     pr: int,
     sha: str,
     *,
+    tests_after: str = "",
     start_timeout: float = 600.0,
     poll_interval: float = 15.0,
     sleep=time.sleep,
@@ -113,7 +122,8 @@ def check_pr(
     while pending:
         still_pending: list[str] = []
         for workflow in pending:
-            run = _latest_run(_workflow_runs(repo, workflow, sha), sha)
+            min_created_at = tests_after if workflow == TESTS_WORKFLOW else ""
+            run = _latest_run(_workflow_runs(repo, workflow, sha), sha, min_created_at=min_created_at)
             if run is None:
                 if now() - started_at >= start_timeout:
                     return False, f"{workflow}: never started within {int(start_timeout)}s"
@@ -143,16 +153,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repo", required=True, help="owner/name")
     ap.add_argument("--pr", required=True, type=int, help="pull request number")
     ap.add_argument("--sha", required=True, help="head commit SHA to wait for")
-    ap.add_argument("--start-timeout", type=float, default=600.0, help="seconds to wait for a workflow to start")
-    ap.add_argument("--poll-interval", type=float, default=15.0, help="seconds between polls")
+    ap.add_argument("--tests-after", default="", help="ignore tests.yml runs created before this ISO timestamp")
     args = ap.parse_args(argv)
-    ok, message = check_pr(
-        args.repo,
-        args.pr,
-        args.sha,
-        start_timeout=args.start_timeout,
-        poll_interval=args.poll_interval,
-    )
+    ok, message = check_pr(args.repo, args.pr, args.sha, tests_after=args.tests_after)
     print(message, file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1
 
