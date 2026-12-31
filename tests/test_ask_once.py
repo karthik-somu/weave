@@ -42,7 +42,7 @@ SECOND_RUNS = {
     "update --remove": ([], "--go", "uninstall --go"),
 }
 ASKED = "[y/N]"
-CHANGES = ((r"\d{4}-\d\d-\d\d(?:[T ]\d\d[:.]\d\d(?:[:.]\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?", "TIME"), (r"\b\d{10}(?:\.\d+)?\b", "TIME"), (r"[0-9a-f]{12,64}", "ID"),
+CHANGES = ((r"\d{4}-\d\d-\d\d(?:[T ]\d\d[:.]\d\d(?:[:.]\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?", "TIME"), (r"\b\d{10}(?:\.\d+)?\b", "TIME"), (r"\b\d\d:\d\d\b", "TIME"), (r"[0-9a-f]{12,64}", "ID"),
            (r'("(?:pid|took|seconds|free|used)": )[\d.]+', r"\1N"))
 
 
@@ -82,15 +82,15 @@ class Asked:
         return self.loom_(*args, answer=answer, TEST_TERMINAL="1", TEST_PERSON="1", **env)
 
     def state(self) -> dict:
-        """Every file as it is now, but for git's own ones and compiled Python. Branches are listed apart."""
-        out = {}
+        """Every file as it is now, but for git's own ones, compiled Python and the stand-in programs. Branches are listed apart."""
+        out: dict[str, list[str]] = {}               # two files may differ only in their random names
         for p in sorted(self.top.rglob("*")):
             rel = p.relative_to(self.top).as_posix()
-            if p.is_file() and not re.search(r"(^|/)(\.git|__pycache__|pycache)(/|$)|(^|/)(ssh-log|usage|calls)$", rel):
-                out[plain(rel)] = plain(p.read_bytes().decode("utf-8", "replace"))
+            if p.is_file() and not re.search(r"(^|/)(\.git|__pycache__|pycache)(/|$)|(^|/)(ssh-log|usage|calls)$|^bin/", rel):
+                out.setdefault(plain(rel), []).append(plain(p.read_bytes().decode("utf-8", "replace")))
             elif p.name == ".git" and p.is_dir():
-                out[plain(rel)] = plain(sh("git for-each-ref --format='%(refname)'; git status --porcelain", p.parent))
-        return out
+                out[plain(rel)] = [plain(sh("git for-each-ref --format='%(refname)'; git status --porcelain", p.parent))]
+        return {k: sorted(v) for k, v in out.items()}
 
     def keep(self) -> Path:
         d = Path(self.enterContext(quick.tempfile.TemporaryDirectory())) / "kept"
@@ -117,8 +117,7 @@ class Asked:
             r = self.person(*self.typed(words), SECOND_RUNS[words][1], answer="\n" * 9)
             done = self.state()
             self.assertEqual(r.returncode, 0, r.stdout)
-            if words != "settings secrets try":             # the stand-in can't be tried, and only the output says so
-                self.assertNotEqual(done, was, r.stdout)
+            self.assertNotEqual(done, was, r.stdout)
             second = r.stdout
             self.back(kept)
             r = self.person(*self.typed(words), answer="y\n" + "\n" * 9)
@@ -176,7 +175,7 @@ class ComputerTests(Asked, LoomTestCase):
         super().setUp()
         (self.base / "ctl").mkdir()
         fake_scheduler(quick.bin_of(self.env), self.base / "ctl")
-        quick.fake_bin(quick.bin_of(self.env), "codex", 'echo "9.9.9"')         # it tells nothing of a plan, so its trial ends before a Session
+        quick.fake_bin(quick.bin_of(self.env), "codex", 'echo "9.9.9"')         # a trial of it is over at once, and unclear
         (self.repo / ".env").write_text("TOKEN=made-up\n")
         (self.repo / ".gitignore").write_text(".env\n")
 
@@ -211,6 +210,22 @@ class CopyTests(Asked, LendCase):
 
 class MoveTests(Asked, SpoolCase):
     COVERS = ("copies move",)
+
+    def test_in_a_real_terminal(self):
+        out = self.tty("copies", "move", "--to", "mini", answers="n\n")
+        self.assertIn(f"Move the project there? {ASKED}", out)
+        self.assertIn("Nothing was changed.", out)
+        self.assertFalse(self.there.exists())
+        self.tty("copies", "move", "--to", "mini", answers="y\n\n")
+        self.assertTrue(self.there.exists())
+
+    def test_nothing_is_asked_while_something_stands_in_the_way(self):
+        (self.repo / ".git" / "MERGE_HEAD").write_text(sh("git rev-parse HEAD", self.repo))
+        r = self.person("copies", "move", "--to", "mini", answer="y\n\n")
+        self.assertIn("before this Move can run:", r.stdout)
+        self.assertNotIn(ASKED, r.stdout)
+        self.assertIn("--go", r.stdout)
+        self.assertFalse(self.there.exists())
 
 
 class JoinTests(Asked, RejoinCase):

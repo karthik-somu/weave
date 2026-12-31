@@ -628,22 +628,27 @@ class Offer:
             self.line = ""
         self.out.flush()
 
+    def _second(self) -> tuple[str, str]:
+        """What was kept back: the text before the second run's name, and that name."""
+        at = max((m.start() for m in LEADS.finditer(self.end)), default=len(self.end))
+        return self.end[:at], self.end[at:]
+
     @property
     def flag(self) -> str:
         """"yes", "go", or "" when nothing is offered: there is nothing to change, or something has to be settled first."""
-        m = re.search(r" --(yes|go)\b", self.end)
+        m = re.search(r" --(yes|go)\b", self._second()[1])
         return m[1] if m and not self.not_yet else ""
 
     def question(self) -> str:
         """Of the row that fits the second run best."""
-        have = {*re.findall(r"[\w-]+", self.end)}
+        have = {*re.findall(r"[\w-]+", self._second()[1])}
         return max((r for r in TABLE if r.question and {*r.old.split()} <= have), key=lambda r: len(r.old.split()), default=Row("", "", "", "")).question
 
     def finish(self) -> str:
         """Print what was kept back, and return the question to ask, or "". With a question, the second run isn't named."""
         ask, text = self.question() if self.flag else "", self.end + self.line
         if ask:
-            text = re.sub(r"Nothing has (changed|started)\. ?", "", text[:LEADS.search(text).start()]).rstrip()
+            text = re.sub(r"Nothing has (changed|started)\. ?", "", self._second()[0]).rstrip()
             text += "\n" if text else ""
         self.out.write(text)
         self.out.flush()
