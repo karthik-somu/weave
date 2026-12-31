@@ -122,6 +122,21 @@ class NewsTests(unittest.TestCase):
         )
         self.assertEqual(out, ["shop: needs you — Fix checkout"])
 
+    def test_news_without_a_time_is_made_once(self):
+        # The caller tells the same problem at every step, with no id and no time: held from the first call, then sent once.
+        ev = [{"kind": "stopped", "project": "shop"}]
+        told, state = [], None
+        for minute in range(0, 20):
+            msgs, state = news.decide(ev, now=DAY + dt.timedelta(minutes=minute), state=state, quiet="off")
+            told += [(minute, msg) for msg in msgs]
+        self.assertEqual(told, [(5, "shop: stopped")])
+
+        # An empty `at` beside a real `ts` is no time of its own.
+        ends = [{"ev": "queue-end", "at": None, "ts": f"2026-06-10T1{h}:00:00Z", "data": {"reason": "every Ticket in the Queue is done"}}
+                for h in (2, 3)]
+        msgs, _ = news.decide(ends, now=DAY + dt.timedelta(hours=2), quiet="off", project="shop")
+        self.assertEqual(msgs, ["shop: finished", "shop: finished"])
+
     def test_nothing_private(self):
         # Everything an event, a reason or a question carries beside the title stays on this computer.
         leaks = {

@@ -96,6 +96,11 @@ def _timestamp(value, fallback: float = 0.0, tz=None) -> float:
     return _to_datetime(value, tz=tz).timestamp()
 
 
+def _recorded_at(event: dict):
+    """The event's own time as it was written, or None."""
+    return next((event[name] for name in ("at", "ts") if event.get(name) not in (None, "")), None)
+
+
 def _classify(event: dict) -> str | None:
     raw_kind = str(event.get("kind") or "").strip().lower()
     if raw_kind:
@@ -120,13 +125,15 @@ def _classify(event: dict) -> str | None:
 
 
 def _item_key(event: dict, kind: str, project: str, title: str, at: float) -> str:
+    """What makes this news the same news. An event with neither an id nor a time is one piece of news, whenever it is told."""
     if event.get("id") is not None and str(event.get("id")).strip():
         return str(event["id"]).strip()
     ev = str(event.get("ev") or kind).strip().lower()
     ticket = str(event.get("ticket") or "").strip()
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
     detail = str(data.get("reason") or data.get("note") or event.get("reason") or "").strip()
-    return f"{kind}:{ev}:{at:.6f}:{project}:{ticket}:{detail or title}"
+    moment = "" if _recorded_at(event) is None else f"{at:.6f}"
+    return f"{kind}:{ev}:{moment}:{project}:{ticket}:{detail or title}"
 
 
 def _one_line(text) -> str:
@@ -186,7 +193,7 @@ def _normalize(event: dict, default_at: float, *, tz=None, default_project: str 
         return None
     project = _one_line(event.get("project")) or default_project
     title = _one_line(event.get("title"))
-    at = _timestamp(event.get("at", event.get("ts")), default_at, tz=tz)
+    at = _timestamp(_recorded_at(event), default_at, tz=tz)
     number = event.get("number") if kind == "needs_you" and _is_number(event.get("number")) else None
     return {
         "id": _item_key(event, kind, project, title, at),
@@ -289,7 +296,7 @@ def _unparked_times(
         if not ticket:
             continue
         project = _one_line(raw.get("project")) or default_project
-        at = _timestamp(raw.get("at", raw.get("ts")), default_at, tz=tz)
+        at = _timestamp(_recorded_at(raw), default_at, tz=tz)
         key = (project, ticket)
         if key not in out or at > out[key]:
             out[key] = at
@@ -356,6 +363,8 @@ def decide(
         if not item:
             continue
         held = pending_map.get(item["id"], {})
+        if held and _recorded_at(raw) is None:
+            item["at"] = held["at"]
         item["from_quiet"] = bool(held.get("from_quiet")) or in_quiet(item["at"], quiet=quiet, tz=tz)
         for name in ("title", "number"):
             item[name] = item[name] or held.get(name)
