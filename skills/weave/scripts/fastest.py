@@ -103,6 +103,16 @@ def _needed(needs: list[str], secrets: bool) -> str:
 
 # ---------------------------------------------------------------- is it free
 
+class _Once(outpost.Outpost):
+    """A paired computer that is asked once, however long it takes to answer: all it is judged by comes from that one answer."""
+    said: dict | None = None
+
+    def state(self, fresh: bool = False) -> dict:
+        if self.said is None:
+            self.said = super().state(fresh)
+        return self.said
+
+
 def _ask(loom, c: _Computer, kind: str, repo) -> tuple[str, str, float | None]:
     """("", "", None) when it is free; else ("off" or "busy", why, for how many seconds it has been at it, when known)."""
     if c.name == MA.MAIN:
@@ -117,7 +127,7 @@ def _ask(loom, c: _Computer, kind: str, repo) -> tuple[str, str, float | None]:
                     return "busy", "it runs a full test run", at
         return "", "", None
     if c.machine:
-        post = outpost.Outpost(loom, c.machine)
+        post = _Once(loom, c.machine)
         try:
             if why := post.down() or (post.cant(repo) if repo else ""):
                 return "off", why, None

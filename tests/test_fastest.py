@@ -274,6 +274,28 @@ class Known(Case):
         with self.assertRaises(Exception):
             self.rank("unpaired")
 
+    def test_a_slow_one_is_asked_once(self):
+        self.paired("alpha")
+        self.rank("alpha", "here")
+        real, now, reads = mail.Folder.read, [time.time()], []
+
+        def slow(seconds, fails):
+            def read(folder, *a):
+                reads.append(folder.place.name)
+                now[0] += seconds
+                if fails:
+                    raise mail.MailError("it took too long")
+                return real(folder, *a)
+            return read
+
+        with mock.patch.object(time, "time", lambda: now[0]):
+            for seconds, fails, gone, expected in ((outpost.FRESH + 1, False, 60, "alpha"), (20, True, 60, "alpha"), (20, True, 3600, "main")):
+                with self.subTest(seconds=seconds, fails=fails, gone=gone), mock.patch.object(mail.Folder, "read", slow(seconds, fails)):
+                    now[0] += gone
+                    reads.clear()
+                    self.assertEqual(expected, self.choose().computer)
+                    self.assertEqual(["mail-alpha"], reads)
+
 
 if __name__ == "__main__":
     unittest.main()
