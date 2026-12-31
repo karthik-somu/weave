@@ -12,6 +12,7 @@ Whoever changes this keeps to the following:
 - Each message counts once. Before an order changes anything, `orders.json` says that its message is dealt with and what is about to
   happen (`doing`). A step that breaks off leaves that there, and the next one compares it with the record: it does what is missing, or
   only writes down that it was done. Once `doing` holds what came of the order (`why` and `say`), the order itself isn't tried again.
+  When another account is linked meanwhile (`replaced`), only what was already changed is finished, and nobody is told.
 - `orders.json` and `numbers.json` lie beside the bot's token, outside of every project. The account's number is there and nowhere else: not
   in an event, a printed line or an error.
 - One program at a time reads the bot's messages: while a linking waits for its code, `take` leaves them where they are.
@@ -27,6 +28,7 @@ import secrets
 import time
 from pathlib import Path
 
+import news
 import phone
 import system
 import textio as T
@@ -118,8 +120,9 @@ def _typed_by(update: dict) -> tuple[int, dict] | None:
 
 
 def _text(message: dict) -> str:
+    """What it says, with the line ends that textio.read gives back: a broken-off answer is found again by its text."""
     x = message.get("text")
-    return x.encode("utf-8", "replace").decode("utf-8").strip() if isinstance(x, str) else ""
+    return T.decode(x.encode("utf-8", "replace")).strip() if isinstance(x, str) else ""
 
 
 def _replied_to(message: dict, title) -> int | None:
@@ -144,11 +147,8 @@ def _has_title(rest: str, title: str) -> bool:
     """Whether the news goes on with this title, whole or cut short."""
     if not title or not rest.startswith(" — "):
         return False
-    shown = rest[3:]
-    if shown.startswith(title) and shown[len(title):][:2] in ("", "; "):
-        return True
-    cut, dots, _ = shown.partition("…")
-    return bool(dots) and len(cut) >= 3 and title.startswith(cut)
+    ways = [title, *(news._cut(title, n) for n in range(news.MIN_TITLE, len(title)))]
+    return any(rest[3:].startswith(x) and rest[3 + len(x):][:2] in ("", "; ") for x in ways)
 
 
 def _meant(message: dict, title=None) -> tuple[str, int | None, str]:
@@ -259,7 +259,7 @@ def link(address: str = phone.ADDRESS, now=time.time, sleep=time.sleep) -> str:
 def _link(address: str, now, sleep) -> str:
     st, came = _load(), []          # the numbers of what came during this linking. It begins without one, wherever Telegram's numbers are now
 
-    def news() -> tuple[list[tuple[int, dict]], str]:
+    def look() -> tuple[list[tuple[int, dict]], str]:
         """What came since the last call. Orders of the account linked until now are kept for `take`, in case it stays the linked one."""
         got, why = phone.read(came[-1] if came else 0, address)
         new = []
@@ -281,7 +281,7 @@ def _link(address: str, now, sleep) -> str:
 
     for _ in range(PAGES):                      # what was written before there was a code is no try at it
         had = len(came)
-        _, why = news()
+        _, why = look()
         if why:
             return why
         if len(came) == had:
@@ -291,7 +291,7 @@ def _link(address: str, now, sleep) -> str:
           f"weave takes orders from.\n\n    {code}\n\nWaiting for it. To stop, press Ctrl+C.", flush=True)
     while now() < end:
         sleep(min(2, max(end - now(), 0.1)))
-        new, why = news()
+        new, why = look()
         if now() >= end:                        # it may have come while Telegram was slow
             break
         for who, message in new:
@@ -299,6 +299,8 @@ def _link(address: str, now, sleep) -> str:
             if text.lower() == "/start":        # Telegram's own button sends it
                 continue
             if hmac.compare_digest(text.upper().encode(), code.encode()):
+                if who != st["account"]:        # what the account before had begun is only put on record, see _finish
+                    st["doing"] = {root: {**d, "replaced": True} for root, d in st["doing"].items()}
                 st.update(account=who, kept=[], seen={str(i): now() for i in came})      # what was written before counts no more
                 _save(st, now())
                 return ""
@@ -338,24 +340,24 @@ def _since(top, d: dict, *kinds: str) -> list[dict]:
     return [e.get("data") or {} for e in top.events()[0][d["base"]:] if e.get("ev") in kinds]
 
 
-def _status(top, api, d: dict, late: bool) -> tuple[str, str]:
-    return ("older than a day", "") if late else ("", _status_text(top))
+def _status(top, api, d: dict, no: str) -> tuple[str, str]:
+    return (no, "") if no else ("", _status_text(top))
 
 
-def _pause(top, api, d: dict, late: bool) -> tuple[str, str]:
+def _pause(top, api, d: dict, no: str) -> tuple[str, str]:
     if not any(e.get("reason") == FROM_PHONE for e in _since(top, d, "pause")):
-        if late:
-            return "older than a day", ""
+        if no:
+            return no, ""
         if top.paused():
             return "already paused", "It is paused already. To go on, send: resume"
         api.start_pause(top, FROM_PHONE)
     return "", "Paused: nothing new starts, and what runs now finishes. To go on, send: resume"
 
 
-def _resume(top, api, d: dict, late: bool) -> tuple[str, str]:
+def _resume(top, api, d: dict, no: str) -> tuple[str, str]:
     if not any(e.get("reason") == FROM_PHONE for e in _since(top, d, "resume")):
-        if late:
-            return "older than a day", ""
+        if no:
+            return no, ""
         if not (pause := top.paused()):
             return "not paused", "It isn't paused."
         found = len(api.resume_checks(top, pause))      # may ask other computers, so before the lock
@@ -368,7 +370,7 @@ def _resume(top, api, d: dict, late: bool) -> tuple[str, str]:
     return "", "Going on." + (f" Changed during the pause: {seen[0]}. Look at it on the computer." if seen and seen[0] else "")
 
 
-def _answer(top, api, d: dict, late: bool) -> tuple[str, str]:
+def _answer(top, api, d: dict, no: str) -> tuple[str, str]:
     q, number = d["question"], d["number"]
     gone = "not waiting", f"Question #{number} isn't waiting for an answer any more."
     rec, tid = top.whose(q["ticket"])
@@ -385,8 +387,8 @@ def _answer(top, api, d: dict, late: bool) -> tuple[str, str]:
                 t.set_field("State", "BLOCKED")
             if t.state != "BLOCKED" or t.get("snag") != q["snag"]:
                 return gone
-            if late:
-                return "older than a day", ""
+            if no:
+                return no, ""
             U.answer(rec, api, t, d["text"])
         else:
             body = f"## The user's answer\n\nAsked: {(U.PARKED.match(q['snag']) or {'text': ''})['text']}\n\n{d['text'].strip()}\n"
@@ -401,12 +403,14 @@ def _answer(top, api, d: dict, late: bool) -> tuple[str, str]:
 
 
 def _finish(top, api, st: dict, now: float, tell) -> None:
-    """Carry out the order that `doing` holds for this project, put it on record and tell the user."""
+    """Carry out the order that `doing` holds for this project, put it on record and tell the user. With a reason not to (`no`), a change
+    that a broken-off step has made stays and is put on record, and nothing is begun."""
     root = str(top.root)
     d = st["doing"][root]
     if "why" not in d:                          # else a step got this far and broke off: what came of it stays, whatever has changed since
+        no = "its account is no longer the linked one" if d.get("replaced") else "older than a day" if now - d["date"] > DAY else ""
         try:
-            d["why"], d["say"] = {"pause": _pause, "resume": _resume, "answer": _answer, "status": _status}[d["order"]](top, api, d, now - d["date"] > DAY)
+            d["why"], d["say"] = {"pause": _pause, "resume": _resume, "answer": _answer, "status": _status}[d["order"]](top, api, d, no)
         except api.LoomError as exc:            # its words may quote a file or a question, so Telegram doesn't get them
             d["why"], d["say"] = f"it didn't work: {exc}", "That didn't work. Look at it on the computer."
         _save(st, now)
@@ -414,7 +418,7 @@ def _finish(top, api, st: dict, now: float, tell) -> None:
         _record(top, d["order"], d["why"], key=d["key"], **({"question": d["number"]} if "number" in d else {}))
     del st["doing"][root]
     _save(st, now)
-    if d["say"]:
+    if d["say"] and not d.get("replaced"):
         tell(d["say"])
 
 

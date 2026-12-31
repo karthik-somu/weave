@@ -614,6 +614,101 @@ class PhoneOrderTests(RunCase):
                 self.assertEqual(len(self.events("queue-add")), queued + 1)
                 self.assertEqual(self.orders.questions(self.lm()), {})
 
+    def inside(self, telegram: StandIn, what: str, n: int = 1) -> None:
+        """A step that ends within an answer."""
+        p = subprocess.run([sys.executable, "-c", INSIDE, str(self.repo), telegram.address, what, str(n)], cwd=self.repo, stdin=subprocess.DEVNULL,
+                           capture_output=True, encoding="utf-8", timeout=120)
+        self.assertEqual(p.returncode, 9, p.stdout + p.stderr)
+
+    def test_a_break_within_an_answer_of_several_lines(self):
+        telegram = self.telegram()
+        self.linked(telegram)
+        for what, end in (("queue", "\r\n"), ("queue", "\r"), ("record", "\r\n")):
+            with self.subTest(what, end=end):
+                had, seen, queued = len(self.answers("auth/01")), len(self.record()), len(self.events("queue-add"))
+                telegram.write(f"#{self.ask('auth/01', 'Which lines?')} Line one{end}Line two")
+                self.inside(telegram, what)
+                self.take(telegram)
+                self.take(telegram)
+                self.assertEqual(self.answers("auth/01")[had:], ["Asked: Which lines?\n\nLine one\nLine two"])
+                self.assertEqual(self.record()[seen:], [("answer", True)])
+                self.assertEqual(len(self.events("queue-add")), queued + 1)
+
+    def test_another_account_does_not_carry_on_an_unfinished_order(self):
+        telegram = self.telegram()
+        accounts = [USER, STRANGER] * 4
+
+        def replaced(break_off) -> list[tuple[str, bool]]:
+            """What is on record once another account took the place of the one whose order broke off."""
+            seen, user = len(self.record()), accounts.pop(0)
+            self.linked(telegram, user)
+            break_off(user)
+            self.linked(telegram, accounts[0])
+            self.take(telegram)
+            self.take(telegram)
+            self.assertEqual(telegram.sent, [])
+            return self.record()[seen:]
+
+        def step(text: str, order: str, when: str):
+            def run(user: int) -> None:
+                telegram.write(text, user=user)
+                p = self.step(telegram, order, when)
+                out = p.communicate(timeout=120)[0]
+                self.assertEqual(p.returncode, 9, out)
+            return run
+
+        def answer(what: str):
+            def run(user: int) -> None:
+                telegram.write(f"#{self.ask('auth/01', 'Which name?')} Rename it", user=user)
+                self.inside(telegram, what)
+            return run
+
+        with self.subTest("before the change"):
+            self.assertEqual(replaced(step("pause", "pause", "before")), [("pause", False)])
+            self.assertFalse(self.paused(), "the replaced account's unfinished pause ran after a new account linked")
+        with self.subTest("before the reply"):
+            self.assertEqual(replaced(step("status", "phone-order", "before")), [("status", True)])
+        with self.subTest("after the change"):                      # it is made, so the record says so
+            self.assertEqual(replaced(step("pause", "pause", "after")), [("pause", True)])
+            self.assertTrue(self.paused())
+            self.loom("rethread", "--resume")
+        with self.subTest("a refusal without a date"):
+            def undated(user: int) -> None:
+                telegram.write("pause", user=user)
+                del telegram.updates[-1]["message"]["date"]
+                out = self.step(telegram, "phone-order", "before").communicate(timeout=120)[0]
+                self.assertEqual(out, "")
+            self.assertEqual(replaced(undated), [("pause", False)])
+        with self.subTest("within an answer that is given"):        # what is left of it is done
+            queued = len(self.events("queue-add"))
+            self.assertEqual(replaced(answer("queue")), [("answer", True)])
+            self.assertEqual(len(self.events("queue-add")), queued + 1)
+        with self.subTest("within an answer that isn't given yet"):  # the question waits as before
+            self.assertEqual(replaced(answer("field")), [("answer", False)])
+            self.assertEqual((self.lm().ticket("auth/01").state, len(self.answers("auth/01"))), ("BLOCKED", 1))
+            self.number("auth/01")
+            self.loom("snag", "auth/01", "--answer", "-", stdin="ok")
+        with self.subTest("the same account once more"):
+            self.linked(telegram)
+            step("pause", "pause", "before")(USER)
+            self.linked(telegram)
+            self.take(telegram)
+            self.assertTrue(self.paused())
+
+    def test_a_reply_to_joined_news_with_a_very_short_title(self):
+        telegram = self.telegram()
+        self.linked(telegram)
+        one = self.lm().ticket("auth/01")
+        one.path.write_text(one.text.replace(one.title, "Go to bed", 1), encoding="utf-8")
+        self.assertEqual(self.lm().ticket("auth/01").title, "Go to bed")
+        for shown, taken in (("Go…", True), ("Go t…; finished", True), ("G…", False), ("Go… on", False)):
+            with self.subTest(shown):
+                had, n = len(self.answers("auth/01")), self.ask("auth/01", "Which one?")
+                self.take(telegram, "Yes", reply_to_message={**self.told("auth/01"), "text": f"proj: stopped — Pay; question #{n} — {shown}"})
+                self.assertEqual(len(self.answers("auth/01")) - had, int(taken))
+                if not taken:
+                    self.loom("snag", "auth/01", "--answer", "-", stdin="ok")
+
     def test_a_linking_that_fails_keeps_the_linked_account_and_its_orders(self):
         telegram = self.telegram()
         self.linked(telegram)
