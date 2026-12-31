@@ -55,17 +55,16 @@ _TOKEN_PREFIX = re.compile(
     r"(?<![A-Za-z0-9_-])(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|AIza|AKIA|ASIA|npm_|pypi-|hf_|dop_v1_|eyJ)[A-Za-z0-9_.\-…]+",
 )
 _REDACTED_MARK = re.compile(r"\[redacted:[^\]]*\]", re.I)
-_WIN_PATH = re.compile(
-    r"(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|(?<![A-Za-z0-9_:])(?:\\\\|//)[A-Za-z0-9_.-]+[\\/])[^\"'()\[\]{}\r\n]*"
-)
+_OPEN_TO_CLOSE = {'"': '"', "'": "'", "(": ")", "[": "]", "{": "}"}
 _UNIX_ROOTS = (
     r"Users|home|etc|var|tmp|usr|opt|root|Volumes|private|Applications|Library|System|"
     r"mnt|media|srv|proc|sys|dev|bin|sbin|lib|boot|run"
 )
-_UNIX_PATH = re.compile(
-    r"(?<![A-Za-z0-9_./\\:-])"
-    r"(?:~[A-Za-z0-9_.-]*[\\/]|(?:\.\.?)[\\/]|/(?:(?:" + _UNIX_ROOTS + r")\b|[^/\s\"'()\[\]{}]+/))"
-    r"[^\"'()\[\]{}\r\n]*"
+_ABS_PATH_START = re.compile(
+    r"(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]"
+    r"|(?<![A-Za-z0-9_:])(?:\\\\|//)[A-Za-z0-9_.-]+[\\/]"
+    r"|(?<![A-Za-z0-9_./\\:-])(?:~[A-Za-z0-9_.-]*[\\/]|(?:\.\.?)[\\/]"
+    r"|/(?:(?:" + _UNIX_ROOTS + r")\b|[^/\s\"'()\[\]{}]+/)))"
 )
 _REL_BACKSLASH_PATH = re.compile(r"\b[\w.\-]+\\[\w.\-]+(?:\\[\w.\-]+)*")
 _REL_MULTI_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+){2,}")
@@ -202,6 +201,49 @@ def _item_key(event: dict, kind: str, project: str, title: str, at: float) -> st
     return f"{kind}:{ev}:{at:.6f}:{project}:{ticket}:{detail or title}"
 
 
+def _strip_abs_paths(text: str) -> str:
+    """Strip absolute/UNC/tilde/dot-relative paths, stopping at a matching closer only if opened by it."""
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        m = _ABS_PATH_START.search(text, pos)
+        if not m:
+            out.append(text[pos:])
+            break
+        start = m.start()
+        opener = text[start - 1] if start > pos and text[start - 1] in _OPEN_TO_CLOSE else None
+        closer = _OPEN_TO_CLOSE[opener] if opener else None
+        line_end = n
+        for nl in ("\r", "\n"):
+            idx = text.find(nl, m.end())
+            if idx != -1 and idx < line_end:
+                line_end = idx
+        if closer is None:
+            out.append(text[pos:start])
+            out.append(" ")
+            pos = line_end
+            continue
+        if opener == closer:
+            close_idx = text.find(closer, m.end(), line_end)
+        else:
+            depth = 1
+            close_idx = -1
+            for i in range(m.end(), line_end):
+                ch = text[i]
+                if ch == opener:
+                    depth += 1
+                elif ch == closer:
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = i
+                        break
+        out.append(text[pos : start - 1])
+        out.append(" ")
+        pos = close_idx + 1 if close_idx != -1 else line_end
+    return "".join(out)
+
+
 def _clean_text(text: str, *, strip_filenames: bool) -> str:
     if not text:
         return ""
@@ -221,8 +263,7 @@ def _clean_text(text: str, *, strip_filenames: bool) -> str:
     s = _REDACTOR.clean(s)
     s = _TOKEN_PREFIX.sub(" ", s)
     s = _REDACTED_MARK.sub(" ", s)
-    s = _WIN_PATH.sub(" ", s)
-    s = _UNIX_PATH.sub(" ", s)
+    s = _strip_abs_paths(s)
     s = _REL_BACKSLASH_PATH.sub(" ", s)
     s = _REL_MULTI_PATH.sub(" ", s)
     s = _REL_EXT_PATH.sub(" ", s)

@@ -230,6 +230,12 @@ class NewsTests(unittest.TestCase):
             ("Fix src/auth", "Fix", ("src/auth", "auth")),
             ("Makefile at src/Makefile", "Makefile at", ("src/Makefile",)),
             ("Edit //server/share/My Docs/x", "Edit", ("server", "share", "Docs")),
+            (r"Fix C:\Program Files (x86)\Acme Corp\keys", "Fix", ("Program", "x86", "Acme", "Corp", "keys")),
+            ("Delete /Users/Jane O'Brien/client list", "Delete", ("Jane", "Brien", "client", "list")),
+            ("Open /Users/jdoe/Projects (old)/Acme Merger/plan", "Open", ("jdoe", "Projects", "old", "Acme", "Merger", "plan")),
+            (r"Clean C:\Users\Jane Doe's files\tax", "Clean", ("Jane", "Doe", "'s", "files", "tax")),
+            ('Open "/Users/jdoe/Projects (old)/plan" later', "Open later", ("jdoe", "Projects", "old", "plan")),
+            ("Open (/Users/jdoe/Projects (old)/plan) later", "Open later", ("jdoe", "Projects", "old", "plan")),
         ]
         for idx, (raw_title, expected_keep, forbidden_parts) in enumerate(path_cases):
             ev = [{"id": f"path-{idx}", "kind": "stopped", "project": "shop", "title": raw_title, "at": DAY}]
