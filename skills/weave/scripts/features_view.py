@@ -101,9 +101,13 @@ def _visible_features(state: dict) -> tuple[list[dict], dict[str, str]]:
     return visible, home
 
 
-def _feature_state(f: dict, tix: dict[str, dict]) -> tuple[str, str, str]:
-    """Return (state_key, state_words, hex_color) for a Feature."""
-    ids = f.get("tickets") or []
+def _feature_state(f: dict, tix: dict[str, dict], home: dict[str, str]) -> tuple[str, str, str]:
+    """Return (state_key, state_words, hex_color) for a Feature, including joined Features' Tickets."""
+    slug = f.get("slug", "")
+    ids = list(f.get("tickets") or [])
+    for tid, t in tix.items():
+        if home.get(t.get("feature", "")) == slug and tid not in ids:
+            ids.append(tid)
     states = [tix[i]["state"] for i in ids if i in tix]
     if "BLOCKED" in states:
         key = "blocked"
@@ -280,7 +284,7 @@ def build(state: dict) -> dict:
         slug = f.get("slug", f"feature-{idx}")
         page = f.get("page") or {}
         title = str(page.get("title") or f.get("title") or slug)
-        st_key, st_label, color = _feature_state(f, tix)
+        st_key, st_label, color = _feature_state(f, tix, home)
         comps = _components_for(slug, f, owns_by, map_comps)
         items.append({
             "slug": slug,
