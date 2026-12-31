@@ -185,7 +185,7 @@ def sections(home: str, f: dict[str, str]) -> str:
                                                          wh=call(h, "weave-help")))
         return f"### {TITLES[h]} {{#harness-{h}}}\n\n{body.strip()}\n"
     yours = part(order[0]) if home in HARNESSES else \
-        f"weave has no section for {f['home']}. Pick the Harness you use: {nav}.\n"
+        f"weave has no section for {f['home']}. Pick the agent you use: {nav}.\n"
     rest = "\n".join(part(h) for h in (order[1:] if home in HARNESSES else HARNESSES))
     md = shared.replace("<!-- harness:yours -->", yours).replace("<!-- harness:others -->", rest) \
         .replace("<!-- harness:nav -->", nav)

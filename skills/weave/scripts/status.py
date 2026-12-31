@@ -48,6 +48,12 @@ def explain_words(text: str) -> str:
     return text.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n" if lines else text
 
 
+def snag_said(snag: str) -> str:
+    """A Ticket's `Snag` as a person reads it. The field itself stays as it is: older versions read it."""
+    m = re.match(r"Parked \((\w+)\): (.*?)(?: \(was [A-Z_]+\))?$", snag, re.S)
+    return f"waiting for your answer ({m[1]}): {m[2]}" if m else snag
+
+
 def build(state: dict, facts: dict) -> str:
     tix = state.get("tickets") or {}
     feats = [c for f in state.get("features") or [] for c in f.get("changes") or [f]]      # a row for each Change (ADR-0045)
@@ -126,7 +132,7 @@ def build(state: dict, facts: dict) -> str:
     out.append("")
 
     out += ["## Blockers and decisions", ""]
-    blk = [f"- {t['id']} {t['state'].lower()}: {t.get('snag') or 'see events'}" for t in tix.values()
+    blk = [f"- {t['id']} {t['state'].lower()}: {snag_said(t.get('snag') or 'see events')}" for t in tix.values()
            if t["state"] in ("BLOCKED", "PAUSED")]
     gates = [n for n in nxt if n.startswith("human:")]
     dec = state.get("waiting_decisions") or []

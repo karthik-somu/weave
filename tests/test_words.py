@@ -1,0 +1,167 @@
+"""v0.34, section 5: nothing old is left in what a person reads, in any module that v0.33 had, and each thing has one word."""
+from __future__ import annotations
+
+import re
+import unittest
+
+import quick  # noqa: F401  first: it decides where compiled files go
+import test_spool
+from test_treadle import QueueCase
+from test_treadle import KEYS, OLD_WORDS, printed
+
+import allowance
+import loom as L
+import names
+import status
+
+# What v0.33 had in skills/weave/scripts. The modules that v0.34 adds are put on this list by v0-34-finish/05.
+MODULES = """acp allowance areas blocks breaking changes cited copies creel draft errand external guard harness helper hidden hubs install
+leads lend lenses limits live loom machines mail mark mend migrate models motif nodes on_linux on_mac on_unix on_windows outpost picture ply
+probe pulls redact rehome rejoin rejoin_build rejoin_diff runtime selvage share_out shown spool spool_far status switch system tapestry textio
+treadle unattended unravel weft welcome workspace wtsetup""".split()
+
+# (module, part of the text): why it may still name an old command
+MAY_NAME = {
+    ("areas", "`loom mend` writes this file."): "the head of a generated CHANGELOG.md, compared byte for byte, also by older versions",
+    ("loom", "loom {}"): "the Ticket's `Planned with` field, which older versions read",
+    ("unattended", "loom {}"): "the same field",
+}
+# (module, words of a command that is put together): why they are not a command of weave's table
+MAY_BUILD = {
+    ("harness", ("thread", "list", "--json")): "T3 Code's own `t3 thread list`",
+    ("harness", ("thread", "show", "--json")): "T3 Code's own `t3 thread show`",
+    ("shown", ("watch",)): "the choices of shown.py's own command line, which only weave starts",
+}
+# (module, part of the text): why it may still say an old word. Only that part is excused, not the text round it.
+CONFIG = "a key or a table of config.toml"
+BRIEF = "a line of a brief, which an agent reads"
+MAY_SAY = {
+    ("areas", "(not in this repo or hub)"): "a line of a generated INDEX.md, compared byte for byte, also by older versions",
+    ("draft", "  hub  (this folder)"): "the repo's identifier in a group of repos, as a Ticket's `Repo` field writes it",
+    ("draft", " (hub)"): "the same identifier in the drawing",
+    ("harness", "usage: harness.py herdr-launch"): "a script's file name",
+    ("loom", 'hosts = ["'): CONFIG,
+    ("loom", "[harness."): CONFIG,
+    ("loom", "harnesses = "): CONFIG,
+    ("loom", ".harness.<name>]"): CONFIG,
+    ("loom", "[harness.*]"): CONFIG,
+    ("loom", "\\s*harness\\s*="): "matches an old config.toml key",
+    ("loom", "harness.{}"): CONFIG,
+    ("loom", "{harness}"): "a hole in the config template",
+    ("loom", "old top-level `harness`"): "names the old config.toml key that was moved",
+    ("loom", "top-level `harness`"): "a comment in config.toml naming that key",
+    ("loom", "old `harness` and [models.*]"): "names the old config.toml key",
+    ("loom", 'ssh = "user@host"'): "an SSH address",
+    ("loom", "brief/hub"): "a folder's name",
+    ("loom", "**Harness:**"): "a field of the Ticket file",
+    ("loom", "(the hub's own files, at "): BRIEF,
+    ("loom", "- Repo: hub"): BRIEF,
+    ("loom", "Weave state stays in the hub"): BRIEF,
+    ("loom", "- Harness: "): BRIEF,
+    ("loom", "if your Harness doesn't show"): BRIEF,
+    ("loom", "files of the Hub, which isn't on this computer"): BRIEF,
+    ("loom", "- Hub files your Ticket names:"): BRIEF,
+    ("leads", "as hub/CODE"): "what a person types: the identifier of the group's own place",
+    ("hubs", 'settings = "hub"'): CONFIG,
+    ("status", r"Parked \("): "reads the stored `Snag` field to say it in the new words",
+    ("tapestry", r"/^Parked \("): "the same in the page's script",
+    ("runtime", "both publish host port "): "a network port of Docker's host",
+    ("status", "Host ports"): "the same",
+    ("tapestry", "Host ports"): "the same",
+    ("tapestry", "HOST"): "a name in the page's script",
+    ("tapestry", ".harness"): "a field of the record that the page's script reads",
+    ("spool", "host key verification failed"): "what ssh prints, which weave looks for",
+    ("spool", "host key yet"): "ssh's own name for it",
+    ("unattended", r"^Parked \("): "the Ticket's `Snag` field, which older versions read",
+    ("unattended", "Parked ({}): {} (was {})"): "writes that field",
+    ("unattended", "parked: {}"): "the reason of the event that news.py reads",
+    ("welcome", "harness-{}"): "an anchor of the Start here page, which its texts link to",
+    ("welcome", "#start:harness-{}"): "the same anchor",
+    ("welcome", "{#harness-{}}"): "the same anchor",
+    ("welcome", "<!-- harness:"): "a mark in reference/welcome that is filled in",
+    ("welcome", "`[run] hosts`"): CONFIG,
+}
+OLD = "|".join(map(re.escape, sorted(names.OLD - {"help", "update", "unravel"})))
+RENAMED = "|".join(sorted({r.old.split()[0] for r in names.TABLE if r.old and r.words and r.old.split()[0] != r.words.split()[0]}))
+OLD_COMMAND = re.compile(rf"\bloom(?:\.py)? +(?:(?:{OLD})\b(?!\.py)|\{{\}})|\bweave +(?:{RENAMED})\b(?=[^a-z]*(?:`|--|$))")
+QUOTED = re.compile(r"(?:`|→ *|&& *|\brun +)weave +([a-z][a-z-]*(?: +[a-z][a-z-]*){0,2})")
+
+# the seven words of section 5 of docs/proposals/v0-34.md, each with what stands beside it
+WORDS = {
+    "agent": "the AI that does the work, such as Claude Code, Codex or Antigravity",
+    "app": "the window you see agents work in, such as T3 Code, Orca or herdr",
+    "group of repos": "one folder over several git repos that belong together",
+    "autorun": "weave works through approved work with nobody there",
+    "waiting for your review": "merged into the Feature branch already, and you can still reject it",
+    "waiting for your answer": "stopped at a question only you can answer; the rest goes on",
+    "plan limit": "what is left of your subscription until it resets",
+}
+
+
+def texts(module: str):
+    for line, text in printed(module):
+        if not (module == "loom" and text == L.HELP):     # never printed: v0.33's list of commands, which other tests read
+            yield line, text
+
+
+class WordsTests(unittest.TestCase):
+    def test_no_old_word_is_left(self):
+        commands = {r.words for r in names.rows() if r.words and not r.option and r.layer != names.CHAT} | {"unravel"}
+        firsts = {c.split()[0] for c in commands}
+        bad, used = [], set()
+
+        def excused(table, module, text):
+            found = [k for k in table if k[0] == module and k[1] in text]
+            used.update(found)
+            for _, part in sorted(found, key=lambda k: -len(k[1])):
+                text = text.replace(part, " ")
+            return text
+
+        for module in MODULES:
+            for line, text in texts(module):
+                rest = excused(MAY_NAME, module, text)
+                found = [m[0] for m in OLD_COMMAND.finditer(rest)]
+                for m in QUOTED.finditer(rest):          # a command in quotes is one of the table
+                    words = m[1].split()
+                    if not any(" ".join(words[:n]) in commands for n in (1, 2, 3)) and (words[0] in firsts | names.OLD or m[0].startswith("`")):
+                        found.append(f"weave {m[1]}")
+                if text not in KEYS and not re.fullmatch(r"[a-z0-9_.-]+", text):          # a name inside the code
+                    found += [m[0] for m in OLD_WORDS.finditer(excused(MAY_SAY, module, text))]
+                bad += [f"{module}.py:{line} {x!r} in {text[:160]!r}" for x in found]
+            for line, words in test_spool.built(module):
+                if words[0].startswith("weave "):        # written out whole, so it was read above
+                    continue
+                if (module, tuple(words)) in MAY_BUILD:
+                    used.add((module, tuple(words)))
+                elif words[0] in names.OLD or not test_spool.PlainWordsTests()._exists(words):
+                    bad.append(f"{module}.py:{line} builds {' '.join(words)!r}")
+        self.assertEqual(bad, [], "\n" + "\n".join(bad))
+        self.assertEqual({*MAY_NAME, *MAY_SAY, *MAY_BUILD} - used, set(), "an exception that nothing needs any more")
+
+
+class OneWordTests(QueueCase):
+    def test_one_word_one_meaning(self):
+        self.plan("Login form", "Session cookie", risk="high")
+        self.does(**{"auth/02 implementer": ["denied"]})
+        self.start()
+        summary = self.steps() + self.loom("treadle", "--stop") + self.loom("treadle")
+        said = {"help": self.loom("help") + self.loom("help", "--all"), "summary": summary,
+                "STATUS.md": (self.repo / ".orchestrator/STATUS.md").read_text(encoding="utf-8")}
+
+        # one table of the seven words: STATUS.md's and an autorun's say the same as section 5 of the proposal
+        self.assertEqual({word: meaning for word, _, meaning in status.PLAIN_WORDS}, WORDS)
+        self.assertEqual(allowance.PLAIN, WORDS)
+        for name, text in said.items():
+            self.assertEqual([m[0] for m in OLD_WORDS.finditer(text)], [], f"{name}:\n{text}")
+            self.assertIn("autorun", text, name)
+            self.assertIn(WORDS["autorun"], text, name)
+        for word in ("agent", "app", "group of repos", "plan limit"):
+            self.assertIn(word, said["help"])
+        for word in ("waiting for your review", "waiting for your answer"):
+            self.assertIn(f"{word}: {WORDS[word]}", said["STATUS.md"])
+            self.assertIn(word, said["STATUS.md"].split("## Task list")[1])
+        self.assertIn("permission): Bash", said["STATUS.md"].split("## Blockers and decisions")[1])
+        self.assertIn("Waiting for your review (the most blocking first):", summary)
+
+if __name__ == "__main__":
+    unittest.main()

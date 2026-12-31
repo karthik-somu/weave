@@ -531,7 +531,7 @@ def returns(loom) -> list[tuple[str, list[str]]]:
                 prs.pop(d["url"], None)
     merge = [f"{url}" + (f": {why}" if why else "") for url, (rec, d, why) in prs.items()
              if hubs.merged(rec.repo_named(d["repo"]).path if rec.ws and not rec.split else rec.root, d["branch"], d["base"])[0] not in ("here", "remote")]
-    out = [("Reviews waiting (the most blocking first)", [r[2] for r in sorted(review)]), ("Questions", ask),
+    out = [("Waiting for your review (the most blocking first)", [r[2] for r in sorted(review)]), ("Waiting for your answer", ask),
            ("Permissions that were denied", denied), ("Finished Features to merge", merge),
            ("Suggested Tickets (nothing is built until you say yes)", faults), ("Kept out of the Queue", holds), (DEFAULTS, took)]
     return [(h, xs) for h, xs in out if xs]

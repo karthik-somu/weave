@@ -21,7 +21,7 @@ PAGE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Weave Tapestry</title>
+<title>Weave dashboard</title>
 <style>
 :root {
   --bg: #f7f6f3; --panel: #ffffff; --ink: #1d1c1a; --muted: #6b6862; --line: #e3e0da;
@@ -203,8 +203,8 @@ const ago = ts => { if(!ts) return "never"; const s=(Date.now()-Date.parse(ts))/
 
 let SEL = null, SELNODE = null, SELSVC = null, ENV = "", ENVD = null, SPLIT = false;
 const TABS = {
-  start() { return S.welcome ? `<div class="card welcome">${S.welcome}</div>` : `<div class="card">Run <code>loom welcome</code> to build the Start here page.</div>`; },
-  tasks() { return taskCard(S.tasks || [], (S.repo_tasks || []).length ? "The Hub's own" : "Task list") + (S.repo_tasks || []).map(r => taskCard(r.tasks, r.name)).join("")
+  start() { return S.welcome ? `<div class="card welcome">${S.welcome}</div>` : `<div class="card">Run <code>weave help --open</code> to build the Start here page.</div>`; },
+  tasks() { return taskCard(S.tasks || [], (S.repo_tasks || []).length ? "The group of repos' own" : "Task list") + (S.repo_tasks || []).map(r => taskCard(r.tasks, r.name)).join("")
     + `<p class="muted">Only you close a task of yours, in a terminal of your own. An agent's closes when its Ticket is merged. <code>/weave tasks</code> goes through yours and the shared ones to see what an agent could do.</p>`; },
   map() {
     const fv = S.features_view;
@@ -229,7 +229,7 @@ const TABS = {
         ${f.proof_step ? `<p class="muted">${esc(f.proof_step)}</p>` : ""}
         <table><tr><th>Ticket</th><th>State</th><th>Size</th><th>Risk</th><th>Proof</th><th>Blocked by</th></tr>
         ${ts.map(t => `<tr><td><code>${t.id}</code> ${esc(t.title)}${t.repo ? ` <span class="muted">· ${esc(t.repo)}</span>` : ""}</td><td>${pill(t.state)}</td><td>${t.size||"?"}</td><td>${t.risk||"?"}</td><td>${pmark(t) || '<span class="muted">none</span>'}</td><td>${t.deps.map(d=>`<code>${d}</code>`).join(" ")||'<span class="muted">none</span>'}</td></tr>`).join("")}
-        </table>${blocked.map(t => `<p class="bad">⚠ ${t.id}: ${esc(t.snag)}</p>`).join("")}</div>`;
+        </table>${blocked.map(t => `<p class="bad">⚠ ${t.id}: ${esc((t.snag||"").replace(/^Parked \((\w+)\): (.*?)(?: \(was [A-Z_]+\))?$/s, "waiting for your answer ($1): $2"))}</p>`).join("")}</div>`;
     }
     h = hubPanel() + h;
     const P = S.progress;
@@ -252,7 +252,7 @@ const TABS = {
           <td>${esc(t.type)}</td><td>${t.deps.map(d => `<code>${esc(d.split("#")[1])}</code>`).join(" ") || '<span class="muted">none</span>'}</td></tr>`).join("")}
         </table>${x.counts.done ? `<details><summary class="muted">${x.counts.done} done</summary><ul>${x.tickets.filter(t => t.bucket === "done").map(t => `<li><code>${esc(t.num)}</code> ${esc(t.title)}</li>`).join("")}</ul></details>` : ""}</div>`;
     }
-    if (HYG(null).length) h += `<div class="card"><b>Hub docs</b> <span class="muted">· <code>docs/agents/</code> · read-only</span>${hygList(HYG(null))}</div>`;
+    if (HYG(null).length) h += `<div class="card"><b>Agent docs</b> <span class="muted">· <code>docs/agents/</code> · read-only</span>${hygList(HYG(null))}</div>`;
     if (!T.length && !P && !EXT().length && !S.records) h += `<p class="muted">No plans yet. Plan with <code>/weave &lt;objective&gt;</code>.</p>`;
     return h;
   },
@@ -330,7 +330,7 @@ TABS.decisions = () => {
   const n = (fs, ...cs) => { const k = fs.filter(f => cs.includes(f.check)).length; return k ? `<span class="bad">${k}</span>` : "0"; };
   const row = e => `<tr><td><code>${esc(e.id)}</code></td><td>${esc(e.title)}</td><td>${xpill(e.open ? "open" : e.status || "no status", DCOL[e.status] || "var(--s-blocked)")}${e.retire ? ` <span class="muted">to be retired: ${esc(e.retire)}</span>` : ""}</td>
     <td>${esc(e.date)}</td><td>${[e.replaces.length ? "replaces " + e.replaces.join(", ") : "", e.by.length ? "replaced by " + e.by.join(", ") : ""].filter(Boolean).map(esc).join("; ")}</td><td><code>${esc(e.at)}</code></td></tr>`;
-  return (W.length ? `<div class="card" style="border-left:4px solid var(--s-ready)"><b>${W.length} Decision${W.length > 1 ? "s" : ""} waiting for you.</b> Tell the agent which to accept (it runs <code>loom weft --accept &lt;id&gt;…</code>), or set the status in the file yourself.
+  return (W.length ? `<div class="card" style="border-left:4px solid var(--s-ready)"><b>${W.length} Decision${W.length > 1 ? "s" : ""} waiting for you.</b> Tell the agent which to accept (it runs <code>weave review decisions --accept &lt;id&gt;…</code>), or set the status in the file yourself.
       <ul>${W.map(d => `<li><code>${esc(d.id)}</code> ${esc(d.title)} <span class="muted">· ${d.retire ? "to be retired: " + esc(d.retire) + " · " : ""}${esc(d.where)}</span></li>`).join("")}</ul></div>` : "")
     + A.map(a => { const fs = under(a), d = a.decisions; return `<div class="card"><h3 style="margin:0">${esc(a.name)} <code>${esc(a.code)}</code> <span class="muted" style="font-weight:400">${esc(a.kind)} · ${esc(a.path ? a.path + "/" : "./")}</span></h3>
       ${a.summary ? `<p class="muted">${esc(a.summary)}</p>` : ""}
@@ -376,7 +376,7 @@ const MCOL = {"done": "var(--s-integrated)", "in progress": "var(--s-progress)",
 const MBUCKET = {"done": "done", "in progress": "in progress", "next": "open", "later": "open", "blocked": "other"};
 const xpill = (label, c) => `<span class="pill" style="background:${c}">${esc(label)}</span>`;
 const EXT = () => S.external || [];
-/* v0.22 (ADR-0027): drift in trackers and hub docs; plan = an External plan's path, or null for docs/agents/ */
+/* v0.22 (ADR-0027): drift in trackers and agent docs; plan = an External plan's path, or null for docs/agents/ */
 const HYG = plan => (S.hygiene || []).filter(f => (f.plan || null) === plan);
 const hygList = fs => fs.length ? `<details><summary class="bad">${fs.length} hygiene finding${fs.length > 1 ? "s" : ""}</summary><ul>${fs.map(f =>
   `<li>${esc(f.check)} · <code>${esc(f.file)}${f.line ? ":" + f.line : ""}</code> · ${esc(f.what)}</li>`).join("")}</ul></details>` : "";
@@ -419,7 +419,7 @@ function externalBoard() {
         <div class="t">${esc(c.title)}</div><div class="muted">${esc(c.sub.length > 120 ? c.sub.slice(0, 119) + "…" : c.sub)}${c.extra ? `<br>${esc(c.extra)}` : ""}</div></div>`).join("")}
         ${b === "done" && cs.length > 12 ? `<p class="muted">…and ${cs.length - 12} more (see Roadmap)</p>` : ""}</div>`; }).join("")}</div>`;
 }
-/* v0.27 (ADR-0035): a Hub's repos and Hub tasks, or the Hub a repo is part of; read from each repo's record when written */
+/* v0.27 (ADR-0035): a group's repos and tasks across them, or the group a repo is part of; read from each repo's record when written */
 function seatText(x) { return `${x.area ? "Area " + esc(x.area) + ": " : ""}${esc(x.harness || "a Session")}${x.stopped ? ` <span class="bad">stopped</span>` : ` · active ${ago(x.beat)}`}`; }
 /* v0.27 (ADR-0036): the Coordinator, its Leads, and the Tickets under way below each */
 function leadTree() {
@@ -431,7 +431,7 @@ function leadTree() {
     : `<span class="bad">stopped</span>${x.stopped ? " · " + esc(x.stopped) : ""}`;
   const boss = (S.seats || []).find(s => !s.area);
   return `<div class="card"><b>Who is at work</b> <span class="muted">· ${L.on ? `${L.leads.filter(x => x.running).length} of at most ${L.max} Leads` : "Leads are turned off"}</span>
-    <ul><li><b>Coordinator</b> · the Hub <span class="muted">${boss ? seatText(boss) : "nobody now"}</span>
+    <ul><li><b>Coordinator</b> · the group of repos <span class="muted">${boss ? seatText(boss) : "nobody now"}</span>
       <ul>${L.leads.map(x => `<li><b>Lead of ${esc(x.place)}</b> · ${how(x)} <span class="muted">${[x.harness, x.model].filter(Boolean).map(esc).join(" · ")}</span>
         ${x.workers.length ? `<ul>${work(x.workers)}</ul>` : ""}</li>`).join("")}${work(L.workers)}</ul></li></ul></div>`;
 }
@@ -439,8 +439,8 @@ function hubPanel() {
   const R = S.records || [], K = (S.hub_tasks || []), U = S.under, N = S.hub_next || [];
   if (!R.length && !U) return "";
   let h = "";
-  if (U) h += `<div class="card">Part of the Hub <b>${esc(U.name)}</b> <span class="muted">as ${esc(U.as)} · <code>${esc(U.root)}</code></span></div>`;
-  if (R.length) h += `<div class="card"><b>Repos</b> <span class="muted">· each keeps its own Tickets and map</span>
+  if (U) h += `<div class="card">Part of the group of repos <b>${esc(U.name)}</b> <span class="muted">as ${esc(U.as)} · <code>${esc(U.root)}</code> · a group of repos is one folder over several git repos that belong together</span></div>`;
+  if (R.length) h += `<div class="card"><b>Group of repos</b> <span class="muted">· one folder over several git repos that belong together · each keeps its own Tickets and map</span>
     <table><tr><th>Repo</th><th>Tickets</th><th>Running</th><th>Managed by</th></tr>${R.map(r => r.missing
       ? `<tr><td><b>${esc(r.name)}</b> <code>${esc(r.path)}</code></td><td colspan="3" class="muted">no record yet</td></tr>`
       : `<tr><td><b>${esc(r.name)}</b> <code>${esc(r.path)}</code>${r.paused ? ' <span class="pill" style="background:var(--s-paused)">paused</span>' : ""}</td>
@@ -448,7 +448,7 @@ function hubPanel() {
         <td>${r.running.map(t => `<code>${esc(t.id)}</code> ${esc(t.title)}`).join("<br>") || '<span class="muted">none</span>'}</td>
         <td>${r.seats.map(seatText).join("<br>") || '<span class="muted">nobody now</span>'}</td></tr>`).join("")}</table></div>`;
   h += leadTree();
-  for (const t of K.filter(t => !t.closed)) h += `<div class="card"><b>${esc(t.title)}</b> <span class="muted">· Hub task ${esc(t.slug)}</span>
+  for (const t of K.filter(t => !t.closed)) h += `<div class="card"><b>${esc(t.title)}</b> <span class="muted">· task across repos ${esc(t.slug)}</span>
     <table><tr><th>Repo</th><th>Feature</th><th>After</th><th>Now</th></tr>${t.parts.map(p => `<tr><td>${esc(p.repo)}</td><td><code>${esc(p.feature)}</code></td>
       <td>${p.after.map(esc).join(", ") || '<span class="muted">none</span>'}</td><td>${p.done ? '<span class="ok">✓</span> ' : ""}${p.waits.length ? `waits for ${p.waits.map(esc).join(", ")} · ` : ""}${esc(p.words)}</td></tr>`).join("")}</table></div>`;
   if (N.length) h += `<div class="card next"><b>Next${U ? "" : " across the repos"}</b><ul>${N.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>`;
@@ -692,13 +692,13 @@ function freshLine(label, x) {
   if (!x) return "";
   const bits = [`${x.read} read by loom`].concat(x.cited ? [`${x.cited} cited from config lines`] : [], x.yours ? [`${x.yours} yours`] : [],
     x.stale ? [`<span class="bad">${x.stale} stale</span>`] : []);
-  return `<b>${label}</b> ${x.rows} rows (${bits.join(", ")}) · ${x.behind ? `<span class="bad">${x.behind} to re-read: run <code>loom mend</code> (free)</span>` : `<span class="ok">up to date</span>`}`;
+  return `<b>${label}</b> ${x.rows} rows (${bits.join(", ")}) · ${x.behind ? `<span class="bad">${x.behind} to re-read: run <code>weave refresh</code> (free)</span>` : `<span class="ok">up to date</span>`}`;
 }
 function runsHead() {
   const D = DEP(), F = D.fresh;
-  if (!D.nodes.length) return `<p class="muted">No Nodes yet. <code>loom draft</code> reads them for free from Dockerfiles, compose files, CI deploy jobs and environment variable names; you can also write rows in the Deployment and Runs on tables yourself.</p>`;
+  if (!D.nodes.length) return `<p class="muted">No Nodes yet. <code>weave map draw</code> reads them for free from Dockerfiles, compose files, CI deploy jobs and environment variable names; you can also write rows in the Deployment and Runs on tables yourself.</p>`;
   if (ENV && !D.envs.includes(ENV)) ENV = "";
-  const pass = F && F.pass && F.pass.files.length ? `<br><span class="muted">${F.pass.files.length} Terraform, Helm or Kubernetes files could add Nodes: one model pass, about ${Math.round(F.pass.tokens / 1000)}k tokens (<code>loom draft --nodes</code>, ask first).</span>` : "";
+  const pass = F && F.pass && F.pass.files.length ? `<br><span class="muted">${F.pass.files.length} Terraform, Helm or Kubernetes files could add Nodes: one model pass, about ${Math.round(F.pass.tokens / 1000)}k tokens (<code>weave map draw --nodes</code>, ask first).</span>` : "";
   return `<div class="mapctl">${D.envs.length ? `<label class="muted">Environment <select id="envsel" class="envsel"><option value="">every environment</option>${D.envs.map(e => `<option ${e === ENV ? "selected" : ""}>${esc(e)}</option>`).join("")}</select></label>` : `<span class="muted">One environment: the repo names none.</span>`}</div>
     <p class="muted" style="font-size:12px">${freshLine("Deployment", F && F.nodes)}<br>${freshLine("Runs on", F && F.runs_on)}${pass}</p>`;
 }
@@ -766,9 +766,9 @@ function deployView() {
   if (!D) return `<div class="card"><b>The Deployment picture is turned off.</b><p class="muted"><code>[lenses] deployment = "off"</code> in <code>.orchestrator/config.toml</code> switches off the Deployment and Runs on tables and this tab. Remove it to turn them on.</p></div>`;
   const P = PIC(), F = D.fresh || {};
   if (!P) {
-    const pass = F.pass && F.pass.files.length ? `<p>${F.pass.files.length} Terraform, Helm or Kubernetes files could add Nodes: <code>loom draft --nodes</code> is one model pass, about ${Math.round(F.pass.tokens / 1000)}k tokens (ask first).</p>` : `<p class="muted">For Terraform, Helm or Kubernetes, <code>loom draft --nodes</code> is the opt-in model pass (it costs tokens, so ask first).</p>`;
+    const pass = F.pass && F.pass.files.length ? `<p>${F.pass.files.length} Terraform, Helm or Kubernetes files could add Nodes: <code>weave map draw --nodes</code> is one model pass, about ${Math.round(F.pass.tokens / 1000)}k tokens (ask first).</p>` : `<p class="muted">For Terraform, Helm or Kubernetes, <code>weave map draw --nodes</code> is the opt-in model pass (it costs tokens, so ask first).</p>`;
     return `<div class="card"><b>No Deployment rows yet</b>, so there is no picture to draw.
-      <p>The Deployment table in <code>.orchestrator/weave-map.md</code> is empty. <code>loom draft</code> (or <code>loom mend</code>) reads Nodes for free from Dockerfiles, compose files, CI deploy jobs and the environment variable names a platform sets; you can also write rows in the Deployment and Runs on tables yourself.</p>${pass}</div>`;
+      <p>The Deployment table in <code>.orchestrator/weave-map.md</code> is empty. <code>weave map draw</code> (or <code>weave refresh</code>) reads Nodes for free from Dockerfiles, compose files, CI deploy jobs and the environment variable names a platform sets; you can also write rows in the Deployment and Runs on tables yourself.</p>${pass}</div>`;
   }
   if (ENVD === null || !(ENVD in P.pictures)) ENVD = P.default;
   const e = P.envs.find(x => x.env === ENVD) || {nodes: 0, components: 0};

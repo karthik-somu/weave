@@ -1496,7 +1496,7 @@ class Loom:
 
     def how_yes(self, feature: str) -> str:
         return (f"Show it to the user; they approve it with the Coordinator, or in a terminal of their own: "
-                + system.there(self.root, system.loom(self.script, "thread", feature, "--approve")))
+                + system.there(self.root, system.loom(self.script, "review", "plan", feature, "--approve")))
 
     def refuse_without_yes(self, t: Ticket) -> None:
         if (changed := self.waits_for_yes({t.id: t}).get(t.id)) is not None:
@@ -2347,7 +2347,7 @@ class Loom:
             elif t["state"] == "VERIFIED":
                 nxt.append(f"integrate: weave merge {t['id']}")
             elif t["state"] == "BLOCKED":
-                nxt.append(f"human: {t['id']} blocked: {t['snag'] or 'see events'}")
+                nxt.append(f"human: {t['id']} blocked: {ST.snag_said(t['snag'] or 'see events')}")
         if ids := [x["id"] for x in B.suggestions(self)]:
             nxt.append(f"human: suggested Tickets {', '.join(ids)}, faults found while reviewing → weave review found")
         for tid in self.frontier(tix):
@@ -7493,7 +7493,7 @@ def cmd_frame(loom: Loom, a) -> None:
         todo.append(f"hc gives no SSH target for {name} (added with --via?). loom moves code with git over SSH: if ssh reaches it, "
                     f"add `ssh = \"user@host\"` under [machine.{name}]; otherwise it can't take Tickets")
     elif not MA.ssh_ok(target):
-        todo.append(f"`ssh {target}` needs a password or fails without one: set up key login, so git can push there unattended")
+        todo.append(f"`ssh {target}` needs a password or fails without one: set up key login, so git can push there with nobody there")
     todo.append(f"sign in to each agent on {name} yourself; loom can't see whether you are")
     if not m.windows:
         todo.append(f"for GUI work, set these yourself: `labels = [\"computer-use\"]` under [machine.{name}], and `computer_use = true` "
@@ -9400,7 +9400,7 @@ def cmd_workspace(loom: Loom, a) -> None:
             except OSError:
                 raise LoomError(f"not moving anything: a program or a terminal has {src} open. Close what works in it, your agent's app too, then "
                                 "run this in a PowerShell opened elsewhere: " + system.from_elsewhere(loom.root, system.loom(
-                                    LOOM_PATH, "workspace", "plan", *paths, *(["--parent", a.parent] if a.parent else []), "--apply"))) from None
+                                    LOOM_PATH, "settings", "repos", "plan", *paths, *(["--parent", a.parent] if a.parent else []), "--apply"))) from None
     hub.mkdir(parents=True, exist_ok=True)
     for src, dest in plan["moves"]:
         shutil.move(src, dest)
@@ -9528,7 +9528,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--rule", metavar="KEY=VALUE"); g.add_argument("--step", action="store_true")
     p.add_argument("--root", metavar="DIR", help="with --step, which the timer runs: the project")
     p.add_argument("--until", metavar="TIME"); p.add_argument("--yes", action="store_true")
-    p.add_argument("--only", default="", metavar="HARNESS", help="with --start: the run uses this one alone")
+    p.add_argument("--only", default="", metavar="AGENT", help="with --start: the run uses this one alone")
     p.add_argument("--spend", type=float, metavar="USD", help="with --start: what the run may cost at most, once the subscriptions are used up")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan", "records"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
@@ -9551,7 +9551,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("guard")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--on", action="store_true", help="the lock, in your own Claude Code settings"); g.add_argument("--off", action="store_true")
-    g.add_argument("--paid", metavar="HARNESS", help="only when the user asked for it in the conversation"); g.add_argument("--unpaid", metavar="HARNESS")
+    g.add_argument("--paid", metavar="AGENT", help="only when the user asked for it in the conversation"); g.add_argument("--unpaid", metavar="AGENT")
     p.add_argument("--yes", action="store_true")
     p = sp.add_parser("limits"); p.add_argument("--sessions", metavar="N|auto", help="Sessions at once on this computer (1 or more, or auto)")
     p = sp.add_parser("frame"); p.add_argument("machine")
@@ -9563,7 +9563,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--join", metavar="PLACE"); g.add_argument("--also", metavar="PLACE"); g.add_argument("--leave", action="store_true")
     g.add_argument("--off", action="store_true"); g.add_argument("--on", action="store_true"); g.add_argument("--step", action="store_true")
-    g.add_argument("--watch", nargs="?", const="", metavar="TICKET", help="show an unattended Session of this computer live")
+    g.add_argument("--watch", nargs="?", const="", metavar="TICKET", help="show an autorun's Session on this computer live")
     p.add_argument("--app", choices=helper.APPS)
     p = sp.add_parser("wait"); p.add_argument("ids", nargs="+"); p.add_argument("--timeout", type=float, default=4 * 3600)
     sp.add_parser("mend")

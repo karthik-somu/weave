@@ -666,7 +666,7 @@ def add(loom, api, a) -> None:
         print(f"  kept out: {x}")
     print(("Next, once the Change that is being built is finished" if a.next else "At the end of the Queue") + ". The run's rules, end time and limits stay as they are.")
     if not a.yes:
-        return print(f"\nNothing has changed. On the user's yes: loom treadle --add {' '.join(a.features)}{' --next' if a.next else ''} --yes")
+        return print(f"\nNothing has changed. On the user's yes: weave autorun add {' '.join(a.features)}{' --next' if a.next else ''} --yes")
     with loom.lock():
         if not U.active(loom):
             raise api.LoomError("the run ended meanwhile; `weave autorun now` starts another")

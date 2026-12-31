@@ -435,7 +435,7 @@ def render(plan: Plan, show_cmd: bool = True, now: float | None = None) -> str:
 
     lines.append("Lending suits high plan limits or a larger API budget: several Sessions at once use up the limits of a plan faster.")
     if plan.assigns and show_cmd:
-        lines.append("Nothing has changed. To lend them all: loom lend --suggest --yes")
+        lines.append("Nothing has changed. To lend them all: weave copies lend --suggest --yes")
     elif not plan.assigns:
         lines.append("Nothing can be lent right now.")
     return "\n".join(lines)

@@ -42,7 +42,7 @@ STATE = ("allowances.json", "base-merge.json", "bin", "busy", "computer-id", "co
 TIMERS = ("queue", "helper", "secrets")
 PROGRAMS = ("weave", "loom")   # typed in a terminal, each starts loom.py (v0.34)
 MARK = "weave's installer made this; it starts: "      # how a program of weave's is told from anyone else's
-CALLS = """First command, in the Harness you use (open a repo there first):
+CALLS = """First command, in the agent you use (open a repo there first):
   Claude Code    /weave <objective>     (reads ~/.claude/skills)
   Codex          $weave <objective>     (type $ to mention a skill; reads ~/.agents/skills)
   OpenCode       @weave <objective>     (mention the skill by name; reads ~/.agents/skills)
@@ -349,10 +349,10 @@ def busy() -> str:
 
 def refuse_if_busy(what: str) -> None:
     if root := busy():
-        raise InstallError(f"an Unattended run goes on in {root}, so weave isn't {what} now. Wait until it is done, or end it there with `loom treadle --stop`")
+        raise InstallError(f"an autorun goes on in {root}, so weave isn't {what} now. Wait until it is done, or end it there with `weave autorun stop`")
     import helper
     if what_for := helper.at_work():
-        raise InstallError(f"this computer's Helper has {what_for} for your main computer, so weave isn't {what} now. Wait until it is done, or turn it off with `loom heddle --off`")
+        raise InstallError(f"this computer's Helper has {what_for} for your main computer, so weave isn't {what} now. Wait until it is done, or turn it off with `weave computers this off`")
 
 
 def missing() -> list[str]:
@@ -536,7 +536,7 @@ def uninstall(go: bool) -> None:
 def main(argv: list[str] | None = None) -> int:
     T.std()
     ap = argparse.ArgumentParser(prog="install", description="Install weave for this computer.")
-    ap.add_argument("dests", nargs="*", metavar="SKILLS-FOLDER", help="only these folders (default: every Harness's that is here)")
+    ap.add_argument("dests", nargs="*", metavar="SKILLS-FOLDER", help="only these folders (default: every agent's that is here)")
     ap.add_argument("--only", action="append", default=[], metavar="SKILL", help="only this skill, such as unravel")
     ap.add_argument("--clone", action="store_true", help="link to this checkout instead of copying it")
     ap.add_argument("--again", action="store_true", help=argparse.SUPPRESS)
