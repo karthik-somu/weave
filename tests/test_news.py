@@ -3,14 +3,29 @@ Run: python3 -m unittest discover -s tests -p "test_news.py"
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import os
+import time
 import unittest
+from unittest import mock
 
 import quick  # noqa: F401  (sets up empty home and puts scripts on sys.path)
 import news
 
 
 DAY = dt.datetime(2026, 6, 10, 12, 0, tzinfo=dt.timezone.utc)
+
+
+@contextlib.contextmanager
+def computer_in(zone: str):
+    """This computer's own time zone, for a while. Only where Python can change it (not on Windows)."""
+    try:
+        with mock.patch.dict(os.environ, {"TZ": zone}):
+            time.tzset()
+            yield
+    finally:
+        time.tzset()
 
 
 class NewsTests(unittest.TestCase):
@@ -373,6 +388,28 @@ class NewsTests(unittest.TestCase):
         self.assertNotIn("Alpha question", msgs[0])
         self.assertIn("beta", msgs[0])
         self.assertIn("Beta question", msgs[0])
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "this computer's time zone can't be changed for a test")
+    def test_quiet_hours_are_in_this_computers_time(self):
+        def epoch(text: str) -> float:
+            return dt.datetime.fromisoformat(text).timestamp()
+
+        with computer_in("Europe/Berlin"):
+            # 21:30Z is 23:30 here in June. Every way to write that moment gives the same answer.
+            for late in ("2026-06-10T21:30:00Z", "2026-06-10T17:30:00-04:00", "2026-06-10T23:30:00", epoch("2026-06-10T21:30:00+00:00"),
+                         dt.datetime(2026, 6, 10, 21, 30, tzinfo=dt.timezone.utc)):
+                self.assertTrue(news.in_quiet(late), late)
+            # 05:30Z is 07:30 here in June and 06:30 in January, whatever today's date is.
+            for summer in ("2026-06-10T05:30:00Z", epoch("2026-06-10T05:30:00+00:00")):
+                self.assertFalse(news.in_quiet(summer), summer)
+            for winter in ("2026-01-10T05:30:00Z", epoch("2026-01-10T05:30:00+00:00")):
+                self.assertTrue(news.in_quiet(winter), winter)
+
+            ev = [{"id": "z1", "kind": "finished", "project": "shop", "title": "Late", "at": "2026-06-10T21:20:00Z"}]
+            msgs, state = news.decide(ev, now="2026-06-10T21:30:00Z")
+            self.assertEqual(msgs, [])
+            msgs, _ = news.decide(ev, now="2026-06-11T05:00:00Z", state=state)
+            self.assertEqual(msgs, ["shop: finished — Late"])
 
     def test_question_has_its_number(self):
         # Explicit number on the question event

@@ -28,10 +28,8 @@ _FINISHED_REASON = "every ticket in the queue is done"
 _STOPPED_WORDS = ("fail", "error", "problem", "crash", "couldn't", "could not", "broke", "missing", "stopped because")
 
 
-def _resolve_tz(tz) -> dt.tzinfo:
-    if tz is None:
-        return dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
-    if isinstance(tz, dt.tzinfo):
+def _resolve_tz(tz) -> dt.tzinfo | None:
+    if tz is None or isinstance(tz, dt.tzinfo):
         return tz
     if isinstance(tz, str):
         zone = system.zone(tz)
@@ -42,19 +40,19 @@ def _resolve_tz(tz) -> dt.tzinfo:
 
 
 def _to_datetime(value, tz=None) -> dt.datetime:
-    zone = _resolve_tz(tz) if tz is not None else None
+    """The moment in the zone `tz`. Without one it is this computer's own time, by the rules of that date, not of today."""
+    zone = _resolve_tz(tz)
     if isinstance(value, (int, float)):
-        return dt.datetime.fromtimestamp(float(value), tz=zone or _resolve_tz(None))
-    if isinstance(value, dt.datetime):
-        if value.tzinfo is None:
-            return value.replace(tzinfo=zone or _resolve_tz(None))
-        return value.astimezone(zone) if zone is not None else value
-    if isinstance(value, str):
-        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            return parsed.replace(tzinfo=zone or _resolve_tz(None))
-        return parsed.astimezone(zone) if zone is not None else parsed
-    raise ValueError(f"unsupported time value: {value!r}")
+        moment = dt.datetime.fromtimestamp(float(value), tz=dt.timezone.utc)
+    elif isinstance(value, dt.datetime):
+        moment = value
+    elif isinstance(value, str):
+        moment = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    else:
+        raise ValueError(f"unsupported time value: {value!r}")
+    if moment.tzinfo is None and zone is not None:
+        return moment.replace(tzinfo=zone)
+    return moment.astimezone(zone)
 
 
 def parse_quiet(quiet: str | bool | None) -> tuple[int, int] | None:
