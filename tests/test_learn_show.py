@@ -123,7 +123,11 @@ class Numbers(Case):
         self.made(10, 9, model="opus")
         self.made(10, 5, model="sonnet")
         loom = L.Loom(root=root)
-        self.shown(loom)                  # the first look writes weave's own numbers and lock files
+        numbers = str(Path("home", ".weave", "learn")) + os.sep
+        others = lambda: {name: data for name, data in self.files().items() if not name.startswith(numbers)}
+        start = others()
+        self.shown(loom)                  # the first look writes weave's own numbers and lock files, and nothing else
+        self.assertEqual(start, others())
         before = self.files()
         out = self.shown(loom)
         self.assertEqual(before, self.files())
