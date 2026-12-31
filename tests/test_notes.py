@@ -218,7 +218,7 @@ class HostTestCase(NoteTestCase):
         fake_bin(self.bin, "hermes")
         self.env["CLAUDECODE"] = "1"
         p = self.repo / ".orchestrator" / "config.toml"
-        p.write_text(re.sub(r"(?ms)^# Harness profiles.*", "", p.read_text()) + PROFILES)
+        p.write_text(re.sub(r"(?ms)^# Agent profiles.*", "", p.read_text()) + PROFILES)
         self.calls = self.base / "calls"
         self.ticket("auth", 1, "Login form")
         self.loom("thread", "auth", "--approve")

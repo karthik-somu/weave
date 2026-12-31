@@ -264,8 +264,8 @@ def fits(p: Profile, size: str, reading: int, cfg: dict, home: str) -> tuple[boo
     need = room_for(size, cfg)
     if not p.context:
         if p.name == home:
-            return True, "context unknown (the Home Harness is assumed to fit, as before v0.13)"
-        return False, "context unknown: set `context` in its profile, or run `loom rethread` to look it up"
+            return True, "context unknown (the home agent is assumed to fit, as before v0.13)"
+        return False, "context unknown: set `context` in its profile, or run `weave recover` to look it up"
     free = p.context * 2 // 3 - p.overhead - reading
     if free < need:
         return False, f"{free // 1000}k free after overhead and reading; Size {size} needs {need // 1000}k"
@@ -294,7 +294,7 @@ def choose(profs: dict[str, Profile], cfg: dict, home: str, *, tier: str, size: 
     for n in names:
         p = profs.get(n)
         if not p:
-            why.append(f"{n}: no such Harness profile in config.toml")
+            why.append(f"{n}: no such agent profile in config.toml")
             continue
         if have is not None and n not in have:
             why.append(f"{n}: not installed there")
@@ -339,7 +339,7 @@ def choose(profs: dict[str, Profile], cfg: dict, home: str, *, tier: str, size: 
     best = sorted(ok, key=rank)[0]
     model = best.model(tier)
     if avoid_harness and best.name == avoid_harness:
-        why.append("no other Harness can take this role, so it runs on the Implementer's"
+        why.append("no other agent can take this role, so it runs on the Implementer's"
                    + ("; same model too" if model == avoid_model else "; another model"))
     return Choice(best, model, why)
 
@@ -446,7 +446,7 @@ def t3_open(p: Profile) -> str:
         if p.name == "claude-code" and guard.lock_state() == "on":
             return ""
     return "T3 Code would start it with full access: set its default permission to Auto in T3 Code's settings" + \
-        (", or put weave's lock on (`loom guard --on`)" if p.name == "claude-code" else "")
+        (", or put weave's lock on (`weave settings spending on`)" if p.name == "claude-code" else "")
 
 
 def t3_model(p: Profile, model: str) -> tuple[str, str]:
@@ -468,7 +468,7 @@ def pick_host(cfg: dict, p: Profile, environ: dict | None = None) -> tuple[str |
             notes.append(f"{p.name} isn't started in T3 Code. {why}")
             continue
         if h == "orca" and not host_cfg(cfg, "orca").get("allowed"):
-            notes.append("Orca is running but not set up for weave: ask the user, then `loom host orca --allow`")
+            notes.append("Orca is running but not set up for weave: ask the user, then `weave settings apps orca --allow`")
             continue
         if h == "orca" and (have := orca_agents()) is not None and host_id(h, p) not in have:
             continue   # this Orca can't launch that agent
@@ -993,7 +993,7 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
         return "unknown", ""
     if r.returncode != 0:
         gone = any(w in (r.stdout + r.stderr).lower() for w in ("no such", "not found", "unknown terminal", "no terminal"))
-        return ("ended", "the Host no longer has it") if gone else ("unknown", "")
+        return ("ended", "the app no longer has it") if gone else ("unknown", "")
     try:
         if route == "herdr":
             return herdr_state(d)
@@ -1112,7 +1112,7 @@ def can_send(route: str, ref: str, via: str = "") -> bool:
 def send_checkpoint(route: str, ref: str, via: str = "", line: str = CHECKPOINT_LINE) -> str:
     """Send the fixed checkpoint line to one Session. '' when the Host took it, else why not."""
     if not can_send(route, ref, via):
-        return "its Host can't deliver a message"
+        return "its app can't deliver a message"
     exe = host_bin(route)
     if not exe:
         return f"{HOSTS[route]['bin']} is not installed"

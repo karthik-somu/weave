@@ -286,7 +286,7 @@ class MigrateTests(AreaCase):
 class HubTests(WorkspaceCase):
     def test_a_child_with_no_code_gets_the_layout_only_on_a_yes(self):
         out = self.loom("warp", "--repo", "plan=northwind-plan")
-        self.assertIn("loom warp --decisions plan", out)
+        self.assertIn("weave settings project --decisions plan", out)
         self.assertNotIn("--decisions infra", out)
         self.assert_child_clean(self.plan)
         self.loom("warp", "--decisions", "plan")

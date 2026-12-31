@@ -149,7 +149,7 @@ class WarpTests(HubCase):
         self.assertNotIn("records", self.state())     # other repos' status is never kept
         self.assertNotIn("hub_tasks", self.state())
         out = self.loom("pattern", cwd=self.infra)
-        self.assertIn("part of the Hub hub", out)
+        self.assertIn("part of the group of repos hub", out)
         out = self.loom("pattern")
         self.assertIn("1 Feature, 0 of 1 Tickets integrated", out)
         self.assertIn("infra: 1 Ticket can go on", out)
@@ -158,7 +158,7 @@ class WarpTests(HubCase):
         web = self.hub / "web"
         git_init(web, {"a.txt": "a\n"})
         self.set_config('"infra" = "northwind-infra"', '"infra" = "northwind-infra", "web" = "web"')
-        self.assertIn("run `loom warp` in its Hub", self.loom("pattern", cwd=web, ok=False))
+        self.assertIn("run `weave settings project` in the folder over its group of repos", self.loom("pattern", cwd=web, ok=False))
         self.assertIn("record: web has none yet", self.loom("pattern"))
         self.assertIn("web: new record", self.loom("warp"))
         self.loom("pattern", cwd=web)
@@ -342,7 +342,7 @@ class ThreadTests(HubCase):
         self.put(self.hub, "x", 1, "Edge rules", "`northwind-infra/stacks/**`")
         out = self.loom("thread", "x", ok=False)
         self.assertIn("is in infra, which keeps its own Tickets", out)
-        self.assertIn("loom braid", out)
+        self.assertIn("weave across-repos", out)
         p = self.put(self.infra, "x", 1, "Edge rules", "`stacks/**`")
         p.write_text(p.read_text().replace("**Status:**", "**Repo:** plan\n\n**Status:**"))
         self.assertIn("each repo keeps its own Tickets", self.loom("thread", "x", ok=False, cwd=self.infra))
@@ -380,7 +380,7 @@ class BraidTests(HubCase):
         self.assertIn("0 of 2 parts merged", out)
         self.assertIn("waits for infra", out)
         self.assertIn("Launch it", self.loom("pattern", cwd=self.plan))
-        self.assertIn("changed in the Hub", self.loom("braid", "launch", "--close", cwd=self.plan, ok=False))
+        self.assertIn("changed in the folder over the group", self.loom("braid", "launch", "--close", cwd=self.plan, ok=False))
 
     def test_a_waiting_part_starts_nowhere_until_the_first_is_merged(self):
         self.assertNotIn("words/01", self.loom("shuttle", "--frontier", cwd=self.plan))
@@ -403,12 +403,12 @@ class BraidTests(HubCase):
         self.do(self.plan, "words/01", {"docs/words.md": "words\n"})
         self.merge(self.plan, "weave/words")
         self.loom("braid", "launch", "--check", "test -f go")
-        self.assertIn("close it → loom braid launch --close", self.loom("pattern"))
+        self.assertIn("close it → weave across-repos launch --close", self.loom("pattern"))
         self.assertIn("stays open", self.loom("braid", "launch", "--close", ok=False))
         (self.hub / "go").write_text("")
         self.assertIn("closed", self.loom("braid", "launch", "--close"))
         self.assertIn("**Status:** closed 20", (self.hub / ".orchestrator/tasks/launch.md").read_text())
-        self.assertIn("start a new Hub task", self.loom("braid", "launch", "--title", "x", ok=False))
+        self.assertIn("start a new task across repos", self.loom("braid", "launch", "--title", "x", ok=False))
 
     def test_the_user_can_say_a_part_is_merged(self):
         self.assertIn("still has open Tickets", self.loom("braid", "launch", "--merged", "infra", ok=False))
@@ -440,7 +440,7 @@ class BraidTests(HubCase):
         cmd = f"{system.join([sys.executable, Path(L.__file__).resolve()])} pattern > seen.txt"
         self.loom("braid", "launch", "--check", f"{cmd} & p=$!; (sleep 20; kill $p) 2>/dev/null & wait $p")
         self.assertIn("closed", self.loom("braid", "launch", "--close"))
-        self.assertIn("Hub tasks", (self.hub / "seen.txt").read_text())
+        self.assertIn("Tasks across repos", (self.hub / "seen.txt").read_text())
 
     def test_a_task_changed_while_its_checks_run_stays_open(self):
         self.finish_both()
@@ -453,7 +453,7 @@ class BraidTests(HubCase):
         self.assertIn("wait for each other", self.loom("braid", "launch", "--after", "infra=plan", ok=False))
         self.assertIn("wait for each other", self.loom("braid", "other", "--part", "infra=edge", "--part", "plan=words", "--after", "infra=plan", ok=False))
         self.assertFalse((self.hub / ".orchestrator/tasks/other.md").exists())
-        self.assertIn("with a repo of this Hub", self.loom("braid", "launch", "--part", "web=x", ok=False))
+        self.assertIn("with a repo of this group of repos", self.loom("braid", "launch", "--part", "web=x", ok=False))
 
     def test_text_and_order_survive_a_rewrite(self):
         self.loom("braid", "launch", "--about", "-", stdin="Why we do it.\n\nTwo lines.\n")
@@ -561,18 +561,18 @@ class PauseTests(HubCase):
         self.assertIn("aused", self.loom("shuttle", "edge/01", cwd=self.infra, ok=False))
         self.loom("shuttle", "words/01", cwd=self.plan)
         out = self.loom("tie")
-        self.assertIn("covers the Hub and plan, infra", out)
+        self.assertIn("covers the group's folder and plan, infra", out)
         self.assertIn("plan:words/01", out)
         out = self.loom("rethread", "--resume", cwd=self.infra)
-        self.assertIn("the whole Hub is still paused", out)
-        self.assertIn("whole Hub is paused", self.loom("shuttle", "edge/01", cwd=self.infra, ok=False))
+        self.assertIn("the whole group of repos is still paused", out)
+        self.assertIn("whole group of repos is paused", self.loom("shuttle", "edge/01", cwd=self.infra, ok=False))
         self.loom("tie", cwd=self.plan)
         out = self.loom("rethread", "--resume")
         self.assertIn("plan has a pause of its own", out)
         self.loom("shuttle", "edge/01", cwd=self.infra)
 
     def test_a_move_takes_the_whole_hub(self):
-        self.assertIn("a Move always takes the whole Hub", self.loom("spool", cwd=self.infra, ok=False))
+        self.assertIn("a Move always takes the whole group of repos", self.loom("spool", cwd=self.infra, ok=False))
         self.plan_in(self.infra, "edge", "Edge rules", "`stacks/edge/**`")
         self.loom("shuttle", "edge/01", cwd=self.infra)
         self.assertIn("infra:edge/01", self.loom("spool"))
@@ -886,7 +886,7 @@ class RehomeTests(WorkspaceCase):
     def test_a_hub_that_has_not_moved_says_nothing_new(self):
         out = self.loom("pattern")
         self.assertNotIn("each keeps its own record", out)
-        self.assertIn("`loom workspace records`", self.loom("braid", "x", "--part", "infra=y", ok=False))
+        self.assertIn("`weave settings repos records`", self.loom("braid", "x", "--part", "infra=y", ok=False))
 
 
 class OneStepTests(unittest.TestCase):

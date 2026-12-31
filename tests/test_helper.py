@@ -389,7 +389,7 @@ class WorkTests(Built):
         self.pair()
         self.does(t3=["silent"])
         out = self.build()
-        self.assertIn("Look at it in its Host", out)             # the user may go on with it there
+        self.assertIn("Look at it in its app", out)             # the user may go on with it there
         f = next((self.far / ".weave/helper/jobs").glob("*.json"))
         f.write_text(json.dumps({**json.loads(f.read_text()), "still": time.time() - helper.STOPPED - 1}))
         self.beats()
@@ -805,7 +805,7 @@ class AwayTests(Built):
     def test_it_is_parked_after_two_hours_and_goes_on_when_it_is_back(self):
         self.gone(2.1)
         out = self.loom("rethread")
-        self.assertIn("auth/01 is Parked: box was last heard of at", out)
+        self.assertIn("auth/01 is waiting for your answer: box was last heard of at", out)
         self.assertEqual(self.state("auth/01")["state"], "BLOCKED")
         for args in (("shuttle", "auth/01"), ("shuttle", "auth/01", "--force"), ("snag", "auth/01", "--clear")):
             self.loom(*args, ok=False)

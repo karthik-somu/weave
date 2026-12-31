@@ -199,7 +199,7 @@ class Case(LoomTestCase):
 
     def config(self, text):
         p = self.repo / ".orchestrator" / "config.toml"
-        p.write_text(re.sub(r"(?ms)^# Harness profiles.*", "", p.read_text()) + textwrap.dedent('''
+        p.write_text(re.sub(r"(?ms)^# Agent profiles.*", "", p.read_text()) + textwrap.dedent('''
             [harness.claude-code]
             models = { deep = "opus", standard = "sonnet", fast = "haiku" }
             context = 1000000
@@ -820,9 +820,21 @@ class SameAsV020Tests(LoomTestCase):
         added = ["## Task list", "", "| Whose | What | Now | How |", "|---|---|---|---|", "| Agents | auth/02: Cookie | in progress | – |", ""]
         self.assertEqual(seen[1][at:at + len(added)], added)
         del seen[1][at:at + len(added)]
-        moved |= {"tasks · 0 for you, 0 shared, 1 for agents (loom creel)", "todo.lock", "merged.json", "todo/"}
+        moved |= {"tasks · 0 for you, 0 shared, 1 for agents (weave tasks)", "todo.lock", "merged.json", "todo/"}
         self.assertLessEqual(moved, set(seen[1]))
-        self.assertEqual(seen[0], [x for x in seen[1] if x not in moved])
+        meanings = {"agent: the AI that does the work, such as Claude Code, Codex or Antigravity",   # one line per new word, since v0.34
+                    "app: the window you see agents work in, such as T3 Code, Orca or herdr"}
+        self.assertLessEqual(meanings, set(seen[1]))
+        now = [x for i, x in enumerate(seen[1]) if x not in moved | meanings and not (x == "" and seen[1][i + 1:][:1] and seen[1][i + 1] in meanings)]
+        then = "\n".join(seen[0])
+        for was, word in (("  harness claude-code (home) · dispatch", "  agent   claude-code (home) · dispatch"),     # v0.34's words
+                          ("  harness claude-code (home) · window", "  agent claude-code (home) · window"),
+                          ("loom warp --token-mode high", "weave settings detail high"), ("`loom welcome modes`", "`weave help --open modes`"),
+                          ("loom shuttle", "weave dispatch"), ("loom inspect", "weave check"), ("loom bind", "weave merge"),
+                          ("loom tapestry", "weave map file"), ("loom pipeline", "weave pipeline"), ("no other Harness", "no other agent"), ("Host · Harness · model", "App · Agent · model")):
+            self.assertIn(was, then)
+            then = then.replace(was, word)
+        self.assertEqual(then.split("\n"), now)
 
 
 class WorkspaceTests(Case):

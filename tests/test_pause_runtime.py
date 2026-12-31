@@ -424,7 +424,7 @@ class LayoutTests(Case):
         self.assertIn("Name a new parent folder", out)
         out = self.plan()
         for want in (f"mv {system.quote(self.here)} {system.quote(self.acme / 'proj')}", "git init", "/proj/", "/api/", "/proj.weave/",
-                     "loom warp --repo api=api --repo proj=proj", "--apply"):
+                     "weave settings project --repo api=api --repo proj=proj", "--apply"):
             self.assertIn(want, out)
         self.assertFalse(self.acme.exists())   # printing never moves anything
 
@@ -462,7 +462,7 @@ class LayoutTests(Case):
 
     def test_warp_repo_outside_the_hub_recommends_the_layout(self):
         out = self.loom("warp", "--repo", f"api={self.api}", ok=False)
-        self.assertIn("must be a folder inside the hub", out)
+        self.assertIn("must be a folder inside the group's folder", out)
         self.assertIn(f"mv {system.quote(self.api)} {system.quote(self.here / 'api')}", out)
 
 

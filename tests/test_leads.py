@@ -75,7 +75,7 @@ class PlanTests(LeadCase):
         self.assertIn("no repo 'nope'", self.loom("lead", "nope", env=self.BOSS, ok=False))
         self.assertIn("no Area NOPE", self.loom("lead", "infra/NOPE", env=self.BOSS, ok=False))
         self.assertIn("no Lead is planned", self.loom("lead", "infra", "--start", env=self.BOSS, ok=False))
-        self.assertIn("in the Hub", self.loom("lead", "infra", "--start", cwd=self.infra, env=self.BOSS, ok=False))
+        self.assertIn("in the folder over the group", self.loom("lead", "infra", "--start", cwd=self.infra, env=self.BOSS, ok=False))
         self.assertIn("no Lead of infra is waiting", self.loom("lead", "infra", "--join", cwd=self.infra, env=self.LEAD, ok=False))
 
 
@@ -292,7 +292,7 @@ class AddedTests(LeadCase):
         for cwd, env in ((self.infra, self.LEAD), (self.hub, self.BOSS)):
             out = self.loom("pattern", cwd=cwd, env=env)
             line = next(x for x in out.splitlines() if "approve" in x and "edge/02" in x)
-            self.assertIn("loom thread edge --approve", line)
+            self.assertIn("weave review plan edge --approve", line)
         self.loom("rethread", cwd=self.infra, env=self.LEAD)
         self.assertIn("1 added or changed Ticket waits for your yes", (self.infra / ".orchestrator/STATUS.md").read_text())
         self.yes()
@@ -796,7 +796,7 @@ class LifeTests(LeadCase):
         sh("git rm -rq pricing && git commit -qm gone", self.infra)
         self.assertIn("no Area PRC in infra now", self.loom("lead", "infra/PRC", env=self.BOSS))
         out = self.loom("pattern", env=self.BOSS)
-        self.assertIn("loom lead infra/PRC --close", out)
+        self.assertIn("weave lead infra/PRC --close", out)
         self.assertNotIn("infra/PRC --start", out)
         self.loom("lead", "infra/PRC", "--start", env=self.BOSS, ok=False)
         self.loom("lead", "infra/PRC", "--close", env=self.BOSS)

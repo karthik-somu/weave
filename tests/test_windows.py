@@ -87,8 +87,8 @@ class PlaceTests(unittest.TestCase):
 
     def test_no_computer_use_there_even_when_labelled_and_pinned(self):
         self.assertIsNone(self.at(needs=["computer-use"]))
-        self.assertIn("no Harness has computer use", self.place(needs=["computer-use"], pin="pc").text())
-        self.assertIn("no Harness has computer use", self.place(needs=["computer-use", "windows"]).text())
+        self.assertIn("no agent has computer use", self.place(needs=["computer-use"], pin="pc").text())
+        self.assertIn("no agent has computer use", self.place(needs=["computer-use", "windows"]).text())
 
 
 class Case(TM.Case):
@@ -413,7 +413,7 @@ class FrameTests(Case):
 
     def test_frame_recognises_a_pc(self):
         out = self.loom("frame", "pc")
-        self.assertIn("pc: connected · Windows · Harnesses: claude-code", out)
+        self.assertIn("pc: connected · Windows · agents: claude-code", out)
         self.assertIn("No other work goes there", out)
         self.assertNotIn("ssh", out)
         self.assertNotIn("GUI", out)

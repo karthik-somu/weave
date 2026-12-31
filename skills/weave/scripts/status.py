@@ -7,6 +7,8 @@ passes the result through redact before writing. It never shows an environment v
 """
 from __future__ import annotations
 
+import re
+
 SECTIONS = ("Paused", "Task list", "Features", "Done", "Running", "Next", "Blockers and decisions", "Decisions",
             "Git and worktrees", "Runtime", "Safety")
 
@@ -20,11 +22,37 @@ def _table(head: list[str], rows: list[list]) -> list[str]:
         ["| " + " | ".join(_cell(c) for c in r) + " |" for r in rows]
 
 
+# Words a person wouldn't know on sight (docs/proposals/v0-34.md, section 5): the word, how it appears, what it means.
+PLAIN_WORDS = (
+    ("agent", r"agents?(?!\w|\.\w|/)", "the AI that does the work, such as Claude Code, Codex or Antigravity"),
+    ("app", r"apps?(?!\w|\.\w|/)", "the window you see agents work in, such as T3 Code, Orca or herdr"),
+    ("group of repos", r"groups? of repos", "one folder over several git repos that belong together"),
+    ("autorun", r"autoruns?", "weave works through approved work with nobody there"),
+    ("waiting for your review", r"waiting for your review", "merged into the Feature branch already, and you can still reject it"),
+    ("waiting for your answer", r"waiting for your answer", "stopped at a question only you can answer; the rest goes on"),
+    ("plan limit", r"plan limits?", "what is left of your subscription until it resets"),
+)
+
+
+def meanings(text: str) -> list[str]:
+    """A line for each new word `text` uses, saying what it means. A one-line answer has no room for it."""
+    if "\n" not in text.strip():
+        return []
+    return [f"{word}: {meaning}" for word, shown, meaning in PLAIN_WORDS
+            if meaning not in text and re.search(rf"(?<![\w./-]){shown}", text, re.I)]
+
+
+def explain_words(text: str) -> str:
+    """`text`, closing with its `meanings`."""
+    lines = meanings(text)
+    return text.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n" if lines else text
+
+
 def build(state: dict, facts: dict) -> str:
     tix = state.get("tickets") or {}
     feats = [c for f in state.get("features") or [] for c in f.get("changes") or [f]]      # a row for each Change (ADR-0045)
     out = [f"# Status: {state.get('project', '')}", "",
-           f"_Written by loom from its state at {state.get('generated', '')}; rewritten whenever loom changes its state (`loom tapestry` rewrites it now). "
+           f"_Written by loom from its state at {state.get('generated', '')}; rewritten whenever loom changes its state (`weave map file` rewrites it now). "
            "Don't edit it: the Ticket files are the record._", ""]
 
     if copy := facts.get("copy"):
@@ -43,7 +71,7 @@ def build(state: dict, facts: dict) -> str:
     out += _table(["Whose", "What", "Now", "How"], [[who[r["owner"]], f"{r['id']}: {r['text']}", " · ".join(filter(None, [
         r["now"], "added by an agent" if r.get("by") == "agent" else ""])), f"`{r['do']}`" if r["do"].startswith(("loom ", "weave ")) else r["do"]] for r in mine]) if mine else ["Nothing to do."]
     if state.get("workspace") and "repo_tasks" in state:
-        out += ["", "Each repo of this Hub has its own list; `loom creel` here shows them together."]
+        out += ["", "Each repo of this group of repos has its own list; `weave tasks` here shows them together."]
     out.append("")
 
     out += ["## Features", ""]
@@ -75,7 +103,7 @@ def build(state: dict, facts: dict) -> str:
                          t["branch"], " · ".join(x for x in [c.get("machine", ""), c.get("route", ""), hm] if x),
                          ("live" if t.get("claim_live") else "no live Claim") if c else "–",
                          (t.get("note") or {}).get("status", "")])
-        out += _table(["Ticket", "State", "Worktree", "Branch", "Host · Harness · model", "Session", "Note says"], rows)
+        out += _table(["Ticket", "State", "Worktree", "Branch", "App · Agent · model", "Session", "Note says"], rows)
     else:
         out.append("No Session is running.")
     out.append("")
@@ -103,7 +131,7 @@ def build(state: dict, facts: dict) -> str:
     gates = [n for n in nxt if n.startswith("human:")]
     dec = state.get("waiting_decisions") or []
     if dec:
-        blk.append(f"- Decisions waiting for you: {len(dec)} (`loom weft --accept <id>…`): "
+        blk.append(f"- Decisions waiting for you: {len(dec)} (`weave review decisions --accept <id>…`): "
                    + "; ".join(f"{d['id']} {d['title']}" for d in dec[:8]) + (f"; {len(dec) - 8} more" if len(dec) > 8 else ""))
     out += blk + [f"- {g}" for g in gates] or ["Nothing is waiting for you."]
     out.append("")
@@ -135,7 +163,7 @@ def build(state: dict, facts: dict) -> str:
             out += [f"- {w}" for w in rt["warnings"]]
         if rt.get("volumes"):
             out += ["", "Volumes left by bound Tickets (kept with their data; each is removed only when you say yes, "
-                    "with `loom bind --remove-volumes <project>`):"]
+                    "with `weave merge --remove-volumes <project>`):"]
             out += [f"- {v['project']}: {', '.join(v['volumes'])}" for v in rt["volumes"]]
     out.append("")
 
@@ -145,4 +173,4 @@ def build(state: dict, facts: dict) -> str:
     out += [f"- {k.replace('_', ' ')}: {'on' if v is True else 'off' if v is False else v}" for k, v in (sf.get("gates") or {}).items()]
     out += [f"- {line}" for line in sf.get("acp", [])]
     out.append("")
-    return "\n".join(out)
+    return explain_words("\n".join(out))

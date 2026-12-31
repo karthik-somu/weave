@@ -216,7 +216,7 @@ def record(root: Path, items: list[Item], decided: str = "", refs: list[tuple[Pa
     Everything is checked before the first file is touched."""
     st = A.load(root, more)
     if st is None:
-        raise WeftError("this repo has no Area yet, so a Decision has no home here (`loom draft --areas` proposes some)")
+        raise WeftError("this repo has no Area yet, so a Decision has no home here (`weave map draw --areas` proposes some)")
     today = today or dt.date.today().isoformat()
     top: dict[str, int] = {}
     for k in st.by_id:

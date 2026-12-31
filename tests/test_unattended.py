@@ -112,7 +112,7 @@ class ProvisionalTests(RunCase):
     def test_an_orchestrator_does_not_start_sessions_for_queued_tickets(self):
         self.plan_three(risk="low")
         self.begin()
-        self.assertIn("in the Queue of an Unattended run", self.loom("shuttle", "auth/01", ok=False))
+        self.assertIn("in the Queue of an autorun", self.loom("shuttle", "auth/01", ok=False))
         self.lm().event("queue-end", None, reason="you stopped it")
         self.assertIn("You are the implementer", self.loom("shuttle", "auth/01"))
 
@@ -197,7 +197,7 @@ class ParkTests(RunCase):
         self.start("auth/01")
         self.note("auth/01", "NOT DONE\n\n## Done\nhalf\n\nQUESTION: Keep the old cookie name, or rename it?\n")
         out = self.loom("collect", "auth/01")
-        self.assertIn("Parked", out)
+        self.assertIn("waiting for your answer", out)
         self.assertEqual(self.state("auth/01")["state"], "BLOCKED")
         status = (self.repo / ".orchestrator/STATUS.md").read_text()
         self.assertIn("auth/01 Login form (question): Keep the old cookie name, or rename it?", status)

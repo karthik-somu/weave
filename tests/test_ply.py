@@ -196,7 +196,7 @@ class OneRepoTests(LoomTestCase):
         out = self.loom("shuttle", "auth/01")
         self.assertIn(f"How this field works (read it): {slash(self.repo.resolve())}/SPECIALTY.md", out)
         self.assertNotIn("Shared facts", out)
-        self.assertIn("is for a Hub", self.loom("ply", "x", ok=False))
+        self.assertIn("is for a group of repos", self.loom("ply", "x", ok=False))
 
 
 if __name__ == "__main__":
