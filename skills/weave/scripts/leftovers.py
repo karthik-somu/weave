@@ -17,11 +17,13 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import system
 import textio as T
@@ -102,6 +104,10 @@ def _place(path) -> Path:
 def note(kind: str, what, why: str) -> None:
     if kind == "folder":
         e = _new(kind, str(_place(what)), why)
+    elif kind == "process":
+        if (pid := int(what)) < 2:
+            raise ValueError(f"{what} is no process of a test")
+        e = {**_new(kind, pid, why), "born": system.born(pid)}
     else:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
     with _held():
@@ -306,16 +312,52 @@ def _folder(e: dict) -> Said:
     return gone, []
 
 
+# ---------------------------------------------------------------- a process
+
+def _look(e: dict) -> str:
+    """runs | over | unsure, by the number and the start time. One that ended and that its parent hasn't asked about yet is over."""
+    pid, now = e["what"], system.born(e["what"])
+    if not system.alive(pid):
+        return "over"
+    if not e["born"] or not now:
+        return "unsure"
+    return "over" if now != e["born"] or "<defunct>" in system.table().get(pid, (0, "", ""))[1] else "runs"
+
+
+def _process(e: dict) -> Said:
+    pid, name = e["what"], _name(e)
+    if (state := _look(e)) == "over":
+        return [], []                       # its number may be another one's by now
+    if state == "unsure":
+        return [], [(name, "when it started can't be read, so it may be another one with the same number")]
+    if pid in (os.getpid(), getattr(os, "getpgrp", int)()):
+        return [], [(name, "the command that removes things runs in it")]
+    for hard in (False, True):
+        if _look(e) == "runs":
+            system.end_tree(SimpleNamespace(pid=pid, poll=lambda: None), hard)      # with all it started, where it leads a group
+        if _look(e) == "runs":
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL if hard and not system.WINDOWS else signal.SIGTERM)
+        end = time.monotonic() + 5
+        while (state := _look(e)) != "over" and time.monotonic() < end:
+            time.sleep(0.05)
+        if state == "over":
+            return [name], []
+    return [], [(name, "it doesn't end")]
+
+
 # ---------------------------------------------------------------- removing
 
-REMOVE = {"folder": _folder}
+REMOVE = {"folder": _folder, "process": _process}
 
 
 def _name(e: dict) -> str:
-    return str(e["what"])
+    return f"process {e['what']}" if e["kind"] == "process" else str(e["what"])
 
 
 def _there(e: dict) -> bool:
+    if e["kind"] == "process":
+        return _look(e) != "over"
     return os.path.lexists(e["what"]) or os.path.lexists(_part(e))
 
 
