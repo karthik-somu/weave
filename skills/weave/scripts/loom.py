@@ -5026,10 +5026,11 @@ def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", 
             more.update(hc=d.machine.hc, rwt=d.rwt, pushed=d.pushed, **({"dispatched": old["dispatched"]} if d.machine.helper and old.get("ref") == ref != "" else {}))
         if not ref and old.get("machine") != more["machine"]:
             old["ref"] = ""   # that handle was on another Machine
+    terminals = [*old.get("terminals", []), *([terminal] if terminal else [])]
     workspace.put(p, json.dumps({"agent": agent, "role": d.role, "route": d.route, "harness": d.harness, "model": d.model,
                              "started": old.get("started") or iso(), "ref": ref or old.get("ref", ""),
                              "via": via or old.get("via", ""), **more, **show,
-                             "terminals": [*old.get("terminals", []), *([terminal] if terminal else [])]}))
+                             **({"terminals": terminals} if terminals else {})}))
 
 
 def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path, d: Dispatch | None = None) -> str:

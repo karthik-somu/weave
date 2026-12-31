@@ -27,7 +27,7 @@ import system
 import textio as T
 
 # The systems on which a test showed that a Session in the app stays in Auto and is collected (docs/proposals/v0-32.md, 3).
-HOLDS = {"herdr": ("mac", "linux", "windows"), "orca": ("mac", "windows"), "t3": ("mac", "linux", "windows"), "claude": ("mac", "linux", "windows")}
+HOLDS = {"herdr": ("mac", "linux", "windows"), "orca": ("mac", "linux", "windows"), "t3": ("mac", "linux", "windows"), "claude": ("mac", "linux", "windows")}
 THREADS = ("claude-code", "codex", "antigravity")            # the Harnesses that T3 Code's own Auto was shown to hold
 LOOK = float(os.environ.get("WEAVE_LOOK") or 5)      # seconds between two looks at a Session
 SURE = 2                              # looks in a row that must say the same before a Session counts as over
