@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import creel
-import errand
 import hidden
 import learn
 import limits
@@ -196,8 +195,8 @@ def choose(loom, kind: str, needs: list[str] = (), cmds: list[str] = (), repo=No
     if kind not in learn.KINDS:
         raise ValueError(f"kind must be one of {', '.join(learn.KINDS)}, not {kind!r}")
     needs = list(needs)
-    d = hidden.on(loom.top.root)
-    secrets = any(errand.covers(d, c) for c in cmds)       # only this computer and a copy that holds them have the secrets
+    approved = (hidden.of(loom.top.root) or {}).get("commands", [])        # also while the switch is off: they need the secrets still
+    secrets = any(c in approved for c in cmds)             # only this computer and a copy that holds them have the secrets
     every = _computers(loom)
     machines = bool(MA.load(loom.cfg))
     able = {n: c for n, c in every.items() if _can(c, needs, secrets, machines)}

@@ -149,6 +149,11 @@ class Needs(Case):
             self.assertEqual("vault", a.computer)
             self.assertIn("secrets", a.why)
             self.assertEqual("alpha", self.choose(cmds=["make other"]).computer)
+            hidden.save({**hidden.of(self.tmp), "on": False})       # `loom selvage --off` keeps the approved commands
+            a = self.choose(cmds=["make e2e"])
+            self.assertEqual("vault", a.computer)
+            self.assertIn("secrets", a.why)
+            self.assertEqual("alpha", self.choose(cmds=["make other"]).computer)
 
 
 class BusyOrOff(Case):
