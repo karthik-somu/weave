@@ -45,7 +45,6 @@ A rule changes only when the user asks: run `loom treadle --rule <key>=<value>`,
 - **A default chosen for them** → read it out. One they don't want becomes a rejection, with a note.
 - **A question or permission asked in an app** → the user answers it there or here. weave never does.
 
-
 To watch a Session live: `loom watch [<ID>]`, for the user's own terminal.
 
 `loom treadle` shows the run, `loom treadle --stop` ends it, and `/weave-pause` holds it. When it says that the timer is installed but not running, `loom treadle --timer` starts it again; tell the user. While it goes on, the Queue script starts the Sessions of its Tickets, and `shuttle` refuses them.

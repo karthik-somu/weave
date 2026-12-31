@@ -6619,6 +6619,9 @@ def live_session(loom: Loom, t: Ticket) -> tuple[str, str, str]:
     return roles[0], "unknown", ""
 
 
+STILL_QUIET = 6         # looks in a row, half a minute, before `loom wait` believes that an agent in Orca is done
+
+
 def cmd_wait(loom: Loom, a) -> None:
     """Block until a named Ticket's Session finishes its note, stops or ends, then collect it. Reads files and
     asks Hosts read-only: no tokens (ADR-0019)."""
@@ -6631,6 +6634,7 @@ def cmd_wait(loom: Loom, a) -> None:
     poll = float(os.environ.get("WEAVE_WAIT_POLL", "5"))
     deadline = time.time() + a.timeout
     seen_claim: dict[str, bool] = {}
+    quiet: dict[str, int] = {}
 
     def done(lines: list[str]) -> None:
         print("\n".join(loom.clean(x) for x in lines))
@@ -6663,11 +6667,13 @@ def cmd_wait(loom: Loom, a) -> None:
                 said = collect(loom, [t.id], ended={t.id})
                 return done([f"{t.id}: a Session ended without reporting ({detail})"] + said if not note and detail != outpost.RESULT_HERE else said or
                             [f"{t.id}: its {role} Session ended ({detail}) without a final note; dispatch it again"])
-            if st == "stopped" and not stopped[t.id]:
+            # Orca calls an agent "done" for a moment between two steps (Antigravity, seen 2026-12-31), so that must last
+            quiet[t.id] = quiet.get(t.id, 0) + 1 if st == "stopped" and " in Orca is " in detail else 0
+            if st == "stopped" and not stopped[t.id] and quiet[t.id] in (0, STILL_QUIET):
                 return done([f"{t.id}: its {role} stopped ({detail}). Its note says: "
                              f"{note['status'] if note else 'nothing yet'}. Look at it in its Host; once it has "
                              f"finished its note, `loom collect {t.id}` records it."])
-            stopped[t.id] = st == "stopped"
+            stopped[t.id] = st == "stopped" and not quiet[t.id]
             for log, code, m in failed_sessions(loom, t):
                 if (str(log), m) not in failed_before[t.id]:
                     said = collect(loom, [t.id], ended={t.id})
