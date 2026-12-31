@@ -210,6 +210,11 @@ def others(name: str) -> list[Path]:
     return [p for p in found if p.is_file() and os.access(p, os.X_OK) and leads(p) is None]
 
 
+def programs_into_copy() -> list[Path]:
+    """Weave's own programs that start the copy, or nothing any more. One that starts a clone stays, as a link to it does."""
+    return [p for name in PROGRAMS for p in program_files(name) if (to := leads(p)) and (system.inside(to, app()) or not to.exists())]
+
+
 def place_programs(top: Path) -> list[str]:
     to, said, made = top / "skills" / "weave" / "scripts" / "loom.py", [], []
     for name in PROGRAMS:
@@ -235,6 +240,75 @@ def place_programs(top: Path) -> list[str]:
     if made:
         said.insert(0, f"{bin_dir()}: the command{'s' if made[1:] else ''} {' and '.join(made)}")
     return said
+
+
+# ---------------------------------------------------------------- PATH
+
+def same_folder(a: str, b: Path) -> bool:
+    return os.path.normcase(os.path.realpath(os.path.expandvars(a))) == os.path.normcase(os.path.realpath(b))
+
+
+def on_path(path: str) -> bool:
+    return any(os.path.isabs(os.path.expandvars(d)) and same_folder(d, bin_dir()) for d in path.split(os.pathsep))
+
+
+def path_line() -> tuple[Path | None, str]:
+    """The file that the user's shell reads and the line to add to it. Windows keeps PATH in no file: there it is None and the
+    line is for PowerShell."""
+    if system.WINDOWS:
+        return None, "[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + \";$HOME\\.local\\bin\", 'User')"
+    home, shell = Path.home(), Path(os.environ.get("SHELL", "")).name
+    line = 'export PATH="$HOME/.local/bin:$PATH"'
+    if shell == "zsh":
+        return Path(os.environ.get("ZDOTDIR") or home) / ".zshrc", line
+    if shell == "fish":
+        return home / ".config" / "fish" / "config.fish", 'fish_add_path "$HOME/.local/bin"'
+    if shell == "bash" and system.NAME == "linux":
+        return home / ".bashrc", line
+    if shell == "bash":        # a new .bash_profile would stop bash from reading the .profile that is there
+        return next((home / f for f in (".bash_profile", ".bash_login", ".profile") if (home / f).exists()), home / ".bash_profile"), line
+    return home / ".profile", line
+
+
+def users_path(add: Path | None = None) -> str:
+    """Windows only: the user's own PATH, with `add` put at its end."""
+    import ctypes
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+        try:
+            old, kind = winreg.QueryValueEx(k, "Path")
+        except FileNotFoundError:
+            old, kind = "", winreg.REG_EXPAND_SZ
+        if add:
+            winreg.SetValueEx(k, "Path", 0, kind, ";".join([*filter(None, old.split(";")), str(add)]))
+            ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "Environment", 2, 5000, None)     # tell what runs already
+    return old
+
+
+def offer_path() -> None:
+    """When the programs' folder isn't on PATH: the line to add, and where. It is added only on a person's yes at a terminal."""
+    if on_path(os.environ.get("PATH", "")):
+        return
+    file, line = path_line()
+    if system.WINDOWS:
+        there = on_path(users_path())
+    else:
+        there = file.is_file() and line in T.read(file, errors="replace").splitlines()
+    where = file or "your user's PATH"
+    if there:
+        return print(f"\n{bin_dir()} is in {where} already: open a new terminal, and `weave` and `loom` are found")
+    how = f"add this line to {file}" if file else "run this line in PowerShell, which adds it to your user's PATH"
+    print(f"\n{bin_dir()} isn't on your PATH, so a terminal doesn't find the commands there yet. To fix that, {how}:\n  {line}")
+    import creel
+    import names
+    if not creel.is_person() or not names.clear_yes("Add it now?"):
+        return
+    if file:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        T.append(file, line)
+    else:
+        users_path(bin_dir())
+    print(f"Added to {where}. Open a new terminal to use it")
 
 
 # ---------------------------------------------------------------- this computer
@@ -393,9 +467,11 @@ def uninstall(go: bool) -> None:
     """`loom uninstall`: what it would remove, or with --go remove it."""
     was = record()
     if not was:
-        raise InstallError(f"there is no installed copy of weave here: this one runs from a clone, {here()}. Delete the links in your skills folders, then the clone")
+        raise InstallError(f"there is no installed copy of weave here: this one runs from a clone, {here()}. Delete the links in your skills folders, "
+                           f"`weave` and `loom` in {bin_dir()}, then the clone")
     dests = [*was["links"], *map(str, default_dests())]
     links = sorted({str(p) for x in dests if Path(x).is_dir() for p in Path(x).iterdir() if (t := target(p)) and system.inside(t, app())})
+    programs = programs_into_copy()
     state = [base() / x for x in STATE if os.path.lexists(base() / x)]
     rest = sorted(p.name for p in base().iterdir() if p.name not in {*STATE, "app", "app.new", "app.old"})
     stays = f"{base()} stays, with work other computers sent here: {', '.join(rest)}" if rest else ""
@@ -403,7 +479,7 @@ def uninstall(go: bool) -> None:
     import hidden
     held = [d for d in hidden.projects() if d.get("put")]
     if not go:
-        print("\n".join(["this removes weave from this computer:", f"  {app()} (weave {was['version']})", *(f"  {x}" for x in links),
+        print("\n".join(["this removes weave from this computer:", f"  {app()} (weave {was['version']})", *(f"  {x}" for x in [*links, *programs]),
                          *(f"  {p}" for p in state), *(f"  the timer {system.timer_name(w)}" for w in TIMERS if system.timer_there(w)),
                          *(f"  weave's settings in {d['root']}, so agents can read its secrets again" for d in held),
                          "Your projects keep their .orchestrator/ folders.", *([stays] if stays else []),
@@ -419,6 +495,8 @@ def uninstall(go: bool) -> None:
         blocks.take(d)
     os.chdir(Path.home())          # no folder that anything is in can be removed on Windows
     take_links(dests)
+    for p in programs:
+        p.unlink()
     for p in [base() / "app.new", base() / "app.old", app(), *state]:
         if p.is_dir():
             system.rmtree(p)
@@ -450,10 +528,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"install: {T.explain(exc) if isinstance(exc, T.BAD_FILE) else exc}", file=sys.stderr)
         return 1
     print("\n".join(said))
+    try:
+        offer_path()
+    except T.BAD_FILE as exc:
+        print(f"install: PATH wasn't changed: {T.explain(exc)}", file=sys.stderr)
     if not a.again:
         print(f"\n{CALLS}")
         if not a.clone:
-            print(f"\nTo update:  {loom_line('update')}\nTo remove:  {loom_line('uninstall')}")
+            name = next((n for n in PROGRAMS if (at := shutil.which(n)) and leads(Path(at))), "")
+            update_, remove = (f"{name} update", f"{name} update --remove") if name else (loom_line("update"), loom_line("uninstall"))
+            print(f"\nTo update:  {update_}\nTo remove:  {remove}")
     for x in missing():               # last, where it is seen
         print(f"\n{x}. weave is in place, but needs Git to work, and doesn't install it")
     return 0

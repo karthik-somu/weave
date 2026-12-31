@@ -41,7 +41,12 @@ main() {
         echo "$name can't be downloaded; the reason is above. Look at your internet connection, then run this again. Nothing was installed." >&2; exit 1; }
   fi
   python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$file" "$tmp/new"
-  python3 -B "$tmp/new/skills/weave/scripts/install.py" "$@"
+  # through `curl | bash` this script is what stdin gives, so a yes or no is read from the terminal itself, where there is one
+  if [ ! -t 0 ] && [ -t 1 ] && (: </dev/tty) 2>/dev/null; then
+    python3 -B "$tmp/new/skills/weave/scripts/install.py" "$@" </dev/tty
+  else
+    python3 -B "$tmp/new/skills/weave/scripts/install.py" "$@"
+  fi
 }
 
 main "$@"

@@ -2,6 +2,8 @@
 from this checkout as it is now; nothing is published or downloaded. Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -19,6 +21,7 @@ from quick import SYSTEM_DIRS, fake_bin, folder_link, home, path_of, scratch, sh
 from test_treadle import QueueCase
 
 import blocks  # noqa: E402
+import creel  # noqa: E402
 import hidden  # noqa: E402
 import install as I  # noqa: E402
 
@@ -407,6 +410,73 @@ class ProgramTests(InstallCase):
         self.assertIn(f"Another program called weave is at {theirs}", out)
         self.assertFalse(self.program("weave").exists())
         self.assertTrue(self.program("loom").exists() and theirs.exists())
+
+    def test_path_is_only_changed_on_a_yes(self):
+        self.env["SHELL"] = "/bin/zsh"
+        self.env.pop("ZDOTDIR", None)
+        rc = self.home / ".zshrc"
+        rc.write_text("# mine\n")
+        out = self.install()                               # no terminal here
+        line = 'export PATH="$HOME/.local/bin:$PATH"'
+        if system.WINDOWS:
+            self.assertIn("SetEnvironmentVariable('Path'", out)
+        else:
+            self.assertIn(line, out)
+            self.assertIn(str(rc), out)
+        self.assertEqual(rc.read_text(), "# mine\n")
+        self.assertEqual([p.name for p in self.home.iterdir() if p.is_file()], [".zshrc"])
+
+    @unittest.skipIf(system.WINDOWS, "on Windows the yes writes the user's real PATH")
+    def test_a_yes_at_a_terminal_adds_the_line_once(self):
+        rc, line = self.home / ".bash_profile", 'export PATH="$HOME/.local/bin:$PATH"'
+        env = {**home(self.home), "SHELL": "/bin/zsh", "PATH": str(self.bin), "ZDOTDIR": str(self.home)}
+        rc = self.home / ".zshrc"
+        rc.write_text("# mine")
+        said = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(said):
+            with mock.patch.object(creel, "is_person", return_value=True):
+                for answer in ("", "n", "no"):
+                    with mock.patch("builtins.input", return_value=answer):
+                        I.offer_path()
+                    self.assertEqual(rc.read_text(), "# mine", answer)
+                with mock.patch("builtins.input", return_value="y"):
+                    I.offer_path()
+                    I.offer_path()
+            self.assertEqual(rc.read_text(), f"# mine\n{line}\n")
+            with mock.patch.dict(os.environ, {"PATH": path_of(self.bin, self.programs)}):
+                before = said.getvalue()
+                I.offer_path()
+                self.assertEqual(said.getvalue(), before)          # nothing to say: it is on PATH
+        self.assertIn("open a new terminal", said.getvalue())
+
+    @unittest.skipIf(system.WINDOWS, "a Mac and Linux keep PATH in a shell file")
+    def test_the_line_goes_to_the_file_the_shell_reads(self):
+        for shell, there, want in (("/bin/zsh", [], ".zshrc"), ("/usr/bin/fish", [], ".config/fish/config.fish"), ("/bin/sh", [], ".profile"),
+                                   ("/bin/bash", [".profile"], ".profile" if system.NAME == "mac" else ".bashrc")):
+            for f in there:
+                (self.home / f).write_text("")
+            with mock.patch.dict(os.environ, {**home(self.home), "SHELL": shell, "ZDOTDIR": ""}):
+                self.assertEqual(I.path_line()[0], self.home / want, shell)
+
+    def test_removing_takes_only_our_own(self):
+        self.programs.mkdir(parents=True)
+        mine = self.program("loom")
+        mine.write_text("mine")
+        out = self.install()
+        self.assertIn(f"{mine} stays: weave didn't make it", out)
+        self.assertEqual(mine.read_text(), "mine")
+        self.assertIn(str(self.program("weave")), self.loom("uninstall"))
+        self.env["PATH"] = path_of(self.env["PATH"], self.programs)
+        self.typed("weave", "update", "--remove", "--go")            # the program removes itself, and the rest
+        self.assertEqual({p.name for p in self.programs.iterdir()}, {mine.name})
+        self.assertEqual(mine.read_text(), "mine")
+        self.assertFalse(self.app.exists())
+
+    def test_after_an_install_the_short_commands_are_named(self):
+        self.env["PATH"] = path_of(self.env["PATH"], self.programs)
+        out = self.install()
+        self.assertIn("To update:  weave update\nTo remove:  weave update --remove", out)
+        self.assertNotIn("isn't on your PATH", out)
 
     def test_arguments_pass_through(self):
         self.install()
