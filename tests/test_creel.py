@@ -1,4 +1,4 @@
-"""The Task list (v0.32, ADR-0045): one list with an owner for each task, read from where things are."""
+"""The Task list (v0.32): one list with an owner for each task, read from where things are."""
 import json
 import subprocess
 import sys

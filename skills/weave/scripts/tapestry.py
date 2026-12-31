@@ -309,7 +309,7 @@ TABS.decisions = () => {
       <tr><td>${d.accepted}</td><td>${d.proposed}</td><td>${d.superseded + d.retired}</td><td>${n(fs, "stale tag")}</td><td>${n(fs, "unknown id", "broken link", "not self-contained")}</td></tr></table>
       ${a.entries.length ? `<details data-k="area-${esc(a.path)}"><summary>${a.entries.length} Decision${a.entries.length > 1 ? "s" : ""}</summary><table><tr><th>Id</th><th>Decision</th><th>Status</th><th>Date</th><th></th><th>Where</th></tr>${a.entries.map(row).join("")}</table></details>` : '<p class="muted">No Decisions yet.</p>'}</div>`; }).join("");
 };
-/* v0.32 (ADR-0045): everything still to do and whose it is, read from where it is; the page only shows it */
+/* v0.32: everything still to do and whose it is, read from where it is; the page only shows it */
 function taskCard(rows, title) {
   const who = {you: ["You", "var(--s-ready)"], both: ["You and an agent", "var(--s-progress)"], agent: ["Agents", "var(--s-planned)"]};
   const part = o => { const rs = rows.filter(r => r.owner === o); return rs.length ? `<tr><th colspan="3">${xpill(who[o][0], who[o][1])} <span class="muted">${rs.length}</span></th></tr>`

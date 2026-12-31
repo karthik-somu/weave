@@ -1,4 +1,4 @@
-"""creel: the Task list, everything still to do in a project, each with an owner: you, agent or both (v0.32, ADR-0045).
+"""creel: the Task list, everything still to do in a project, each with an owner: you, agent or both (v0.32).
 
 - **Read where they are, never copied:** Tickets, plans and reviews that wait for the user, Decisions, questions of Parked
   Tickets, finished Features to merge, suggested Tickets. `rows` works them out each time, so the list can't disagree with them.

@@ -65,7 +65,7 @@ import treadle  # noqa: E402  (sibling module: the Queue script and its timer, A
 import system  # noqa: E402  (sibling module: what differs between a Mac, Windows and Linux, ADR-0041)
 import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is said about a file loom can't use)
 import spool  # noqa: E402  (sibling module: moving work in progress to another app or computer, ADR-0031)
-import creel  # noqa: E402  (sibling module: the Task list, ADR-0045)
+import creel  # noqa: E402  (sibling module: the Task list, v0.32)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
