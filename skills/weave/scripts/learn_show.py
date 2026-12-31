@@ -52,9 +52,10 @@ def _suggestions(kind: str, models: dict[tuple[str, str], list[dict]]) -> list[s
                  if by == agent and 100 * (other_right * n - right * other_n) >= LEAD * n * other_n]     # whole numbers: exact
         if ahead:
             share, other, other_right, other_n = max(ahead)
-            out += [f"Consider {other} for {kind} work: it was right the first time {share:.0%} of the time "
-                    f"({other_right} of {other_n}), {model} {right / n:.0%} ({right} of {n}).",
-                    f"  To use {other} wherever a project uses {model} now, run there: weave settings model {agent} {model} {other}"]
+            out += [f"Consider {other} for {kind} work: {share:.0%} of its Tickets were right the first time ({other_right} of {other_n}), "
+                    f"against {right / n:.0%} for {model} ({right} of {n}).",
+                    f"  To use {other} for every kind of work where a project uses {model} now, run there: "
+                    f"weave settings model {agent} {model} {other}"]
     return out
 
 

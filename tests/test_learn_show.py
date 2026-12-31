@@ -99,7 +99,7 @@ class Numbers(Case):
         self.made(10, 6, model="sonnet")
         out = self.shown()
         self.assertNotIn("too early", out)
-        self.assertIn("Consider opus for code work: it was right the first time 80% of the time (8 of 10), sonnet 60% (6 of 10).", out)
+        self.assertIn("Consider opus for code work: 80% of its Tickets were right the first time (8 of 10), against 60% for sonnet (6 of 10).", out)
         self.assertEqual(1, out.count("weave settings model claude-code sonnet opus"))
 
         self.rows.clear()
