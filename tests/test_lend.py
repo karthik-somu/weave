@@ -8,6 +8,7 @@ import spool_far as F
 import treadle as Q
 import unattended as U
 from test_changes import MAP
+from test_hubs import HubCase
 from test_live import LiveCase
 from test_loom import sh
 
@@ -226,6 +227,22 @@ class ReturnTests(LendCase):
         self.assertIsNone(self.loan())
         self.assertIn("src/session_cookie.py", self.on("weave/auth", self.test))
         self.assertEqual(self.kinds(), ("test", "live"))
+
+
+class HubTests(HubCase):
+    def test_a_change_of_one_repo_is_lent_and_comes_back(self):
+        far = self.base.resolve() / "elsewhere"
+        far.mkdir()
+        self.plan_in(self.infra, "edge", "Edge rules", "`stacks/edge/**`")
+        self.loom("spool", "--to", f"here:{far / self.hub.name}", "--test", "--name", "second", "--go")
+        self.loom("lend", "infra:edge", "--to", "second")
+        self.assertIn("lent to second", self.loom("shuttle", "edge/01", cwd=self.infra, ok=False))
+        there = far / self.hub.name / self.infra.relative_to(self.hub)
+        self.loom("shuttle", "edge/01", cwd=there)
+        self.assertIn("infra:edge", self.loom("lend"))
+        self.assertIn("0 of 1", self.loom("lend"))
+        self.loom("lend", "--take", "second")
+        self.assertIn("edge/01", self.loom("shuttle", "edge/01", cwd=self.infra))
 
 
 if __name__ == "__main__":

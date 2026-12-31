@@ -196,12 +196,12 @@ def give(rec, a, api) -> None:
     loan = {"id": uuid.uuid4().hex[:12], "change": k, "feature": CH.feature_of(k), "mark": rec.mark(k), "record": rec.name, "areas": areas, "since": W.now(),
             "at": "" if rec is top else F.under(str(rec.root), str(top.root))}
     say(f"bringing {e['name']} up to date …")
-    a.refresh, a.secrets = e["name"], False
+    a.refresh, a.secrets, a.to = e["name"], False, ""
     W.refresh(top, a, api)
     e = W.entry(top, e["name"])
     run = U.active(top)
     ended = json.dumps({"ts": api.iso(), "ev": "queue-end", "ticket": None, "data": {"reason": "that run goes on in the Live copy"}}, sort_keys=True) if run else ""
-    with contextlib.closing(W.reach(e, a.to if ":" in a.to else "")) as ssh:
+    with contextlib.closing(W.reach(e)) as ssh:
         ssh.find()
         ssh.call("loan", folder=e["folder"], wts=e["wts"], copy=e["id"], was="", loan=loan, event=ended)
     W.keep(top, {**e, "loan": loan})
@@ -615,6 +615,14 @@ def command(loom, a, api) -> None:
         if a.change or a.idea:
             if not a.to:
                 raise SpoolError("name the Test copy: --to COPY")
-            return give(loom, a, api)
+            rec = loom
+            for k in ("change", "idea"):            # `web:auth`, as `loom pattern` names a Change of one repo in a Hub
+                name, colon, rest = (getattr(a, k) or "").partition(":")
+                if colon:
+                    rec = next((r for r in top.every_record() if r.name == name), None)
+                    if not rec:
+                        raise SpoolError(f"there is no repo called {name} here")
+                    setattr(a, k, rest)
+            return give(rec, a, api)
         look_at_all(top)
     say("\n".join(lines(top)) or "nothing is lent. `loom lend CHANGE --to COPY` lets a Test copy build one Change")

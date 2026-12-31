@@ -1,6 +1,6 @@
 # A project has one Live copy, and its other copies are for testing
 
-**Status:** accepted, not built yet (decided in a grilling session on 2026-12-31, for v0.33). Details are in `docs/proposals/v0-33.md`. This amends ADR-0031, where a Move locks the old copy and only the user copies, and ADR-0032, where two copies can be joined once per Move.
+**Status:** accepted (decided in a grilling session on 2026-12-31), built in v0.33. Details are in `docs/proposals/v0-33.md`. This amends ADR-0031, where a Move locks the old copy and only the user copies, and ADR-0032, where two copies can be joined once per Move.
 
 A Move is made for going on elsewhere: it copies everything and locks the copy it leaves. People also want to keep working where they are and use another computer only for tests. And whoever switches between computers needs a safe way back, with nothing lost.
 
@@ -16,6 +16,13 @@ A Move is made for going on elsewhere: it copies everything and locks the copy i
 - **A Change can be lent to a Test copy,** which then plans, approves and builds that one and nothing else. The Live copy leaves it alone meanwhile, and only the Live copy merges it. This is an exception to one Change at a time in a repo (ADR-0045), only for Changes that share no file.
 - **Copies aren't kept in step in the background.** weave shows how old each is and offers a refresh when the user pauses or a run ends.
 - **There are no Locked copies any more.** Those from earlier Moves become Test copies when the new weave first runs in them.
+
+## How it was built
+
+- **One way to join.** A switch, `--bring` and the old Rejoin use the same code. A switch builds the joined copy beside the project, delivers it as a Test copy, and only then changes the kinds: first the old Live copy, then the new one. A break before that leaves the old one live.
+- **The Split record is the base for everything:** what changed in a Test copy, and what a joining compares with. Each copy, refresh and switch writes a new one.
+- **A lent Change comes back by itself, not by a joining of the whole copies,** so the Live copy needn't pause. Its branch, Tickets and history are fetched and tried in a worktree together with the work here, and only then taken over. Only the Live copy reaches out.
+- **The push block is an address git can't use.** It stops `git push` to the remote's name from a terminal and from apps that use git. It doesn't stop a push to an address typed by hand, or `gh pr merge`.
 
 ## Considered options
 

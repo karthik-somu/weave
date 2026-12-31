@@ -13,7 +13,7 @@ Weave is a persistent multi-agent development orchestrator, packaged as agent sk
 | `/weave-run` | Recovers interrupted work, asks you to approve plans, dispatches ready Tickets, verifies the work, and integrates it |
 | `/unravel [<Component> \| flow "<journey>" \| all] [glance \| guide \| detail]` | Explains how the repo is built, read-only, at the depth you ask (see [Unravel](#unravel)). On a repo weave hasn't seen, it first offers one pass that maps the architecture and reads the existing plans |
 | `/weave-pause ["reason"]` | Pauses the project: no new Sessions start, running ones finish and are listed, and your own uncommitted changes are listed and left alone. Where the Host can deliver a message it offers to ask running Sessions to commit and note now. `/weave-run` resumes, after free checks on what changed |
-| `/weave-move [app \| computer[:folder]]` | Moves work in progress to another app on this computer, or to another computer over SSH, with uncommitted edits, worktrees and `.env` (see [Moving](#moving)). You run the copy yourself, in your own terminal |
+| `/weave-move [app \| computer[:folder] \| copy]` | Copies this project to another computer for tests, makes another copy the live one, lends a Change to a copy, or takes the work to another app (see [Moving](#moving)). What decides something you run yourself, in your own terminal |
 | `/weave-help [topic]` | Opens the **Start here** page in your browser, at your Harness's section or a topic's (a Harness name, `modes`, `machines`, `rules`, `loop`, `pause`, `move`, `status`, `docker`, `repos`). The model never reads the page |
 
 How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antigravity, Cursor and Grok Build; `/skill:weave` in Pi; `$weave` in Codex (type `$` to mention a skill); in OpenCode, mention the skill (`@weave`) or ask for it by name, since OpenCode has no slash command for a skill. Checked against each Harness's docs on 2026-12-18 (Cursor, Grok Build and Pi on 2026-12-22).
@@ -222,24 +222,44 @@ Harnesses set up only the worktrees they make themselves, so loom reads the same
 
 **Another app on this computer.** The plan and the records are in the repo, so nothing is copied. `/weave-move` writes a **Move note** of at most 40 lines (open questions, choices not recorded yet, the next step), shows it to you, and the next `/weave-run` reads it once. git ignores it.
 
-**Another computer (v0.25, ADR-0031).** `/weave-move mini` shows a free plan and gives you one command to run in your own terminal, so no model reads a secret on the way. The command pauses weave, copies the project folder and its worktrees over your own `ssh`, checks every file by hash and every repo with git, and only then locks this copy. If it breaks off, this copy stays usable and running it again carries on.
+**Another computer: one Live copy, and Test copies (v0.33, ADR-0047).** A project has one **Live copy**. It holds the newest work, and only it approves, queues, merges and pushes. Every other copy is a **Test copy**. `/weave-move mini` asks which of these you want:
 
-- **The other computer needs** Remote Login (SSH), git, Python 3.11+ and the same weave version. Any two of Mac, Windows and Linux work (ADR-0041); Windows needs its OpenSSH server. Tried between Windows and Ubuntu on one PC, **not yet over ssh between two real computers:** try a throwaway project first.
+| You want to | What happens |
+|---|---|
+| **Test there, and go on here** | weave makes a Test copy. What git ignores, such as `.env`, stays behind and is listed by name. You can approve single files |
+| **Go on there** | The work of both copies is joined there and every file is checked. Then that copy becomes the live one, and this one a Test copy. weave says when the old copy is safe to delete |
+| **Build one Change there** | You **lend** a Change. That copy may plan, approve and build it, and nothing else, also while this computer is off. It comes back tested, and you merge it here |
+
+- **What a Test copy refuses:** approving, queueing, merging and pushing. An ordinary `git push` fails there too, also from an app. Pushing to an address typed by hand still works, so this stops a slip, not a person who means it.
+- **Agents stay out of a Test copy that holds secrets.** They work freely in one without.
+- **Every copy holds a note,** `.orchestrator/COPY.md`, that tells a Session which kind it is in. git ignores it.
+- **Refresh:** weave says how old each copy is when you pause and when a run ends. `loom spool --auto on` refreshes this project's copies then. It never replaces something you changed there without asking.
+- **Keep the Live copy on the computer you mainly use,** so that it is never out of reach. If it is lost, `loom spool --live --lost` makes a Test copy the live one, after telling you how old it is. When the other computer comes back, its copy becomes a Test copy, and `loom spool --bring NAME` brings in what was only there.
+- **A hidden mark in the repo** (`refs/weave/live`) holds a random id and a number, so that a copy which was away notices before its next push that another one is live. A private repo gets it by itself. For any other, weave asks first.
+- **Several copies** can be on one computer, each with its own Docker setup: `--to here:FOLDER`. Put them in different parent folders.
+
+`loom spool --copies` lists them all. The commands that decide something, such as a switch, are yours to run in your own terminal, so no model reads a secret on the way.
+
+**Lending Changes.** `loom lend auth --to mini` lends a planned Change, and `loom lend --idea pay --areas "Shop" --to mini` one that will be planned there. The Live copy leaves it alone and keeps its files free, so the two never touch the same file. A Ticket there that needs another file waits, and weave adds the file if it is free when the two next meet. `loom lend` shows the progress, `--back` joins finished ones one after the other and runs your full tests on each, and `--take` ends a loan early. What turns up later is kept on a branch of its own. Several Sessions at once use up a plan's limits faster, so this suits people with high ones.
+
+**A Move, when there is no copy there yet.** `/weave-move mini` shows a free plan and gives you one command to run. It pauses weave, copies the project folder and its worktrees over your own `ssh`, `.env` files included, checks every file by hash and every repo with git, and only then makes the new copy the live one. If it breaks off, this copy stays live and running it again carries on.
+
+- **The other computer needs** Remote Login (SSH), git, Python 3.11+ and the same weave version. Any two of Mac, Windows and Linux work (ADR-0041); Windows needs its OpenSSH server.
 - **Skipped:** `node_modules`, virtualenvs and caches that git ignores. The command lists what to install again.
 - **Between two different systems** (a Mac and a PC, say), installed packages, Docker volumes and links that Windows can't hold stay behind too. The command lists them, and runs the project's setup steps on the new computer as it ends.
 - **Only if you ask:** Docker volumes (`--volumes`, with the stack stopped), and files outside the project such as `~/.aws` (`--also PATH`). Those wait in one private folder on the new computer until you run `loom spool --unpack` there; no Session starts before each has an answer.
-- **If the project is already there:** `--set-aside` renames that copy with today's date, and `--in-place` updates it and keeps a dated copy of everything it replaces. If both copies changed since a Move, a Rejoin (below) joins them instead.
-- **The old copy** refuses every command that changes something, and says where the project went. `loom spool` there prints how to delete it: it holds your secrets until you do. `loom spool --unlock`, run by you, makes it usable again. The lock stops loom, not an editor.
+- **If the project is already there:** `--set-aside` renames that copy with today's date, and `--in-place` updates it and keeps a dated copy of everything it replaces.
 - **Kept in both copies, never printed:** `.orchestrator/moves/` (what the project looked like, with a fingerprint of every file) and a private git ref with your uncommitted edits, so that two copies can be joined later. `git push --mirror` would send that ref, so loom asks first when a repo has a mirror remote.
+- **Copies from before v0.33:** a locked one becomes a Test copy by itself. If you had unlocked one and worked in both, `loom spool --live` asks once which is live.
 
-**Two copies that both changed (v0.28, ADR-0032).** If you unlock an old copy and work in both, `/weave-move mini` offers a **Rejoin**. Run it on the computer whose copy you want to keep. It reads the other copy over `ssh`, builds the joined one in a folder beside yours, runs your suite on it, and only then swaps it in. **Not yet tried on two real computers.**
+**How two copies are joined (v0.28, ADR-0032).** A switch and `--bring` build the joined copy in a folder of its own, run your suite on it, and only then put it in place.
 
 - **By itself:** finished Tickets are replayed one at a time in the order they were finished, along with your own commits and unfinished Tickets with their worktrees. Work that is on GitHub already is taken as it is. Nothing is pushed.
 - **You choose, in your terminal,** where both copies changed the same Ticket, spec, Decision or `.env` setting. Only setting names are shown, never values. Two things that got the same number both stay: the incoming one gets the next free number, after you see the list.
 - **What doesn't fit** goes to `REWORK` with a note, and so do the Tickets that build on it. The rest still arrives.
-- **Before it runs,** type `/weave-pause` in both copies. It needs free disk space for about two more copies of the project.
-- **Afterwards,** your copy as it was stays beside the joined one under a dated name, and `loom spool --undo-rejoin` goes back to it. The other copy is locked, and loom says what exists only there. What wasn't used of its commits and edits is on `weave-saved/…` branches.
-- **Not joined:** databases, submodules, and files git ignores that aren't settings. A Rejoin can be done once per Move.
+- **Before a `--bring`,** type `/weave-pause`. Joining needs free disk space for about two more copies of the project.
+- **Afterwards,** your copy as it was stays beside the joined one under a dated name, and `loom spool --undo-rejoin` goes back to it after a `--bring`. loom says what exists only in the other copy. What wasn't used of its commits and edits is on `weave-saved/…` branches.
+- **Not joined:** databases, submodules, and files git ignores that aren't settings. Those are listed by name, and then weave doesn't call the old copy safe to delete.
 
 ### Secrets
 

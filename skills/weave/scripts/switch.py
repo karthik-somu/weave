@@ -125,7 +125,9 @@ def split_files(loom, here) -> tuple[set[str], list[str]]:
     out = F.ignored(here.tops, [k for k in kinds if k not in ours])
     held = secret_names([k for k in kinds if kinds[k] != "d" and k not in ours])
     held = [k for k in held if k in out or not F.tracked(here.tops, k)]
-    return out | set(held) | {k for k in ours if private.search(rel(k))}, sorted(held)
+    stays = out | set(held) | {k for k in ours if private.search(rel(k))}
+    tops = {f"{k.removesuffix('/.')}/x" for key, wts in here.repos.items() for k in (key, *wts)}          # a Hub's git ignores its Child repos, and they do go
+    return stays - above({k for k in kinds if k not in stays} | tops), sorted(held)
 
 
 def above(keys) -> set[str]:

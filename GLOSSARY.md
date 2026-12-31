@@ -197,7 +197,7 @@ One agent's search, before the user approves an Unattended run, for what would m
 _Avoid_: plan review (that is the user's), breaking review
 
 **Move**:
-Taking a project's work in progress to another Harness on the same computer, or to a second computer (`/weave-move`, `loom spool`). To a second computer it copies the whole project and locks the old copy. Moving an Area to another hub is a different thing, and so are a decisions migration's Move Ticket and Move stub.
+Taking a project's work in progress to another Harness on the same computer, or to a second computer (`/weave-move`, `loom spool`). To a second computer it copies the whole project and makes the new copy the live one; the old one becomes a Test copy. Moving an Area to another hub is a different thing, and so are a decisions migration's Move Ticket and Move stub.
 _Avoid_: migrate, transfer, sync, handoff
 
 **Move note**:
@@ -205,20 +205,32 @@ A short, gitignored file of what only the chat holds when a project Moves: open 
 _Avoid_: Note (that is a worker's), Handover, summary
 
 **Locked copy**:
-The project folder left on the old computer after a Move. loom refuses to change anything there and says where the project went, until the user unlocks it. Only the user can.
-_Avoid_: backup, archive, paused project
+Before v0.33, the project folder a Move left on the old computer, where loom refused to change anything. There are no new ones: an old one becomes a Test copy when the new weave first runs in it.
+_Avoid_: using it for a Test copy, which still runs tests
 
 **Live copy**:
-The one copy of a project that holds the newest work and may approve, merge and push. The user chooses which copy that is (v0.33, planned).
+The one copy of a project that holds the newest work, and that alone approves, queues, merges and pushes. The user chooses which copy that is (v0.33, ADR-0047).
 _Avoid_: main copy, master, original (the Live copy can change), Kept copy (that is a Rejoin's)
 
 **Test copy**:
-A copy of a project on another computer, only for trying and testing. Work goes on in the Live copy meanwhile (v0.33, planned).
+A copy of a project on another computer, or in another folder of this one, for trying and testing. Work goes on in the Live copy meanwhile. It approves and merges only a Lent Change, and never pushes (v0.33).
 _Avoid_: backup, mirror, clone, Locked copy (that one refuses to work)
 
+**Switch**:
+Making another copy the Live copy: the work of both is joined and checked there first, and nothing is pushed (`loom spool --live`).
+_Avoid_: Move (that makes the copy too), sync, failover
+
+**Refresh**:
+Making a Test copy the same as the Live copy again. What was changed there is shown first, and replaced only on the user's word.
+_Avoid_: sync, pull
+
 **Lent Change**:
-A Change that the user gave to a Test copy to plan and build there. The Live copy doesn't work on it until it is brought back or taken back (v0.33, planned).
+A Change that the user gave to a Test copy to plan and build there (`loom lend`). The Live copy doesn't work on it, and keeps its files free, until it is brought back or taken back (v0.33).
 _Avoid_: remote feature, delegated Ticket (a Helper gets single Tickets), fork
+
+**Live mark**:
+The hidden ref `refs/weave/live` in the project's own repo. It holds a random copy id and a number, so that a copy that was away finds out that another one became live.
+_Avoid_: tag, lock
 
 **Split record**:
 What a project looked like when a Move made two copies of it: branch tips, plan files, the event count and a fingerprint of every file. Both copies keep the same one, owner-only and never printed. Nothing to do with splitting an Area.
@@ -241,7 +253,7 @@ In a Rejoin, the copy the user continues with. Its numbers and settings win.
 _Avoid_: main copy, master, local
 
 **Incoming copy**:
-In a Rejoin, the copy whose work is brought into the Kept copy. It is only read, then becomes a Locked copy.
+In a Rejoin, the copy whose work is brought into the Kept copy. It is only read, then becomes a Test copy.
 _Avoid_: other copy, theirs, remote
 
 **Status file**:
