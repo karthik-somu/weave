@@ -1,6 +1,6 @@
 # Work in progress moves to another app or computer by one command the user runs
 
-**Status:** accepted (decided in a grilling session on 2026-12-22), built in v0.25. Details are in `docs/proposals/move.md`. This extends ADR-0024 (pause and resume), ADR-0016 (secrets) and ADR-0026 (moving folders and repairing worktrees).
+**Status:** accepted (decided in a grilling session on 2026-12-22), built in v0.25. Details are in `docs/proposals/move.md`. This extends ADR-0024 (pause and resume), ADR-0016 (secrets) and ADR-0026 (moving folders and repairing worktrees). ADR-0047 amends it for v0.33: the old copy becomes a Test copy instead of a locked one.
 
 People start a project in one Harness or on one computer and want to carry on in another. weave's records are in the repo, so a second Harness on the same computer already picks up the Tickets. Two things are lost:
 
