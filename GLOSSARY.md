@@ -208,6 +208,14 @@ _Avoid_: Note (that is a worker's), Handover, summary
 The project folder left on the old computer after a Move. loom refuses to change anything there and says where the project went, until the user unlocks it. Only the user can.
 _Avoid_: backup, archive, paused project
 
+**Live copy**:
+The one copy of a project that holds the newest work and may approve, merge and push. The user chooses which copy that is (v0.33, planned).
+_Avoid_: main copy, master, original (the Live copy can change), Kept copy (that is a Rejoin's)
+
+**Test copy**:
+A copy of a project on another computer, only for trying and testing. Work goes on in the Live copy meanwhile (v0.33, planned).
+_Avoid_: backup, mirror, clone, Locked copy (that one refuses to work)
+
 **Split record**:
 What a project looked like when a Move made two copies of it: branch tips, plan files, the event count and a fingerprint of every file. Both copies keep the same one, owner-only and never printed. Nothing to do with splitting an Area.
 _Avoid_: Checkpoint, manifest, backup
