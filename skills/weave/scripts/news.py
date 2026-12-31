@@ -182,7 +182,44 @@ def _cut(text: str, limit: int) -> str:
     return text[: limit - 1].rstrip(" ,;:-") + "…"
 
 
-def _normalize(event: dict, default_at: float) -> dict | None:
+def _question_index(questions) -> dict[str, int]:
+    """Map ticket or event id -> 1-based question number."""
+    out: dict[str, int] = {}
+    if not questions:
+        return out
+    if isinstance(questions, dict):
+        for k, v in questions.items():
+            if isinstance(k, int) and not isinstance(k, bool):
+                target = v.get("ticket") or v.get("id") if isinstance(v, dict) else v
+                if target:
+                    out[str(target).strip()] = k
+            elif isinstance(v, int) and not isinstance(v, bool):
+                out[str(k).strip()] = v
+        return out
+    for idx, entry in enumerate(questions, 1):
+        if isinstance(entry, dict):
+            num = entry.get("number")
+            n = int(num) if isinstance(num, int) and not isinstance(num, bool) else idx
+            for field in ("id", "ticket"):
+                if entry.get(field):
+                    out[str(entry[field]).strip()] = n
+        elif entry is not None and str(entry).strip():
+            out[str(entry).strip()] = idx
+    return out
+
+
+def _question_number(event: dict, qmap: dict[str, int], key: str, ticket: str) -> int | None:
+    for field in ("number", "question_number", "num"):
+        val = event.get(field)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            return val
+    for candidate in (ticket, key):
+        if candidate and candidate in qmap:
+            return qmap[candidate]
+    return None
+
+
+def _normalize(event: dict, default_at: float, qmap: dict[str, int] | None = None) -> dict | None:
     if not isinstance(event, dict):
         return None
     kind = _classify(event)
@@ -193,6 +230,7 @@ def _normalize(event: dict, default_at: float) -> dict | None:
     at = _timestamp(event.get("at", event.get("ts")), default_at)
     ticket = str(event.get("ticket") or "").strip()
     key = _item_key(event, kind, project, title)
+    number = _question_number(event, qmap or {}, key, ticket) if kind == "needs_you" else None
     return {
         "id": key,
         "kind": kind,
@@ -200,6 +238,7 @@ def _normalize(event: dict, default_at: float) -> dict | None:
         "title": title,
         "ticket": ticket,
         "at": at,
+        "number": number,
         "settled": bool(event.get("settled")),
     }
 
@@ -227,7 +266,10 @@ def _group_within_window(items: list[dict]) -> list[list[dict]]:
 
 
 def _format_item(item: dict, *, include_project: bool = True) -> str:
-    label = _KIND_LABEL[item["kind"]]
+    if item["kind"] == "needs_you" and item.get("number"):
+        label = f"question #{item['number']}"
+    else:
+        label = _KIND_LABEL[item["kind"]]
     head = f"{item['project']}: {label}" if include_project else label
     if item["title"]:
         return f"{head} — {item['title']}"
@@ -305,17 +347,21 @@ def decide(
     sent = list(prev.get("sent") or [])
     sent_set = set(sent)
     settled_set = {str(x).strip() for x in (settled or ()) if str(x).strip()}
+    qmap = _question_index(questions)
 
     # Index any pending items from previous quiet hours.
     pending_map: dict[str, dict] = {}
     for p in prev.get("pending") or ():
         if isinstance(p, dict) and p.get("id") and p["id"] not in sent_set:
-            pending_map[p["id"]] = dict(p)
+            entry = dict(p)
+            if entry.get("kind") == "needs_you" and not entry.get("number"):
+                entry["number"] = _question_number(entry, qmap, entry["id"], str(entry.get("ticket") or ""))
+            pending_map[entry["id"]] = entry
 
     fresh: list[dict] = []
     seen_batch: set[str] = set()
     for raw in events or ():
-        item = _normalize(raw, now_ts)
+        item = _normalize(raw, now_ts, qmap=qmap)
         if not item:
             continue
         if item["id"] in sent_set or item["id"] in seen_batch:

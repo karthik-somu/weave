@@ -196,6 +196,43 @@ class NewsTests(unittest.TestCase):
         msgs, _ = news.decide(off_ev, now="2026-06-10T21:00:00Z", quiet="off", tz=tz)
         self.assertEqual(len(msgs), 1)
 
+    def test_question_has_its_number(self):
+        # Explicit number on the question event
+        ev_explicit = [
+            {"id": "qn1", "kind": "question", "project": "shop", "title": "Pick region", "number": 3, "at": DAY},
+        ]
+        msgs, _ = news.decide(ev_explicit, now=DAY, quiet="off")
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("#3", msgs[0])
+        self.assertIn("Pick region", msgs[0])
+
+        # Number matched from waiting questions mapping/list
+        waiting = {1: "shop/01", 2: "shop/02"}
+        ev_lookup = [
+            {
+                "id": "qn2",
+                "ev": "transition",
+                "ticket": "shop/02",
+                "project": "shop",
+                "title": "Choose cache",
+                "data": {"to": "BLOCKED", "note": "parked: question"},
+                "ts": DAY.isoformat(),
+            },
+        ]
+        msgs, _ = news.decide(ev_lookup, now=DAY, quiet="off", questions=waiting)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("#2", msgs[0])
+        self.assertIn("Choose cache", msgs[0])
+
+        # Sequence of waiting question ids (1-based)
+        ev_seq = [
+            {"id": "qn3", "kind": "needs_you", "ticket": "shop/04", "project": "shop", "title": "Confirm port", "at": DAY},
+        ]
+        msgs, _ = news.decide(ev_seq, now=DAY, quiet="off", questions=["shop/03", "shop/04"])
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("#2", msgs[0])
+        self.assertIn("Confirm port", msgs[0])
+
 
 if __name__ == "__main__":
     unittest.main()
