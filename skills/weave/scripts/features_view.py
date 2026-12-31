@@ -267,12 +267,11 @@ def build(state: dict) -> dict:
             "state": st_key,
             "state_label": st_label,
             "color": color,
-            "page": f"feature:{slug}",
             "components": comps,
         })
     edges = _edges(state, feats, home, owns_by)
     by_id = {
-        "n-" + it["id"]: {"slug": it["slug"], "page": it["page"], "components": it["components"]}
+        "n-" + it["id"]: {"slug": it["slug"], "components": it["components"]}
         for it in items
     }
     has_features = bool(items)

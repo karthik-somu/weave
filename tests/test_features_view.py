@@ -1,6 +1,10 @@
 """Tests for features_view.py and the Features view on the Weave map. Stdlib unittest, no network."""
 from __future__ import annotations
 
+import json
+import re
+import shutil
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -10,6 +14,125 @@ sys.path.insert(0, str(ROOT / "skills" / "weave" / "scripts"))
 
 import features_view  # noqa: E402
 import tapestry  # noqa: E402
+
+
+def _extract_page_js() -> str:
+    shell = tapestry.render_shell(viz=False)
+    m = re.search(r"<script>\n(let S = null.*)</script>\n<script src=\"state\.js\">", shell, re.S)
+    if not m:
+        raise AssertionError("could not find inline dashboard script")
+    return m.group(1)
+
+
+def _run_page_js(scenario_js: str, state: dict, with_viz: bool = False, viz_throws: bool = False) -> dict:
+    """Run tapestry's inline JS against a minimal DOM stub under node and return JSON output."""
+    if not shutil.which("node"):
+        raise unittest.SkipTest("node not available")
+    page_js = _extract_page_js()
+    state_with_fv = tapestry.read_state(tapestry.render_state(state))
+    harness = r"""
+const vm = require('vm');
+const payload = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+const mkClassList = (init = []) => {
+  const s = new Set(init);
+  return {
+    add: (...xs) => xs.forEach(x => s.add(x)),
+    remove: (...xs) => xs.forEach(x => s.delete(x)),
+    toggle: (x, f) => (f === undefined ? (s.has(x) ? s.delete(x) : s.add(x)) : (f ? s.add(x) : s.delete(x))),
+    contains: x => s.has(x),
+    list: () => Array.from(s),
+  };
+};
+const mkEl = (id = "", classes = []) => {
+  const el = {
+    id, textContent: "", title: "", innerHTML: "", dataset: {},
+    classList: mkClassList(classes), children: [], listeners: {},
+    onclick: null, scrollIntoView() {},
+    addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+    replaceChildren(...cs) { this.children = cs; this.innerHTML = ""; },
+    querySelectorAll(sel) {
+      if (sel === 'g.node') return this.children.filter(c => c.classList.contains('node'));
+      if (sel === 'g.edge') return this.children.filter(c => c.classList.contains('edge'));
+      return [];
+    },
+    cloneNode() {
+      const c = mkEl(this.id, this.classList.list());
+      c.children = this.children.map(ch => ch.cloneNode());
+      return c;
+    },
+  };
+  return el;
+};
+const viewEl = mkEl('view');
+const fixed = { proj: mkEl('proj'), meta: mkEl('meta'), tabs: mkEl('tabs'), view: viewEl, toast: mkEl('toast') };
+let dynEls = {};
+let lensButtons = [];
+function refreshDom() {
+  dynEls = {};
+  for (const m of viewEl.innerHTML.matchAll(/id="([^"]+)"/g)) dynEls[m[1]] = mkEl(m[1]);
+  lensButtons = [];
+  for (const m of viewEl.innerHTML.matchAll(/<button[^>]*data-lens="([^"]+)"[^>]*>([^<]*)<\/button>/g)) {
+    const b = mkEl(); b.dataset.lens = m[1]; b.textContent = m[2]; b.raw = m[0];
+    lensButtons.push(b);
+  }
+}
+Object.defineProperty(viewEl, 'innerHTML', {
+  get() { return this._html || ""; },
+  set(v) { this._html = String(v); refreshDom(); },
+});
+const sandbox = {
+  console, setTimeout, Promise, Date, Object, Array, Set, Map, JSON, Math, RegExp, String, Number, Boolean, Error,
+  setInterval: () => 0,
+  location: { hash: "#map" },
+  history: { replaceState() {} },
+  window: { scrollY: 0, scrollTo() {}, addEventListener() {} },
+  document: {
+    title: "",
+    body: { contains: el => el && (Object.values(fixed).includes(el) || Object.values(dynEls).includes(el)) },
+    getElementById: id => fixed[id] || dynEls[id] || null,
+    querySelectorAll: sel => sel === '.lenses button[data-lens]' ? lensButtons : [],
+    createElement: () => mkEl(),
+  },
+  _getButtons: () => lensButtons,
+  _getDyn: id => dynEls[id] || null,
+  _getViewHtml: () => viewEl.innerHTML,
+  _state: payload.state,
+};
+if (payload.with_viz) {
+  sandbox.Viz = {
+    instance: async () => ({
+      renderSVGElement(dot) {
+        if (payload.viz_throws) throw new Error("viz boom");
+        const svg = mkEl('svg');
+        for (const m of dot.matchAll(/id="(n-[^"]+)"/g)) {
+          svg.children.push(mkEl(m[1], ['node']));
+        }
+        for (const m of dot.matchAll(/id="(e-[^"]+)"/g)) {
+          svg.children.push(mkEl(m[1], ['edge']));
+        }
+        return svg;
+      },
+    }),
+  };
+}
+vm.createContext(sandbox);
+vm.runInContext(payload.page_js, sandbox);
+(async () => {
+  const res = await vm.runInContext(`(async () => { ${payload.scenario_js} })()`, sandbox);
+  process.stdout.write(JSON.stringify(res));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+    inp = json.dumps({
+        "page_js": page_js,
+        "scenario_js": scenario_js,
+        "state": state_with_fv,
+        "with_viz": with_viz,
+        "viz_throws": viz_throws,
+    })
+    out = subprocess.run(["node", "-e", harness], input=inp, capture_output=True, encoding="utf-8", timeout=30)
+    if out.returncode != 0:
+        raise AssertionError(f"node harness failed: {out.stderr}")
+    return json.loads(out.stdout)
 
 
 def sample_state(features=None, tickets=None, map_data=None, events_tail=None):
@@ -56,30 +179,95 @@ def make_feature(slug, title=None, tickets=None, approved=True, done=False, merg
 
 class FeaturesViewTests(unittest.TestCase):
     def test_opens_first(self):
-        with_feat = sample_state(
+        with_feat_no_map = sample_state(
             features=[make_feature("auth", "User login", tickets=["auth/01"])],
             tickets={"auth/01": {"id": "auth/01", "feature": "auth", "title": "Login", "state": "READY", "deps": [], "owns": ["auth/login.py"]}},
         )
-        fv_with = features_view.build(with_feat)
+        fv_with = features_view.build(with_feat_no_map)
         self.assertTrue(fv_with["has_features"])
         self.assertEqual(fv_with["default_lens"], "features")
 
-        st_with = tapestry.read_state(tapestry.render_state(with_feat))
-        self.assertTrue(st_with["features_view"]["has_features"])
-        self.assertEqual(st_with["features_view"]["default_lens"], "features")
+        # Features + no map: opens on Features view, shows fallback when Viz absent,
+        # and one click switches to Parts of the code ("No Weave map yet") and back.
+        res_no_map = _run_page_js(
+            """
+            window.weaveState(_state);
+            await new Promise(r => setTimeout(r, 0));
+            const openLens = LENS;
+            const openHtml = _getViewHtml();
+            const openBtns = _getButtons().map(b => [b.dataset.lens, b.textContent]);
+            const fallbackHtml = _getDyn('featwrap') ? _getDyn('featwrap').innerHTML : "";
+            const toParts = _getButtons().find(b => b.dataset.lens === 'deps');
+            if (toParts && toParts.onclick) toParts.onclick();
+            const partsLens = LENS;
+            const partsHtml = _getViewHtml();
+            const partsBtns = _getButtons().map(b => [b.dataset.lens, b.textContent]);
+            const backFeat = _getButtons().find(b => b.dataset.lens === 'features');
+            if (backFeat && backFeat.onclick) backFeat.onclick();
+            return {openLens, openHtml, openBtns, fallbackHtml, partsLens, partsHtml, partsBtns, backLens: LENS};
+            """,
+            with_feat_no_map,
+            with_viz=False,
+        )
+        self.assertEqual(res_no_map["openLens"], "features")
+        self.assertIn('id="featwrap"', res_no_map["openHtml"])
+        self.assertEqual(res_no_map["openBtns"], [["features", "Features"], ["deps", "Parts of the code"]])
+        self.assertIn("The map could not be drawn here.", res_no_map["fallbackHtml"])
+        self.assertIn("User login", res_no_map["fallbackHtml"])
+        self.assertIn("ready", res_no_map["fallbackHtml"])
+        self.assertEqual(res_no_map["partsLens"], "deps")
+        self.assertIn("No Weave map yet.", res_no_map["partsHtml"])
+        self.assertEqual(res_no_map["partsBtns"], [["features", "Features"], ["deps", "Parts of the code"]])
+        self.assertEqual(res_no_map["backLens"], "features")
 
+        # Features + map without lenses (mapView): one click switches to mapView and back
+        with_feat_and_map = sample_state(
+            features=[make_feature("auth", "User login", tickets=["auth/01"])],
+            tickets={"auth/01": {"id": "auth/01", "feature": "auth", "title": "Login", "state": "READY", "deps": [], "owns": ["auth/login.py"]}},
+            map_data={
+                "components": [{"name": "Accounts", "purpose": "Auth", "paths": ["auth/**"], "files": 1, "tickets": [], "status": "built"}],
+                "edges": [],
+                "commit": "abc1234",
+                "detail": "standard",
+            },
+        )
+        res_with_map = _run_page_js(
+            """
+            window.weaveState(_state);
+            await new Promise(r => setTimeout(r, 0));
+            const fallbackHtml = _getDyn('featwrap') ? _getDyn('featwrap').innerHTML : "";
+            const toParts = _getButtons().find(b => b.dataset.lens === 'deps');
+            if (toParts && toParts.onclick) toParts.onclick();
+            const partsHtml = _getViewHtml();
+            const backFeat = _getButtons().find(b => b.dataset.lens === 'features');
+            if (backFeat && backFeat.onclick) backFeat.onclick();
+            return {fallbackHtml, partsHtml, backLens: LENS};
+            """,
+            with_feat_and_map,
+            with_viz=True,
+            viz_throws=True,
+        )
+        self.assertIn("The map could not be drawn here.", res_with_map["fallbackHtml"])
+        self.assertIn("User login", res_with_map["fallbackHtml"])
+        self.assertIn('id="mapsvg"', res_with_map["partsHtml"])
+        self.assertEqual(res_with_map["backLens"], "features")
+
+        # Without Features: opens on parts of the code (deps), not Features view
         without_feat = sample_state(features=[], tickets={})
         fv_without = features_view.build(without_feat)
         self.assertFalse(fv_without["has_features"])
         self.assertEqual(fv_without["default_lens"], "deps")
-
-        st_without = tapestry.read_state(tapestry.render_state(without_feat))
-        self.assertFalse(st_without["features_view"]["has_features"])
-        self.assertEqual(st_without["features_view"]["default_lens"], "deps")
-
-        html = tapestry.render_shell(viz=False)
-        self.assertIn("S.features_view", html)
-        self.assertIn('data-lens="features"', html)
+        res_empty = _run_page_js(
+            """
+            window.weaveState(_state);
+            return {openLens: LENS, openHtml: _getViewHtml()};
+            """,
+            without_feat,
+            with_viz=False,
+        )
+        self.assertEqual(res_empty["openLens"], "deps")
+        self.assertNotIn('id="featwrap"', res_empty["openHtml"])
+        self.assertIn("No Weave map yet.", res_empty["openHtml"])
 
     def test_box_and_state(self):
         old_auth = make_feature("old-auth", "Legacy login", tickets=["old-auth/01"])
@@ -216,16 +404,45 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertEqual(by_slug["billing"]["components"], ["Payments"])
         for f in fv["features"]:
             node_id = "n-" + f["id"]
-            self.assertEqual(f["page"], f"feature:{f['slug']}")
+            self.assertNotIn("page", f)
             self.assertIn(node_id, fv["by_id"])
             self.assertEqual(fv["by_id"][node_id]["slug"], f["slug"])
-            self.assertEqual(fv["by_id"][node_id]["page"], f["page"])
             self.assertEqual(fv["by_id"][node_id]["components"], f["components"])
             self.assertIn(f'id="{node_id}"', fv["dot"])
-        html = tapestry.render_shell(viz=False)
-        self.assertIn("fv.by_id", html)
-        self.assertIn("featpage", html)
-        self.assertIn("lightFeature", html)
+
+        # Execute the real click handler under node: sets FEAT, renders #featpage and #featparts, lights parts
+        state["lenses"] = {
+            "dot": 'digraph m { c1 [id="n-c1"]; c2 [id="n-c2"]; c3 [id="n-c3"]; }',
+            "services": [],
+            "code_edges": [],
+            "comp_coupling": [],
+            "methods": {},
+            "impact": {},
+        }
+        res = _run_page_js(
+            """
+            window.weaveState(_state);
+            await new Promise(r => setTimeout(r, 0));
+            const wrap = _getDyn('featwrap');
+            const svg = wrap.children[0];
+            const authNode = svg.children.find(g => g.id === 'n-f1');
+            authNode.listeners.click[0]({ stopPropagation() {} });
+            await new Promise(r => setTimeout(r, 0));
+            const pwrap = _getDyn('featpartswrap');
+            const psvg = pwrap && pwrap.children[0];
+            const lit = psvg ? psvg.children.filter(g => g.classList.contains('lit')).map(g => g.dataset.n) : [];
+            const dim = psvg ? psvg.children.filter(g => g.classList.contains('dim')).map(g => g.dataset.n) : [];
+            return {feat: FEAT, html: _getViewHtml(), lit, dim};
+            """,
+            state,
+            with_viz=True,
+        )
+        self.assertEqual(res["feat"], "auth")
+        self.assertIn('id="featpage"', res["html"])
+        self.assertIn("User login", res["html"])
+        self.assertIn('id="featparts"', res["html"])
+        self.assertEqual(res["lit"], ["Accounts"])
+        self.assertEqual(res["dim"], ["Payments", "Store"])
 
     def test_same_input_same_picture(self):
         fa = make_feature("alpha", "Alpha", tickets=["alpha/01"])
