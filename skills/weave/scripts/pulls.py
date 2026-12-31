@@ -119,7 +119,10 @@ def known(loom, repo, branch: str) -> dict:
 
 def still_live(loom) -> None:
     """Only the Live copy pushes and merges, and another one may have become live meanwhile (ADR-0047)."""
+    import copies
     import mark             # it uses this module
+    if copies.test_copy(loom.top):
+        raise PullError("this is a Test copy, and only the Live copy pushes and merges into the base branch")
     try:
         mark.check(loom)
     except mark.SpoolError as exc:

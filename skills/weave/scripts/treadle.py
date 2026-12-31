@@ -29,6 +29,7 @@ import copies
 import creel
 import guard as G
 import harness as H
+import lend
 import hubs
 import machines as MA
 import pulls
@@ -135,7 +136,8 @@ class Turn:
     """One start: the rules, what each Allowance says now, and what was done."""
 
     def __init__(self, loom, api, run: dict):
-        self.loom, self.api, self.run, self.rules = loom, api, run, run["rules"]
+        self.loom, self.api, self.run = loom, api, run
+        self.rules = {**run["rules"], "pull_requests": False} if lend.held(loom) else run["rules"]        # only the Live copy pushes
         self.slots = int(self.rules["builds"])
         self.at = time.time()
         self.readings: dict[str, AL.Reading] = {}
@@ -173,7 +175,8 @@ class Turn:
         return buf.getvalue()
 
     def queued(self, rec) -> dict:
-        return {i: t for i, t in rec.tickets().items() if U.covers(rec, t)}
+        away = lend.Rules(rec)
+        return {i: t for i, t in rec.tickets().items() if U.covers(rec, t) and not away.theirs(t.change)}
 
     # -- which Harness (ADR-0039)
     def reading(self, name: str, fresh: bool = False) -> AL.Reading:
@@ -881,7 +884,7 @@ def step(loom, api) -> None:
                     claim_path().unlink(missing_ok=True)
                     system.timer_remove()
             return
-        if copies.test_copy(loom):
+        if copies.test_copy(loom) and not lend.held(loom):
             give_back(loom)
             return print("this is a Test copy of the project now: nothing done, and its timer is gone")
         if run["until"] and time.time() >= run["until"]:
@@ -904,6 +907,7 @@ def step(loom, api) -> None:
         finally:
             for r in turn.records:
                 r.queue, r.only = None, None
+        lend.look_in(loom)
         settle(loom, api, turn)
 
 

@@ -94,7 +94,9 @@ def why_not(loom, a) -> str:
         return ("this project has two copies that both accepted work, and weave doesn't know which one is the Live copy. The user says it "
                 "once, in their own terminal: loom spool --live")
     c = test_copy(loom)
-    if not c:
+    if not c or a.cmd == "limits":
         return ""
+    if c.get("loan"):
+        return ""               # lend.py says what it may do
     return (f"this is a Test copy, and `loom {a.cmd}` works only in the Live copy, on {where(c)}. To go on here instead, the user "
             "makes this the Live copy, in their own terminal: loom spool --live")

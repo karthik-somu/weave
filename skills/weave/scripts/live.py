@@ -337,6 +337,7 @@ def which(loom, a, api, work: str) -> None:
 def bring(loom, a, api) -> None:
     """What was done in one Test copy comes into this Live copy, joined and tested; that copy then gets the result."""
     e = W.entry(loom, a.bring)
+    W.not_lent(e)
     with contextlib.closing(W.reach(e, a.to)) as ssh:
         W.looked_at(ssh, e)
         was = R.work_in(ssh.call("survey", folder=e["folder"], wts=e["wts"]))

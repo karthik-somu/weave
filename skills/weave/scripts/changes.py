@@ -261,11 +261,13 @@ class Turn:
     Change the user asked for, which goes first when none was begun."""
 
     def __init__(self, loom, tix: dict, want: str = ""):
+        import lend                 # it uses this module
         self.tix, self.groups = tix, groups(tix)
+        self.lend = lend.Rules(loom)
         self.log = lg = Log(loom, tix)
         late = _run(loom.queue)["late"].get(loom.name, set()) if loom.queue else set()     # built, but the run couldn't open its pull request yet
         self.late = {k for k in late if k in self.groups}
-        self.open = [k for k, ts in self.groups.items() if not over(ts) or k in self.late]
+        self.open = [k for k, ts in self.groups.items() if (not over(ts) or k in self.late) and not self.lend.theirs(k)]
         self.begun = sorted((k for k in self.open if k not in lg.stopped and any(t["state"] in STARTED or t["id"] in lg.ids for t in self.groups[k])), key=lambda k: lg.began.get(k, -1))
         self.now: dict[str, str] = {}
         run = running(loom)
@@ -292,7 +294,7 @@ class Turn:
         k = next((k for k in self.begun if any((t.get("repo") or "") == repo for t in self.groups[k])), "")
         seen = {k}
         # one from before v0.32 can wait for a Ticket of another: then that one is built first
-        while k and k not in self.late and (more := [x for x in self.needs(k) if x not in seen]) and not any(
+        while k and k not in self.late and (more := [x for x in self.needs(k) if x not in seen and not self.lend.theirs(x)]) and not any(
                 t["state"] not in FINAL and all(self.tix.get(d, {}).get("state") == "INTEGRATED" for d in t["deps"]) for t in self.groups[k]):
             k = more[0]
             seen.add(k)
@@ -302,9 +304,11 @@ class Turn:
     def why_not(self, t: dict) -> str:
         """Why this Ticket's Change can't be built in its repo now, or ''."""
         k, repo = of(t), t.get("repo") or ""
+        if why := self.lend.why_not(k, t["owns"]):
+            return why
         if k in self.log.stopped:
             return f"it rests on {self.log.stopped[k]}"
-        busy = next((of(x) for x in self.tix.values() if (x["state"] == "IN_PROGRESS" or x["claim_live"]) and of(x) != k and (x.get("repo") or "") == repo), "")
+        busy = next((of(x) for x in self.tix.values() if (x["state"] == "IN_PROGRESS" or x["claim_live"]) and of(x) != k and not self.lend.theirs(of(x)) and (x.get("repo") or "") == repo), "")
         first = busy or self.current(repo)
         if not first or first == k:
             return ""
@@ -620,7 +624,7 @@ def freshen(rec, k: str) -> list[str]:
 def say_held(turn, rec, t) -> None:
     """Say once why a Change waits."""
     k = rec.mark(t.change)
-    if (why := rec.held.get(t.change)) and k not in _run(turn)["said"]:
+    if (why := rec.held.get(t.change) or rec.held.get(t.id)) and k not in _run(turn)["said"]:
         _run(turn)["said"].add(k)
         turn.say(f"{k} waits: {why}")
 

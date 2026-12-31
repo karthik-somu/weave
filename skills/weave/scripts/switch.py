@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import json
 import os
 import re
 import sys
@@ -252,7 +253,7 @@ def put(loom, here, ssh, d: dict, e: dict, how: str, go: list[str], docker: str 
         S.forget(loom, here, mid)
         raise
     F.drop_records(str(loom.root), here.tops, list(here.repos), mid, got["ends"])
-    keep(loom, {**e, "base": mid, "refreshed": state["refreshed"], "system": here.far})
+    keep(loom, {**{k: v for k, v in e.items() if k != "brought"}, "base": mid, "refreshed": state["refreshed"], "system": here.far})
     return got
 
 
@@ -291,6 +292,11 @@ def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
     return st, files + [x for x in st["changed"] if not re.fullmatch(r"\d+ files?", x)]
 
 
+def not_lent(e: dict) -> None:
+    if n := e.get("loan"):
+        raise SpoolError(f"'{n['mark']}' is lent to {e['name']}. Bring it back first (loom lend --back {e['name']}), or take it back (loom lend --take {e['name']})")
+
+
 def work_there(ssh, e: dict) -> dict:
     return live.R.work_in(ssh.call("survey", folder=e["folder"], wts=e["wts"]))
 
@@ -298,10 +304,11 @@ def work_there(ssh, e: dict) -> dict:
 def refresh(loom, a, api, brought: dict | None = None) -> None:
     """`brought`: that copy's work as it was just brought in here. While it is the same, replacing it loses nothing."""
     e = entry(loom, a.refresh)
+    not_lent(e)
     here, go = prepared(loom, e, a.secrets)
     with contextlib.closing(reach(e, a.to)) as ssh:
         st, changed = looked_at(ssh, e)
-        if changed and (brought is None or brought != work_there(ssh, e)):
+        if changed and (work := work_there(ssh, e)) != brought and (not e.get("brought") or e["brought"] != F.hashlib.sha256(json.dumps(work, sort_keys=True).encode()).hexdigest()):
             say(f"changed in {e['name']} since {e['refreshed']}: {names(changed, 40)}")
             for_the_user("a refresh replaces what was changed there")
             if not ask(f"Replace it? What was there is kept beside {e['folder']}, under a dated name."):
@@ -319,6 +326,7 @@ def refresh(loom, a, api, brought: dict | None = None) -> None:
 
 def remove(loom, a, api) -> None:
     e = entry(loom, a.remove)
+    not_lent(e)
     if a.gone:
         for_the_user("this only forgets the copy")
         forget(loom, e)
@@ -349,6 +357,8 @@ def keep_up(loom, api) -> list[str]:
         return out
     auto = str(loom.root) in mine().get("auto", [])
     for c in rows:
+        if c.get("loan"):
+            continue                # it is ahead with its Change, not behind
         if auto and c["to"]:
             text = io.StringIO()
             try:

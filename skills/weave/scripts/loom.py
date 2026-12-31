@@ -57,6 +57,7 @@ import ply  # noqa: E402  (sibling module: SHARED.md and SPECIALTY.md, ADR-0034)
 import hubs  # noqa: E402  (sibling module: a record per repo, Hub tasks and seats, ADR-0035)
 import rehome  # noqa: E402  (sibling module: an ADR-0011 Hub's records into its repos, ADR-0035)
 import leads  # noqa: E402  (sibling module: Leads under a Hub's Coordinator, ADR-0036)
+import lend  # noqa: E402  (sibling module: a Change built in a Test copy, ADR-0047)
 import allowance as AL  # noqa: E402  (sibling module: what each subscription has left, ADR-0039)
 import breaking as B  # noqa: E402  (sibling module: reviews that try to break the work, and the plan attack, v0.30)
 import install  # noqa: E402  (sibling module: weave on this computer, ADR-0042)
@@ -2151,7 +2152,7 @@ class Loom:
     # -- scheduling
     def frontier(self, tix: dict | None = None) -> list[str]:
         tix = tix if tix is not None else self.snapshot()["tickets"]
-        busy = [t for t in tix.values() if t["state"] == "IN_PROGRESS" or t["claim_live"]]
+        busy = [t for t in tix.values() if (t["state"] == "IN_PROGRESS" or t["claim_live"]) and not lend.Rules(self).theirs(CH.of(t))]
         elsewhere = self.busy_elsewhere()
         slots = (self.c("run", "concurrency", 3) if self.only is None else self.queue.slots) \
             - len(busy) - len(elsewhere)
@@ -2190,8 +2191,8 @@ class Loom:
             if (why := order_of(CH.of(t)) or turn.why_not(t)):
                 self.held[CH.of(t)] = why
                 continue
-            if t["id"] in yours:
-                self.held[t["id"]] = yours[t["id"]]
+            if why := yours.get(t["id"]) or turn.lend.missing(t["owns"]):
+                self.held[t["id"]] = why
                 continue
             if slots <= 0:
                 continue
@@ -2225,7 +2226,15 @@ class Loom:
         return out
 
     def next_steps(self, tix: dict, feats: list[dict], mp: dict | None = None, prog: dict | None = None) -> list[str]:
-        if c := copies.test_copy(self.top):
+        c, loan = copies.test_copy(self.top), lend.held(self)
+        if loan:
+            mine = lambda k: loan["record"] == self.name and k == loan["change"]  # noqa: E731
+            tix, feats = {i: t for i, t in tix.items() if mine(CH.of(t))}, [f for f in CH.each(feats) if mine(f["slug"])]
+            if feats and all(f["done"] for f in feats):
+                return [f"finished: '{loan['mark']}' waits for the Live copy, which brings it back with `loom lend --back`"]
+            if not tix:
+                return [f"plan '{loan['mark']}', which was lent to this copy: /weave"]
+        elif c:
             return [f"try things and run tests: {'only the user, since this copy holds secrets' if c.get('secrets', True) else 'an edit made here stays here'}"]
         nxt = []
         merged = CH.Log(self, tix).merged if any(f["done"] for f in CH.each(feats)) else {}
@@ -3177,6 +3186,8 @@ def cmd_pattern(loom: Loom, a) -> None:
     elif loom.hub and (p := loom.hub.paused()):
         print(f"The whole Hub is paused. {pause_line(p)} `/weave-run` in the Hub ({loom.hub.root}) resumes.")
     for line in hub_lines(loom, s):
+        print(line)
+    for line in lend.lines(loom.top):
         print(line)
     if s["tasks"]:
         print(f"tasks · {creel.counts(s['tasks'])} (loom creel)")
@@ -4845,6 +4856,8 @@ def cmd_shuttle(loom: Loom, a) -> None:
             raise LoomError(f"{t.id} waits{' for a Machine' if loom.machines else ''}: {loom.waiting[t.id]}")
         if t.change in loom.held:                  # nor past one Change at a time (ADR-0045)
             raise LoomError(f"{t.id} can't start yet: {loom.held[t.change]}")
+        if why := lend.Rules(loom).missing(t.owns):
+            raise LoomError(f"{t.id} can't start yet: {why}")
         if a.id and t.id not in ready and not a.force:
             raise LoomError(f"{t.id} is not on the frontier (dependencies, file overlap or concurrency); "
                             f"see `loom shuttle --frontier`")
@@ -5276,7 +5289,7 @@ def cmd_pick(loom: Loom, a) -> None:
             raise LoomError(f"{t.id} is claimed by {c['agent']} (last beat {ago(c['beat'])})")
         if t.state != "IN_PROGRESS":
             tix = loom.snapshot()["tickets"]
-            if (why := hubs.waits(loom, t.change) or creel.waits(loom).get(t.id) or CH.Turn(loom, tix, t.change).why_not(tix[t.id])):
+            if (why := hubs.waits(loom, t.change) or creel.waits(loom).get(t.id) or CH.Turn(loom, tix, t.change).why_not(tix[t.id]) or lend.Rules(loom).missing(t.owns)):
                 raise LoomError(f"{t.id} can't start yet: {why}")
         loom.refuse_without_yes(t)                 # whatever State its file says: a Ticket really started is on record
         if t.state != "IN_PROGRESS":
@@ -8499,7 +8512,8 @@ def cmd_tie(loom: Loom, a) -> None:
     for v in loom.volumes_left():
         print(f"volumes kept by Compose project {v['project']}: {', '.join(v['volumes'])}")
     if not a.checkpoint:
-        for line in spool.switch.keep_up(loom.top, spool_api()):
+        lend.look_in(loom.top)
+        for line in lend.lines(loom.top) + spool.switch.keep_up(loom.top, spool_api()):
             print(line)
     sendable = [x for x in sessions if H.can_send(x["route"], x["ref"], x["via"])]
     if a.checkpoint:
@@ -8592,6 +8606,17 @@ def spool_api() -> argparse.Namespace:
     return argparse.Namespace(open_sessions=open_sessions, all_sessions=all_sessions, collect=collect, session_text=session_text, session_of=session_of,
                               session_closed=session_closed, pause=start_pause, version=LOOM_VERSION,
                               derived=DERIVED, file_tickets=file_tickets, send_back=rejoin_send_back, error=(LoomError, WorkspaceError))
+
+
+def cmd_lend(loom: Loom, a) -> None:
+    """One Change is built in a Test copy, and comes back (v0.33, ADR-0047)."""
+    loom.require_warped()
+    api = spool_api()
+    api.iso = iso
+    try:
+        lend.command(loom, a, api)
+    except spool.Far as exc:
+        raise LoomError(str(exc)) from None
 
 
 def cmd_spool(loom: Loom, a) -> None:
@@ -9388,6 +9413,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--default", choices=("test", "move")); p.add_argument("--main", choices=("yes", "no"), help="is this the computer you mainly use?")
     p.add_argument("--live", metavar="COPY", nargs="?", const="", help="make a Test copy the Live one: this one, or the one named (the user, in a terminal)"); p.add_argument("--refresh", metavar="COPY"); p.add_argument("--remove", metavar="COPY")
     p.add_argument("--rejoin", action="store_true", help="join the copy there into this one, when both changed since a Move")
+    p = sp.add_parser("lend"); p.add_argument("change", nargs="?"); p.add_argument("--to", default="", metavar="COPY"); p.add_argument("--idea", metavar="NAME")
+    p.add_argument("--areas", default="", metavar="COMPONENT,…"); p.add_argument("--back", nargs="*", metavar="COPY"); p.add_argument("--take", metavar="COPY")
+    p.add_argument("--away", action="store_true", help="with --take: don't try to reach it"); p.add_argument("--widen", nargs="?", const="", metavar="COPY")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
     sp.add_parser("skein")
     p = sp.add_parser("watch"); p.add_argument("ticket", nargs="?", default="", help="its id, or part of it")
@@ -9465,7 +9493,7 @@ COMMANDS = {
     "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect, "tie": cmd_tie, "workspace": cmd_workspace,
     "frame": cmd_frame, "ply": cmd_ply, "creel": cmd_creel, "weft": cmd_weft, "migrate": cmd_migrate,
     "spool": cmd_spool, "braid": cmd_braid, "seat": cmd_seat, "lead": cmd_lead, "skein": cmd_skein, "watch": cmd_watch, "treadle": cmd_treadle,
-    "motif": cmd_motif,
+    "motif": cmd_motif, "lend": cmd_lend,
 }
 
 
@@ -9504,6 +9532,7 @@ def main(argv: list[str] | None = None) -> int:
             loom = Loom()
             _ = loom.own_cfg, loom.hub and loom.hub.own_cfg      # a mistake there is said once, before anything starts
             spool.refuse_in_test_copy(loom.top, args)
+            lend.refuse(loom, args)
             spool.rejoin.refuse_if_half(loom.top, args)
             rehome.refuse_if_moving(loom, args)
             leads.guard(loom, args, area_now)

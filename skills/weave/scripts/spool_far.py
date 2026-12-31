@@ -559,6 +559,10 @@ def note_of(c):
                 "- From the Live copy, weave runs the approved test commands here: `loom spool --run COPY`."]
     else:
         out += ["- Try things and run tests. An edit made here stays here, unless the user has it brought into the Live copy."]
+    if n := c.get("loan"):
+        out += [f"- **Build the Change `{n['mark']}`,** which was lent to this copy: plan, approve, queue and merge it into its own branch, as in any project.",
+                f"  It may touch only: {', '.join(f'`{x}`' for x in n['areas'])}. A Ticket that needs another file waits.", "- Work on no other Change, and push nothing."]
+        return "\n".join([*out, ""])
     return "\n".join([*out, "- Approve, queue, merge and push nothing: weave refuses, and git's own push is blocked.",
                       "- The user can make this the Live copy: `loom spool --live`, in their own terminal.", ""])
 
@@ -1178,6 +1182,61 @@ def op_turn(q, _):
             os.unlink(os.path.join(orch, "copies.json"))
     drop_records(folder, tops, q["repos"], q["move"]["id"], q["ends"])
     return {}
+
+
+def op_loan(q, _):
+    """Lend this Test copy a Change (`loan`), change the loan, or end it (None). `was`: the loan it must have now."""
+    folder = the_folder(q["folder"])
+    c = load(copy_file(folder))
+    if c.get("id") != q["copy"] or c.get("kind") != "test":
+        raise Far("the folder there isn't that Test copy any more")
+    if (c.get("loan") or {}).get("id", "") != q["was"]:
+        raise Far("that copy has another loan than the Live copy thinks")
+    if q["loan"] and c.get("secrets", True):
+        raise Far("that copy holds secrets, or may, so no Change can be lent to it")
+    if q.get("event"):                  # a run of the Live copy came along in the history, and it doesn't go on here
+        with open(os.path.join(folder, ".orchestrator", "events.jsonl"), "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(q["event"] + "\n")
+    c.pop("loan", None)
+    set_copy(folder, [], {**c, "loan": q["loan"]} if q["loan"] else c)
+    return {}
+
+
+def op_parcel(q, _):
+    """What was done for the lent Change: its branches as a bundle, the Feature's files, and the history since the two parted."""
+    folder = the_folder(q["folder"])
+    tops, c = the_tops(folder, q["wts"]), load(copy_file(folder))
+    if c.get("id") != q["copy"]:
+        raise Far("the folder there isn't that Test copy any more")
+    loan = c.get("loan")
+    if not loan:
+        return {"loan": None}
+    rec, seen, at_ = record_of(folder, c["base"]), [], loan["at"]
+    orch, box = os.path.join(folder, at_, ".orchestrator"), os.path.join(folder, ".orchestrator", "moves")
+    mine, out = re.compile(r"refs/heads/weave/" + re.escape(loan["feature"]) + r"(\.\d+|-\d+)?"), {"loan": loan, "heads": {}, "files": [], "pack": []}
+    for n, (key, r) in enumerate(rec["repos"].items()):
+        repo = at(tops, key)
+        heads = {k: v for k, v in refs_of(repo).items() if mine.fullmatch(k) and r["refs"].get(k) != v}
+        if not heads:
+            continue
+        out["heads"][key] = heads
+        have = [x for x in q["have"].get(key, []) if git(repo, "cat-file", "-e", x + "^{commit}", check=False) is not None]
+        name = f"loan-{n}.bundle"
+        with contextlib.suppress(FileNotFoundError):
+            drop(os.path.join(box, name))
+        if git(repo, "bundle", "create", "--quiet", os.path.join(box, name), *heads, "--not", *have, check=False) is not None:
+            out["pack"].append([key, f"0/.orchestrator/moves/{name}"])
+    top = os.path.join(orch, "features", loan["feature"])
+    for b, ds, fs in os.walk(top):
+        ds[:] = [d for d in ds if d != "sessions"]
+        out["files"] += [f"0/{under(os.path.join(b, f), folder)}" for f in fs]
+    was = rec["events"] if not at_ else next((n for k, n in rec.get("records", {}).items() if k.strip("/") == at_), 0)
+    with open(os.path.join(orch, "events.jsonl"), encoding="utf-8", errors="replace") as fh:
+        out["events"] = [x.rstrip("\n") for i, x in enumerate(fh) if i >= was and x.strip()]
+    changed_since(rec, tops, seen)
+    inner = under(os.path.join(orch, "x"), folder)[:-1]
+    out["also"] = [k.split("/", 1)[1] for k in seen if k.startswith("0/") and not k[2:].startswith(inner + "features/") and k[2:] not in (inner + "events.jsonl", inner + "STATUS.md")]
+    return out
 
 
 def op_unlist(q, _):
