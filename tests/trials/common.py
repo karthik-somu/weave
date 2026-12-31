@@ -156,7 +156,8 @@ def throwaway_env(home: Path) -> dict:
 
 
 def git(cwd: Path, *args: str, env: dict | None = None) -> str:
-    """git with a made-up author, so that it needs no settings of the user's."""
+    """git with a made-up author, and without the settings of the user's or the computer's, such as their hooks."""
+    env = {**(os.environ if env is None else env), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
     r = subprocess.run(["git", "-c", "user.name=trial", "-c", "user.email=trial", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false", *args],
                        cwd=cwd, env=env, capture_output=True, stdin=subprocess.DEVNULL, **T.TEXT)
     if r.returncode:

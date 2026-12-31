@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -12,14 +14,17 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
 import quick  # noqa: E402,F401  (an empty home for this process: nothing here touches that of whoever runs the tests)
 
+import common  # noqa: E402
 import computers  # noqa: E402
 import leftovers  # noqa: E402
+import system  # noqa: E402
 
 
 def call(main, *args, **kw) -> tuple[int, str]:
@@ -34,7 +39,9 @@ FAKE_TESTS = """\
 import os, sys, time
 print("test_made_up ... ran")
 if os.environ.get("TRIAL_STARTED"):
-    open(os.environ["TRIAL_STARTED"], "w").close()
+    with open(os.environ["TRIAL_STARTED"] + ".part", "w") as f:
+        f.write(str(os.getpid()))
+    os.replace(f.name, os.environ["TRIAL_STARTED"])
     time.sleep(120)
 code = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 if code:
@@ -96,6 +103,106 @@ class TrialTests(unittest.TestCase):
     def test_the_command_for_wsl(self):
         self.assertEqual(computers.command({"ssh": "made-up", "system": "linux", "wsl": "Ubuntu"})[-1],
                          f'wsl.exe -d Ubuntu --exec bash -lc "python3 -c \'{computers.BOOT}\'"')
+
+    def assert_nothing_left(self):
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        self.assertEqual(leftovers._listed(), {})
+
+    def test_everything_is_cleared(self):
+        for end in (None, RuntimeError, KeyboardInterrupt):
+            with self.subTest(end=end), contextlib.suppress(RuntimeError, KeyboardInterrupt):
+                with common.workspace(str(self.tmp)) as root:
+                    repo = root / "repo"
+                    repo.mkdir()
+                    quick.sh("git init -q && git -c user.name=trial -c user.email=trial commit -qm trial --allow-empty "
+                             "&& git checkout -qb apart && git -c user.name=trial -c user.email=trial commit -qm apart --allow-empty", repo)
+                    (repo / "not-committed").write_text("made by the trial")
+                    with common.running([sys.executable, "-c", "import time; time.sleep(120)"], root) as p:
+                        if end:
+                            raise end
+                        system.end_tree(p, hard=True)
+            self.assert_nothing_left()
+            self.assertIsNotNone(p.poll())
+        repo = self.made_up_repo()
+        for code in ("0", "3"):       # `this` computer, through the script
+            with mock.patch.dict(os.environ, {"TMPDIR": str(self.tmp), "TMP": str(self.tmp), "TEMP": str(self.tmp)}):
+                self.assertEqual(call(computers.main, "this", code, repo=repo)[0], int(code))
+            self.assert_nothing_left()
+
+    @unittest.skipIf(system.WINDOWS, "a test can't press Ctrl+C there")
+    def test_everything_is_cleared_when_the_script_is_stopped(self):
+        repo = self.made_up_repo()
+        started = self.top / "started"
+        env = {**os.environ, "TMPDIR": str(self.tmp), "TRIAL_STARTED": str(started)}
+        script = f"import sys; sys.path[:0] = [{str(HERE)!r}]; import computers, pathlib; sys.exit(computers.main(['this'], repo=pathlib.Path({str(repo)!r})))"
+        for how in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):        # SIGKILL: the script can't do anything any more
+            with self.subTest(how=how):
+                p = subprocess.Popen([sys.executable, "-c", script], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                self.addCleanup(p.kill)
+                self.until(started.exists)
+                pid = int(started.read_text())
+                p.send_signal(how)
+                said = p.communicate(timeout=60)[0].decode()
+                self.assertEqual(p.returncode, -how if how == signal.SIGKILL else 130, said)
+                self.until(lambda: not system.alive(pid) and not list(self.tmp.iterdir()) and not leftovers._listed())
+                started.unlink()
+
+    def until(self, true):
+        end = time.monotonic() + 30
+        while not true():
+            self.assertLess(time.monotonic(), end, f"waited in vain; in the folder: {list(self.tmp.iterdir())}")
+            time.sleep(0.05)
+
+    def projects(self, *args) -> subprocess.CompletedProcess:
+        env = {**os.environ, "TMPDIR": str(self.tmp), "TMP": str(self.tmp), "TEMP": str(self.tmp)}
+        return subprocess.run([sys.executable, str(HERE / "projects.py"), *args], env=env, capture_output=True, encoding="utf-8",
+                              errors="replace", stdin=subprocess.DEVNULL, timeout=120)
+
+    def test_a_throwaway_home_is_used(self):
+        look = ("import json, os, pathlib, subprocess; h = pathlib.Path.home(); print(json.dumps(dict(home=str(h), here=os.getcwd(), "
+                "claude=os.environ['CLAUDE_CONFIG_DIR'], weave=(h / '.weave/app/skills/weave/scripts/loom.py').is_file(), "
+                "skill=(h / '.claude/skills/weave/SKILL.md').is_file(), repos=sorted(os.listdir()), "
+                "git=subprocess.run(['git', 'config', '--global', '-l'], capture_output=True, text=True).stdout)))")
+        (Path.home() / ".gitconfig").write_text("[user]\n\tname = the real one\n")
+        self.addCleanup((Path.home() / ".gitconfig").unlink)
+        for kind, weave, repos in (("home", True, None), ("group", False, ["app", "lib"]), ("project", False, ["..", "app.py"])):
+            with self.subTest(kind=kind):
+                r = self.projects(kind, "--", sys.executable, "-c", look)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                seen = json.loads(r.stdout.strip().splitlines()[-1])
+                home = Path(seen["home"])
+                self.assertTrue(home.is_relative_to(self.tmp), seen)
+                self.assertTrue(Path(seen["claude"]).is_relative_to(home), seen)
+                self.assertEqual((seen["weave"], seen["skill"], seen["git"]), (weave, weave, ""))
+                if repos:
+                    self.assertLessEqual(set(repos) - {".."}, set(seen["repos"]))
+                self.assert_nothing_left()
+        self.assertFalse((Path.home() / ".weave" / "app").exists())
+        self.assertFalse((Path.home() / ".claude" / "skills").exists())
+
+    def test_a_group_has_a_bare_remote_for_each_repo(self):
+        script = "git -C app push -q && git -C app remote get-url origin && git -C lib ls-remote --heads origin"
+        r = self.projects("group", "--", *system.shell(script))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"app\.git\n[0-9a-f]{40}\s+refs/heads/main")
+        self.assert_nothing_left()
+
+    def test_readme_names_each_script(self):
+        readme = (HERE / "README.md").read_text(encoding="utf-8")
+        scripts = [f.name for f in HERE.glob("*.py")]
+        self.assertIn("computers.py", scripts)
+        for name in scripts:
+            with self.subTest(script=name):
+                self.assertIn(name, readme)
+
+    def test_nothing_private(self):
+        private = {"an address": r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "an e-mail or ssh address": r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*",
+                   "a home folder": r"(?:/Users|/home|[A-Za-z]:[\\/]+Users)[\\/]+\w"}
+        for f in HERE.rglob("*"):
+            if f.is_file() and "__pycache__" not in f.parts:
+                for what, pattern in private.items():
+                    with self.subTest(file=f.name, what=what):
+                        self.assertIsNone(re.search(pattern, f.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

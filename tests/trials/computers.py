@@ -8,6 +8,7 @@ tests and clears."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import io
 import json
 import os
@@ -51,8 +52,9 @@ def there(job: dict, tar: tarfile.TarFile) -> None:
     gone, at_work, code = threading.Event(), [], 0
 
     def watch() -> None:
-        while os.read(0, 1024):
-            pass
+        with contextlib.suppress(OSError):
+            while os.read(0, 1024):
+                pass
         gone.set()
         for p in at_work:
             system.end_tree(p, hard=True)
@@ -101,7 +103,8 @@ def command(computer: dict | None) -> list[str]:
 
 
 def payload(repo: Path, tests: list[str], folder: str) -> bytes:
-    tar = subprocess.run(["git", "-c", "core.autocrlf=false", "archive", "--format=tar", "HEAD"], cwd=repo, check=True, capture_output=True).stdout
+    tar = subprocess.run(["git", "-c", "core.autocrlf=false", "archive", "--format=tar", "HEAD"], cwd=repo, check=True, capture_output=True,
+                         env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}).stdout
     here = Path(__file__).resolve().parent
     job = {"size": len(tar), "tests": tests, "folder": folder,
            "sources": {n: (here / f"{n}.py").read_text(encoding="utf-8") for n in ("common", "computers")}}
