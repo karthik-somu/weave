@@ -56,18 +56,22 @@ def _suggestion(d: dict) -> HI.Suggestion:
     return HI.suggest(d["root"], tuple(r["trees"] for r in d["repos"].values()))
 
 
+def project_tests(top) -> list[str]:
+    """The project's own test commands, and the checks of its open Tickets."""
+    return list(dict.fromkeys([*(c for r in top.repos() for c in top.suite_of(r) if isinstance(c, str)), *checks(top)]))
+
+
 def _tests(loom, d: dict) -> tuple[list[str], list[str]]:
     """(the project's own test commands and the checks of its open Tickets, the setup its worktrees run) as it asks for them now."""
-    top, cmds, setup = loom.top, [], []
+    top, setup = loom.top, []
     for r in top.repos():
-        cmds += [c for c in top.suite_of(r) if isinstance(c, str)]
         try:
             plan = wtsetup.load(r.path, top.base_of(r), lambda _: None)
         except wtsetup.SetupError:
             plan = None
         if plan and top.rset(r, "worktree", "setup", True):
             setup += [c for _, c in plan.scripts]
-    return list(dict.fromkeys([*cmds, *checks(top)])), list(dict.fromkeys(setup))
+    return project_tests(top), list(dict.fromkeys(setup))
 
 
 def checks(top) -> list[str]:

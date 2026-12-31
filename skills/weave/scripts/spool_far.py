@@ -563,13 +563,13 @@ def note_of(c):
         out += ["- **No agent works in this copy**, since it holds secrets. Stop here and tell the user.",
                 "- From the Live copy, weave runs the approved test commands here: `loom spool --run COPY`."]
     else:
-        out += ["- Try things and run tests. An edit made here stays here, unless the user has it brought into the Live copy."]
+        out += ["- Try things and run tests. An edit made here stays here, unless the user has it brought into the Live copy.",
+                "- Once, before the work starts, tell the user: the Live copy belongs on the computer they mainly use, so that it is never out of reach."]
     if c.get("docker"):
         out += [f"- A Docker stack started by hand gets a project name of its own, so that it shares nothing with another copy: `COMPOSE_PROJECT_NAME=<repo>-{c['docker']}`."]
     if n := c.get("loan"):
         out += [f"- **Build the Change `{n['mark']}`,** which was lent to this copy: plan, approve, queue and merge it into its own branch, as in any project.",
                 f"  It may touch only: {', '.join(f'`{x}`' for x in n['areas'])}. A Ticket that needs another file waits.", "- Work on no other Change, and push nothing."]
-        out += ["- Once, before the work starts, tell the user: the Live copy belongs on the computer they mainly use, so that it is never out of reach."]
         return "\n".join([*out, ""])
     return "\n".join([*out, "- Approve, queue, merge and push nothing: weave refuses, and git's own push is blocked.",
                       "- The user can make this the Live copy: `loom spool --live`, in their own terminal.", ""])
@@ -1178,15 +1178,33 @@ def op_finish(q, _):
     return {"before": [slash(b) for _, b in j.get("moved", []) if os.path.lexists(b)]}
 
 
-def op_setup(q, _):
-    """After a Move to another system: loom there runs the project's own setup steps. Its answer holds names and exit codes only."""
+def login_env():
+    """The environment of a terminal here, as far as finding programs goes."""
     env = dict(os.environ)
     if not WINDOWS:                 # `ssh host command` reads no profile, and package managers are often only on the PATH it sets
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             r = subprocess.run([env.get("SHELL") or "sh", "-lc", 'printf "\\n%s" "$PATH"'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
             if (p := decode(r.stdout).rpartition("\n")[2]) and r.returncode == 0:
                 env["PATH"] = p + os.pathsep + env.get("PATH", "")
-    r = subprocess.run([sys.executable, q["weave"], "spool", "--set-up"], cwd=the_folder(q["folder"]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    return env
+
+
+def op_versions(q, _):
+    return {"weave": weave_versions()}
+
+
+def op_run(q, _):
+    """Run the project's tests in this Test copy. weave's own errand.py here redacts what they print."""
+    r = subprocess.run([sys.executable, q["errand"] or os.path.join(os.path.dirname(weave_versions()[q["version"]]), "errand.py"), "copy", the_folder(q["folder"])],
+                       input=json.dumps({"commands": q["commands"], "timeout": q["timeout"]}).encode(), env=login_env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if r.returncode:
+        raise Far("weave there couldn't run the tests")
+    return {"results": json.loads(decode(r.stdout).splitlines()[-1])}
+
+
+def op_setup(q, _):
+    """After a Move to another system: loom there runs the project's own setup steps. Its answer holds names and exit codes only."""
+    r = subprocess.run([sys.executable, q["weave"], "spool", "--set-up"], cwd=the_folder(q["folder"]), env=login_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL)
     return {"rows": [x[7:].strip() for x in decode(r.stdout).splitlines() if x.startswith("setup: ")], "code": r.returncode}
 

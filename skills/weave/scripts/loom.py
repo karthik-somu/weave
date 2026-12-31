@@ -173,6 +173,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   spool --to C ... --go | --unpack   a Move: copy, check, and make the new copy the Live one / put secrets back (the user, in a terminal)
   spool --to C[:FOLDER] --test [--name N] [--secrets] [--go]   plan / make a Test copy; work goes on here (Test copy, ADR-0047)
   spool --copies | --refresh N | --remove N   list the Test copies / bring one up to date / delete it
+  spool --run N [--command C]  run the project's tests in a Test copy; where it holds secrets, only what the user approved
   spool --live N | --live --lost | --bring N  make N the Live copy / this one, when the Live copy is lost / bring in what was done in N (the user)
   lend [CHANGE | --idea N --areas A] --to COPY | --suggest [--yes]   a Test copy plans and builds one Change / which could go where
   lend | --back [COPY] | --take COPY | --widen COPY --areas A   how far it is / test it here and bring it in / take it back early / more files
@@ -9505,6 +9506,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--copies", action="store_true"); p.add_argument("--lost", action="store_true"); p.add_argument("--check-live", action="store_true"); p.add_argument("--bring", metavar="COPY"); p.add_argument("--auto", choices=("on", "off"))
     p.add_argument("--default", choices=("test", "move")); p.add_argument("--main", choices=("yes", "no"), help="is this the computer you mainly use?")
     p.add_argument("--live", metavar="COPY", nargs="?", const="", help="make a Test copy the Live one: this one, or the one named (the user, in a terminal)"); p.add_argument("--refresh", metavar="COPY"); p.add_argument("--remove", metavar="COPY")
+    p.add_argument("--run", metavar="COPY", help="run the project's tests in a Test copy"); p.add_argument("--command", metavar="CMD", help="with --run: this one instead of the suite")
     p.add_argument("--rejoin", action="store_true", help="join the copy there into this one, when both changed since a Move")
     p = sp.add_parser("lend"); p.add_argument("change", nargs="?"); p.add_argument("--to", default="", metavar="COPY"); p.add_argument("--idea", metavar="NAME")
     p.add_argument("--areas", default="", metavar="COMPONENT,…"); p.add_argument("--back", nargs="*", metavar="COPY"); p.add_argument("--take", metavar="COPY")

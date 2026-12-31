@@ -263,6 +263,47 @@ class RefreshTests(TestCopyCase):
         self.assertIn("**Secrets:** it holds some", self.note(self.test))
 
 
+class RunTests(TestCopyCase):
+    """The Live copy has the project's tests run in a Test copy."""
+    SHOW = "python3 show.py"
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / "show.py").write_text("import os,pathlib\np = pathlib.Path('.env')\nprint('saw', p.read_text().strip() if p.exists() else 'nothing', os.path.basename(os.getcwd()))\n")
+        cfg = self.repo / ".orchestrator/config.toml"
+        cfg.write_text(cfg.read_text().replace("suite = []", f'suite = ["{self.SHOW}"]'))
+        sh("git add -A && git commit -qm show", self.repo)
+
+    def with_secrets(self):
+        self.tty("spool", "--to", "mini", "--test", "--secrets", "--go", answers="y\n" * 6)
+
+    def test_an_agent_has_the_projects_own_tests_run_where_nothing_is_secret(self):
+        self.make()
+        out = self.loom("spool", "--run", "mini")
+        self.assertIn("saw nothing", out)
+        self.assertIn("refreshed", out)                     # newer work here isn't in it
+        self.assertIn("in your own terminal", self.loom("spool", "--run", "mini", "--command", "echo hi", ok=False))
+
+    def test_with_secrets_only_what_the_user_said_yes_to_and_no_value_comes_back(self):
+        self.with_secrets()
+        self.assertIn("in your own terminal", self.loom("spool", "--run", "mini", ok=False))
+        self.assertNotIn("saw", self.tty("spool", "--run", "mini", answers="n\n", ok=False))
+        out = self.tty("spool", "--run", "mini", answers="y\n")
+        self.assertIn("saw", out)
+        self.assertNotIn(SECRET, out)
+        out = self.loom("spool", "--run", "mini")           # the yes holds for this copy and this command
+        self.assertIn("[redacted", out)
+        self.assertNotIn(SECRET, out)
+
+    def test_a_test_that_fails_there_fails_here(self):
+        (self.repo / "show.py").write_text("print('broken'); raise SystemExit(3)\n")
+        sh("git commit -qam broken", self.repo)
+        self.make()
+        out = self.loom("spool", "--run", "mini", ok=False)
+        self.assertIn("broken", out)
+        self.assertIn("exit 3", out)
+
+
 class RemoveTests(TestCopyCase):
     def test_only_what_weave_made_goes(self):
         self.make()

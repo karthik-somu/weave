@@ -29,6 +29,7 @@ import spool_far as F
 import wtsetup
 from spool import SpoolError, ask, many, names, say, today
 
+RUN_TIME = 3600                 # seconds for one command of `--run`
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
 IN_CONFIG = r"^(remote\..*\.(push)?url|url\..*|http\..*extraheader|http\.extraheader|http\.(.*\.)?proxy|remote\..*\.proxy)$"
 
@@ -463,6 +464,44 @@ def show(loom) -> None:
 
 # ---------------------------------------------------------------- the command
 
+def run(loom, a, api) -> None:
+    """Have tests run in a Test copy. Without secrets there: the project's own. With secrets: only what the user approved, by command."""
+    import hidden
+    import selvage
+    e = entry(loom, a.run)
+    top = loom.top
+    cmds = [[".", a.command]] if a.command else [[F.slash(os.path.relpath(r.path, top.root)), c] for r in top.repos() for c in top.suite_of(r)]
+    if not cmds:
+        raise SpoolError("this project has no test command yet ([verify] suite). Name one: --command COMMAND")
+    ok = {*(hidden.of(top.root) or {}).get("commands", []), *e.get("tests", [])}
+    holds = bool(e.get("secrets") or e.get("history"))
+    if not holds:
+        ok |= set(selvage.project_tests(top))
+    if new := list(dict.fromkeys(c for _, c in cmds if c not in ok)):
+        for_the_user(f"these commands would run in {e['name']}" + (", which holds secrets that they could read" if holds else "") + f": {'; '.join(new)}")
+        say(f"To run in {e['name']}" + (", which holds secrets. They can read them; what they print comes back redacted" if holds else "") + ":\n" + "\n".join(f"  {c}" for c in new))
+        if not ask("Run these there, now and later?"):
+            raise SpoolError("nothing was run")
+        e = {**e, "tests": sorted({*e.get("tests", []), *new})}
+        keep(loom, e)
+    with contextlib.closing(reach(e, a.to)) as ssh:
+        ssh.find()
+        if ssh.call("state", id=e["base"], folder=e["folder"], wts=e["wts"])["copy"].get("id") != e["id"]:
+            raise SpoolError(f"{e['folder']} on {e['to']} isn't the Test copy {e['name']} any more")
+        have = ssh.call("versions")["weave"]
+        own_ = str(Path(__file__).with_name("errand.py")) if e["to"] == S.HERE else ""
+        if not own_ and api.version not in have:
+            raise SpoolError(f"{e['to']} has weave {', '.join(sorted(have)) or '(none)'} and this computer has {api.version}; make them the same")
+        say(f"testing in {e['name']}, as it was refreshed on {e['refreshed']} …")
+        got = ssh.call("run", folder=e["folder"], commands=cmds, timeout=RUN_TIME, version=api.version, errand=own_)["results"]
+    for (at, c), r in zip(cmds, got):
+        say(f"  {'✓' if r['rc'] == 0 else '✗'} {c}" + (f"  ({at})" if at != "." else "") + ("" if r["rc"] == 0 else f"  (exit {r['rc']})"))
+        if r["rc"] or a.command or len(cmds) == 1:
+            say("\n".join(f"    {x}" for x in r["out"].strip().splitlines()[-60:]))
+    if any(r["rc"] for r in got):
+        raise SpoolError(f"tests failed in {e['name']}")
+
+
 def act(loom, a, api) -> bool:
     """The parts of `loom spool` that are about copies. False when it is something else."""
     if a.folder:
@@ -485,6 +524,9 @@ def act(loom, a, api) -> bool:
         return False
     elif a.copies:
         show(loom)
+    elif a.run:
+        with S.only_one(loom):
+            run(loom, a, api)
     elif a.refresh or a.remove or a.test:
         if a.test and not a.to:
             raise SpoolError("`--test` needs `--to COMPUTER[:FOLDER]`")

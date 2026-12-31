@@ -12,6 +12,8 @@ test does with the secrets while it runs isn't limited: it runs with the user's 
 
   python3 errand.py run <checkout> <command>    for a script or over ssh: prints {"rc", "out", "redacted"} and nothing else
   python3 errand.py step                        what the timer starts
+  python3 errand.py copy <folder>               in a Test copy, which no agent works in: reads {"commands": [[folder, command], …], "timeout"}
+                                                and prints [{"rc", "out", "redacted"}, …]. The Live copy asks for it over ssh (`loom spool --run`)
 """
 from __future__ import annotations
 
@@ -35,6 +37,7 @@ import blocks as BL
 import guard as G
 import hidden as HI
 import hubs
+import limits
 import redact
 import runtime
 import system
@@ -430,6 +433,22 @@ def _redactor(d: dict, own: dict[str, str]) -> redact.Redactor:
     return redact.Redactor(pairs)
 
 
+def in_copy(folder: Path, cmds: list[list[str]], timeout: float) -> list[Result]:
+    """Run commands in a Test copy itself. What may run there was settled in the Live copy; here no value gets out unredacted."""
+    folder = Path(os.path.realpath(folder))
+    if json.loads(T.read(folder / ".orchestrator" / "copy.json")).get("kind") != "test":
+        raise ErrandError(f"{folder} is no Test copy")
+    s, out = HI.suggest(folder), []
+    red = _redactor({"root": str(folder), "files": [*s.files, *s.tracked]}, {k: os.environ[k] for k in HI.secret_vars()})
+    env = system.tools({k: v for k, v in os.environ.items() if k != G.NOBODY})
+    with limits.suite_turn(what=folder.name, say=lambda _: None):
+        for at, cmd in cmds:
+            here = Path(os.path.realpath(folder / at))
+            rc, text = _sh(cmd, here, env, min(timeout, LONGEST)) if here.is_dir() else (FAILED, f"there is no folder {at} in this copy")
+            out.append(Result(rc, *red.scan(text if rc != -1 else f"timed out after {timeout:g}s")))
+    return out
+
+
 # ---------------------------------------------------------------- the program that the timer starts
 
 def step(stay: float = STAY) -> None:
@@ -503,7 +522,15 @@ def main(argv: list[str]) -> int:
             r = Result(FAILED, str(exc))
         print(json.dumps({"rc": r.rc, "out": r.out, "redacted": r.names}))
         return 0 if r.rc == 0 else 1
-    print("usage: errand.py run <checkout> <command> | step", file=sys.stderr)
+    if len(argv) == 2 and argv[0] == "copy":
+        q = json.loads(sys.stdin.buffer.read())
+        try:
+            got = in_copy(Path(argv[1]), q["commands"], q["timeout"])
+        except (HI.HiddenError, OSError, ValueError) as exc:
+            got = [Result(FAILED, str(exc))] * len(q["commands"])
+        print(json.dumps([{"rc": r.rc, "out": r.out[-100_000:], "redacted": r.names} for r in got]))
+        return 0
+    print("usage: errand.py run <checkout> <command> | copy <folder> | step", file=sys.stderr)
     return 2
 
 
