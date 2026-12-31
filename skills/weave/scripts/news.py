@@ -375,27 +375,49 @@ def format_message(items: list[dict], *, short: bool = DEFAULT_SHORT) -> str:
     for idx, part in enumerate(parts):
         remaining = len(parts) - idx - 1
         tail = f"; +{remaining} more" if remaining > 0 else ""
-        candidate = ("; ".join([*out, part])) + tail
+        candidate = "; ".join([*out, part]) + tail
         if len(candidate) <= budget:
             out.append(part)
-        elif not out:
-            out.append(_cut(part, budget - len(tail)))
-            if remaining > 0:
-                return prefix + out[0] + tail
-            return _cut(prefix + out[0], MAX_LENGTH)
-        else:
-            left = len(parts) - idx
-            return _cut(prefix + "; ".join(out) + f"; +{left} more", MAX_LENGTH)
+            continue
+        if not out:
+            return _cut(prefix + _cut(part, budget - len(tail)) + tail, MAX_LENGTH)
+        return _cut(prefix + "; ".join(out) + f"; +{len(parts) - idx} more", MAX_LENGTH)
     return _cut(prefix + "; ".join(out), MAX_LENGTH)
 
 
-def _is_settled(item: dict, settled_set: set[str]) -> bool:
+def _unparked_times(events, default_at: float, tz=None) -> dict[str, float]:
+    """Return latest timestamp per Ticket for recorded transitions leaving BLOCKED."""
+    out: dict[str, float] = {}
+    for raw in events or ():
+        if not isinstance(raw, dict):
+            continue
+        if str(raw.get("ev") or "").strip().lower() != "transition":
+            continue
+        data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+        if str(data.get("frm") or "").upper() != "BLOCKED":
+            continue
+        if str(data.get("to") or "").upper() == "BLOCKED":
+            continue
+        ticket = str(raw.get("ticket") or "").strip()
+        if not ticket:
+            continue
+        at = _timestamp(raw.get("at", raw.get("ts")), default_at, tz=tz)
+        if ticket not in out or at > out[ticket]:
+            out[ticket] = at
+    return out
+
+
+def _is_settled(item: dict, settled_set: set[str], unparked_at: dict[str, float] | None = None) -> bool:
     if item.get("settled"):
         return True
     if item["id"] in settled_set:
         return True
     ticket = item.get("ticket") or ""
-    return bool(ticket and ticket in settled_set)
+    if ticket and ticket in settled_set:
+        return True
+    if item.get("kind") == "needs_you" and ticket and unparked_at and ticket in unparked_at:
+        return unparked_at[ticket] >= item["at"]
+    return False
 
 
 def decide(
@@ -418,6 +440,13 @@ def decide(
     sent_set = set(sent)
     settled_set = {str(x).strip() for x in (settled or ()) if str(x).strip()}
     qmap = _question_index(questions)
+    event_list = list(events or ())
+    unparked_at = _unparked_times(event_list, now_ts, tz=tz)
+
+    def _mark_sent(item_id: str) -> None:
+        if item_id not in sent_set:
+            sent.append(item_id)
+            sent_set.add(item_id)
 
     # Index any pending items from previous calls (quiet hours or 5-minute join window).
     pending_map: dict[str, dict] = {}
@@ -431,17 +460,16 @@ def decide(
             pending_map[entry["id"]] = entry
 
     seen_batch: set[str] = set()
-    for raw in events or ():
+    for raw in event_list:
         item = _normalize(raw, now_ts, tz=tz, qmap=qmap, default_project=project, titles=titles)
         if not item:
             continue
         if item["id"] in sent_set or item["id"] in seen_batch:
             continue
         seen_batch.add(item["id"])
-        if _is_settled(item, settled_set):
+        if _is_settled(item, settled_set, unparked_at):
             pending_map.pop(item["id"], None)
-            sent.append(item["id"])
-            sent_set.add(item["id"])
+            _mark_sent(item["id"])
             continue
         was_quiet = bool(pending_map.get(item["id"], {}).get("from_quiet"))
         item["from_quiet"] = was_quiet or in_quiet(item["at"], quiet=quiet, tz=tz)
@@ -449,10 +477,9 @@ def decide(
 
     # Drop any pending items that have now been settled.
     for pid in list(pending_map):
-        if _is_settled(pending_map[pid], settled_set):
+        if _is_settled(pending_map[pid], settled_set, unparked_at):
             pending_map.pop(pid)
-            sent.append(pid)
-            sent_set.add(pid)
+            _mark_sent(pid)
 
     if in_quiet(now, quiet=quiet, tz=tz):
         for entry in pending_map.values():
@@ -467,16 +494,14 @@ def decide(
     if quiet_items:
         messages.append(format_message(quiet_items, short=short))
         for item in quiet_items:
-            sent.append(item["id"])
-            sent_set.add(item["id"])
+            _mark_sent(item["id"])
 
     remaining_pending: list[dict] = []
     for group in _group_within_window(awake_items):
         if now_ts - group[0]["at"] >= JOIN_SECONDS:
             messages.append(format_message(group, short=short))
             for item in group:
-                sent.append(item["id"])
-                sent_set.add(item["id"])
+                _mark_sent(item["id"])
         else:
             remaining_pending.extend(group)
 

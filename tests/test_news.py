@@ -379,6 +379,40 @@ class NewsTests(unittest.TestCase):
         self.assertIn("Seen at night", msgs[0])
         self.assertIn("Seen at morning", msgs[0])
 
+        # Recorded unpark (transition with frm: BLOCKED) drops a pending question without caller passing `settled`.
+        raw_park = {
+            "ts": "2026-06-10T20:30:00Z",
+            "ev": "transition",
+            "ticket": "shop/01",
+            "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "reason": "parked: question"},
+        }
+        raw_unpark = {
+            "ts": "2026-06-10T21:30:00Z",
+            "ev": "transition",
+            "ticket": "shop/01",
+            "data": {"frm": "BLOCKED", "to": "IN_PROGRESS", "reason": "answered"},
+        }
+        raw_still = {
+            "ts": "2026-06-10T22:00:00Z",
+            "ev": "transition",
+            "ticket": "shop/02",
+            "data": {"frm": "IN_PROGRESS", "to": "BLOCKED", "reason": "parked: question"},
+        }
+        raw_titles = {"shop/01": "Answered overnight", "shop/02": "Still waiting overnight"}
+        msgs, u_state = news.decide([raw_park], now="2026-06-10T20:35:00Z", tz=tz, project="shop", titles=raw_titles)
+        self.assertEqual(msgs, [])
+        msgs, u_state = news.decide(
+            [raw_park, raw_unpark, raw_still],
+            now="2026-06-11T05:00:00Z",
+            state=u_state,
+            tz=tz,
+            project="shop",
+            titles=raw_titles,
+        )
+        self.assertEqual(len(msgs), 1)
+        self.assertNotIn("Answered overnight", msgs[0])
+        self.assertIn("Still waiting overnight", msgs[0])
+
     def test_question_has_its_number(self):
         # Explicit number on the question event
         ev_explicit = [
