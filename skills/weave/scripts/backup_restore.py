@@ -8,10 +8,11 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import os
-import posixpath
 import re
 import shutil
 import subprocess
+import tomllib
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,10 @@ import copies as C
 import spool_far as F
 import system
 import textio as T
+
+LIVE_COMMAND = "weave copies --live --lost"
+WORKTREES = ".weave-worktrees"          # where a restored copy keeps the worktrees that were outside the project
+MODES = ("100644", "100755", "120000", "160000")
 
 
 class RestoreError(backup.BackupError):
@@ -37,7 +42,7 @@ class Restored:
     worktrees: tuple[Path, ...] = ()
     secrets_left_out: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()
-    live_command: str = "weave copies --live --lost"
+    live_command: str = LIVE_COMMAND
     notes: tuple[str, ...] = ()
 
 
@@ -92,24 +97,59 @@ def _norm_slash(raw: str) -> str:
     return raw.replace("\\", "/")
 
 
+def _is_git_name(part: str) -> bool:
+    """`.git` under any name that a Mac or Windows disk takes for it: other case, dots or spaces after it, a short name."""
+    p = "".join(c for c in part if unicodedata.category(c) != "Cf").casefold().split(":", 1)[0].rstrip(". ")
+    return p == ".git" or bool(re.fullmatch(r"git~\d+", p))
+
+
 def _is_safe_rel(raw: str) -> bool:
     s = _norm_slash(raw)
     if not s or s.startswith("/") or re.match(r"^[A-Za-z]:", s) or "\0" in s:
         return False
-    parts = s.split("/")
-    return all(part not in ("", ".", "..", ".git") for part in parts)
+    return all(part not in ("", ".", "..") and not _is_git_name(part) for part in s.split("/"))
 
 
-def _is_safe_link(file_path: str, target: str) -> bool:
-    t = _norm_slash(target)
-    if not t or t.startswith("/") or re.match(r"^[A-Za-z]:", t) or "\0" in t:
-        return False
-    parent = posixpath.dirname(_norm_slash(file_path))
-    resolved = posixpath.normpath(posixpath.join(parent, t)) if parent else posixpath.normpath(t)
-    return resolved != ".." and not resolved.startswith("../")
+def _key(path: str) -> str:
+    """Two names with the same key can be one file on a Mac or Windows disk."""
+    return unicodedata.normalize("NFC", path).casefold()
 
 
-def _is_safe_remote_name(name: str) -> bool:
+def _leads_outside(path: str, links: dict[str, str]) -> bool:
+    """Whether the link at `path` ends outside its folder, followed through the other links there. `links`: key → target."""
+    todo, done, hops = path.split("/"), [], 0
+    while todo:
+        part = todo.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not done:
+                return True
+            done.pop()
+            continue
+        done.append(part)
+        target = links.get(_key("/".join(done)))
+        if target is None:
+            continue
+        hops += 1
+        if not target or hops > 40 or target.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", target) or "\0" in target:
+            return True
+        done.pop()
+        todo = (_norm_slash(target) if system.WINDOWS else target).split("/") + todo
+    return False
+
+
+def _through(path: str, links: dict[str, str]) -> bool:
+    parts = path.split("/")
+    return any(_key("/".join(parts[:i])) in links for i in range(1, len(parts)))
+
+
+def _is_oid(val) -> bool:
+    return isinstance(val, str) and bool(re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", val))
+
+
+def _is_ref_name(name: str) -> bool:
+    """git's own rules for the name of a ref or a remote, and no name that git would read as an option."""
     if not isinstance(name, str) or not name or name.startswith("-") or name == "@":
         return False
     if name.startswith("/") or name.endswith("/") or name.endswith("."):
@@ -119,6 +159,10 @@ def _is_safe_remote_name(name: str) -> bool:
     if any(ord(c) < 0x20 or ord(c) == 0x7F or c in " ~^:?*[\\" for c in name):
         return False
     return all(part and not part.startswith(".") and not part.endswith(".lock") for part in name.split("/"))
+
+
+def _is_full_ref(name: str) -> bool:
+    return _is_ref_name(name) and name.startswith("refs/")
 
 
 def _is_safe_remote_url(url: str) -> bool:
@@ -151,6 +195,42 @@ def _no_symlinks_under(base: Path, rel: str) -> bool:
         if not backup._real_folder(cur):
             return False
     return backup._real_file(cur / parts[-1])
+
+
+def _check_links(files: list[dict], staged: list[dict], committed: dict[str, tuple[str, str]], src: Path) -> None:
+    """Refuse a link that leads outside, and a path that goes through a link. `committed`: the links of the checked-out
+    commit, key → (name, target)."""
+    old = {k: target for k, (_, target) in committed.items()}
+    links, names = dict(old), {k: name for k, (name, _) in committed.items()}
+    for entry in files:
+        path = _norm_slash(entry["path"])
+        links.pop(_key(path), None)
+        names.pop(_key(path), None)
+        if "link" in entry and not entry.get("deleted"):
+            links[_key(path)], names[_key(path)] = entry["link"], path
+    for entry in files:
+        path = _norm_slash(entry["path"])
+        if _through(path, old if entry.get("deleted") else links):
+            raise RestoreError(f"this backup writes through a link ({backup._text(path)}). Nothing was written")
+    for key, name in names.items():
+        if _leads_outside(name, links):
+            raise RestoreError(f"this backup has a link that points outside ({backup._text(name)} -> {backup._text(links[key])}). Nothing was written")
+    for entry in staged:
+        if entry.get("mode") == "120000" and "sha256" in entry:
+            path = _norm_slash(entry["path"])
+            target = F.decode((src / backup._at(entry["sha256"])).read_bytes())
+            if _leads_outside(path, {**links, _key(path): target}):
+                raise RestoreError(f"this backup has a staged link that points outside ({backup._text(path)}). Nothing was written")
+
+
+def _commit_links(repo_dir: Path, head: str) -> dict[str, tuple[str, str]]:
+    """The links that checking out `head` makes: key → (name, target)."""
+    out: dict[str, tuple[str, str]] = {}
+    for row in _git(repo_dir, "ls-tree", "-r", "-z", "--full-tree", head).split("\0"):
+        meta, _, name = row.partition("\t")
+        if meta.startswith("120000 "):
+            out[_key(name)] = name, _git(repo_dir, "cat-file", "blob", meta.split(" ")[2])
+    return out
 
 
 def _validate_backup(src: Path) -> dict:
@@ -235,12 +315,18 @@ def _validate_backup(src: Path) -> dict:
             if not isinstance(remotes, dict):
                 raise RestoreError("this backup has an invalid remotes table. Nothing was written")
             for name, url in remotes.items():
-                if not _is_safe_remote_name(name):
+                if not _is_ref_name(name):
                     raise RestoreError(f"this backup has an unsafe remote name ({backup._text(name)}). Nothing was written")
                 if not _is_safe_remote_url(url):
                     raise RestoreError(f"this backup has an unsafe remote address ({backup._text(url)}). Nothing was written")
         if not _is_str_tuple_list(r.get("refs"), 3) or not _is_str_tuple_list(r.get("heads"), 2) or not _is_str_tuple_list(r.get("stashes"), 2):
             raise RestoreError("this backup has invalid git metadata. Nothing was written")
+        if (
+            not all(_is_full_ref(n) and _is_oid(o) and (not to or _is_full_ref(to)) for n, o, to in r.get("refs") or [])
+            or not all(_is_oid(o) for _, o in r.get("heads") or [])
+            or not all(_is_oid(o) for o, _ in r.get("stashes") or [])
+        ):
+            raise RestoreError("this backup has an invalid ref or commit name. Nothing was written")
         bsha = r.get("bundle")
         if bsha is not None and (not isinstance(bsha, str) or backup._at(bsha) not in m["files"]):
             raise RestoreError("this backup is missing a repo bundle. Nothing was written")
@@ -253,30 +339,25 @@ def _validate_backup(src: Path) -> dict:
             raise RestoreError("this backup has an invalid checkout reference. Nothing was written")
         if (c.get("head") is not None and not isinstance(c.get("head"), str)) or (c.get("branch") is not None and not isinstance(c.get("branch"), str)):
             raise RestoreError("this backup has an invalid checkout head or branch. Nothing was written")
+        if (c.get("head") and not _is_oid(c["head"])) or (c.get("branch") and not _is_full_ref(c["branch"])):
+            raise RestoreError("this backup has an invalid checkout head or branch. Nothing was written")
         c_files = c.get("files")
         c_staged = c.get("staged")
         if (c_files is not None and not isinstance(c_files, list)) or (c_staged is not None and not isinstance(c_staged, list)):
             raise RestoreError("this backup has an invalid checkout file list. Nothing was written")
-        link_paths: set[str] = set()
         for entry in c_files or []:
             if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
                 raise RestoreError("this backup has an invalid file entry. Nothing was written")
             fpath = entry["path"]
             if not _is_safe_rel(fpath):
                 raise RestoreError(f"this backup has a file path that leads outside ({backup._text(fpath)}). Nothing was written")
-            norm_f = _norm_slash(fpath)
             if "link" in entry:
-                if not isinstance(entry["link"], str) or not _is_safe_link(norm_f, entry["link"]):
-                    raise RestoreError(f"this backup has a link that points outside ({backup._text(fpath)} -> {backup._text(entry.get('link', ''))}). Nothing was written")
-                link_paths.add(norm_f)
+                if not isinstance(entry["link"], str):
+                    raise RestoreError("this backup has an invalid file entry. Nothing was written")
             elif "sha256" in entry and (not isinstance(entry["sha256"], str) or backup._at(entry["sha256"]) not in m["files"]):
                 raise RestoreError("this backup is missing a stored file. Nothing was written")
-        for entry in c_files or []:
-            norm_f = _norm_slash(entry["path"])
-            parts = norm_f.split("/")
-            for i in range(1, len(parts)):
-                if "/".join(parts[:i]) in link_paths:
-                    raise RestoreError(f"this backup writes through a link ({backup._text(norm_f)}). Nothing was written")
+            if entry.get("mtime") is not None and (type(entry["mtime"]) is not int or not 0 <= entry["mtime"] < 2**63):
+                raise RestoreError("this backup has an invalid file time. Nothing was written")
         for entry in c_staged or []:
             if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
                 raise RestoreError("this backup has an invalid staged entry. Nothing was written")
@@ -285,25 +366,70 @@ def _validate_backup(src: Path) -> dict:
                 raise RestoreError(f"this backup has a staged path that leads outside ({backup._text(fpath)}). Nothing was written")
             if "sha256" in entry and (not isinstance(entry["sha256"], str) or backup._at(entry["sha256"]) not in m["files"]):
                 raise RestoreError("this backup is missing a staged file. Nothing was written")
+            stage = entry.get("stage", 0)
+            if (
+                type(stage) is not int or not 0 <= stage <= 3
+                or (not entry.get("deleted") and entry.get("mode") not in MODES)
+                or (entry.get("commit") is not None and not _is_oid(entry["commit"]))
+            ):
+                raise RestoreError("this backup has an invalid staged entry. Nothing was written")
+        _check_links(c_files or [], c_staged or [], {}, src)
 
     return m
 
 
-def _wt_dest(dest: Path, raw_path: str, used: set[Path]) -> tuple[Path, bool]:
-    """Place a worktree inside `dest`. Returns (path, uses_internal_dir)."""
+def _wt_dest(dest: Path, repo_dir: Path, raw_path: str, used: set[Path]) -> Path:
+    """Place a worktree inside `dest`: where it was if that was in the project, else where loom in this copy will look."""
     s = _norm_slash(raw_path).rstrip("/")
-    if _is_safe_rel(s):
-        p = dest / s
-        if p not in used:
-            used.add(p)
-            return p, False
+    if _is_safe_rel(s) and dest / s not in used:
+        used.add(dest / s)
+        return dest / s
     leaf = re.sub(r"[^\w.-]+", "-", s.rsplit("/", 1)[-1]).strip("-.") or "worktree"
-    base = dest / ".weave" / "worktrees"
+    base = dest / WORKTREES if repo_dir == dest else repo_dir.with_name(f"{repo_dir.name}.weave")
     cand, n = base / leaf, 2
     while cand in used:
         cand, n = base / f"{leaf}-{n}", n + 1
     used.add(cand)
-    return cand, True
+    return cand
+
+
+def _set_worktree_dir(dest: Path, has_worktrees: bool) -> str:
+    """Point loom in this copy at a worktree folder inside it. The copied setting can name the original's, which loom would
+    then write in. What to tell the user, or ''."""
+    cfg = dest / ".orchestrator" / "config.toml"
+    if not backup._real_file(cfg):
+        return ""
+    try:
+        now = T.load_toml(cfg).get("git", {}).get("worktree_dir")
+    except T.BAD_FILE:
+        return "loom's worktree folder couldn't be set, since .orchestrator/config.toml can't be read"
+    if now is None and not has_worktrees or now is not None and system.inside(dest / str(now), dest):
+        return ""
+    lines = T.read(cfg).split("\n")
+    line = f'worktree_dir = "{WORKTREES}"'
+    table, at = "", None
+    for i, text in enumerate(lines):
+        if head := re.match(r"\s*\[+\s*([^\]]*?)\s*\]", text):
+            table = head[1]
+            if table == "git":
+                at = i
+        elif table == "git" and re.match(r"\s*worktree_dir\s*=", text):
+            lines[i] = line
+            break
+    else:
+        lines[at + 1:at + 1] = [line] if at is not None else []
+        if at is None:
+            lines += ["[git]", line, ""]
+    text = "\n".join(lines)
+    try:
+        ok = tomllib.loads(text).get("git", {}).get("worktree_dir") == WORKTREES
+    except tomllib.TOMLDecodeError:
+        ok = False
+    if not ok:
+        return f'set worktree_dir under [git] in .orchestrator/config.toml to "{WORKTREES}" before you run any work here'
+    T.write(cfg, text)
+    _add_exclude(dest, f"{WORKTREES}/*")
+    return f"worktree_dir in .orchestrator/config.toml is now \"{WORKTREES}\", so that loom keeps its worktrees inside this copy"
 
 
 def _add_exclude(repo_dir: Path, pattern: str) -> None:
@@ -372,6 +498,7 @@ def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
                     _run_git(repo_dir, "remote", "add", "--", name, url)
                     if _run_git(repo_dir, "fetch", "--quiet", "--", name).returncode != 0:
                         missing.append(f"commits only on remote '{name}' ({url})")
+            F.pushing(str(repo_dir), False)
         else:
             if existed:
                 for child in list(repo_dir.iterdir()):
@@ -390,9 +517,13 @@ def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
         _git(repo_dir, *init_args)
         for name, url in remotes.items():
             _run_git(repo_dir, "remote", "add", "--", name, url)
+        F.pushing(str(repo_dir), False)
         if remotes:
             names_str = ", ".join(f"'{n}' ({u})" for n, u in remotes.items())
-            missing.append(f"remote {names_str} couldn't be reached; fetch from it when you have a connection")
+            missing.append(
+                f"remote {names_str} couldn't be reached. Once it can, restore this backup again into a new folder: "
+                "this one can't be completed later"
+            )
 
     bundle_sha = r.get("bundle")
     if bundle_sha:
@@ -410,16 +541,14 @@ def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
         if refname.startswith(backup.OURS) or refname == "refs/stash":
             continue
         if symref:
-            _run_git(repo_dir, "symbolic-ref", refname, symref)
-        elif _has_object(repo_dir, oid):
-            _run_git(repo_dir, "update-ref", refname, oid)
+            done = _run_git(repo_dir, "symbolic-ref", refname, symref).returncode == 0
         else:
+            done = _has_object(repo_dir, oid) and _run_git(repo_dir, "update-ref", refname, oid).returncode == 0
+        if not done:
             missing.append(f"{refname} ({oid[:9]})")
 
     for oid, msg in reversed(r.get("stashes") or []):
-        if _has_object(repo_dir, oid):
-            _run_git(repo_dir, "update-ref", "--create-reflog", "-m", msg or "stash", "refs/stash", oid)
-        else:
+        if not _has_object(repo_dir, oid) or _run_git(repo_dir, "update-ref", "--create-reflog", "-m", msg or "stash", "refs/stash", oid).returncode:
             missing.append(f"stash ({oid[:9]})")
 
     return missing
@@ -441,28 +570,43 @@ def _apply_staged(src: Path, co_dir: Path, staged: list[dict]) -> None:
             oid = _git(co_dir, "hash-object", "-w", "--stdin", stdin=raw).strip()
         else:
             continue
-        lines.append(f"{mode} {oid} {stage}\t{rel}\n")
+        lines.append(f"{mode} {oid} {stage}\t{rel}\0")
     if lines:
-        _git(co_dir, "update-index", "--index-info", stdin=F.encode("".join(lines)))
+        _git(co_dir, "update-index", "-z", "--index-info", stdin=F.encode("".join(lines)))
+
+
+def _real_parents(co_dir: Path, rel: str) -> bool:
+    """Whether every folder above `rel` that exists is a folder itself. Refuses a link or a file in that place."""
+    cur = co_dir
+    for part in rel.split("/")[:-1]:
+        cur = cur / part
+        if not os.path.lexists(cur):
+            return False
+        if not backup._real_folder(cur):
+            raise RestoreError(f"this backup writes through a link or a file ({backup._text(rel)})")
+    return True
+
+
+def _clear(target: Path) -> None:
+    if os.path.lexists(target):
+        if backup._real_folder(target):
+            system.rmtree(target)
+        else:
+            target.unlink()
 
 
 def _apply_files(src: Path, co_dir: Path, files: list[dict], chosen: set[str], dest: Path) -> None:
-    for entry in files:
+    for entry in sorted(files, key=lambda e: not e.get("deleted")):
         rel = _norm_slash(entry["path"])
         target = co_dir / rel
+        there = _real_parents(co_dir, rel)
         if entry.get("deleted"):
-            if os.path.lexists(target):
-                if target.is_dir() and not target.is_symlink():
-                    system.rmtree(target)
-                else:
-                    target.unlink()
+            if there:
+                _clear(target)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        if os.path.lexists(target):
-            if target.is_dir() and not target.is_symlink():
-                system.rmtree(target)
-            else:
-                target.unlink()
+        _real_parents(co_dir, rel)
+        _clear(target)
         if "link" in entry:
             F.make_link(entry["link"], str(target))
         elif "sha256" in entry:
@@ -476,6 +620,17 @@ def _apply_files(src: Path, co_dir: Path, files: list[dict], chosen: set[str], d
                     os.utime(target, ns=(mtime, mtime))
 
 
+def _remove_restored(dest: Path, existed: bool) -> None:
+    """Take away all of a restore that broke off. `dest` was new or empty, so everything in it is ours."""
+    if not backup._real_folder(dest):
+        return
+    if not existed:
+        system.rmtree(dest)
+        return
+    for child in list(dest.iterdir()):
+        _clear(child)
+
+
 def restore(
     backup_folder: Path | str | backup.Backup,
     dest: Path | str,
@@ -483,10 +638,26 @@ def restore(
     now: dt.datetime | None = None,
     fetch: bool = True,
 ) -> Restored:
-    """Restore a finished backup into a new (or empty) folder `dest`."""
+    """Restore a finished backup into a new (or empty) folder `dest`. When it breaks off, `dest` is left as it was."""
     src = _source(backup_folder)
     dest_path = _check_dest(dest, src)
     m = _validate_backup(src)
+    existed = os.path.lexists(dest_path)
+    try:
+        return _build(src, dest_path, m, now, fetch)
+    except BaseException as exc:
+        try:
+            _remove_restored(dest_path, existed)
+        except OSError:
+            raise RestoreError(f"the restore broke off, and {backup._text(dest_path)} couldn't be emptied. Delete it yourself") from exc
+        if isinstance(exc, OSError):
+            raise RestoreError(f"the restore broke off: {T.explain(exc)}. What it had made is removed") from exc
+        if isinstance(exc, F.Far):
+            raise RestoreError(f"the restore broke off: {exc}. What it had made is removed") from exc
+        raise
+
+
+def _build(src: Path, dest_path: Path, m: dict, now: dt.datetime | None, fetch: bool) -> Restored:
     chosen = set(m.get("chosen") or [])
 
     repos = m.get("repos") or []
@@ -498,43 +669,76 @@ def restore(
         repo_dirs[idx] = rdir
         missing.extend(_restore_repo(src, rdir, r, fetch))
 
+    # where each checkout goes, and every link checked with the commits' own links, before any file is checked out
     used_paths: set[Path] = set(repo_dirs.values())
-    worktrees: list[Path] = []
-    for c in m.get("checkouts") or []:
-        ridx = c["repo"]
-        r = repos[ridx]
-        rdir = repo_dirs[ridx]
+    plan: list[tuple[dict, Path, bool]] = []
+    for c in m["checkouts"]:
+        r = repos[c["repo"]]
+        rdir = repo_dirs[c["repo"]]
         is_main = _norm_slash(c["path"]) == _norm_slash(r["name"])
+        plan.append((c, rdir if is_main else _wt_dest(dest_path, rdir, c["path"], used_paths), is_main))
+    committed: dict[Path, dict[str, tuple[str, str]]] = {}
+    for c, co_dir, _ in plan:
+        rdir, head = repo_dirs[c["repo"]], c.get("head") or ""
+        committed[co_dir] = _commit_links(rdir, head) if head and _has_object(rdir, head) else {}
+        _check_links(c.get("files") or [], c.get("staged") or [], committed[co_dir], src)
+    inside = [F.under(str(d), str(dest_path)) for d in used_paths if d != dest_path]
+    for co_dir, links in committed.items():
+        top = F.under(str(co_dir), str(dest_path))
+        for other in inside:
+            rel = other if top == "." else other[len(top) + 1:] if other.startswith(top + "/") else ""
+            if rel and (_key(rel) in links or _through(rel, links)):
+                raise RestoreError(f"this backup puts a repo or worktree where a link is ({backup._text(other)}). Nothing was written")
+
+    worktrees: list[Path] = []
+    for c, co_dir, is_main in plan:
+        rdir = repo_dirs[c["repo"]]
         head = c.get("head") or ""
         branch = c.get("branch") or ""
+        here = not head or _has_object(rdir, head)
+        label = "the main folder" if co_dir == dest_path else F.under(str(co_dir), str(dest_path))
 
         if is_main:
-            co_dir = rdir
-            if head and _has_object(co_dir, head):
+            if head and here:
                 if branch:
-                    _run_git(co_dir, "symbolic-ref", "HEAD", branch)
+                    if _run_git(co_dir, "symbolic-ref", "HEAD", branch).returncode:
+                        missing.append(f"{label} isn't on {branch}")
                     _git(co_dir, "reset", "--hard", "--quiet", head)
                 else:
                     _git(co_dir, "checkout", "--detach", "--force", "--quiet", head)
             elif branch:
                 _run_git(co_dir, "symbolic-ref", "HEAD", branch)
         else:
-            co_dir, internal = _wt_dest(dest_path, c["path"], used_paths)
             worktrees.append(co_dir)
-            if internal:
-                _add_exclude(dest_path, ".weave/worktrees/")
-            if head and _has_object(rdir, head):
-                co_dir.parent.mkdir(parents=True, exist_ok=True)
+            if co_dir.parent.name == WORKTREES or co_dir.parent.name.endswith(".weave"):
+                _add_exclude(dest_path, f"{F.under(str(co_dir.parent), str(dest_path))}/*")
+            co_dir.parent.mkdir(parents=True, exist_ok=True)
+            if head and here:
                 _git(rdir, "worktree", "add", "--quiet", "--detach", "--no-checkout", str(co_dir), head)
-                if branch:
-                    _run_git(co_dir, "symbolic-ref", "HEAD", branch)
+                if branch and _run_git(co_dir, "symbolic-ref", "HEAD", branch).returncode:
+                    missing.append(f"the worktree {label} isn't on {branch}")
                 _git(co_dir, "reset", "--hard", "--quiet", "HEAD")
             else:
                 co_dir.mkdir(parents=True, exist_ok=True)
 
-        if (co_dir / ".git").exists() and (not head or _has_object(co_dir, head)):
-            _apply_staged(src, co_dir, c.get("staged") or [])
+        staged = c.get("staged") or []
+        if here and (co_dir / ".git").exists():
+            _apply_staged(src, co_dir, staged)
+        else:
+            what = label if is_main else f"the worktree {label}"
+            missing.append(
+                f"{what}{f' (branch {branch})' if branch else ''}: commit {head[:9]} isn't here, "
+                "so only its changed files are there, as plain files"
+            )
+            if staged:
+                missing.append(f"what was staged in {what}: " + ", ".join(sorted({backup._text(e["path"]) for e in staged})))
         _apply_files(src, co_dir, c.get("files") or [], chosen, dest_path)
+
+        for where, oid in repos[c["repo"]].get("heads") or []:
+            if where == c["path"] and oid != head:
+                missing.append(f"a merge, cherry-pick, revert or rebase that was under way in {label} (with commit {oid[:9]}) isn't restored as such")
+
+    moved = _set_worktree_dir(dest_path, any(rdir == dest_path for rdir in repo_dirs.values()) and bool(worktrees))
 
     (dest_path / ".orchestrator").mkdir(parents=True, exist_ok=True)
     for pat in (".orchestrator/copy.json", ".orchestrator/COPY.md"):
@@ -558,20 +762,25 @@ def restore(
         missing.append(f"{backup._text(name)} ({why})")
     for name in m.get("uncertain") or []:
         missing.append(f"{backup._text(name)} (changed while the backup was made)")
+    ignored = [backup._text(name) for name, why in (m.get("left_out") or []) if why == backup.IGNORED]
+    if ignored:
+        missing.append(f"what git ignores: {', '.join(ignored)}")
 
     secrets_left_out = tuple(backup._text(name) for name, why in (m.get("left_out") or []) if why == backup.SECRET)
     age = _format_age(at_str, now)
-    live_command = "weave copies --live --lost"
-
     notes = [
         f"Restored {backup._text(m['project'])} into {backup._text(dest_path)} as a Test copy, so it can't push or merge.",
         f"This backup is {age} (from {at_str[:19].replace('T', ' ')} UTC).",
     ]
     if secrets_left_out:
         notes.append("Secret files left out of this backup: " + ", ".join(secrets_left_out))
+    if m.get("in_commits"):
+        notes.append("These look like secrets and came back inside commits: " + ", ".join(backup._text(x) for x in m["in_commits"]))
     if missing:
         notes.append("Missing: " + "; ".join(missing))
-    notes.append(f"To make this the Live copy (only you may run this, in your own terminal): {live_command}")
+    if moved:
+        notes.append(moved)
+    notes.append(f"To make this the Live copy (only you may run this, in your own terminal, in {backup._text(dest_path)}): {LIVE_COMMAND}")
 
     return Restored(
         folder=dest_path,
@@ -582,7 +791,6 @@ def restore(
         worktrees=tuple(worktrees),
         secrets_left_out=secrets_left_out,
         missing=tuple(missing),
-        live_command=live_command,
         notes=tuple(notes),
     )
 

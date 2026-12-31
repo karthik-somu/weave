@@ -253,6 +253,9 @@ class BackupRestoreTests(LoomTestCase):
         self.assertIsNotNone(copies.test_copy(L.Loom(root=dest)))
 
         # The user can actually make the restored copy live through live.py
+        self.make_live(dest)
+
+    def make_live(self, dest: Path) -> None:
         import argparse
         import contextlib
         import io
@@ -386,6 +389,178 @@ class BackupRestoreTests(LoomTestCase):
         with self.assertRaises(self.restore_mod.RestoreError):
             self.restore_mod.restore(bad_co, dest8)
         self.assertFalse(dest8.exists())
+
+    def tampered(self, bk, name: str, change) -> Path:
+        out = self.base / name
+        shutil.copytree(bk.folder, out)
+        m = json.loads((out / backup.LIST).read_text(encoding="utf-8"))
+        change(m)
+        self._resign(out, m)
+        return out
+
+    def refused(self, bad: Path, name: str) -> None:
+        dest = self.base / name
+        with self.assertRaises(self.restore_mod.RestoreError):
+            self.restore_mod.restore(bad, dest)
+        self.assertFalse(dest.exists())
+
+    def test_nothing_through_a_link_of_a_commit(self):
+        victim = self.base / "victim"
+        self.put("keep.txt", "keep\n", victim)
+        self.put("inner/file.txt", "x\n")
+        os.symlink("inner", self.repo / "out")
+        self.pushed()
+        self.put("edit.txt", "hello\n")
+        bk = self.make_backup()
+
+        def write_through(m):
+            next(f for f in m["checkouts"][0]["files"] if f["path"] == "edit.txt")["path"] = "out/pwn.txt"
+
+        def delete_through(m):
+            m["checkouts"][0]["files"].append({"path": "out/file.txt", "deleted": True})
+
+        self.restore_mod.restore(bk, self.base / "good")
+        self.assertEqual(os.readlink(self.base / "good" / "out"), "inner")
+
+        self.refused(self.tampered(bk, "bad-write", write_through), "dest-write")
+        self.refused(self.tampered(bk, "bad-delete", delete_through), "dest-delete")
+        self.assertEqual(os.listdir(victim), ["keep.txt"])
+
+    def test_links_that_lead_outside_together(self):
+        os.symlink(".", self.repo / "committed")
+        self.pushed()
+        bk = self.make_backup()
+
+        def two(m):
+            m["checkouts"][0]["files"] += [{"path": "a", "link": "."}, {"path": "b", "link": "a/.."}]
+
+        def with_a_commit(m):
+            m["checkouts"][0]["files"].append({"path": "b", "link": "Committed/.."})
+
+        def backslash(m):
+            m["checkouts"][0]["files"].append({"path": "b", "link": "x\\y/../.."})
+
+        for i, change in enumerate((two, with_a_commit, backslash)):
+            self.refused(self.tampered(bk, f"bad-{i}", change), f"dest-{i}")
+
+    def test_git_folder_by_any_name(self):
+        self.pushed()
+        self.put("edit.txt", "hello\n")
+        bk = self.make_backup()
+        for i, path in enumerate((".GIT/config2", "git~1/config2", ".git./config2", ".git /config2", ".g\u200cit/config2")):
+            def change(m, path=path):
+                next(f for f in m["checkouts"][0]["files"] if f["path"] == "edit.txt")["path"] = path
+            self.refused(self.tampered(bk, f"bad-{i}", change), f"dest-{i}")
+
+    def test_bad_git_names_and_numbers(self):
+        self.pushed()
+        self.put("staged.txt", "s\n")
+        sh("git add staged.txt", self.repo)
+        bk = self.make_backup()
+        changes = (
+            lambda m: m["repos"][0]["refs"].append(["-d", "0" * 40, ""]),
+            lambda m: m["checkouts"][0].update(branch="--delete"),
+            lambda m: m["checkouts"][0].update(head="HEAD"),
+            lambda m: m["checkouts"][0]["staged"][0].update(mode="100644 x"),
+            lambda m: m["checkouts"][0]["staged"][0].update(stage="one"),
+            lambda m: m["checkouts"][0]["files"][0].update(mtime="now"),
+            lambda m: m["checkouts"][0]["staged"].append("x"),
+            lambda m: m["checkouts"][0]["staged"].append({"path": "l", "mode": "120000", "sha256": 7}),
+        )
+        for i, change in enumerate(changes):
+            self.refused(self.tampered(bk, f"bad-{i}", change), f"dest-{i}")
+
+    @unittest.skipIf(system.WINDOWS, "Windows has no such file names")
+    def test_a_staged_name_with_a_newline(self):
+        self.pushed()
+        self.put("two\nlines.txt", "s\n")
+        sh("git add -A", self.repo)
+        bk = self.make_backup()
+        dest = self.base / "restored"
+        self.restore_mod.restore(bk, dest)
+        self.assertEqual(sh("git diff --cached --name-only -z", dest), "two\nlines.txt\0")
+
+    def test_a_restore_that_breaks_off_leaves_nothing(self):
+        self.pushed()
+        self.put("edit.txt", "hello\n")
+        bk = self.make_backup()
+        dest = self.base / "restored"
+        seen = []
+
+        def broken(*a, **kw):
+            seen.append(sh("git config --get-all remote.origin.pushurl", dest).strip())
+            raise OSError("disk full")
+
+        with mock.patch.object(self.restore_mod, "_apply_files", broken):
+            with self.assertRaises(self.restore_mod.RestoreError):
+                self.restore_mod.restore(bk, dest)
+        self.assertEqual(seen, [F.NO_PUSH])         # already blocked while it was being restored
+        self.assertFalse(dest.exists())
+
+        dest.mkdir()
+        with mock.patch.object(self.restore_mod, "_apply_files", broken):
+            with self.assertRaises(self.restore_mod.RestoreError):
+                self.restore_mod.restore(bk, dest)
+        self.assertEqual(os.listdir(dest), [])
+
+    def test_loom_finds_the_restored_worktrees(self):
+        self.pushed()
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        bk = self.make_backup()
+        dest = self.base / "elsewhere" / "restored"
+        res = self.restore_mod.restore(bk, dest)
+
+        loom = L.Loom(root=dest)
+        self.assertEqual(loom.worktree_root / "auth-01", res.worktrees[0])
+        self.assertTrue(system.inside(loom.worktree_root, dest))
+        loom.ensure_worktree(loom.worktree_root / "auth-01", "weave/auth-01")
+        self.assertNotIn(".weave-worktrees", sh("git status --porcelain", dest))
+        self.make_live(dest)
+
+    def test_what_is_not_there_is_named(self):
+        self.put(".gitignore", "data/\n")
+        self.pushed()
+        self.commit("local.txt", "only-local\n")
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        self.put("data/local.db", "rows\n")
+        self.put("staged.txt", "s\n")
+        sh("git add staged.txt", self.repo)
+        bk = self.make_backup()
+        res = self.restore_mod.restore(bk, self.base / "restored", fetch=False)
+        text = self.restore_mod.report(res)
+
+        missing = "\n".join(res.missing)
+        self.assertIn("data/", missing)
+        self.assertIn("staged.txt", missing)
+        self.assertIn("worktree", missing)
+        self.assertIn("weave/auth-01", missing)
+        self.assertIn("restore this backup again into a new folder", text)
+        self.assertNotIn("fetch from it", text)
+
+    def test_secrets_in_commits_and_a_merge_under_way_are_named(self):
+        self.pushed()
+        self.commit("deploy.key", "-----BEGIN PRIVATE KEY-----\nmadeup-key\n-----END PRIVATE KEY-----\n")
+        sh("git checkout -qb side", self.repo)
+        self.commit("side.txt", "side\n")
+        sh("git checkout -q main", self.repo)
+        self.commit("main.txt", "main\n")
+        sh("git merge -q --no-commit --no-ff side", self.repo)
+        bk = self.make_backup()
+        res = self.restore_mod.restore(bk, self.base / "restored")
+        text = self.restore_mod.report(res)
+        self.assertIn("deploy.key", text)
+        self.assertIn("merge", "\n".join(res.missing))
+
+    def test_a_ref_that_git_refuses_is_named(self):
+        self.pushed()
+        bk = self.make_backup()
+
+        def change(m):
+            oid = m["checkouts"][0]["head"]
+            m["repos"][0]["refs"].append(["refs/heads/main/below", oid, ""])
+
+        res = self.restore_mod.restore(self.tampered(bk, "bad", change), self.base / "restored")
+        self.assertIn("refs/heads/main/below", "\n".join(res.missing))
 
     def test_from_another_system(self):
         self.pushed()
