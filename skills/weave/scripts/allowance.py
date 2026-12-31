@@ -24,6 +24,7 @@ from pathlib import Path
 
 import system
 import textio as T
+import workspace
 
 HOUR = 3600
 READ_TIMEOUT = 60
@@ -337,11 +338,11 @@ def _load() -> dict:
 
 
 def _save(d: dict) -> None:
+    """Not being able to keep a reading is never a reason for a command to fail: on Windows another process can hold the file."""
     p = store_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(f".{os.getpid()}.tmp")
-    T.write(tmp, json.dumps(d, indent=1))
-    tmp.replace(p)
+    with contextlib.suppress(OSError):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        workspace.put(p, json.dumps(d, indent=1))
 
 
 def note(r: Reading) -> None:

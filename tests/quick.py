@@ -54,6 +54,13 @@ def t3_in_auto() -> None:
 
 
 t3_in_auto()
+
+
+def own_home() -> None:
+    """An empty home folder for this process. A test that forgets to give one never touches that of whoever runs the tests."""
+    d = scratch() / "home"
+    d.mkdir(exist_ok=True)
+    os.environ.update(home(d))
 TRIED = "## Findings\n\nnone\n\n## Tried to break it\n\n- sent it twice \u2192 one record\n"      # a breaking review that found nothing
 
 
@@ -80,6 +87,9 @@ def bin_of(env: dict) -> Path:
 def home(d: Path | str) -> dict:
     """The environment that makes `d` the home folder."""
     return {"HOME": str(d), **({"USERPROFILE": str(d)} if system.WINDOWS else {})}
+
+
+own_home()
 
 
 def link(p: Path, target: Path | str) -> None:
