@@ -152,6 +152,50 @@ class NewsTests(unittest.TestCase):
         self.assertIn("Refactor checkout flow", msgs[2])
         self.assertTrue(msgs[2].endswith("…") or msgs[2].endswith("..."))
 
+        # Additional private patterns: assignments, token shapes, lowercase error/fatal,
+        # exception without colon, traceback File line, bare filenames/dotfiles, unclosed fences/backticks.
+        extra_private = [
+            {"id": "x1", "kind": "stopped", "project": "shop", "title": "Remove password = '[redacted: password]' from config", "at": DAY},
+            {"id": "x2", "kind": "stopped", "project": "shop", "title": "Rotate key ghp_1234567890abcdefghij", "at": DAY + dt.timedelta(minutes=10)},
+            {"id": "x3", "kind": "stopped", "project": "shop", "title": "fatal: could not read Username", "at": DAY + dt.timedelta(minutes=20)},
+            {"id": "x4", "kind": "stopped", "project": "shop", "title": "build error: undefined symbol foo", "at": DAY + dt.timedelta(minutes=30)},
+            {"id": "x5", "kind": "stopped", "project": "shop", "title": "KeyError 'api_token' on start", "at": DAY + dt.timedelta(minutes=40)},
+            {"id": "x6", "kind": "stopped", "project": "shop", "title": 'File "app.py", line 3, in <module>', "at": DAY + dt.timedelta(minutes=50)},
+            {"id": "x7", "kind": "stopped", "project": "shop", "title": "Load .env and keys.pem", "at": DAY + dt.timedelta(minutes=60)},
+            {"id": "x8", "kind": "stopped", "project": "shop", "title": "Check ```def leaked_fn(): pass", "at": DAY + dt.timedelta(minutes=70)},
+            {"id": "x9", "kind": "stopped", "project": "shop", "title": "Check `unclosed_secret_var", "at": DAY + dt.timedelta(minutes=80)},
+        ]
+        xmsgs, _ = news.decide(extra_private, now=DAY + dt.timedelta(minutes=90), quiet="off")
+        self.assertEqual(len(xmsgs), 9)
+        for forbidden in (
+            "password =",
+            "[redacted:",
+            "ghp_",
+            "could not read Username",
+            "undefined symbol foo",
+            "KeyError",
+            "api_token",
+            "app.py",
+            "line 3",
+            "<module>",
+            ".env",
+            "keys.pem",
+            "leaked_fn",
+            "unclosed_secret_var",
+        ):
+            for msg in xmsgs:
+                self.assertNotIn(forbidden, msg)
+
+        # Normal titles with slash pairs or prose "Warning:" are preserved intact.
+        normal = [
+            {"id": "n1", "kind": "finished", "project": "shop", "title": "Add CI/CD and read/write mode", "at": DAY},
+            {"id": "n2", "kind": "finished", "project": "shop", "title": "Show Warning: banner on top", "at": DAY + dt.timedelta(minutes=10)},
+        ]
+        nmsgs, _ = news.decide(normal, now=DAY + dt.timedelta(minutes=20), quiet="off")
+        self.assertEqual(len(nmsgs), 2)
+        self.assertIn("Add CI/CD and read/write mode", nmsgs[0])
+        self.assertIn("Show Warning: banner on top", nmsgs[1])
+
     def test_short_messages(self):
         all_msgs: list[str] = []
 

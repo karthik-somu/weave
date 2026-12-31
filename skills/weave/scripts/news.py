@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 
+import redact
 import system
 
 MAX_LENGTH = 300
@@ -18,13 +19,34 @@ KINDS = ("needs_you", "stopped", "finished")
 
 _QUIET_RE = re.compile(r"^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$")
 
+_REDACTOR = redact.Redactor({})
 _FENCED_CODE = re.compile(r"```.*?```", re.S)
+_UNCLOSED_FENCE = re.compile(r"```.*", re.S)
 _INLINE_CODE = re.compile(r"`[^`]*`")
+_UNCLOSED_TICK = re.compile(r"`.*", re.S)
 _TRACEBACK = re.compile(r"\bTraceback\s*\(most recent call last\).*", re.I | re.S)
-_ERROR_TEXT = re.compile(r"\b[A-Za-z_]*?(?:Error|Exception|Warning)\s*:.*", re.S)
+_FILE_LINE = re.compile(r'\bFile\s+"[^"]+",\s*line\s+\d+(?:,\s*in\s+\S+)?', re.I)
+_EXCEPTION_TEXT = re.compile(r"\b[A-Z][A-Za-z0-9_]+(?:Error|Exception|Warning)\b(?:\s*:.*|\s+.*)", re.S)
+_ERROR_PREFIX = re.compile(r"\b(?:fatal|error|panic|exception)\s*:.*", re.I | re.S)
+_SECRET_ASSIGN = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:[A-Za-z0-9_-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|"
+    r"credential|passphrase)|[A-Z0-9_]+_(?:KEY|PASS|PWD|PAT|DSN|SALT))\s*(?:=>|[:=])\s*(?:\"[^\"]*\"|'[^']*'|\S+)",
+    re.I,
+)
+_TOKEN_PREFIX = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:gh[pousr]_|github_pat_|glpat-|sk-|xox[a-z]-|AIza|AKIA|ASIA|npm_|pypi-|hf_|dop_v1_|eyJ)[A-Za-z0-9_.\-…]+",
+)
+_REDACTED_MARK = re.compile(r"\[redacted:[^\]]*\]", re.I)
 _WIN_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^\s,;)\"']+")
 _UNIX_PATH = re.compile(r"(?<!\w)(?:~|\.\.?|)/(?:[\w.\-]+/)*[\w.\-]+")
-_REL_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+)+")
+_REL_MULTI_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+){2,}")
+_REL_EXT_PATH = re.compile(r"\b[\w.\-]+/[\w.\-]+\.[A-Za-z0-9]{1,8}\b")
+_DOTFILE = re.compile(r"(?<!\w)\.[A-Za-z][A-Za-z0-9_.-]*\b")
+_BARE_FILE = re.compile(
+    r"\b[\w\-]+\.(?:py|js|ts|tsx|jsx|go|rs|rb|java|kt|c|cc|cpp|h|hpp|cs|php|sh|bash|zsh|ps1|bat|cmd|sql|"
+    r"html|css|scss|json|yaml|yml|toml|ini|cfg|conf|env|pem|key|crt|cer|pub|p12|pfx|jks|txt|log|md|xml|csv|db|sqlite|lock)\b",
+    re.I,
+)
 _SPACE = re.compile(r"\s+")
 
 _KIND_LABEL = {
@@ -138,17 +160,28 @@ def _item_key(event: dict, kind: str, project: str, title: str, at: float) -> st
 
 
 def clean_title(text: str) -> str:
-    """Strip code, file paths, and error text from a Ticket title or project name."""
+    """Strip code, secrets, file paths, and error text from a Ticket title or project name."""
     if not text:
         return ""
     s = str(text)
     s = _FENCED_CODE.sub(" ", s)
+    s = _UNCLOSED_FENCE.sub(" ", s)
     s = _INLINE_CODE.sub(" ", s)
+    s = _UNCLOSED_TICK.sub(" ", s)
     s = _TRACEBACK.sub(" ", s)
-    s = _ERROR_TEXT.sub(" ", s)
+    s = _FILE_LINE.sub(" ", s)
+    s = _EXCEPTION_TEXT.sub(" ", s)
+    s = _ERROR_PREFIX.sub(" ", s)
+    s = _SECRET_ASSIGN.sub(" ", s)
+    s = _REDACTOR.clean(s)
+    s = _TOKEN_PREFIX.sub(" ", s)
+    s = _REDACTED_MARK.sub(" ", s)
     s = _WIN_PATH.sub(" ", s)
     s = _UNIX_PATH.sub(" ", s)
-    s = _REL_PATH.sub(" ", s)
+    s = _REL_MULTI_PATH.sub(" ", s)
+    s = _REL_EXT_PATH.sub(" ", s)
+    s = _DOTFILE.sub(" ", s)
+    s = _BARE_FILE.sub(" ", s)
     s = _SPACE.sub(" ", s).strip(" \t\r\n-:;,")
     return s
 
