@@ -412,8 +412,11 @@ class Secrets:
 
     def __init__(self, root: Path, tops: list[Path]):
         self.approved = {os.path.normcase(x) for x in hidden.files(root) or []}
-        pairs = [(k, v) for k, v in os.environ.items() if k not in ("PWD", "OLDPWD")] + redact.env_values(*tops)
-        self.red = redact.Redactor([(k, v) for k, v in pairs if redact.secret_name(k)])
+        here = [(k, v) for k, v in os.environ.items() if k not in ("PWD", "OLDPWD") and redact.secret_name(k)]
+        files = redact.env_values(*tops)
+        self.red = redact.Redactor(here + files)        # of a .env each value that `redact` hides, whatever its name
+        # an address is needed again when a project is restored, so a plain setting that says a part of it doesn't blank that out
+        self.address = redact.Redactor(here + [(k, v) for k, v in files if redact.secret_name(k)])
 
     def named(self, name: str, head: bytes = b"") -> bool:
         """`head`: how the file starts. A `.pem` can be a certificate, which everyone may read."""
@@ -721,7 +724,7 @@ class _Taking:
         for x in F.decode(_run(c.path, "config", "-z", "--get-regexp", r"^remote\..*\.url$").stdout).split("\0"):
             name, _, url = x.partition("\n")
             if url:                                     # https://user:token@host/…: the login stays here
-                remotes.append((name[len("remote."):-len(".url")], re.sub(r"^(\w+://)[^/@]*@", r"\1", url) if url.lower().startswith("http") else self.secrets.red.clean(url)))
+                remotes.append((name[len("remote."):-len(".url")], re.sub(r"^(\w+://)[^/@]*@", r"\1", url) if url.lower().startswith("http") else self.secrets.address.clean(url)))
         return _Repo(tuple(refs), tuple(dict.fromkeys(heads)), tuple(stashes), tuple(remotes))
 
     # -- what the user chose

@@ -707,6 +707,28 @@ class BackupTests(LoomTestCase):
         self.assertNotIn(VALUE, self.make())
         self.assertFalse(self.inside().has(VALUE))
 
+    def test_a_remotes_address_stays_whole(self):
+        """A restored project needs it, also when a plain setting in a .env says a part of it."""
+        self.put(".gitignore", ".env\n")
+        self.pushed()
+        self.put(".env", "REPO=team/acme-app2\n")
+        sh("git remote set-url origin ssh://git@example.invalid/team/acme-app2.git", self.repo)
+        self.make()
+        self.assertTrue(self.inside().has("ssh://git@example.invalid/team/acme-app2.git"))
+
+    def test_an_env_value_counts_whatever_its_name(self):
+        self.put(".gitignore", ".env\n")
+        self.pushed()
+        self.put(".env", "STRIPE_LIVE=x9k2m8p4q7r1w3z5\nDEBUG=true\nMODE=development\n")
+        self.put("notes.txt", "it is x9k2m8p4q7r1w3z5\n")
+        self.put("plain.txt", "true in development\n")
+        said = self.make()
+        got = self.inside()
+        self.assertFalse(got.has("x9k2m8p4q7r1w3z5"))
+        self.assertNotIn("x9k2m8p4q7r1w3z5", said)
+        self.assertIn("notes.txt", said)
+        self.assertTrue(got.has("true in development"), "a common word isn't a secret")
+
     def test_a_chosen_secret_stays_chosen_until_the_user_removes_it(self):
         self.put(".gitignore", ".env\n")
         self.pushed()
