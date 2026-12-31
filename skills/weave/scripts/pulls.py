@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 
 import hubs
+import limits
 import spool
 import textio as T
 import workspace
@@ -284,8 +285,11 @@ def into_base(loom, api, slug: str, repo, branch: str, base: str, url: str, tix:
         if r.returncode != 0:
             call(["git", "merge", "--abort"], iw, False)
             return f"{url} isn't merged: it conflicts with {base}", "", False
-        suite = loom.suite_of(repo) or list(dict.fromkeys(c for t in tix for c in t.verify))
-        bad = next((c for c in suite if loom.sh(c, iw, repo)[0] != 0), "")
+        repo_suite = loom.suite_of(repo)
+        suite = repo_suite or list(dict.fromkeys(c for t in tix for c in t.verify))
+        turn = limits.suite_turn(what=f"{loom.repo_label(repo)} {slug}", say=loom.queue.say if loom.queue else None) if repo_suite else contextlib.nullcontext()
+        with turn:
+            bad = next((c for c in suite if loom.sh(c, iw, repo)[0] != 0), "")
         loom.stack_down(iw, repo, slug)
         if bad:
             call(["git", "merge", "--abort"], iw, False)

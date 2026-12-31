@@ -1,7 +1,7 @@
 """helper: weave on a computer that works for the user's main computer (v0.31, ADR-0043). Standard library only.
 
 No model runs here. That computer's own timer starts `loom heddle --step` every minute; one step reads the signed jobs,
-brings its one Session a step further, and sends back what it found. It chooses no Ticket, merges none into a Feature
+brings its Sessions a step further (up to this computer's limit at once), and sends back what it found. It chooses no Ticket, merges none into a Feature
 branch, and runs a command only when the user approved it: for the project, or in the approved Ticket.
 
   ~/.weave/helper/pair.json      the pairing: its code, where the mail is, which app starts the Sessions, on or off
@@ -31,6 +31,7 @@ from pathlib import Path
 import allowance as AL
 import guard as G
 import harness as H
+import limits
 import machines as MA
 import mail
 import redact
@@ -233,13 +234,26 @@ class Step:
                     self.failed(j, str(exc))
                 self.forget(j)
         mine = [j for j in self.jobs() if j["kind"] == "session"]
-        now = next((j for j in mine if j["phase"] != "got"), None) or next(iter(mine), None)       # one at a time
-        if now:
+        for j in [x for x in mine if x["phase"] != "got"]:
+            self.on()
             try:
-                self.advance(now)
+                self.advance(j)
             except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, OSError, subprocess.SubprocessError) as exc:
-                self.failed(now, str(exc))
-                self.forget(now)
+                self.failed(j, str(exc))
+                self.forget(j)
+        cap = limits.sessions()
+        for j in [x for x in self.jobs() if x["kind"] == "session" and x["phase"] == "got"]:
+            active = [x for x in self.jobs() if x["kind"] == "session" and x["phase"] != "got"]
+            if len(active) >= cap:
+                break
+            if any(a["project"] == j["project"] and a.get("worktree") == j.get("worktree") for a in active):
+                continue
+            self.on()
+            try:
+                self.advance(j)
+            except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, OSError, subprocess.SubprocessError) as exc:
+                self.failed(j, str(exc))
+                self.forget(j)
 
     def failed(self, j: dict, why: str) -> None:
         self.say(f"{j['kind']} {j.get('ticket', '')}: {why}")
@@ -378,6 +392,10 @@ class Step:
         c, wt = clone_of(j["project"]), worktree_of(j["project"], name)
         self.remove(c, wt)
         out = []
+        suite = set(self.known(j).get("commands") or [])
+        def wait_say(msg: str) -> None:
+            self.busy = msg
+            self.say(msg)
         try:
             self.worktree(j, name, ref)
             if files[1]:
@@ -385,11 +403,14 @@ class Step:
                                    cwd=wt, input="\0".join(files[1]).encode(), capture_output=True)
                 if r.returncode != 0:
                     raise HelperError(f"its tests can't be checked out: {r.stderr.decode(errors='replace').strip()[-200:]}")
-            for cmd in cmds:
-                self.on()
-                self.busy = f"runs `{cmd[:80]}`"
-                rc, text, hidden = self.sh(cmd, wt, j)
-                out.append({"cmd": cmd, "rc": rc, "tail": text, "on": self.p["name"], **({"redacted": hidden} if hidden else {})})
+            what = f"{self.known(j).get('title') or j['project']} {j.get('ticket', '')}".strip()
+            turn = limits.suite_turn(what=what, say=wait_say) if any(c in suite for c in cmds) else contextlib.nullcontext()
+            with turn:
+                for cmd in cmds:
+                    self.on()
+                    self.busy = f"runs `{cmd[:80]}`"
+                    rc, text, hidden = self.sh(cmd, wt, j)
+                    out.append({"cmd": cmd, "rc": rc, "tail": text, "on": self.p["name"], **({"redacted": hidden} if hidden else {})})
         finally:
             self.busy = ""
             self.stack_down(j, wt)
@@ -696,7 +717,8 @@ class Step:
         jobs = [j for j in self.jobs() if j["kind"] == "session"]
         return {"name": self.p["name"], "version": self.api.LOOM_VERSION, "os": system.NAME if system.WINDOWS else "", "system": system.TITLE,
                 "off": bool(self.p.get("off")), "app": self.p.get("app", ""), "busy": self.busy, "tools": self.p.get("tools") or {},
-                "apps": self.p.get("open") or [], "guards": G.summary(list(self.p.get("tools") or {})), "refused": mail.load(top() / "refused.json"), "left": mail.load(top() / "left.json"),
+                "apps": self.p.get("open") or [], "guards": G.summary(list(self.p.get("tools") or {})), "sessions": limits.sessions(),
+                "refused": mail.load(top() / "refused.json"), "left": mail.load(top() / "left.json"),
                 "jobs": {j["id"]: {"phase": j["phase"], "state": j.get("state", ""), "detail": j.get("wait") or j.get("detail", ""), "route": j.get("route", ""),
                                    "fixing": bool(j.get("fixing")), "note": self.clean_text(j, self.note(j)) if j["phase"] != "got" else ""} for j in jobs},
                 "projects": {n: {"ready": d.get("ready"), "why": d.get("why", ""), "asked": d.get("asked", ""), "has": has(clone_of(n))} for n, d in self.projects.items()}}

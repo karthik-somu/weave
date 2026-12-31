@@ -300,6 +300,7 @@ class WorkTests(Built):
         self.assertEqual([(c["rc"], c.get("on")) for c in L.Loom.round(self.lm(), self.lm().ticket("auth/01"))["machine"]["checks"]], [(0, None), (1, "box")])
 
     def test_two_finished_tickets_are_merged_one_after_the_other(self):
+        subprocess.run([sys.executable, str(RUN_LOOM), "limits", "--sessions", "1"], cwd=self.far, env=self.far_env, check=True, capture_output=True)
         self.pair()
         self.ticket("auth", 1, "Login form")
         self.ticket("auth", 2, "Session cookie")
@@ -1111,3 +1112,77 @@ class AloneTests(QueueCase):
     def test_a_helper_command_needs_no_repo(self):
         r = subprocess.run([sys.executable, str(RUN_LOOM), "heddle"], cwd=self.home, env=self.env, capture_output=True, encoding="utf-8")
         self.assertEqual((r.returncode, "is no Helper" in r.stdout), (0, True))
+
+
+class LimitTests(Pair):
+    def far_limit(self, n: int | str) -> None:
+        r = subprocess.run([sys.executable, str(RUN_LOOM), "limits", "--sessions", str(n)], cwd=self.far, env=self.far_env,
+                           capture_output=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_helper_reports_its_limit_and_runs_multiple_jobs_at_once(self):
+        self.far_limit(2)
+        self.pair()
+        self.set_config("concurrency = 3", "concurrency = 5")
+        self.loom("limits", "--sessions", "2")
+        p = self.repo / ".orchestrator/config.toml"
+        p.write_text(p.read_text(encoding="utf-8") + "\n[machine.main]\ncap = 0\n", encoding="utf-8")
+        self.assertIn("machine box · its Helper answers · 0/2 Sessions", self.loom("pattern"))
+
+        self.ticket("auth", 1, "Login form")
+        self.ticket("auth", 2, "Session cookie")
+        self.ticket("auth", 3, "Logout route")
+        self.loom("thread", "auth", "--approve")
+        (self.ctl / "slow").touch()
+
+        self.loom("shuttle", "auth/01")
+        self.loom("shuttle", "auth/02")
+        self.assertIn("box is at its cap (2)", self.loom("shuttle", "auth/03", ok=False))
+
+        # One Helper step starts BOTH jobs at once
+        self.beat()
+        jobs = [json.loads(f.read_text(encoding="utf-8")) for f in sorted((self.far / ".weave/helper/jobs").glob("*.json"))]
+        running = [j for j in jobs if j["kind"] == "session" and j["phase"] == "running"]
+        self.assertEqual(len(running), 2)
+
+        # A third job placed on disk while 2 are running waits in phase "got" until one finishes
+        third = dict(running[0], id="extrajob00000001", worktree="auth-03", ticket="auth/03", phase="got", at=time.time() + 10)
+        (self.far / ".weave/helper/jobs" / f"{third['id']}.json").write_text(json.dumps(third), encoding="utf-8")
+        self.beat()
+        self.assertEqual(json.loads((self.far / ".weave/helper/jobs" / f"{third['id']}.json").read_text(encoding="utf-8"))["phase"], "got")
+        (self.far / ".weave/helper/jobs" / f"{third['id']}.json").unlink()
+
+        (self.ctl / "go").touch()
+        self.beats()
+        self.loom("collect")
+        self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")
+        self.assertEqual(self.state("auth/02")["state"], "AWAITING_VERIFICATION")
+
+    def test_older_helper_without_sessions_stays_at_cap_one(self):
+        self.far_limit(4)
+        self.pair()
+        with mock.patch.dict(os.environ, home(self.home)):
+            post = self.lm().machines["box"].post
+            old_state = {k: v for k, v in post.state(fresh=True).items() if k != "sessions"}
+            old_state["at"] = time.time() + 60
+            post.way().write(mail.RESULTS, mail.STATE, post.keys.seal(mail.RESULTS, mail.STATE, old_state))
+            (outpost.cache(post.keys.pair) / "state.json").unlink(missing_ok=True)
+            self.assertEqual(self.lm().machines["box"].cap, 1)
+
+    def test_changing_helper_limit_and_project_cap_override(self):
+        self.far_limit(1)
+        self.pair()
+        with mock.patch.dict(os.environ, home(self.home)):
+            self.assertEqual(self.lm().machines["box"].cap, 1)
+            self.far_limit(3)
+            self.beat()
+            post = self.lm().machines["box"].post
+            (outpost.cache(post.keys.pair) / "state.json").unlink(missing_ok=True)
+            self.assertEqual(self.lm().machines["box"].cap, 3)
+
+            p = self.repo / ".orchestrator/config.toml"
+            orig = p.read_text(encoding="utf-8")
+            p.write_text(orig.replace("helper = true", "helper = true\ncap = 2"), encoding="utf-8")
+            self.assertEqual(self.lm().machines["box"].cap, 2)
+            p.write_text(orig.replace("helper = true", "helper = true\ncap = 0"), encoding="utf-8")
+            self.assertEqual(self.lm().machines["box"].cap, 0)

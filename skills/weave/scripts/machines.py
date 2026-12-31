@@ -72,6 +72,7 @@ class Machine:
     sh: str = ""                # on Windows: Git's sh.exe
     helper: bool = False        # weave runs there too and does the work itself (ADR-0043)
     post: object = None         # the main computer's side of that: an outpost.Outpost, set by `Loom.machines`
+    cap_set: bool = False       # True when config.toml explicitly set `cap` for this Machine
 
     @property
     def main(self) -> bool:
@@ -93,12 +94,15 @@ def load(cfg: dict) -> dict[str, Machine]:
             continue
         main = name == MAIN
         cap = t.get("cap")
+        has_cap = isinstance(cap, int) and not isinstance(cap, bool) and cap >= 0
+        is_helper = not main and t.get("helper") is True
         out[name] = Machine(
             name=name, hc="" if main else str(t.get("hc") or name), labels={str(x) for x in t.get("labels") or []},
-            cap=1 if t.get("helper") is True and not main and cap != 0 else cap if isinstance(cap, int) and not isinstance(cap, bool) and cap >= 0 else (MAIN_CAP if main else WORKER_CAP),
+            cap=cap if has_cap else (MAIN_CAP if main else 1 if is_helper else WORKER_CAP),
             copy=[str(x) for x in t.get("copy") or []], harnesses=[H.canon(x) for x in t.get("harnesses") or []],
             tables={H.canon(k): v for k, v in (t.get("harness") or {}).items() if isinstance(v, dict)},
-            ssh=str(t.get("ssh") or ""), helper=not main and t.get("helper") is True, os="" if main else str(t.get("os") or "").strip().lower(), sh=str(t.get("sh") or ""))
+            ssh=str(t.get("ssh") or ""), helper=is_helper, os="" if main else str(t.get("os") or "").strip().lower(), sh=str(t.get("sh") or ""),
+            cap_set=has_cap)
         if out[name].windows:
             out[name].labels.add(WINDOWS)
     return out

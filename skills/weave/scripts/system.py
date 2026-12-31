@@ -11,7 +11,7 @@ except where what it says to the user differs, or a step exists on one system on
   the timer   timer_missing(), timer_install(argv, env, log, every), timer_there() (its file), timer_state() (what the system says),
               timer_remove(), timer_start(), timer_name(), timer_note();
               `which` is "queue" (the Queue script) or "helper" (ADR-0043), and each has a timer of its own
-  the person  notify(title, text), power()
+  the person  notify(title, text), power(), memory()
 """
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ else:
 born, alive, table = _on.born, _on.alive, _on.table
 start, end_tree, let_go, python = _on.start, _on.end_tree, _on.let_go, _on.python
 shell, program, tools, lock, lock_file = _on.shell, _on.program, _on.tools, _on.lock, _on.lock_file
-notify, power = _on.notify, _on.power
+notify, power, memory = _on.notify, _on.power, _on.memory
 timer_missing, timer_install, timer_there = _on.timer_missing, _on.timer_install, _on.timer_there
 timer_remove, timer_start, timer_name, timer_note = _on.timer_remove, _on.timer_start, _on.timer_name, _on.timer_note
 timer_state = _on.timer_state

@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 import hubs
+import limits
 import pulls
 import unattended as U
 import workspace
@@ -419,13 +420,21 @@ def _merge(loom, k: str, repo, ref: str, what: str, test: bool) -> None:
         api.run(["git", "merge", "--abort"], iw, False)
         raise api.LoomError(f"{what} conflicts with {fb}. Merge it by hand in {iw} and commit:\n{api.tail(r.stdout + r.stderr, 8)}")
     if test:
-        suite = loom.suite_of(repo) or list(dict.fromkeys(c for t in loom.in_change(k).values() if t.state == "INTEGRATED" and loom.repo_of(t).name == repo.name for c in t.verify))
-        for cmd in suite:
-            rc, out, _ = loom.sh(cmd, iw, repo)
-            if rc != 0:
-                api.run(["git", "merge", "--abort"], iw, False)
-                loom.stack_down(iw, repo, k)
-                raise api.LoomError(f"with {what} merged into {fb}, `{cmd}` fails:\n{out}")
+        repo_suite = loom.suite_of(repo)
+        suite = repo_suite or list(dict.fromkeys(c for t in loom.in_change(k).values() if t.state == "INTEGRATED" and loom.repo_of(t).name == repo.name for c in t.verify))
+        turn = limits.suite_turn(what=f"{loom.repo_label(repo)} {k}", say=loom.queue.say if loom.queue else None) if repo_suite else contextlib.nullcontext()
+        failed = None
+        with turn:
+            for cmd in suite:
+                rc, out, _ = loom.sh(cmd, iw, repo)
+                if rc != 0:
+                    failed = (cmd, out)
+                    break
+        if failed:
+            cmd, out = failed
+            api.run(["git", "merge", "--abort"], iw, False)
+            loom.stack_down(iw, repo, k)
+            raise api.LoomError(f"with {what} merged into {fb}, `{cmd}` fails:\n{out}")
         loom.stack_down(iw, repo, k)
     if pulls.sha(iw, "MERGE_HEAD"):
         api.git(iw, "commit", "--no-verify", "-m", f"weave: {what} into {fb}")

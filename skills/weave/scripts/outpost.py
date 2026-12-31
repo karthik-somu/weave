@@ -99,6 +99,13 @@ class Outpost:
         """Seconds since its last sign of life, or since the pairing."""
         return time.time() - (self.state().get("at") or self.d.get("at") or 0)
 
+    def sessions(self) -> int:
+        """This Helper's own Session limit, from what it last reported; 1 for an older Helper that says nothing."""
+        if not self.d:
+            return 1
+        n = self.state().get("sessions")
+        return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else 1
+
     def down(self) -> str:
         """Why it can't take work now, in one sentence, or ''."""
         if not self.d:

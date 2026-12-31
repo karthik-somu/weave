@@ -608,6 +608,8 @@ class Turn:
             try:
                 if i not in rec.frontier():
                     CH.say_held(self, rec, t)
+                    if why := rec.waiting.get(i):
+                        self.say(f"{rec.mark(i)} waits: {why}")
                     continue
                 if why := beside(rec, t):
                     self.say(f"{rec.mark(i)} waits: {why}")
