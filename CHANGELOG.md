@@ -9,6 +9,8 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0049 What the cost estimate of a Ticket or Feature is, since weave records none · proposed
 - ADR-0050 A command has one plain name, turned into its old one before any guard looks · proposed
 - ADR-0051 One question at a terminal stands for the second run · proposed
+- ADR-0053 `weave settings` changes a guarded switch only through its own command · proposed
+- ADR-0054 `weave settings` changes a guarded switch behind the same guard as before · proposed · replaces ADR-0053
 
 ## 2026-12-31
 
