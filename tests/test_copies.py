@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -27,7 +28,11 @@ class CopyCase(SpoolCase):
 
     def pushes(self, repo: Path) -> bool:
         """An ordinary `git push`, as an app or a terminal does it."""
-        return subprocess.run(["git", "push", "-q", "origin", "HEAD:refs/heads/tried"], cwd=repo, env=self.env, capture_output=True).returncode == 0
+        # The git of the test's PATH: Windows would take the one of this process, and Git Bash's own finds no `sh` with that PATH
+        r = subprocess.run([shutil.which("git", path=self.env["PATH"]), "push", "-q", "origin", "HEAD:refs/heads/tried"], cwd=repo, env=self.env, capture_output=True, encoding="utf-8", errors="replace")
+        if r.returncode and F.NO_PUSH.partition(":")[0] not in r.stderr:           # it failed, but weave's block isn't why
+            self.fail(f"git push failed in {repo}: {r.stderr}")
+        return r.returncode == 0
 
 
 class KindTests(CopyCase):
