@@ -200,7 +200,8 @@ def make(loom, a, api) -> None:
         d, stops, lines = S.far_plan(loom, here, ssh, folder, None, api)
         if d["there"] is not None:
             stops, lines = [x for x in stops if "another project" not in x], []
-            stops.append(f"{d['folder']} is already there, and weave touches no folder it didn't make. Name another: `--to {target}:FOLDER`")
+            beside = f", or the folder of its worktrees ({names(w for w in here.specs)}, seen from it)," if here.specs else ""
+            stops.append(f"{d['folder']}{beside} is already there, and weave touches no folder it didn't make. Name one in another parent folder: `--to {target}:FOLDER`")
         if not a.go:
             say(f"Plan for a Test copy called {name} on {target}, in {d['folder']} (nothing has changed yet):")
             n = len(here.listing())
