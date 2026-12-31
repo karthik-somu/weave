@@ -284,7 +284,7 @@ def path_line() -> tuple[Path | None, str]:
     if shell == "zsh":
         return Path(os.environ.get("ZDOTDIR") or home) / ".zshrc", line
     if shell == "fish":
-        return home / ".config" / "fish" / "config.fish", 'fish_add_path "$HOME/.local/bin"'
+        return Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "fish" / "config.fish", 'fish_add_path "$HOME/.local/bin"'
     if shell == "bash" and system.NAME == "linux":
         return home / ".bashrc", line
     if shell == "bash":        # a new .bash_profile would stop bash from reading the .profile that is there
@@ -517,8 +517,12 @@ def uninstall(go: bool) -> None:
         blocks.take(d)
     os.chdir(Path.home())          # no folder that anything is in can be removed on Windows
     take_links(dests)
-    for p in programs:
-        p.unlink()
+    kept = []
+    for p in programs:            # by now the timers are gone, so one that stays doesn't stop the rest
+        try:
+            p.unlink()
+        except OSError as exc:
+            kept.append(f"{p} couldn't be removed ({exc.strerror or exc}). Delete it yourself")
     for p in [base() / "app.new", base() / "app.old", app(), *state]:
         if p.is_dir():
             system.rmtree(p)
@@ -526,7 +530,7 @@ def uninstall(go: bool) -> None:
             p.unlink()
     if not rest:
         base().rmdir()
-    print("weave is removed from this computer. Your projects keep their .orchestrator/ folders." + (f"\n{stays}" if stays else ""))
+    print("weave is removed from this computer. Your projects keep their .orchestrator/ folders." + "".join(f"\n{x}" for x in [*kept, *filter(None, [stays])]))
 
 
 def main(argv: list[str] | None = None) -> int:

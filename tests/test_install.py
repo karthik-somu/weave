@@ -453,8 +453,10 @@ class ProgramTests(InstallCase):
                                    ("/bin/bash", [".profile"], ".profile" if system.NAME == "mac" else ".bashrc")):
             for f in there:
                 (self.home / f).write_text("")
-            with mock.patch.dict(os.environ, {**home(self.home), "SHELL": shell, "ZDOTDIR": ""}):
+            with mock.patch.dict(os.environ, {**home(self.home), "SHELL": shell, "ZDOTDIR": "", "XDG_CONFIG_HOME": ""}):
                 self.assertEqual(I.path_line()[0], self.home / want, shell)
+        with mock.patch.dict(os.environ, {**home(self.home), "SHELL": "/usr/bin/fish", "XDG_CONFIG_HOME": str(self.top / "settings")}):
+            self.assertEqual(I.path_line()[0], self.top / "settings" / "fish" / "config.fish")
 
     def test_removing_takes_only_our_own(self):
         self.programs.mkdir(parents=True)
@@ -523,8 +525,18 @@ class ProgramTests(InstallCase):
         (self.bin / "weave").symlink_to(self.program("weave"))
         out = self.loom("update", "--from", self.version("99.1"))
         self.assertNotIn("Another program called weave", out)
-        self.assertIn("weave help", self.typed("weave", "help"))
+        self.assertIn("weave help", self.run_([self.bin / "weave", "help"]))
         self.assertIn("To update:  weave update\n", self.install())      # the link is how `weave` is found here
+
+    @unittest.skipIf(system.WINDOWS or os.geteuid() == 0, "needs a folder that may not be written to")
+    def test_removing_goes_on_when_a_program_cannot_be_deleted(self):
+        self.install()
+        self.programs.chmod(0o555)
+        self.addCleanup(self.programs.chmod, 0o755)
+        out = self.loom("uninstall", "--go")
+        for name in ("weave", "loom"):
+            self.assertIn(f"{self.program(name)} couldn't be removed (Permission denied). Delete it yourself", out)
+        self.assertFalse((self.home / ".weave").exists())
 
     def test_clone_points_at_the_clone(self):
         clone = self.top / "my clone"
