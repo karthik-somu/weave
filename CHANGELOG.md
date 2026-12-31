@@ -27,7 +27,9 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0067 A model suggestion is carried out with `weave settings model AGENT OLD NEW` · proposed
 - ADR-0068 weave suggests only a model of the same agent · proposed
 - ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it · proposed
+- ADR-0070 The installer puts `weave` and `loom` in ~/.local/bin, and only takes away programs that carry its own mark · proposed
 - ADR-0071 The Telegram token goes to the system's password store or a private file, and only straight to Telegram · proposed
+- ADR-0072 An install still succeeds when `weave` and `loom` can't be written · proposed
 - ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets · proposed
 - ADR-0075 Which computer gets a kind of work · proposed
 

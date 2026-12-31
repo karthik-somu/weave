@@ -78,7 +78,9 @@ generated: weave
 | 0067-a-model-suggestion-is-carried-out-with-weave-settings-model.md | A model suggestion is carried out with `weave settings model AGENT OLD NEW` | human | proposed |
 | 0068-weave-suggests-only-a-model-of-the-same-agent.md | weave suggests only a model of the same agent | human | proposed |
 | 0069-a-feature-s-cost-or-estimate-is-unknown-when-any.md | A Feature's cost or estimate is unknown when any of its finished Tickets lacks it | human | proposed |
+| 0070-the-installer-puts-weave-and-loom-in-local-bin-and.md | The installer puts `weave` and `loom` in ~/.local/bin, and only takes away programs that carry its own mark | human | proposed |
 | 0071-the-telegram-token-goes-to-the-system-s-password-store.md | The Telegram token goes to the system's password store or a private file, and only straight to Telegram | human | proposed |
+| 0072-an-install-still-succeeds-when-weave-and-loom-can-t.md | An install still succeeds when `weave` and `loom` can't be written | human | proposed |
 | 0073-the-dashboard-s-settings-tab-is-built-by-python-into.md | The dashboard's Settings tab is built by Python into state.js and cleaned of secrets | human | proposed |
 | 0075-which-computer-gets-a-kind-of-work.md | Which computer gets a kind of work | human | proposed |
 
@@ -154,6 +156,8 @@ generated: weave
 - ADR-0067 A model suggestion is carried out with `weave settings model AGENT OLD NEW` (proposed)
 - ADR-0068 weave suggests only a model of the same agent (proposed)
 - ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it (proposed)
+- ADR-0070 The installer puts `weave` and `loom` in ~/.local/bin, and only takes away programs that carry its own mark (proposed)
 - ADR-0071 The Telegram token goes to the system's password store or a private file, and only straight to Telegram (proposed)
+- ADR-0072 An install still succeeds when `weave` and `loom` can't be written (proposed)
 - ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets (proposed)
 - ADR-0075 Which computer gets a kind of work (proposed)
