@@ -7,6 +7,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
 - ADR-0045 A Feature lasts, and each round of work on it is a Change · accepted
 - ADR-0046 One Task list, read from where things are · accepted
+- ADR-0047 A project has one Live copy, and its other copies are for testing · accepted
 
 ## 2026-12-28
 
