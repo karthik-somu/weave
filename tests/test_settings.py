@@ -89,9 +89,6 @@ class CatalogueTests(SettingsCase):
         self.assertIn("No project here", outside.stdout)
 
 
-ON = {"spending": "nothing to change|To put the lock in", "secrets": "Nothing has changed|loom selvage", "merging": "origin isn't on GitHub"}
-
-
 class TopicTests(SettingsCase):
     def snapshot(self) -> dict:
         roots = (self.repo / ".orchestrator", self.base / "a home" / ".weave", self.base / "a home" / ".claude")
@@ -99,6 +96,8 @@ class TopicTests(SettingsCase):
 
     def test_topic_or_command(self):
         quick.fake_bin(quick.bin_of(self.env), "claude")
+        (self.repo / ".env").write_text("TOKEN=made-up-value\n")
+        (self.repo / ".gitignore").write_text(".env\n")
         before = self.snapshot()
         for topic in S.TOPICS:
             with self.subTest(topic):
@@ -110,12 +109,14 @@ class TopicTests(SettingsCase):
         self.assertIn("lock: off", self.person("settings", "spending").stdout)                      # what `loom guard` alone showed
         self.assertIn("Sessions at once", self.person("settings", "limits").stdout)
         self.assertIn("home:", self.person("settings", "apps").stdout)
-        on = self.person("settings", "spending", "on")
-        self.assertIn("loom guard --on --yes", on.stdout, on.stderr)
-        on = self.person("settings", "secrets", "on")
-        self.assertIn("loom selvage", on.stdout + on.stderr)
-        self.assertNotIn("\n  secrets.hidden = ", on.stdout)
-        self.assertIn("origin isn't on GitHub", self.person("settings", "merging", "on").stdout)
+        for topic, old, said in (("spending", ["guard", "--on"], "To put the lock in"), ("secrets", ["selvage", "--on"], ".env"),
+                                 ("merging", ["bind", "--base-merge", "on"], "origin isn't on GitHub")):
+            with self.subTest(topic):
+                self.person(*old)                                   # an old name is mentioned the first time only
+                new, was = self.person("settings", topic, "on"), self.person(*old)
+                self.assertEqual((new.returncode, new.stdout), (was.returncode, was.stdout), new.stderr)
+                self.assertIn(said, new.stdout)
+                self.assertNotIn(f"\n  {topic}.", new.stdout)
 
     def test_a_modules_own_row_wins(self):
         scripts = self.base / "app" / "skills" / "weave" / "scripts"
