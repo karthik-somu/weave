@@ -54,6 +54,7 @@ This repo's token mode is **{{mode}}**. **Low** keeps token use down: each paid 
 - **Harnesses found on this computer:** {{harnesses}}. Each has a profile in `.orchestrator/config.toml`; loom routes each Ticket to one that fits its Size, and sends the Reviewer to a different one where it can. `loom host` lists them.
 - **Hosts:** {{hosts}}. A running Host (T3 Code, Orca, herdr, Hermes kanban) starts worker Sessions you can watch; loom never starts a Host itself. `[run] hosts` lists the ones weave may use.
 - **Machines:** {{machines}}. Other computers can run worker Sessions. With weave installed there too, a Helper works through T3 Code, Orca or herdr: in your own terminal, `loom frame <name> --pair --through folder:PATH|github|herdr` here makes a pairing code, and `loom heddle --join …` there takes it. Without weave there, herdr alone reaches it: `hc machine add <ssh target>`, then `loom frame <name>`. Headless work goes to a free one, but to a Windows PC only when a Ticket or your rule asks for it; Provers and anything you must look at stay here. Work that controls a screen goes only to a Machine you labelled `computer-use`, one Session at a time. This computer keeps every record and every check.
+- **How much at once:** every computer has a limit for Sessions, set from its processors and memory. `loom limits` shows it, and `loom limits --sessions N` changes it.
 
 How to call weave in each Harness: <!-- harness:nav -->
 
@@ -69,10 +70,14 @@ How to call weave in each Harness: <!-- harness:nav -->
 ## 7. Moving to another app or computer {#move}
 
 - **Another app on this computer:** `{{weave_move}} codex`. Nothing is copied: the plan is already in the repo. weave writes a short note of what only this chat holds, shows it to you, and the next `{{weave_run}}` reads it once.
-- **Another computer:** `{{weave_move}} mini`, where `mini` is anything `ssh` accepts. You see a free plan first, then get one command to run in your own terminal. It copies the whole project over SSH (uncommitted edits, worktrees, stashes and `.env` included), checks every file, and only then locks this copy. Docker volumes and files outside the project, such as `~/.aws`, come along only if you say so.
+- **Another computer:** `{{weave_move}} mini`, where `mini` is anything `ssh` accepts. A project has one **Live copy**, which alone approves, merges and pushes. The others are **Test copies**. weave asks what you want:
+  - **Test there and go on here.** Secret files such as `.env` stay behind unless you approve them one by one.
+  - **Go on there.** The new copy becomes the live one, and this one a Test copy. weave joins the work of both and checks every file first, and says when the old one is safe to delete.
+  - **Build one Change there** while you go on here: you lend it, and it comes back tested. `loom lend` shows how far it is.
 - **First:** the other computer needs Remote Login (SSH), git, Python 3.11 or later and the same weave version. Mac, Windows and Linux all work, in any direction.
-- **Afterwards:** work in the new copy. `loom spool` in the old one shows how to delete it, and it holds secrets until you do. Moving back works the same way.
-- **Both copies changed?** On the computer whose copy you want to keep, type `{{weave_move}} <the other computer>`. weave offers a Rejoin: it brings the other copy's Tickets into this one, tests the result beside it, then swaps it in. You choose where both changed the same thing. Pause weave in both copies first. `loom spool --undo-rejoin` goes back.
+- **What decides something is yours to run,** in your own terminal: weave gives you the command.
+- **Keep the Live copy on the computer you mainly use.** If it is lost, `loom spool --live --lost` in a Test copy makes that one live.
+- **`loom spool --copies`** lists the copies and how old they are. `loom spool --refresh NAME` brings one up to date.
 
 ## 8. The status file {#status}
 

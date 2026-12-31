@@ -559,6 +559,8 @@ def note_of(c):
                 "- From the Live copy, weave runs the approved test commands here: `loom spool --run COPY`."]
     else:
         out += ["- Try things and run tests. An edit made here stays here, unless the user has it brought into the Live copy."]
+    if c.get("docker"):
+        out += [f"- A Docker stack started by hand gets a project name of its own, so that it shares nothing with another copy: `COMPOSE_PROJECT_NAME=<repo>-{c['docker']}`."]
     if n := c.get("loan"):
         out += [f"- **Build the Change `{n['mark']}`,** which was lent to this copy: plan, approve, queue and merge it into its own branch, as in any project.",
                 f"  It may touch only: {', '.join(f'`{x}`' for x in n['areas'])}. A Ticket that needs another file waits.", "- Work on no other Change, and push nothing."]
