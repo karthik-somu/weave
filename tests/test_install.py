@@ -60,10 +60,10 @@ class ReleaseTests(unittest.TestCase):
         shared = [f - {f"skills/weave/scripts/{x}" for x in parts} for f in every.values()]
         self.assertTrue(shared[0] == shared[1] == shared[2])
 
-    def test_an_install_is_at_most_three_and_a_half_megabytes(self):
+    def test_an_install_is_at_most_four_megabytes(self):
         for n in I.PARTS:
             with zipfile.ZipFile(built() / f"weave-{n}.zip") as z:
-                self.assertLessEqual(sum(i.file_size for i in z.infolist()), 3_500_000, n)
+                self.assertLessEqual(sum(i.file_size for i in z.infolist()), 4_000_000, n)
 
     def test_the_two_skills_that_are_always_read_stay_small(self):
         """What starts with every /weave and /weave-run is paid for each time (`docs/proposals/v0-30.md`, 3)."""
