@@ -280,7 +280,7 @@ def send_session(loom, api, t, d, text: str, files: dict[str, bytes], wt: Path) 
     refs = {MA.incoming(branch): d.pushed, f"refs/heads/{feature}": tip}
     return {
         "project": MA.clone_name(repo.path), "ticket": loom.mark(t.id), "title": label, "role": d.role, "harness": d.harness,
-        "model": H.flag_model(d.model), "unattended": loom.queue is not None, "minutes": loom.c("run", "session_timeout", 240),
+        "model": H.flag_model(d.model), "unattended": loom.queue is not None, "show": loom.queue.app if loom.queue is not None and loom.queue.app != "claude" else "", "minutes": loom.c("run", "session_timeout", 240),
         "command_timeout": loom.c("run", "command_timeout", 900), "brief": loom.clean(text), "files": {k: mail.b64(v) for k, v in files.items()},
         "note": api.NOTES[d.role], "branch": branch, "worktree": wt.name, "ref": MA.incoming(branch), "pushed": d.pushed, "feature": feature,
         "feature_sha": tip, "first_feature": tip, "checks": list(t.verify) if build else [], "allow": [*t.verify, *t.proof],
@@ -409,7 +409,7 @@ def frame(loom, api, m: MA.Machine) -> None:
     is_open = [H.HOSTS[x]["title"] for x in s.get("apps") or [] if x in H.HOSTS]
     print(f"its Sessions start in {where or 'the first app that is open'} · open there now: {', '.join(is_open) or 'none of T3 Code, Orca and herdr'}")
     print("the first Session in herdr there asks whether to trust the project's folder: answer it once, in herdr")
-    print(f"unattended work there runs in no app: {H.NO_LIMIT}")
+    print("Sessions of an Unattended run there show in the app you start the run from, when it is open there; else they run in the background")
     for name, why in (s.get("refused") or {}).items():
         print(f"note: it refused {name}: {why}")
     for name, why in (s.get("left") or {}).items():

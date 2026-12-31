@@ -763,11 +763,6 @@ def herdr_state(d: dict) -> tuple[str, str]:
 # used unattended. Neither are Cursor and Grok Build, since weave can't tell whether they cost money (ADR-0044).
 UNATTENDED = ("claude-code", "codex", "antigravity")
 UNTRIED = ("antigravity",)
-# Apps whose Sessions a test showed to stay within a permission limit. None does yet: in T3 Code 0.1.18 and Orca (December 2026) a
-# Session told to write outside its folder did so without asking, and neither has an option for it (2026-12-28, ADR-0043).
-HOLDS_LIMIT: tuple[str, ...] = ()
-NO_LIMIT = ("no test has shown that T3 Code or Orca holds a Session to a permission limit, so Claude Code or another Harness runs directly, "
-            "with its own checks on, and its Session doesn't show in the app")
 
 
 def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, common: str, budget: float = 0, pay: bool = False) -> tuple[list[str], bool]:
@@ -785,23 +780,29 @@ def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, c
     raise HarnessError(f"weave knows no automatic mode for {name}")
 
 
+def headless_command(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None, minutes: int, common: str = "",
+                     budget: float = 0, pay: bool = False) -> list[str]:
+    """What runs one Session to its end, wherever that shows: weave's helper, `--`, the Harness's own command."""
+    argv, stdin = headless_argv(p.name, p.bin, model, wt, brief_file, common, budget, pay)
+    for f in (log.with_suffix(".exit"), log.with_suffix(".pid")):
+        f.unlink(missing_ok=True)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    T.write(log, "")
+    return [sys.executable, str(Path(__file__).resolve()), "headless", "--wt", str(wt), "--log", str(log), "--minutes", str(minutes),
+            *(["--pay"] if pay else []), *(["--brief", str(brief_file)] if stdin else []), *(x for k, v in (env or {}).items() for x in ("--set", f"{k}={v}")), "--", *argv]
+
+
 def launch_headless(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None, minutes: int,
                     common: str = "", terminal: str = "", budget: float = 0, pay: bool = False) -> dict:
     """Run one Session to its end with nobody there: in a herdr terminal when `terminal` names one, else detached with a log.
     Its helper (`run_headless`) leaves API keys out unless it may `pay`, writes the log, and an exit file when it has ended."""
-    argv, stdin = headless_argv(p.name, p.bin, model, wt, brief_file, common, budget, pay)
-    done = log.with_suffix(".exit")
-    for f in (done, log.with_suffix(".pid")):
-        f.unlink(missing_ok=True)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    T.write(log, "")
-    cmd = [sys.executable, str(Path(__file__).resolve()), "headless", "--wt", str(wt), "--log", str(log), "--minutes", str(minutes),
-           *(["--pay"] if pay else []), *(["--brief", str(brief_file)] if stdin else []), *(x for k, v in (env or {}).items() for x in ("--set", f"{k}={v}"))]
+    cmd, done = headless_command(p, model, wt, brief_file, log, env, minutes, common, budget, pay), log.with_suffix(".exit")
     if terminal and (exe := host_bin("herdr")):
-        r = _run([exe, "run", "--bg", "--json", "--name", terminal, "--cwd", str(wt), "--outlive-parent", *cmd, "--echo", "--", *argv])
+        i = cmd.index("--")
+        r = _run([exe, "run", "--bg", "--json", "--name", terminal, "--cwd", str(wt), "--outlive-parent", *cmd[:i], "--echo", *cmd[i:]])
         if r.returncode == 0:
             return {"ok": True, "ref": str(done), "terminal": terminal}
-    return {"ok": True, "pid": detach([*cmd, "--", *argv], wt, log.with_suffix(".helper")), "ref": str(done)}
+    return {"ok": True, "pid": detach(cmd, wt, log.with_suffix(".helper")), "ref": str(done)}
 
 
 def run_headless(a, argv: list[str]) -> int:
@@ -833,11 +834,16 @@ def run_headless(a, argv: list[str]) -> int:
             out.write(f"could not start {argv[0]}: {exc}\n".encode())
     T.write(log.with_suffix(".exit"), f"{124 if late else code}\n")
     log.with_suffix(".pid").unlink(missing_ok=True)
+    kick()
+    return code
+
+
+def kick() -> None:
+    """A Session is over: the next step needn't wait for the timer."""
     import helper
     import treadle
-    helper.kick()                      # the next step needn't wait for the timer
+    helper.kick()
     treadle.kick()
-    return code
 
 
 BILLED = re.compile(rb'"apiKeySource":\s*"(?!none")([^"]+)"')      # Claude Code's first line; `none` is the subscription
@@ -889,7 +895,10 @@ def session_state(route: str, ref: str, via: str = "") -> tuple[str, str]:
             return "ended", f"exit {T.read(p).strip()}"
         try:
             d = T.load_json(p.with_suffix(".pid"))
-            return ("working", "") if system.same(d["pid"], d["born"]) else ("ended", "its process is gone")
+            if system.same(d["pid"], d["born"]):
+                return "working", ""
+            import shown
+            return ("working", "in its app") if shown.again(p.with_suffix(".log")) else ("ended", "its process is gone")
         except (OSError, ValueError, KeyError, AttributeError):
             # a moment between the launch and the helper's first line, or the computer went down in it
             return ("working", "") if p and p.with_suffix(".log").exists() and time.time() - p.with_suffix(".log").stat().st_mtime < 60 else ("ended", "it never started")
@@ -1051,6 +1060,8 @@ def send_checkpoint(route: str, ref: str, via: str = "", line: str = CHECKPOINT_
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["from"]:             # a terminal in Orca was given only the name of the file with the command
+        argv = T.load_json(Path(argv[1]))
     if argv[:1] == ["headless"]:
         import argparse
         ap = argparse.ArgumentParser()

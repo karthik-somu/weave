@@ -166,7 +166,7 @@ class SkeinTests(LoomTestCase):
         out = self.loom("skein")
         self.assertIn("claude-code: 5-hour 53% used", out)
         self.assertIn("claude-code: weekly 7% used", out)
-        self.assertRegex(out, r"grok: not known: .*used until it refuses")
+        self.assertRegex(out, r"grok: not known: .*isn.t used unattended")
 
 
 if __name__ == "__main__":

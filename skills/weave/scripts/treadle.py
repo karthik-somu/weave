@@ -30,6 +30,7 @@ import hubs
 import machines as MA
 import pulls
 import runtime
+import shown
 import spool
 import system
 import textio as T
@@ -136,7 +137,8 @@ class Turn:
         self.at = time.time()
         self.readings: dict[str, AL.Reading] = {}
         self.said: list[str] = []
-        self.herdr = H.host_running("herdr")
+        # the app this run was started from; one that v0.31 started shows in herdr, when that is open
+        self.app = run["app"] if "app" in run else "herdr" if H.host_running("herdr") else ""
         self.dry: set[str] = set()              # Harnesses whose subscription can't take work now, or that have none
         self.waits: dict[str, float] = {}       # what a later start can do by itself, and when (0: not known)
         self.needs: list[str] = []              # what holds work up until the user sees to it
@@ -561,7 +563,9 @@ class Turn:
         w = self.reading(s["harness"]).long() if s.get("harness") else None
         L.edit_session(rec, t, s, round=t.attempts + 1, collected=False, **({"dispatched_week": w.used} if w else {}))
         self.say(f"started the {s['role']} of {rec.mark(t.id)} on {s['harness']} · {s['model']}"
-                 + (f" on {s['machine']}, in no app: {H.NO_LIMIT}" if s.get("route") == "helper" else ""))
+                 + (f" on {s['machine']}" if s.get("route") == "helper" else f" in {shown.TITLES[s['show']]}" if s.get("show") else " in the background"))
+        if s.get("why"):
+            self.say(f"in the background, not in {shown.TITLES[self.app]}: {s['why']}")
         return True
 
     def builds(self) -> bool:
@@ -706,8 +710,9 @@ def ended(s: dict) -> tuple[tuple[str, float] | None, list[str], str]:
         return None, [], ""
     if d := U.last_result(text):
         said = str(d.get("result") or "")
-        denied = [f"{x.get('tool_name', '?')} {json.dumps(x.get('tool_input') or {})[:160]}" for x in d.get("permission_denials") or [] if isinstance(x, dict)]
-        return (AL.limit_hit(said, now, "claude-code") if d.get("is_error") else None), list(dict.fromkeys(denied)), " ".join(said.split())[-300:]
+        denied = [f"{x.get('tool_name', '?')}" + (f" {json.dumps(x['tool_input'])[:160]}" if x.get("tool_input") else "") for x in d.get("permission_denials") or [] if isinstance(x, dict)]
+        name = s.get("harness") or "claude-code"           # an app gives Codex's message without the mark that `codex exec` puts before it
+        return (AL.limit_hit(("ERROR: " if name == "codex" else "") + said, now, name) if d.get("is_error") else None), list(dict.fromkeys(denied)), " ".join(said.split())[-300:]
     said = " ".join(text[-600:].split())[-300:]
     return (AL.limit_hit(text, now, s.get("harness") or "") if code not in ("0", "") else None), [], said
 
@@ -996,6 +1001,16 @@ def begin(loom, api, a) -> None:
         print("It spends no money. Check in each subscription's own settings that paid extra usage is off: loom sees it only once some was bought.")
     print(f"It begins {'now' if a.start == 'now' else 'at the latest useful start of each subscription'} and ends when the Queue is done"
           + (f", or on {AL.clock(until)}" if until else "") + ".")
+    app = shown.started_from(loom.harness)
+    if app:
+        print(f"Its Sessions show in {shown.TITLES[app]}, where you start it, and in the same app on your other computers. Where that can't be, they run in the "
+              "background: `loom watch` shows one live." if app != "claude" else
+              "Its Claude Code Sessions show in `claude agents` on this computer. Every other one runs in the background: `loom watch` shows one live.")
+        for n in good:
+            if x := shown.why_not(app, n, bool(a.spend)):
+                print(f"  {n} runs in the background for now: {x}")
+    else:
+        print("Its Sessions run in the background: `loom watch` shows one live.")
     print("The computer must stay awake, a laptop with its lid open. " + system.power())
     if x := system.timer_note():
         print(x)
@@ -1014,7 +1029,7 @@ def begin(loom, api, a) -> None:
         return print(f"\nNothing has started. On the user's yes: loom treadle --start {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --spend {a.spend:g}" if a.spend else "")
                      + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():
-        loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, **({"spend": a.spend} if a.spend else {}))
+        loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}))
         loom.rebuild(promote=False)
     for rec in loom.every_record():        # the Session that planned this hands the repos over
         m = hubs.me(rec)

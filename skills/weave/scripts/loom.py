@@ -64,6 +64,7 @@ import pulls  # noqa: E402  (sibling module: pull requests, and the merge switch
 import treadle  # noqa: E402  (sibling module: the Queue script and its timer, ADR-0038)
 import system  # noqa: E402  (sibling module: what differs between a Mac, Windows and Linux, ADR-0041)
 import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is said about a file loom can't use)
+import shown  # noqa: E402  (sibling module: unattended Sessions in the app their run was started from, ADR-0044)
 import spool  # noqa: E402  (sibling module: moving work in progress to another app or computer, ADR-0031)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
@@ -160,6 +161,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   treadle --rule KEY=VALUE     the exact change to a rule, or with --yes make it
   treadle --stop               end the run and remove its timer · --step: one start of the script (its timer runs this)
   bind --base-merge on|off     the user only, in their own terminal: may loom merge finished Features into the base branch?
+  watch [TICKET]               an Unattended run's Session live, from its log (on another computer: heddle --watch)
   skein                        what each subscription has left, and when it resets; no tokens (Allowances, ADR-0039)
   bind --remove-volumes <project>  remove one bound Ticket's Compose volumes (after the user said yes)
   workspace plan [<repo>...] [--parent DIR] [--apply]  the one-folder layout for repos that belong together
@@ -4856,8 +4858,6 @@ def plan_dispatch(loom: Loom, t: Ticket, role: str, avoid: tuple[str, str] = (""
         s = max((session_of(loom, t, r) for r in ("implementer", "test-author")), key=lambda s: s.get("dispatched", ""))
         if s.get("kept") and s.get("machine") != pl.machine.name:
             d.notes.append(f"{s['machine']} still holds {s['kept']} for {t.id}; this Session goes on without them")
-        if rt == "helper" and loom.queue is not None:
-            d.notes.append(f"on {worker.name} it runs in no app: {H.NO_LIMIT}")
         if worker and MA.LOOK in t.needs and role == "implementer":
             d.notes.append(f"{worker.name} runs {t.id}; open Screen Sharing to {worker.name} to watch")
         return d
@@ -4918,8 +4918,8 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
         elif d.route == "background":
             common = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
             paid = loom.queue.fund(p.name, d.model)
-            res = H.launch_headless(p, model, wt, bf, log, env, loom.c("run", "session_timeout", 240), common,
-                                    H.herdr_session(loom.repo_label(repo), t.id, d.role, n) if loom.queue.herdr else "", **paid)
+            res = shown.launch(loom.queue.app, p, model, wt, bf, log, env, loom.c("run", "session_timeout", 240), common, label,
+                               H.herdr_session(loom.repo_label(repo), t.id, d.role, n), paid)
             if paid:
                 loom.top.event("spend", None, session=res["ref"], usd=paid["budget"], **({"pay": True} if paid.get("pay") else {}))
         elif d.route == "acp":
@@ -4931,11 +4931,12 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
         return "\n".join(notes + [f"note: launching in {title} failed: {exc}",
                                    f"Paste into: {who} (a new Session, in any folder)", "", text])
     loom.event("launch", t.id, role=d.role, agent_id=agent, route=d.route, harness=d.harness, model=d.model,
-               ok=True, **{k: v for k, v in res.items() if k in {"pid", "note"}})
+               ok=True, **{k: v for k, v in res.items() if k in {"pid", "note", "show"}})
     if res.get("note"):
         notes = notes + [f"note: {res['note']}"]
     if res.get("ref") or res.get("via"):
-        save_session(loom, t, agent, d, ref=res.get("ref", ""), via=res.get("via", ""))
+        save_session(loom, t, agent, d, ref=res.get("ref", ""), via=res.get("via", ""), **{k: res[k] for k in ("show", "shown", "why") if res.get(k)},
+                     **({"terminal": [res["show"], res["terminal"]]} if res.get("terminal") else {}))
     acp = f" (ACP approves every request; logged in {log})" if d.route == "acp" else ""
     return "\n".join(notes + [
         f"Launched {d.role} {agent} for {t.id} in {title} · {who}{acp}.",
@@ -4943,7 +4944,7 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
         f"It writes its note in the worktree; `loom wait {t.id}` returns when it reports or stops, and collects it."])
 
 
-def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", via: str = "") -> None:
+def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", via: str = "", terminal: list[str] | None = None, **show: str) -> None:
     """What loom knows about one dispatched Session: its route and the Host's handle on it (gitignored)."""
     p = session_files(loom, t, agent)[0].with_name(f"{t.num}-{agent}.json")
     old = {}
@@ -4959,7 +4960,8 @@ def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", 
             old["ref"] = ""   # that handle was on another Machine
     workspace.put(p, json.dumps({"agent": agent, "role": d.role, "route": d.route, "harness": d.harness, "model": d.model,
                              "started": old.get("started") or iso(), "ref": ref or old.get("ref", ""),
-                             "via": via or old.get("via", ""), **more}))
+                             "via": via or old.get("via", ""), **more, **show,
+                             "terminals": [*old.get("terminals", []), *([terminal] if terminal else [])]}))
 
 
 def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path, d: Dispatch | None = None) -> str:
@@ -6274,6 +6276,9 @@ def bind_cleanup(loom: Loom, t: Ticket) -> list[str]:
             f.unlink()
     with contextlib.suppress(OSError):
         d.rmdir()
+    for s in sessions:
+        for app, terminal in s.get("terminals", []):
+            shown.close(app, terminal)
     herdr = sorted({s.get("ref") for s in sessions if s.get("route") == "herdr" and s.get("ref")
                     and not loom.machine_of(s)})
     if gone:
@@ -6282,7 +6287,7 @@ def bind_cleanup(loom: Loom, t: Ticket) -> list[str]:
     if closed:
         out.append(f"closed {len(closed)} herdr terminal(s): {', '.join(closed)}")
     evs = loom.events()[0]
-    if any(e.get("ev") == "launch" and e.get("ticket") == t.id and (e.get("data") or {}).get("route") == "t3" for e in evs):
+    if any(e.get("ev") == "launch" and e.get("ticket") == t.id and "t3" in ((e.get("data") or {}).get("route"), (e.get("data") or {}).get("show")) for e in evs):
         why = H.t3_forget(loom.ticket_worktree(t))
         if why and not any(e.get("ev") == "t3-forget-refused" for e in evs):
             loom.event("t3-forget-refused", t.id, why=why)
@@ -8462,6 +8467,22 @@ def cmd_skein(loom: Loom, a) -> None:
         print("\n".join(AL.describe(r, at)))
 
 
+def cmd_watch(loom: Loom, a) -> None:
+    """A Session of an Unattended run, live, from its log (v0.32). Reading costs nothing and changes nothing."""
+    rows, away = [], []
+    for r in loom.every_record():
+        for x in open_sessions(r):
+            title = f"{r.mark(x['id'])} {x['role']}"
+            if x["route"] == "helper":
+                away.append(f"{title} runs on {x.get('machine')}: there, `loom heddle --watch`")
+            elif x["route"] == "background" and x["ref"]:
+                rows.append((title, Path(x["ref"]).with_suffix(".log")))
+    for x in away:
+        print(x)
+    if rows or not away:
+        shown.command(rows, a.ticket, loom.clean)
+
+
 def cmd_spool(loom: Loom, a) -> None:
     """Move work in progress to another app or computer (v0.25, ADR-0031), or join two copies that both changed (v0.28, ADR-0032)."""
     if loom.hub:
@@ -9234,6 +9255,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rejoin", action="store_true", help="join the copy there into this one, when both changed since a Move")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
     sp.add_parser("skein")
+    p = sp.add_parser("watch"); p.add_argument("ticket", nargs="?", default="", help="its id, or part of it")
     p = sp.add_parser("treadle"); p.add_argument("features", nargs="*")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--start", choices=("now", "week")); g.add_argument("--stop", action="store_true")
@@ -9274,6 +9296,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--join", metavar="PLACE"); g.add_argument("--also", metavar="PLACE"); g.add_argument("--leave", action="store_true")
     g.add_argument("--off", action="store_true"); g.add_argument("--on", action="store_true"); g.add_argument("--step", action="store_true")
+    g.add_argument("--watch", nargs="?", const="", metavar="TICKET", help="show an unattended Session of this computer live")
     p.add_argument("--app", choices=helper.APPS)
     p = sp.add_parser("wait"); p.add_argument("ids", nargs="+"); p.add_argument("--timeout", type=float, default=4 * 3600)
     sp.add_parser("mend")
@@ -9303,7 +9326,7 @@ COMMANDS = {
     "checklist": cmd_checklist, "pipeline": cmd_pipeline, "selvage": cmd_selvage,
     "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect, "tie": cmd_tie, "workspace": cmd_workspace,
     "frame": cmd_frame, "ply": cmd_ply, "weft": cmd_weft, "migrate": cmd_migrate,
-    "spool": cmd_spool, "braid": cmd_braid, "seat": cmd_seat, "lead": cmd_lead, "skein": cmd_skein, "treadle": cmd_treadle,
+    "spool": cmd_spool, "braid": cmd_braid, "seat": cmd_seat, "lead": cmd_lead, "skein": cmd_skein, "watch": cmd_watch, "treadle": cmd_treadle,
 }
 
 

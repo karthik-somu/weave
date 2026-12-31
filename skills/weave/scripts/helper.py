@@ -35,6 +35,7 @@ import machines as MA
 import mail
 import redact
 import runtime
+import shown
 import spool
 import system
 import textio as T
@@ -455,7 +456,7 @@ class Step:
     def launch(self, j: dict, wt: Path, text: str) -> bool:
         """Start a Session on this computer, once: what happens is written down before it does. False when no app is open."""
         self.on()
-        route = self.app() if not j["unattended"] else (a if (a := self.app()) in H.HOLDS_LIMIT else "background")
+        route = self.app() if not j["unattended"] else "background"
         if not route:
             j["wait"] = f"{', '.join(H.HOSTS[a]['title'] for a in self.wanted())} isn't open on {self.p['name']}"
             self.keep(j)
@@ -487,11 +488,16 @@ class Step:
         elif route == "herdr":
             res = H.launch_herdr(p, j["model"], wt, bf, H.herdr_name(j["terminal"] + (f"-{before + 1}" if before else "")), log, env, drop=G.left_out(p.name))
         else:
-            res = H.launch_headless(p, j["model"], wt, bf, log, env, j["minutes"], git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-        j |= {"phase": "running", "ref": res.get("ref", ""), "via": res.get("via", ""), "began": time.time()}
+            show = j.get("show") if j.get("show") in shown.HOLDS and j["unattended"] else ""       # the app the run was started from
+            if show == "orca" and H.host_running("orca"):
+                H.orca_allow(clone_of(j["project"]))         # or it wouldn't see the worktree
+            res = shown.launch(show, p, j["model"], wt, bf, log, env, j["minutes"], git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"), j["title"],
+                               H.herdr_name(j["terminal"] + (f"-{n}" if n > 1 else "")))
+        j |= {"phase": "running", "ref": res.get("ref", ""), "via": res.get("via", ""), "show": res.get("show", ""), "shown_in": res.get("terminal", ""), "began": time.time()}
         self.keep(j)
         self.remember(j)
-        self.say(f"started {j['title']} in {'the background' if route == 'background' else H.HOSTS[route]['title']}")
+        self.say(f"started {j['title']} in {shown.TITLES[res['show']] if res.get('show') else 'the background' if route == 'background' else H.HOSTS[route]['title']}"
+                 + (f": {res['why']}" if res.get("why") else ""))
         return True
 
     def wanted(self) -> tuple[str, ...]:
@@ -505,7 +511,7 @@ class Step:
         """What `clean` closes later."""
         f = top() / "started.json"
         d = mail.load(f)
-        d.setdefault(f"{j['project']}/{j['worktree']}", []).append({"route": j["route"], "ref": j["ref"], "via": j["via"]})
+        d.setdefault(f"{j['project']}/{j['worktree']}", []).append({"route": j["route"], "ref": j["ref"], "via": j["via"], "show": j.get("show", ""), "terminal": j.get("shown_in", "")})
         mail.save(f, d)
 
     def note(self, j: dict) -> str:
@@ -643,6 +649,7 @@ class Step:
         started = mail.load(f)
         c, wt = clone_of(j["project"]), worktree_of(j["project"], j["worktree"])
         for s in started.pop(f"{j['project']}/{j['worktree']}", []):
+            shown.close(s.get("show", ""), s.get("terminal", ""))
             if s["route"] == "herdr" and s["ref"]:
                 H.herdr_close(s["ref"])
             elif s["route"] == "orca" and s.get("via") == "terminal" and (exe := H.host_bin("orca")):
@@ -653,7 +660,7 @@ class Step:
         self.stack_down(j, wt)
         if wt.exists() and self.dirty(wt):
             raise HelperError(f"{wt} has uncommitted files, so it stays; look at them and delete it yourself")
-        if self.p["app"] in ("", "t3") and wt.exists() and H.host_bin("t3"):
+        if wt.exists() and H.host_bin("t3"):
             H.t3_forget(wt)
         self.remove(c, wt)
         mail.save(f, started)
@@ -905,6 +912,8 @@ def command(api, a) -> None:
         print("This computer is no Helper. On your main computer, `loom frame <name> --pair --through folder:PATH|github|herdr` makes a pairing code; "
               "`loom heddle --join PLACE` takes it here.")
         return
+    if a.watch is not None:
+        return shown.command([(j["title"], Path(j["ref"]).with_suffix(".log")) for j in Step(api, p).jobs() if j.get("route") == "background" and j.get("ref")], a.watch, str)
     if a.leave or a.also or a.on or a.app:
         spool.need_terminal("loom heddle")            # these change whom and what this computer obeys; --off may come from anyone here
     with alone(wait=not a.off) as _:
