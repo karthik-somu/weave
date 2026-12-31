@@ -393,3 +393,77 @@ def _table() -> list[Row]:
 
 
 TABLE = _table()
+
+
+# ---------------------------------------------------------------- the rows, with those that modules bring
+
+def modules() -> list[str]:
+    """Those of `MODULES` that lie beside this file."""
+    return [m for m in MODULES if Path(__file__).with_name(f"{m}.py").exists()]
+
+
+def rows() -> list[Row]:
+    """The table, with each module's rows behind the ones they belong to."""
+    out = list(TABLE)
+    for m in modules():
+        for words, args, text, layer, user in getattr(importlib.import_module(m), "ROWS", ()):
+            row = Row(words, "", args, text, layer, user, module=m)
+            same = [i for i, r in enumerate(out) if r.words == words]
+            near = [i for i, r in enumerate(out) if r.words.split()[:1] == words.split()[:1]]
+            if same:
+                out[same[0]] = row
+            else:
+                out.insert(near[-1] + 1 if near else len(out) - len(_SCRIPTS), row)
+    return out
+
+
+def takes_a_word(row: Row) -> bool:
+    return bool(re.match(r"\[?[^\[-]", row.args))
+
+
+# ---------------------------------------------------------------- from what was typed to the old command
+
+class Call(NamedTuple):
+    argv: list[str] | None = None     # the old command, as loom's parser reads it
+    row: Row | None = None            # a module's row, or one of SHOWN
+    say: str = ""                     # nothing to run: print this
+    code: int = 0
+
+
+OLD = {r.old.split()[0] for r in TABLE if r.old}
+
+
+def _starts(words: list[str], row: Row) -> bool:
+    w = row.words.split()
+    return words[:len(w)] == w
+
+
+def read(argv: list[str]) -> Call:
+    """What the words after `weave` stand for. Old names come back as they were typed, and no module is loaded for them."""
+    if not argv or argv[0] in ("-h", "--help"):
+        return Call(["help"])
+    if argv[0] in OLD and not any(r.words.split()[0] == argv[0] for r in TABLE if r.words):
+        return Call(argv)
+    every = [r for r in rows() if r.words and r.layer != CHAT]
+    commands = [r for r in every if not r.option]
+    row = max((r for r in commands if _starts(argv, r)), key=lambda r: len(r.words.split()), default=None)
+    rest = argv[len(row.words.split()):] if row else []
+    plain = bool(rest) and not rest[0].startswith("-")
+    if argv[0] == "unravel" and not row and len(argv) > 1 and argv[1].startswith("-"):
+        return Call(argv)             # as before: its parser takes the options first too
+    if row and row.module:
+        return Call(row=row)
+    return Call(old_of(every, row, rest)) if row else Call()
+
+
+def old_of(every: list[Row], row: Row, rest: list[str]) -> list[str]:
+    """The old command of a row, with what followed. An option with a new name gets its old one."""
+    renamed = {r.words.split()[-1]: r.old.split()[-1] for r in every if r.option and r.words.rpartition(" ")[0] == row.words
+               and r.words.split()[-1] != r.old.split()[-1]}
+    out, words = [], [*rest]
+    for x in row.old.split():
+        if x != "*":
+            out.append(x)
+        elif words and not words[0].startswith("-"):
+            out.append(words.pop(0))
+    return out + [renamed.get(x, x) for x in words]
