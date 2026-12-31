@@ -1231,6 +1231,24 @@ def unmerge(now, did):
     return d
 
 
+def remerge(now, did):
+    """The other way round: put back what a record says was put in."""
+    d = json.loads(json.dumps(now))
+    for what, where, *x in did:
+        at = d
+        for k in where[:-1]:
+            at = at.setdefault(k, {})
+        k = where[-1]
+        if what == "added":
+            at[k] = [*at.get(k, []), *(v for v in x[0] if v not in at.get(k, []))]
+        elif what == "set":
+            at[k] = x[0]
+        elif k not in at:
+            nested = any(w[: len(where)] == where and len(w) > len(where) for _, w, *_ in did)
+            at[k] = {} if nested else []
+    return d
+
+
 LOCAL, BEFORE = ".claude/settings.local.json", ".before-weave"
 
 
@@ -1246,16 +1264,18 @@ def op_blocked(q, _):
 
 
 def op_unblock(q, _):
-    folder = the_folder(q["folder"])
-    for repo, did in q["blocked"].items():
+    """Take out the blocking that came along from the other computer, and put back this one's own where its switch is on."""
+    folder, mine = the_folder(q["folder"]), op_blocked(q, None)["blocked"]
+    for repo in {*q["blocked"], *mine}:
         p = os.path.join(folder, repo, LOCAL)
         with contextlib.suppress(FileNotFoundError):
             os.unlink(p + BEFORE)
-        if now := load(p):
-            if bare := unmerge(now, did):
-                save(p, bare)
-            else:
-                os.unlink(p)
+        now = load(p)
+        if new := remerge(unmerge(now, q["blocked"].get(repo, [])), mine.get(repo, [])):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            save(p, new)
+        elif now:
+            os.unlink(p)
     return {}
 
 
@@ -1281,7 +1301,7 @@ def op_turn(q, _):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(os.path.join(orch, "copies.json"))
     drop_records(folder, tops, q["repos"], q["move"]["id"], q["ends"])
-    if q.get("blocked"):
+    if q.get("blocked") is not None:
         op_unblock(q, None)
     return {}
 

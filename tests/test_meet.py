@@ -77,6 +77,20 @@ class SwitchTests(LiveCase):
         self.block()
         self.settled(self.test, self.switch("mini"))
 
+    def test_the_blocking_here_is_back_when_the_live_copy_is(self):
+        self.make()
+        self.block()
+        was = json.loads((self.repo / blocks.LOCAL).read_text())
+        self.switch("mini", answers="y\nn\nn\n")
+        self.switch("--to", f"mini:{self.test}", answers="y\nn\nn\n")
+        self.assertEqual(self.kinds(), ("live", "test"))
+        self.assertEqual(json.loads((self.repo / blocks.LOCAL).read_text()), was)
+        with mock.patch.dict("os.environ", quick.home(self.base)):             # and it can still be taken out
+            hidden.forget()
+            blocks.take(hidden.of(self.repo))
+            hidden.forget()
+        self.assertEqual(json.loads((self.repo / blocks.LOCAL).read_text()), self.MINE)
+
     def test_so_does_a_switch_that_the_test_copy_starts(self):
         self.make()
         self.block()

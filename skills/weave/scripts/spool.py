@@ -1382,8 +1382,7 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
     got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed, known=known)
     # only now is this the old copy
     lock(loom, here, mid, to, folder, names_, got["ends"], copy)
-    if blocked := F.op_blocked({"folder": str(loom.root)}, None)["blocked"]:
-        ssh.call("unblock", folder=folder, blocked=blocked)
+    ssh.call("unblock", folder=folder, blocked=F.op_blocked({"folder": str(loom.root)}, None)["blocked"])
     switch.mark.leave(loom, copy)
     pending.unlink(missing_ok=True)
     say(f"done: {loom.root.name} is on {ssh.target}, checked, and it is the Live copy now. This one is a Test copy")
@@ -1497,7 +1496,7 @@ def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], e
 
 
 def hide_there(name: str) -> str:
-    return f"secret files went along, and hiding them from agents is set on each computer: in {name}, `loom selvage` says how. Until then no Unattended run starts there"
+    return f"secret files went along, and hiding them from agents is set on each computer: in {name}, `loom selvage` shows whether it is on. Until it is, no Unattended run starts there"
 
 
 def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried: int, weave: str, python: str, behind: list[str]) -> None:
