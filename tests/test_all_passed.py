@@ -69,10 +69,13 @@ class AllPassedTests(unittest.TestCase):
             ok, message = all_passed.check_pr("owner/repo", 42, "sha-docs", sleep=lambda _: None)
 
         self.assertTrue(ok, message)
+        self.assertEqual(message, "passed: docs.yml")
+        self.assertTrue(any("/actions/workflows/docs.yml/runs" in u for u in seen_urls), seen_urls)
+        self.assertTrue(any("/actions/runs/101/jobs" in u for u in seen_urls), seen_urls)
         self.assertFalse(any("tests.yml" in u for u in seen_urls), seen_urls)
 
     def test_waits_for_the_newest_commit(self):
-        polls = {"runs": 0}
+        polls = {"runs": 0, "jobs": 0}
         slept = []
 
         def routes(url):
@@ -80,16 +83,19 @@ class AllPassedTests(unittest.TestCase):
                 return [{"filename": "loom.py"}]
             if "/actions/workflows/tests.yml/runs" in url:
                 polls["runs"] += 1
-                old_failed = {
+                old_success = {
                     "id": 10,
-                    "run_number": 1,
+                    "run_number": 9,
                     "run_attempt": 1,
                     "head_sha": "sha-old",
                     "event": "pull_request",
                     "status": "completed",
-                    "conclusion": "failure",
+                    "conclusion": "success",
                 }
                 if polls["runs"] == 1:
+                    # Only the older commit's successful run exists so far; must be ignored
+                    return {"workflow_runs": [old_success]}
+                if polls["runs"] == 2:
                     newest = {
                         "id": 20,
                         "run_number": 2,
@@ -99,18 +105,27 @@ class AllPassedTests(unittest.TestCase):
                         "status": "in_progress",
                         "conclusion": None,
                     }
-                else:
-                    newest = {
-                        "id": 20,
-                        "run_number": 2,
-                        "run_attempt": 1,
-                        "head_sha": "sha-new",
-                        "event": "pull_request",
-                        "status": "completed",
-                        "conclusion": "success",
-                    }
+                    return {"workflow_runs": [newest, old_success]}
+                newest = {
+                    "id": 20,
+                    "run_number": 2,
+                    "run_attempt": 1,
+                    "head_sha": "sha-new",
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "success",
+                }
+                old_failed = dict(old_success, conclusion="failure")
                 return {"workflow_runs": [newest, old_failed]}
             if "/actions/runs/20/jobs" in url:
+                polls["jobs"] += 1
+                if polls["jobs"] == 1:
+                    return {
+                        "jobs": [
+                            {"name": "What has to run", "status": "completed", "conclusion": "success"},
+                            {"name": "Python 3.11, part 1/3", "status": "in_progress", "conclusion": None},
+                        ]
+                    }
                 return {
                     "jobs": [
                         {"name": "What has to run", "status": "completed", "conclusion": "success"},
@@ -125,12 +140,14 @@ class AllPassedTests(unittest.TestCase):
             )
 
         self.assertTrue(ok, message)
-        self.assertEqual(polls["runs"], 2)
-        self.assertEqual(slept, [5.0])
+        self.assertEqual(message, "passed: tests.yml")
+        self.assertEqual(polls["runs"], 4)
+        self.assertEqual(polls["jobs"], 2)
+        self.assertEqual(slept, [5.0, 5.0, 5.0])
 
     def test_failed_cancelled_and_missing(self):
         for bad in ("failure", "cancelled", "timed_out"):
-            with self.subTest(conclusion=bad):
+            with self.subTest(run_conclusion=bad):
                 def routes(url, conclusion=bad):
                     if "/pulls/9/files" in url:
                         return [{"filename": "loom.py"}]
@@ -148,12 +165,6 @@ class AllPassedTests(unittest.TestCase):
                                 }
                             ]
                         }
-                    if "/actions/runs/30/jobs" in url:
-                        return {
-                            "jobs": [
-                                {"name": "Python 3.11, part 1/3", "status": "completed", "conclusion": conclusion}
-                            ]
-                        }
                     raise AssertionError(f"unexpected request: {url}")
 
                 with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
@@ -161,6 +172,40 @@ class AllPassedTests(unittest.TestCase):
 
                 self.assertFalse(ok, f"expected failure for {bad}")
                 self.assertIn(bad, message)
+
+        # Run says success, but one job inside it failed
+        with self.subTest(job_conclusion="failure"):
+            def job_failed_routes(url):
+                if "/pulls/9/files" in url:
+                    return [{"filename": "loom.py"}]
+                if "/actions/workflows/tests.yml/runs" in url:
+                    return {
+                        "workflow_runs": [
+                            {
+                                "id": 31,
+                                "run_number": 1,
+                                "run_attempt": 1,
+                                "head_sha": "sha-job-bad",
+                                "event": "pull_request",
+                                "status": "completed",
+                                "conclusion": "success",
+                            }
+                        ]
+                    }
+                if "/actions/runs/31/jobs" in url:
+                    return {
+                        "jobs": [
+                            {"name": "What has to run", "status": "completed", "conclusion": "success"},
+                            {"name": "Python 3.11, part 1/3", "status": "completed", "conclusion": "failure"},
+                        ]
+                    }
+                raise AssertionError(f"unexpected request: {url}")
+
+            with mock.patch("urllib.request.urlopen", _fake_urlopen(job_failed_routes)):
+                ok, message = all_passed.check_pr("owner/repo", 9, "sha-job-bad", sleep=lambda _: None)
+
+            self.assertFalse(ok)
+            self.assertIn("failure", message)
 
         # Missing workflow that never starts within the 10-minute (600s) limit
         clock = {"t": 0.0}
@@ -260,6 +305,52 @@ class AllPassedTests(unittest.TestCase):
         self.assertTrue(ok, message)
         self.assertFalse(any("/runs/50/" in u or "/runs/51/" in u for u in seen_urls), seen_urls)
 
+    def test_paginated_pr_files(self):
+        def routes(url):
+            if "/pulls/12/files" in url and url.endswith("&page=1"):
+                return [{"filename": f"docs/page-{i}.md"} for i in range(100)]
+            if "/pulls/12/files" in url and url.endswith("&page=2"):
+                return [{"filename": "loom.py"}]
+            if "/actions/workflows/docs.yml/runs" in url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 60,
+                            "run_number": 1,
+                            "run_attempt": 1,
+                            "head_sha": "sha-paged",
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "success",
+                        }
+                    ]
+                }
+            if "/actions/runs/60/jobs" in url:
+                return {"jobs": [{"name": "Docs check", "status": "completed", "conclusion": "success"}]}
+            if "/actions/workflows/tests.yml/runs" in url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 61,
+                            "run_number": 1,
+                            "run_attempt": 1,
+                            "head_sha": "sha-paged",
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "success",
+                        }
+                    ]
+                }
+            if "/actions/runs/61/jobs" in url:
+                return {"jobs": [{"name": "Python 3.11, part 1/3", "status": "completed", "conclusion": "success"}]}
+            raise AssertionError(f"unexpected request: {url}")
+
+        with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
+            ok, message = all_passed.check_pr("owner/repo", 12, "sha-paged", sleep=lambda _: None)
+
+        self.assertTrue(ok, message)
+        self.assertEqual(message, "passed: docs.yml, tests.yml")
+
     def test_rights(self):
         self.assertTrue(WORKFLOW.is_file(), f"missing workflow file: {WORKFLOW}")
         text = WORKFLOW.read_text(encoding="utf-8")
@@ -282,7 +373,7 @@ class AllPassedTests(unittest.TestCase):
         for match in perm_blocks:
             inline = match.group(2).strip()
             if inline:
-                self.assertIn(inline, {"read-all", "none"} - {"read-all"}, f"unexpected inline permissions: {inline}")
+                self.assertIn(inline, {"none"}, f"unexpected inline permissions: {inline}")
             indent = len(match.group(1))
             rest = code[match.end():].splitlines()
             for line in rest[1:]:
