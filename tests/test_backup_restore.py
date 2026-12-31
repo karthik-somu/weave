@@ -3,6 +3,7 @@ Run: python3 -m unittest discover -s tests -p "test_backup_restore.py"
 """
 from __future__ import annotations
 
+import datetime as dt
 import fnmatch
 import os
 import subprocess
@@ -189,6 +190,38 @@ class BackupRestoreTests(LoomTestCase):
         status = sh("git status --porcelain", dest)
         self.assertNotIn("copy.json", status)
         self.assertNotIn("COPY.md", status)
+
+    def test_age_and_missing(self):
+        self.put(".gitignore", ".env*\n")
+        self.pushed()
+        pushed_sha = sh("git rev-parse HEAD", self.repo).strip()
+        self.commit("local.txt", "only-local\n")
+        self.put(".env", "API_KEY=madeup-51c0ffee77\n")
+        self.put("deploy.key", "-----BEGIN PRIVATE KEY-----\nmadeup-key\n-----END PRIVATE KEY-----\n")
+
+        bk = self.make_backup()
+        later = dt.datetime.fromisoformat(bk.at) + dt.timedelta(hours=3, minutes=5)
+
+        dest = self.base / "restored"
+        res = self.restore_mod.restore(bk, dest, now=later, fetch=False)
+        text = self.restore_mod.report(res)
+
+        # Age is reported
+        self.assertIn("3 hours", res.age)
+        self.assertIn("3 hours", text)
+
+        # Each left-out secret is named
+        self.assertIn(".env", res.secrets_left_out)
+        self.assertIn("deploy.key", res.secrets_left_out)
+        self.assertIn(".env", text)
+        self.assertIn("deploy.key", text)
+
+        # Missing commits are named (both the remote prerequisite and the local branch depending on it)
+        missing_text = "\n".join(res.missing)
+        self.assertIn(pushed_sha[:9], missing_text)
+        self.assertIn("refs/heads/main", missing_text)
+        self.assertIn("origin", text)
+        self.assertIn(pushed_sha[:9], text)
 
 
 if __name__ == "__main__":

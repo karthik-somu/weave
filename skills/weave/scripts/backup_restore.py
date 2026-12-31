@@ -125,6 +125,44 @@ def _add_exclude(repo_dir: Path, pattern: str) -> None:
         T.write(exclude, "\n".join([*have, pattern]) + "\n")
 
 
+def _bundle_prereqs(bundle_path: Path) -> list[str]:
+    """Commit SHAs a git bundle requires from a remote before it can be unbundled."""
+    out: list[str] = []
+    with open(bundle_path, "rb") as fh:
+        for raw in fh:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line:
+                break
+            if line.startswith("-"):
+                sha = line[1:].split(" ", 1)[0]
+                if sha:
+                    out.append(sha)
+    return out
+
+
+def _format_age(at: str, now: dt.datetime | None = None) -> str:
+    try:
+        made = dt.datetime.fromisoformat(at)
+        if made.tzinfo is None:
+            made = made.replace(tzinfo=dt.timezone.utc)
+    except ValueError:
+        return "of unknown age"
+    ref = now if now is not None else dt.datetime.now(dt.timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=dt.timezone.utc)
+    secs = max(0, int((ref - made).total_seconds()))
+    if secs < 60:
+        return "less than a minute old"
+    if secs < 3600:
+        n = secs // 60
+        return f"{n} minute{'s' if n != 1 else ''} old"
+    if secs < 86400:
+        n = secs // 3600
+        return f"{n} hour{'s' if n != 1 else ''} old"
+    n = secs // 86400
+    return f"{n} day{'s' if n != 1 else ''} old"
+
+
 def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
     """Clone or init one repo, apply its bundle, refs and stashes. Returns missing descriptions."""
     missing: list[str] = []
@@ -162,13 +200,21 @@ def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
         _git(repo_dir, *init_args)
         for name, url in remotes.items():
             _run_git(repo_dir, "remote", "add", name, url)
+        if remotes:
+            names_str = ", ".join(f"'{n}' ({u})" for n, u in remotes.items())
+            missing.append(f"remote {names_str} couldn't be reached; fetch from it when you have a connection")
 
     bundle_sha = r.get("bundle")
     if bundle_sha:
         bundle_path = src / backup._at(bundle_sha)
         res = _run_git(repo_dir, "bundle", "unbundle", str(bundle_path))
         if res.returncode != 0:
-            missing.append(f"commits in backup bundle that depend on an unreachable remote")
+            prereqs = _bundle_prereqs(bundle_path)
+            if prereqs:
+                shas = ", ".join(s[:9] for s in prereqs)
+                missing.append(f"commits from the remote ({shas}) needed before the backup's bundle can be applied")
+            else:
+                missing.append("commits in backup bundle that depend on an unreachable remote")
 
     for refname, oid, symref in r.get("refs") or []:
         if refname.startswith(backup.OURS) or refname == "refs/stash":
@@ -318,14 +364,36 @@ def restore(
         },
     )
 
+    for name, why in m.get("missed") or []:
+        missing.append(f"{backup._text(name)} ({why})")
+    for name in m.get("uncertain") or []:
+        missing.append(f"{backup._text(name)} (changed while the backup was made)")
+
+    secrets_left_out = tuple(backup._text(name) for name, why in (m.get("left_out") or []) if why == backup.SECRET)
+    age = _format_age(at_str, now)
+    live_command = "weave copies --live --lost"
+
+    notes = [
+        f"Restored {backup._text(m['project'])} into {backup._text(dest_path)} as a Test copy, so it can't push or merge.",
+        f"This backup is {age} (from {at_str[:19].replace('T', ' ')} UTC).",
+    ]
+    if secrets_left_out:
+        notes.append("Secret files left out of this backup: " + ", ".join(secrets_left_out))
+    if missing:
+        notes.append("Missing: " + "; ".join(missing))
+    notes.append(f"To make this the Live copy (only you may run this, in your own terminal): {live_command}")
+
     return Restored(
         folder=dest_path,
         backup_id=m["id"],
         project=m["project"],
-        at=m["at"],
-        age="",
+        at=at_str,
+        age=age,
         worktrees=tuple(worktrees),
+        secrets_left_out=secrets_left_out,
         missing=tuple(missing),
+        live_command=live_command,
+        notes=tuple(notes),
     )
 
 
