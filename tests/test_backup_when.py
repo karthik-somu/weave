@@ -91,6 +91,48 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(out.status, "made")
         self.assertEqual(len(backup.listed(self.place)), 4)
 
+    def test_nothing_changed(self):
+        """When nothing changed since the last one, no new one is made and the last one's date of checking is renewed."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0 = 1_800_000_000.0
+
+        first = W.run(lm, W.END, now=t0)
+        self.assertEqual(first.status, "made")
+        self.assertEqual(len(backup.listed(self.place)), 1)
+        b1 = first.backup
+        self.assertEqual(W.checked_at(b1), first.checked_at)
+
+        # Nothing changed -> no new backup, and the last one's date of checking moves forward
+        t1 = t0 + 1800.0
+        second = W.run(lm, W.PAUSE, now=t1)
+        self.assertEqual(second.status, "unchanged")
+        self.assertEqual(second.backup.id, b1.id)
+        self.assertEqual(len(backup.listed(self.place)), 1)
+        self.assertGreater(second.checked_at, first.checked_at)
+        self.assertEqual(W.checked_at(b1), second.checked_at)
+        self.assertEqual(W.state(lm)["checked_at"], second.checked_at)
+
+        # Renewed check date also resets the hourly work window
+        self.assertFalse(W.due(lm, W.WORK, now=t1 + W.HOUR - 10))
+
+        # Once a file changes, a new backup is made
+        self.put("edited.txt", "real change\n")
+        t2 = t1 + 60.0
+        third = W.run(lm, W.END, now=t2)
+        self.assertEqual(third.status, "made")
+        self.assertNotEqual(third.backup.id, b1.id)
+        self.assertEqual(len(backup.listed(self.place)), 2)
+
+        # If backups are gone from the place, a new one is made even if nothing changed in the repo
+        for b in backup.listed(self.place):
+            backup.drop(self.place, b)
+        fourth = W.run(lm, W.END, now=t2 + 60.0)
+        self.assertEqual(fourth.status, "made")
+        self.assertEqual(len(backup.listed(self.place)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
