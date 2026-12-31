@@ -1,0 +1,278 @@
+"""hidden: which files and variables of a project agents may not read, and which apps can be trusted with that (v0.33, ADR-0016).
+
+The user approves a list for each project, by name; no value is ever stored. Everything is for one computer:
+
+  ~/.weave/secrets/<project>.json   the list, the approved commands, and what the switch put into each app's settings
+  ~/.weave/secrets/tried.json       what each app did in a trial with a made-up secret, by its version
+
+`blocks.py` puts the list into the apps' settings, `probe.py` tries them, `errand.py` runs what needs the secrets.
+Standard library only.
+"""
+from __future__ import annotations
+
+import contextlib
+import fnmatch
+import functools
+import hashlib
+import json
+import os
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import allowance as AL
+import guard as G
+import redact
+import system
+import textio as T
+import wtsetup
+
+# The one open rule (docs/proposals/v0-33.md, section 3): does a project with secrets get no unattended Session even before
+# its switch is on? False: only a project whose switch is on is held to its apps' trials.
+BEFORE_ON = True
+
+ABLE = ("claude-code", "codex", "antigravity")      # weave knows how to ask these to block, and tries them
+TITLES = {"claude-code": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
+MORE = ("*.p12", "*.pfx", "*.jks", "*.keystore", "id_rsa", "id_ed25519", "id_ecdsa", ".pgpass", ".netrc", "*.tfvars", "credentials.json",
+        "service-account*.json", "service_account*.json", "secrets.json", "secrets.yml", "secrets.yaml", "secrets.toml")
+SKIP = redact.PRUNE | {"target", ".next", ".cache", ".gradle", "Pods", ".weave"}
+
+
+class HiddenError(Exception):
+    pass
+
+
+@dataclass
+class Suggestion:
+    files: list[str] = field(default_factory=list)      # to hide, relative to the project
+    tracked: list[str] = field(default_factory=list)    # look secret, but git holds them: hiding the file hides nothing
+    vars: list[str] = field(default_factory=list)
+
+
+def title(name: str) -> str:
+    return TITLES.get(name, name)
+
+
+# ---------------------------------------------------------------- what weave remembers on this computer
+
+def folder() -> Path:
+    return Path.home() / ".weave" / "secrets"
+
+
+def store_path(root: Path | str) -> Path:
+    root = os.path.realpath(root)
+    slug = re.sub(r"[^a-z0-9]+", "-", Path(root).name.lower()).strip("-") or "project"
+    return folder() / f"{slug}-{hashlib.sha256(os.path.normcase(root).encode()).hexdigest()[:10]}.json"
+
+
+def save(d: dict) -> None:
+    G.put(store_path(d["root"]), json.dumps(d, indent=1) + "\n")
+    forget()
+
+
+def drop(root: Path | str) -> None:
+    store_path(root).unlink(missing_ok=True)
+    forget()
+
+
+@functools.lru_cache(maxsize=None)
+def _all(where: str) -> tuple[dict, ...]:
+    out = []
+    for p in sorted(Path(where).glob("*.json")) if Path(where).is_dir() else []:
+        if p.name == "tried.json":
+            continue
+        try:
+            d = T.load_json(p)
+        except (OSError, ValueError) as exc:
+            raise HiddenError(f"{p} can't be read ({exc}), so weave can't tell what is secret there") from None
+        if isinstance(d, dict) and d.get("root"):
+            out.append(d)
+    return tuple(out)
+
+
+def projects() -> list[dict]:
+    return [json.loads(json.dumps(d)) for d in _all(str(folder()))]
+
+
+def forget() -> None:
+    """Look again: files on disk changed."""
+    for f in (_all, _suggest, _version):
+        f.cache_clear()
+
+
+def main_of(path: Path | str) -> Path:
+    """The main checkout that a folder belongs to, also from a linked worktree. The folder itself when git knows nothing of it."""
+    p = Path(os.path.realpath(path))
+    for d in (p, *p.parents):
+        g = d / ".git"
+        if g.is_dir():
+            return d
+        with contextlib.suppress(OSError):
+            if g.is_file():
+                at = Path(os.path.realpath(d / T.read(g).removeprefix("gitdir:").strip()))
+                return at.parents[2] if at.parent.name == "worktrees" and at.parents[1].name == ".git" else d
+    return p
+
+
+def of(path: Path | str) -> dict | None:
+    """The approved list that covers a folder: the project's own folders, its worktrees and what is in them."""
+    here, best = Path(os.path.realpath(path)), (0, None)
+    spots = {here, main_of(here)}
+    for d in projects():
+        for top in {d["root"], *(x for r in d["repos"].values() for x in (r["path"], r["trees"]))}:
+            if len(top) > best[0] and any(system.inside(s, top) for s in spots):
+                best = (len(top), d)
+    return best[1]
+
+
+def on(path: Path | str) -> dict | None:
+    """The same, only when the switch is on there."""
+    d = of(path)
+    return d if d and d.get("on") else None
+
+
+def files(root: Path | str) -> list[str] | None:
+    """What the user approved as secret in a project, relative to it; None when nothing was approved yet."""
+    d = of(root)
+    return list(d["files"]) if d else None
+
+
+# ---------------------------------------------------------------- what looks secret
+
+def suggest(root: Path | str, trees: tuple[str, ...] = ()) -> Suggestion:
+    """What looks secret in a project. Example files are left out. Values are neither kept nor shown."""
+    s = _suggest(os.path.realpath(root), tuple(trees))
+    return Suggestion(list(s.files), list(s.tracked), secret_vars())
+
+
+def looks_secret(p: Path) -> bool:
+    n = p.name
+    if n.endswith(redact.NOT_REAL) or not (wtsetup.secret_names([n]) or any(fnmatch.fnmatch(n, g) for g in MORE)):
+        return False
+    if n.endswith(".pem"):       # most are certificates, which everyone may read
+        with contextlib.suppress(OSError):
+            return "PRIVATE KEY" in T.read(p, "replace")[:redact.MAX_FILE]
+    return True
+
+
+@functools.lru_cache(maxsize=None)
+def _suggest(root: str, trees: tuple[str, ...]) -> Suggestion:
+    found: dict[str, list[str]] = {}                 # by the repo that holds them
+    repo_of = {root: root}
+    for d, subs, names in os.walk(root):
+        repo_of.setdefault(d, d if os.path.exists(os.path.join(d, ".git")) else repo_of.get(os.path.dirname(d), root))
+        subs[:] = [] if "pyvenv.cfg" in names else sorted(x for x in subs if x not in SKIP and os.path.join(d, x) not in trees)
+        found.setdefault(repo_of[d], []).extend(p for n in names if looks_secret(Path(p := os.path.join(d, n))))
+    s = Suggestion()
+    for repo, ps in found.items():
+        held = _held(repo, ps)
+        for p in ps:
+            (s.tracked if p in held else s.files).append(Path(os.path.relpath(p, root)).as_posix())
+    s.files.sort()
+    s.tracked.sort()
+    return s
+
+
+def _held(repo: str, ps: list[str]) -> set[str]:
+    """Which of these files git has in the repo's current commit or index."""
+    if not ps:
+        return set()
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        r = subprocess.run(["git", "--literal-pathspecs", "ls-files", "-z", "--", *ps], cwd=repo, capture_output=True, **T.TEXT, timeout=20)
+        return {os.path.join(repo, *x.split("/")) for x in r.stdout.split("\0") if x}
+    return set()
+
+
+def secret_vars(environ: dict | None = None) -> list[str]:
+    """Names of the shell's variables that look secret. Not the ones an app signs in with: `guard.py` sees to those."""
+    env = os.environ if environ is None else environ
+    own = (*AL.PAID_ENV, *AL.SESSION_ENV, "PWD", "OLDPWD", "SSH_*", "GIT_CONFIG_*")
+    return sorted(k for k, v in env.items() if v and redact.secret_name(k) and not any(fnmatch.fnmatch(k, g) for g in own))
+
+
+def missing(d: dict) -> list[str]:
+    """Files that look secret now, but which the user was never asked about."""
+    known = {*d["files"], *d.get("out", [])}
+    return [f for f in suggest(d["root"], tuple(r["trees"] for r in d["repos"].values())).files if f not in known]
+
+
+# ---------------------------------------------------------------- which apps are trusted here
+
+def tried_path() -> Path:
+    return folder() / "tried.json"
+
+
+def trials() -> dict:
+    with contextlib.suppress(OSError, ValueError):
+        d = T.load_json(tried_path())
+        return d if isinstance(d, dict) else {}
+    return {}
+
+
+def note_trial(name: str, result: dict) -> None:
+    G.put(tried_path(), json.dumps({**trials(), name: result}, indent=1) + "\n")
+
+
+@functools.lru_cache(maxsize=None)
+def _version(exe: str) -> str:
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        r = subprocess.run([exe, "--version"], capture_output=True, **T.TEXT, timeout=20, stdin=subprocess.DEVNULL)
+        if m := re.search(r"\d+(?:\.\d+)+\S*", r.stdout):
+            return m[0]
+    return ""
+
+
+def version_of(name: str, exe: str = "") -> str:
+    """The version of an app that would start here, or '' when it doesn't say."""
+    return _version(exe or AL.CAN_READ.get(name, name))
+
+
+def cannot(name: str) -> str:
+    """Why an app can't keep an agent from a file on this system, whatever its settings, or ''."""
+    if name not in ABLE:
+        return f"{title(name)} can't keep its agents from reading a file"
+    if name == "claude-code" and system.WINDOWS:
+        return "Claude Code can't keep its commands from reading a file on Windows itself; use it in WSL"
+    return ""
+
+
+def untrusted(name: str, exe: str = "") -> str:
+    """Why an app isn't trusted here with a project whose switch is on, or ''."""
+    if why := cannot(name):
+        return why
+    t, again = trials().get(name), "→ loom selvage --try"
+    if not t:
+        return f"{title(name)} wasn't tried with a made-up secret on this computer yet {again}"
+    if not t.get("ok"):
+        return f"an agent in {title(name)} read a made-up secret on this computer" if "read" in t.get("what", {}).values() else \
+            f"the last trial of {title(name)} with a made-up secret wasn't clear {again}"
+    if (v := version_of(name, exe)) != t.get("version") or not v:
+        return f"{title(name)} was updated since its trial ({t.get('version')} → {v or 'a version it does not tell'}) {again}"
+    return ""
+
+
+def why_not(name: str, folders: list[Path], exe: str = "", how: str = "") -> str:
+    """Why no Session may start here with nobody there, or ''. `how`: a way of starting that weave's trial doesn't cover."""
+    import blocks            # it needs this module first
+    for f in dict.fromkeys(folders):
+        d = of(f)
+        if not d or not d.get("on"):
+            if BEFORE_ON and (d["files"] if d else suggest(main_of(f)).files):
+                return "this project has secret files that agents can read → loom selvage --on, in your own terminal"
+            continue
+        if not d["files"] and not d.get("vars"):
+            continue
+        if new := missing(d):
+            return f"{', '.join(new[:3])} looks secret and isn't on the project's list → loom selvage --on, in your own terminal"
+        if why := untrusted(name, exe) or how:
+            return f"this project has secrets, and {why}"
+        if gaps := blocks.holes(name, folders):
+            return f"this project has secrets, and these settings let {title(name)}'s commands past the block: {'; '.join(gaps[:3])}"
+    return ""
+
+
+def warning(name: str, folders: list[Path], exe: str = "") -> str:
+    """What the user should know before a Session they watch starts here, or ''. They decide."""
+    why = why_not(name, folders, exe)
+    return f"agents may read this project's secrets: {why}" if why else ""

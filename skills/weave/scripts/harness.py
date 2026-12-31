@@ -20,7 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import blocks
 import guard
+import hidden
 import system
 import textio as T
 
@@ -807,6 +809,8 @@ def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, c
     """(command, does it read the brief on stdin). `common`: the repo's git folder, outside the worktree. `budget`: dollars it
     may cost at most. `pay`: it may use the user's own key; without it, only the subscription."""
     follow = f"Follow the brief in {brief_file} from start to end."
+    if d := hidden.on(wt):        # agents may not read this project's secrets here (ADR-0016)
+        return _hidden_argv(name, exe, model, wt, follow, common, budget, blocks.flags(name, d, wt, common, str(git_dir(wt)) if common else "", pay))
     if name == "claude-code":     # no MCP servers: a Session nobody watches doesn't reach mail, chat or trackers
         return [exe, "-p", *(["--model", model] if model else []), "--permission-mode", "auto", "--permission-prompts", "none",
                 "--strict-mcp-config", "--output-format", "stream-json", "--verbose", *([] if pay else ["--settings", guard.blank()]),
@@ -818,6 +822,17 @@ def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, c
     if name == "antigravity":
         return [exe, "-p", follow, "--mode", "auto", *(["--model", model] if model else []), *(["--add-dir", common] if common else [])], False
     raise HarnessError(f"weave knows no automatic mode for {name}")
+
+
+def _hidden_argv(name: str, exe: str, model: str, wt: Path, follow: str, common: str, budget: float, flags: list[str]) -> tuple[list[str], bool]:
+    """The same with the project's secrets blocked. None of these can ask its way out of the sandbox: nobody is there to say yes."""
+    use = ["-m" if name == "codex" else "--model", model] if model else []
+    if name == "claude-code":
+        return [exe, "-p", *use, "--permission-mode", "auto", "--permission-prompts", "none", "--strict-mcp-config", "--output-format", "stream-json",
+                "--verbose", *flags, *(["--max-budget-usd", f"{budget:.2f}"] if budget else [])], True
+    if name == "codex":
+        return [exe, "exec", *use, "-C", str(wt), *flags, "-"], True
+    return [exe, "-p", follow, "--mode", "accept-edits", *use, *flags, *(["--add-dir", common] if common else [])], False
 
 
 def git_dir(wt: Path) -> Path:
