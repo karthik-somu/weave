@@ -31,7 +31,7 @@ In a workspace, the files are the Child repo's own. `[worktree] setup = false` (
 - **loom's own git follows no setting an agent could write** (`errand.sound`). An agent can replace the `.git` file of its worktree, or make a repo inside it, and git would then run programs named there. Both were tried, and both worked before this. loom checks where a worktree leads, and switches hooks, `core.fsmonitor` and the repo's own filters off.
 - **`.worktreeinclude` no longer brings a hidden file** into a worktree. Only the Errand's private copy gets it.
 - **weave's settings file is kept out of `git status` with `info/exclude`,** which this ADR rejected for setup's leftovers because every worktree shares it. Here that is wanted: it names one file of weave's, and `--off` takes the line out.
-- **Before the switch is on,** a project with secret files gets no unattended Session. This is one constant, `hidden.BEFORE_ON`.
+- **Before the switch is on,** a project with secret files gets no unattended Session, and a run doesn't start (the user's decision, 2026-12-31). It stops runs that worked before v0.33. With the user there, weave warns and they decide. This is one constant, `hidden.BEFORE_ON`.
 
 ## Considered options
 

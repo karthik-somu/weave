@@ -29,8 +29,8 @@ import textio as T
 import workspace
 import wtsetup
 
-# The one open rule (docs/proposals/v0-33.md, section 3): does a project with secrets get no unattended Session even before
-# its switch is on? False: only a project whose switch is on is held to its apps' trials.
+# A project with secret files gets no unattended Session even before its switch is on: the user's decision, 2026-12-31
+# (docs/proposals/v0-33.md, section 3). False: only a project whose switch is on is held to its apps' trials.
 BEFORE_ON = True
 
 ABLE = ("claude-code", "codex", "antigravity")      # weave knows how to ask these to block, and tries them
@@ -281,14 +281,21 @@ def untrusted(name: str, exe: str = "", variables: bool = False) -> str:
     return ""
 
 
+def readable(folder: Path | str) -> list[str]:
+    """The secret files that keep unattended work out of a project whose switch isn't on."""
+    if not BEFORE_ON or on(folder):
+        return []
+    d, main = of(folder), main_of(folder)
+    return missing({**d, "files": []}) if d else suggest(workspace.enclosing_hub(main) or main).files
+
+
 def why_not(name: str, folders: list[Path], exe: str = "", how: str = "") -> str:
     """Why no Session may start here with nobody there, or ''. `how`: a way of starting that weave's trial doesn't cover."""
     import blocks            # it needs this module first
     for f in dict.fromkeys(folders):
         d = of(f)
         if not d or not d.get("on"):
-            main = main_of(f)
-            if BEFORE_ON and (missing({**d, "files": []}) if d else suggest(workspace.enclosing_hub(main) or main).files):
+            if readable(f):
                 return "this project has secret files that agents can read → loom selvage --on, in your own terminal"
             continue
         if not d["files"] and not d.get("vars"):

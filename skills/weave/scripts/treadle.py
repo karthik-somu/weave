@@ -1010,6 +1010,13 @@ def begin(loom, api, a) -> None:
         feats += sorted({rec.mark(t.feature) for i, t in open_.items() if i not in kept})
     if not tickets:
         raise api.LoomError("no approved Ticket can go into the Queue" + (":\n  " + "\n  ".join(out_of) if out_of else "; plan one with /weave"))
+    if open_to := hidden.readable(loom.root):
+        raise api.LoomError(f"nothing works here with nobody there yet: agents could read this project's secrets ({', '.join(open_to[:3])}{' and more' if len(open_to) > 3 else ''}).\n"
+                            "To hide them, in your own terminal:\n"
+                            "  loom selvage --on           shows what would change\n"
+                            "  loom selvage --on --yes     does it\n"
+                            "  loom selvage --try --yes    checks that each app keeps to it\n"
+                            "Then start again. A file that holds no secret: loom selvage --on --leave NAME --yes")
     if (d := hidden.on(loom.root)) and (new := [c for c in dict.fromkeys(cmds) if c not in d["commands"]]):
         raise api.LoomError("this project's secrets are hidden, so nobody runs a check outside the agents that you didn't approve. Not approved yet:\n  "
                             + "\n  ".join(new) + "\nIn your own terminal: loom selvage --approve, then start again")

@@ -259,6 +259,18 @@ class RunTests(QueueCase):
         self.told("Nothing waits for you")
         self.assertEqual(sh("git log --oneline main", self.repo).count("\n"), 1)     # nothing reached the base branch
 
+    def test_a_run_doesnt_start_beside_secrets_that_agents_can_read(self):
+        self.plan("Login form")
+        (self.repo / ".env.example").write_text("API_KEY=\n")
+        self.assertIn("Nothing has started", self.loom("treadle", "--start", "now"))        # an example holds no secret
+        (self.repo / ".env").write_text("API_KEY=madeup-1234567890\n")
+        out = self.loom("treadle", "--start", "now", "--yes", ok=False)
+        for x in ("nobody there", ".env", "loom selvage --on --yes", "loom selvage --try --yes"):
+            self.assertIn(x, out)
+        self.assertNotIn("no subscription", out)
+        self.assertNotIn("madeup", out)
+        self.assertFalse(self.timer())
+
     def test_a_run_doesnt_start_with_a_check_that_may_not_run_beside_the_secrets(self):
         self.plan("Login form")
         root = os.path.realpath(self.repo)
