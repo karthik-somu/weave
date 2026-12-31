@@ -63,7 +63,7 @@ def why_not(app: str, harness: str, paid: bool = False, builds: bool = False) ->
     except G.GuardError:
         lock = ""
     if lock != "on":
-        return f"{name} needs weave's lock in your Claude Code settings (`loom guard --on`)"
+        return f"{name} needs weave's lock in your Claude Code settings (`weave settings spending on`)"
     if app == "t3":
         if harness not in THREADS:
             return f"no test has shown that T3 Code holds {harness} to its automatic mode"
@@ -120,7 +120,7 @@ def in_orca(cmd: list[str], wt: Path, log: Path, title: str) -> dict:
     """weave's headless command in a terminal of Orca. Orca types it into a shell, so it is only a file's name."""
     exe = H.host_bin("orca") or "orca"
     if not H.orca_sees(exe, wt, 45):              # nobody waits for it, and on a busy computer it took more than 15 (Ubuntu, 2026-12-31)
-        raise H.HarnessError("Orca doesn't show this project's worktrees (`loom host orca --allow` changes that)")
+        raise H.HarnessError("Orca doesn't show this project's worktrees (`weave settings apps orca --allow` changes that)")
     f = log.with_suffix(".run")
     T.write(f, json.dumps([*cmd[2:cmd.index("--")], "--echo", *cmd[cmd.index("--"):]]))
     words = [cmd[0], cmd[1], "from", str(f)]

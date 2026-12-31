@@ -12,6 +12,7 @@ import json
 import math
 import re
 
+import allowance as AL
 import areas
 import breaking
 import hubs
@@ -22,7 +23,7 @@ import workspace
 # rule: (default, what it means). The Queue script makes sure of each one.
 RULES = {
     "builds": (3, "build Sessions at once, all repos together"),
-    "reserve": (0, "percent of every Allowance kept back for your own chats"),
+    "reserve": (0, "percent of every plan limit kept back for your own chats"),
     "margin_hours": (3, "hours before the latest useful start that saved work begins"),
     "min_free_gb": (10, "GB of free disk space below which nothing new starts"),
     "pull_requests": (True, "one pull request per Ticket where the repo is on GitHub"),
@@ -30,7 +31,7 @@ RULES = {
 }
 KINDS = ("code", "infra", "data", "doc", "review")
 ALWAYS = ("only the Tickets in the Queue, as you approved them; one that changes since then leaves it",
-          "a new Session for each build and each review, on another Harness or model for the review where one can take it",
+          "a new Session for each build and each review, on another agent or model for the review where one can take it",
           "one Change at a time in a repo; within it, a second build only when its files, test stack and outside services provably don't overlap",
           "test suites run one after the other, by the Queue script",
           "nothing beyond the subscriptions, unless you gave the run an amount: then no more than that, and only once they are used up",
@@ -112,7 +113,7 @@ def check(key: str, value):
             raise ValueError(f"{key}: the kinds of work are {', '.join(KINDS)}")
         value = [x.strip() for x in value.split(",") if x.strip()] if isinstance(value, str) else value
         if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-            raise ValueError(f"{key} takes a list of Harnesses, first choice first")
+            raise ValueError(f"{key} takes a list of agents, first choice first")
         return value
     if key not in RULES:
         raise ValueError(f"no rule '{key}'; the rules are {', '.join(RULES)}, and prefer.<{'|'.join(KINDS)}>")
@@ -176,7 +177,7 @@ def park(loom, t, kind: str, text: str) -> None:
     """Set a Ticket aside with what it needs from the user. Call under the lock."""
     text = " ".join(loom.clean(text).split())[:600]
     t.set_field("Snag", f"Parked ({kind}): {text} (was {t.state})")
-    loom.move(t, "BLOCKED", f"parked: {kind}")
+    loom.move(t, "BLOCKED", f"waiting for your answer: {kind}")
 
 
 def returned(loom, t, why: str) -> None:
@@ -215,7 +216,7 @@ def defaults_taken(text: str) -> list[str]:
 def answer(loom, api, t, text: str) -> None:
     """The user's answer to a Parked Ticket: it goes into its next brief as a Checkpoint, and the Ticket goes on."""
     if t.state != "BLOCKED" or not (p := parked(t)):
-        raise api.LoomError(f"{t.id} isn't Parked with a question")
+        raise api.LoomError(f"{t.id} isn't waiting for your answer to a question")
     if not text.strip():
         raise api.LoomError("the answer is empty")
     was = next(iter(reversed(loom.records("checkpoints", t))), None)
@@ -253,7 +254,7 @@ def accept(loom, api, t, note: str, by: str) -> str:
     left = [i for i in re.findall(r"[A-Z][A-Z0-9]*-\d+", t.get("provisional")) if i in {w["id"] for w in api.waiting(loom)}]
     t.set_field("Provisional", f"your answer on {', '.join(left)}" if left else None)
     loom.event("provisional", t.id, owes=t.get("provisional"))
-    return f"{t.id}: accepted" + (f"; its Decisions still wait: loom weft --accept {' '.join(left)} (or --leave)" if left else "")
+    return f"{t.id}: accepted" + (f"; its Decisions still wait: weave review decisions --accept {' '.join(left)} (or --leave)" if left else "")
 
 
 def decided(loom, api) -> list[str]:
@@ -270,7 +271,7 @@ def decided(loom, api) -> list[str]:
         if (new := "; ".join(parts)) != owes:
             t.set_field("Provisional", new or None)
             loom.event("provisional", t.id, owes=new)
-            out.append(f"{t.id}: " + (f"still Provisional: {new}" if new else "no longer Provisional"))
+            out.append(f"{t.id}: " + (f"still waiting for your review: {new}" if new else "no longer waiting for your review"))
     return out
 
 
@@ -357,7 +358,7 @@ def undo(loom, api, t, note: str) -> list[str]:
     gone = {i for i in gone if tix[i].state != "CANCELLED"}
     if other := sorted(i for i in gone if tix[i].change != t.change or loom.repo_of(tix[i]) != repo):
         raise api.LoomError(f"{', '.join(other)} rest{'s' if len(other) == 1 else ''} on {t.id} from another Feature or repo; "
-                            f"cancel {'it' if len(other) == 1 else 'them'} first (`loom cut <ID> --reason …`)")
+                            f"cancel {'it' if len(other) == 1 else 'them'} first (`weave review cancel <ID> --reason …`)")
     if live := [i for i, x in tix.items() if x.change == t.change and x.state == "IN_PROGRESS"]:
         raise api.LoomError(f"a Session works on {', '.join(live)}; wait for it to end, then run this again")
     git, run = api.git, api.run
@@ -493,7 +494,7 @@ def stops(loom, api, feature: str) -> list[str]:
     out_of |= behind(tix, out_of) & set(tix)
     free = len(tix) - len((waits | behind(tix, waits) | out_of) & set(tix))
     return [r[2] for r in sorted(rows)] + \
-        [f"{free} of {len(tix)} Tickets can finish without you; in an Unattended run {len(tix) - len(out_of)} can, "
+        [f"{free} of {len(tix)} Tickets can finish without you; in an autorun {len(tix) - len(out_of)} can, "
          "with your reviews afterwards",
          "Also ask: does any criterion read two ways, and is paid usage off in each subscription's settings?"]
 
@@ -508,14 +509,14 @@ def returns(loom) -> list[tuple[str, list[str]]]:
     for rec in loom.every_record():
         tix = rec.tickets()
         name = rec.mark
-        faults += [f"{f'{rec.name} ' if rec.name else ''}{x['id']} {x['title']} (found while reviewing {name(x['ticket'])}) → loom thread --suggested {x['id']}" for x in breaking.suggestions(rec)]
+        faults += [f"{f'{rec.name} ' if rec.name else ''}{x['id']} {x['title']} (found while reviewing {name(x['ticket'])}) → weave review found {x['id']}" for x in breaking.suggestions(rec)]
         for i, t in tix.items():
             if (owes := t.get("provisional")) and t.state in ("VERIFIED", "INTEGRATED"):
                 n = len(behind(tix, {i}))
-                do = f"loom inspect {i} --human pass, or --human fail --note F" if "review" in owes or "sign-off" in owes else "loom weft --accept <id>… or --leave <id>…"
+                do = f"weave review accept {i}, or weave review reject {i} --note F" if "review" in owes or "sign-off" in owes else "weave review decisions --accept <id>… or --leave <id>…"
                 review.append((-n, i, f"{name(i)} {t.title}: {owes} · {n} Ticket{' rests' if n == 1 else 's rest'} on it · {rec.feature_branch(t.change)} → {do}"))
             if t.state == "BLOCKED" and (p := parked(t)):
-                (denied if p[0] == "permission" else ask).append(f"{name(i)} {t.title} ({p[0]}): {p[1]}" + ("" if p[0] == "away" else f" → loom snag {i} --answer F"))
+                (denied if p[0] == "permission" else ask).append(f"{name(i)} {t.title} ({p[0]}): {p[1]}" + ("" if p[0] == "away" else f" → weave review answer {i} F"))
             if run and not run["over"] and name(i) in run["tickets"] and t.state not in FINAL and run["tickets"][name(i)] != t.scope:
                 holds.append(f"{name(i)} {t.title}: it changed since your yes, so the Queue leaves it")
         for e in rec.events()[0] if run else []:
@@ -553,12 +554,12 @@ def return_lines(loom) -> list[str]:
             for i, t in rec.tickets().items():
                 if rec.mark(i) in run["tickets"]:
                     n, done = n + 1, done + (t.state == "INTEGRATED")
-        out.append(f"Unattended run {'over: ' + run['over'] if run['over'] else 'going on'} · {done} of {n} Tickets merged into their Feature branch")
+        out.append(f"autorun {'over: ' + run['over'] if run['over'] else 'going on'} · {done} of {n} Tickets merged into their Feature branch")
     for h, xs in got:
         out += [f"{h}:"] + [f"- {x}" for x in xs]
     if not got:
         out.append("Nothing waits for you.")
-    return out
+    return AL.explained(out)
 
 
 # ---------------------------------------------------------------- what a brief says in a run

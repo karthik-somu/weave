@@ -3,6 +3,7 @@ No model runs here: `claude`, `codex`, `hc`, `gh` and this computer's scheduler 
 Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
+import ast
 import datetime as dt
 import json
 import os
@@ -23,7 +24,9 @@ from test_hubs import HubCase
 from test_loom import sh
 from test_pause_runtime import Case
 
-import harness as H  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import allowance as AL  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import harness as H  # noqa: E402
+import names  # noqa: E402
 import system  # noqa: E402
 import treadle as Q  # noqa: E402
 
@@ -234,6 +237,130 @@ class QueueCase(Fakes, Case):
         for n, x in enumerate(titles, 1):
             self.ticket(feature, n, x, risk=risk, **({"blocked": blocked[n]} if blocked and n in blocked else {}))
         self.loom("thread", feature, "--approve")
+
+
+
+# ---------------------------------------------------------------- what a person reads (v0.34, section 5)
+
+OWNED = "treadle unattended allowance shown breaking pulls creel limits guard hidden blocks probe errand selvage".split()
+ASKED = "names.Offer finds its question by the old command words on this line, and names.py isn't part of this change"
+# (module, part of the text): why it may still name what it names
+MAY_NAME = {
+    ("treadle", "On the user's yes: loom treadle --start "): ASKED,
+    ("treadle", "On the user's yes: loom treadle --rule "): ASKED,
+    ("guard", "On the user's yes: loom guard --"): ASKED,
+    ("guard", "Only when the user asked for this in the conversation: loom guard --paid "): ASKED,
+    ("selvage", "To do it: loom selvage "): ASKED,
+    ("unattended", "loom {}"): "the Ticket's `Planned with` field, which older versions read",
+}
+MAY_SAY = {
+    ("unattended", r"^Parked \("): "reads the Ticket's `Snag` field, which older versions write and read",
+    ("unattended", "Parked ({}): {} (was {})"): "writes that field",
+    ("allowance", "allowances.json"): "a file's name",
+}
+OLD_WORDS = re.compile(r"\b(harness(es)?|hosts?|hubs?|unattended|provisional|parked|allowances?)\b", re.I)
+KEYS = {"harness", "host", "hub", "provisional", "Provisional", "--harness", "WEAVE_HARNESS", "WEAVE_UNATTENDED", "unattended.md"}     # names inside the code
+PROSE = set("adds can can't couldn't doesn't finds hasn't installs knows is hides leaves merges never only opens record runs starts then works".split())
+
+
+def printed(module: str) -> list[tuple[int, str]]:
+    """(line, text) of every string of a module but docstrings and what the brief functions make; `{}` stands for a value."""
+    tree = ast.parse((Path(names.__file__).parent / f"{module}.py").read_text(encoding="utf-8"))
+    out = []
+
+    def walk(n):
+        if isinstance(n, ast.FunctionDef) and (n.name in ("brief", "brief_lines") or n.name.endswith("_brief")):
+            return
+        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
+            return                                                    # a docstring
+        if isinstance(n, ast.JoinedStr):
+            out.append((n.lineno, "".join(x.value if isinstance(x, ast.Constant) else "{}" for x in n.values)))
+            for x in n.values:
+                if isinstance(x, ast.FormattedValue):
+                    walk(x.value)
+            return
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            out.append((n.lineno, n.value))
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "system.loom":      # a command that is put together for the user
+            out.extend((n.lineno, f"loom {a.value}") for a in n.args[1:2] if isinstance(a, ast.Constant))
+        for c in ast.iter_child_nodes(n):
+            walk(c)
+    walk(tree)
+    return out
+
+
+def not_in_table(text: str) -> list[str]:
+    """Each `weave …` of a text that the table of names.py doesn't have."""
+    rows = [r for r in names.rows() if r.words and r.layer != names.CHAT]
+    commands, bad = [r for r in rows if not r.option], []
+    for m in re.finditer(r"(?<![\w/.-])weave +(?=[a-z])", text):
+        words = re.split(r"[`;,()\n]| {2,}", text[m.end():])[0].split()
+        first = words[0].rstrip(".:")
+        if first not in {r.words.split()[0] for r in commands}:
+            if first not in PROSE:
+                bad.append(f"weave {first}")
+            continue
+        row = max((r for r in commands if words[:len(r.words.split())] == r.words.split()), key=lambda r: len(r.words.split()), default=None)
+        if not row:
+            bad.append("weave " + " ".join(words[:3]))
+            continue
+        rest = words[len(row.words.split()):]
+        options = {r.words.split()[-1] for r in rows if r.option and r.words.rpartition(" ")[0] == row.words}
+        if "`" in text[:m.start()][-1:] and rest and rest[0].isalpha() and rest[0].islower() and not names.takes_a_word(row):
+            bad.append(f"weave {row.words} {rest[0]}")
+        if "{}" not in rest:                                  # a value may name the command the option belongs to
+            bad += [f"weave {row.words} {x}" for x in rest if x.startswith("--") and x.rstrip(".:") not in options]
+    return bad
+
+
+class WordsTests(unittest.TestCase):
+    def test_named_commands_exist(self):
+        old = "|".join(map(re.escape, sorted(names.OLD - {"help", "update", "unravel"})))
+        new_options = {r.words.split()[-1] for r in names.rows() if r.option}
+        gone = {r.old.split()[-1] for r in names.TABLE if r.option} | {w for r in names.TABLE for w in r.old.split()[1:] if w.startswith("--")}
+        bad, used = [], set()
+        for module in OWNED:
+            for line, text in printed(module):
+                found = [m[0] for m in re.finditer(rf"\bloom(?:\.py)? +(?:(?:{old})\b|\{{\}})", text)]
+                if " " in text:                                       # not an argument handed to a program
+                    found += [x for x in re.findall(r"(?<![\w-])--[a-z][a-z-]*", text) if x in gone - new_options]
+                if found and (why := [k for k in MAY_NAME if k[0] == module and k[1] in text]):
+                    used |= set(why)
+                    found = []
+                bad += [f"{module}.py:{line} {x} in {text!r}" for x in [*found, *not_in_table(text)]]
+        self.assertEqual(bad, [])
+        self.assertEqual(set(MAY_NAME) - used, set(), "an exception that nothing needs any more")
+
+    def test_texts_use_the_new_words(self):
+        bad, used = [], set()
+        for module in OWNED:
+            for line, text in printed(module):
+                if text in KEYS or not OLD_WORDS.search(text):
+                    continue
+                if why := [k for k in MAY_SAY if k[0] == module and k[1] in text]:
+                    used |= set(why)
+                    continue
+                bad.append(f"{module}.py:{line} {text!r}")
+        self.assertEqual(bad, [])
+        self.assertEqual(set(MAY_SAY) - used, set(), "an exception that nothing needs any more")
+        # the first use of a new word in an answer has its explanation beside it, and only the first
+        got = AL.explained(["autorun over", "`weave autorun stop` ends the autorun; /weave-autorun starts one", "x's plan limit, and the plan limit"])
+        self.assertEqual(got, ["autorun (weave works through approved work with nobody there) over",
+                               "`weave autorun stop` ends the autorun; /weave-autorun starts one",
+                               "x's plan limit (what is left of your subscription until it resets), and the plan limit"])
+        self.assertEqual(AL.explained(got), got)
+
+
+class AnswerTests(QueueCase):
+    def once(self, out: str, *words: str):
+        for w in words:
+            self.assertEqual(out.count(AL.PLAIN[w]), 1, f"{w}:\n{out}")
+
+    def test_an_answer_explains_each_new_word_once(self):
+        self.plan("Login form")
+        self.once(self.loom("treadle", "--start", "now"), "autorun", "plan limit", "agent")
+        self.start()
+        self.once(self.loom("treadle"), "autorun", "plan limit", "agent")
 
 
 class RunTests(QueueCase):

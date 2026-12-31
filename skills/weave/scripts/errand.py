@@ -171,7 +171,7 @@ def refused(d: dict, cmd: str) -> str:
     if cmd in [*d.get("commands", []), *d.get("setup", [])] or hubs.session_var() or hubs.harness_pid() or not outside(d):
         return ""
     return (f"`{redact.Redactor({}).clean(cmd)}` wasn't run: this project's secrets are hidden, and outside an agent it could read them. "
-            "To approve it, in your own terminal: loom selvage --approve")
+            "To approve it, in your own terminal: weave settings secrets tests")
 
 
 def outside(d: dict) -> bool:
@@ -219,7 +219,7 @@ def repo_of(d: dict, checkout: Path) -> str:
     for name, r in d["repos"].items():
         if os.path.realpath(r["path"]) == str(main):
             return name
-    raise ErrandError(f"{checkout} belongs to no git repo on this project's list. A repo that was added since goes on it with: loom selvage --on")
+    raise ErrandError(f"{checkout} belongs to no git repo on this project's list. A repo that was added since goes on it with: weave settings secrets on")
 
 
 def hidden_in(d: dict, repo: str) -> list[str]:
@@ -241,10 +241,10 @@ def run(checkout: Path | str, cmd: str, env: dict | None = None, timeout: float 
     checkout = Path(os.path.realpath(checkout))
     d = HI.on(checkout)
     if not d:
-        raise ErrandError(f"{checkout} is in no project whose secrets weave hides here (`loom selvage`)")
+        raise ErrandError(f"{checkout} is in no project whose secrets weave hides here (`weave settings secrets`)")
     if not covers(d, cmd):
         raise ErrandError(f"`{redact.Redactor({}).clean(cmd)}` isn't approved to run with this project's secrets. The user can approve it in their own "
-                          "terminal: loom selvage --approve")
+                          "terminal: weave settings secrets tests")
     sound(checkout)
     with _plain_git():
         top = Path(os.path.realpath(_git(checkout, "rev-parse", "--show-toplevel")))
@@ -275,7 +275,7 @@ def _wait(q: dict) -> Result:
         if time.time() - max(start, beat()) > QUIET:
             with contextlib.suppress(OSError):
                 (ask_dir() / f"{key}.json").unlink()
-            raise ErrandError("the program that runs tests with secrets isn't running on this computer → loom selvage, in your own terminal")
+            raise ErrandError("the program that runs tests with secrets isn't running on this computer → weave settings secrets, in your own terminal")
         time.sleep(0.3)
     a = T.load_json(done)
     return Result(a["rc"], a["out"], a["names"])

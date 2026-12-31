@@ -342,7 +342,7 @@ def suggested(loom, api, sid: str, done: str) -> None:
         raise api.LoomError(f"no suggested Ticket {sid} is open" + (f"; there are {', '.join(s['id'] for s in open_)}" if open_ else ""))
     if done:
         if not sid:
-            raise api.LoomError("say which one: --suggested S1 --done \"planned as auth/07\"")
+            raise api.LoomError("say which one: weave review found S1 --done \"planned as auth/07\"")
         with loom.lock():
             loom.event("suggest-done", hit["ticket"], id=hit["id"], why=loom.clean(done))
             loom.rebuild()
@@ -352,7 +352,7 @@ def suggested(loom, api, sid: str, done: str) -> None:
     if not open_:
         return print("no suggested Ticket is open")
     print("Nothing is built until the user says yes. A yes: plan it with /weave like any other work. Then, or on a no: "
-          "loom thread --suggested <S…> --done \"<the new Ticket, or why not>\"")
+          "weave review found <S…> --done \"<the new Ticket, or why not>\"")
 
 
 # ---------------------------------------------------------------- the plan attack
@@ -451,7 +451,7 @@ def attack(loom, api, features: list[str]) -> None:
         if q.returncode == 0 and said:
             return keep(loom, tix, harness=p.name, model=model, text=said[:MOST])
         why.append(f"{p.name}: " + (" ".join((q.stderr or q.stdout).split())[-200:] or f"exit {q.returncode}"))
-    keep(loom, tix, why="; ".join(map(loom.clean, why)) or "neither Claude Code nor Codex is installed, and weave knows no way to let another Harness only read")
+    keep(loom, tix, why="; ".join(map(loom.clean, why)) or "neither Claude Code nor Codex is installed, and weave knows no way to let another agent only read")
 
 
 def keep(loom, tix: dict[str, str], **k) -> None:
