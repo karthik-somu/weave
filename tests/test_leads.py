@@ -292,7 +292,7 @@ class AddedTests(LeadCase):
         for cwd, env in ((self.infra, self.LEAD), (self.hub, self.BOSS)):
             out = self.loom("pattern", cwd=cwd, env=env)
             line = next(x for x in out.splitlines() if "approve" in x and "edge/02" in x)
-            self.assertIn("loom thread edge --approve", line)
+            self.assertIn("weave review plan edge --approve", line)
         self.loom("rethread", cwd=self.infra, env=self.LEAD)
         self.assertIn("1 added or changed Ticket waits for your yes", (self.infra / ".orchestrator/STATUS.md").read_text())
         self.yes()

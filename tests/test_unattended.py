@@ -195,7 +195,7 @@ class ParkTests(RunCase):
         self.start("auth/01")
         self.note("auth/01", "NOT DONE\n\n## Done\nhalf\n\nQUESTION: Keep the old cookie name, or rename it?\n")
         out = self.loom("collect", "auth/01")
-        self.assertIn("Parked", out)
+        self.assertIn("waiting for your answer", out)
         self.assertEqual(self.state("auth/01")["state"], "BLOCKED")
         status = (self.repo / ".orchestrator/STATUS.md").read_text()
         self.assertIn("auth/01 Login form (question): Keep the old cookie name, or rename it?", status)

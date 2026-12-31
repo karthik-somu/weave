@@ -342,7 +342,7 @@ class ThreadTests(HubCase):
         self.put(self.hub, "x", 1, "Edge rules", "`northwind-infra/stacks/**`")
         out = self.loom("thread", "x", ok=False)
         self.assertIn("is in infra, which keeps its own Tickets", out)
-        self.assertIn("loom braid", out)
+        self.assertIn("weave across-repos", out)
         p = self.put(self.infra, "x", 1, "Edge rules", "`stacks/**`")
         p.write_text(p.read_text().replace("**Status:**", "**Repo:** plan\n\n**Status:**"))
         self.assertIn("each repo keeps its own Tickets", self.loom("thread", "x", ok=False, cwd=self.infra))
@@ -403,7 +403,7 @@ class BraidTests(HubCase):
         self.do(self.plan, "words/01", {"docs/words.md": "words\n"})
         self.merge(self.plan, "weave/words")
         self.loom("braid", "launch", "--check", "test -f go")
-        self.assertIn("close it → loom braid launch --close", self.loom("pattern"))
+        self.assertIn("close it → weave across-repos launch --close", self.loom("pattern"))
         self.assertIn("stays open", self.loom("braid", "launch", "--close", ok=False))
         (self.hub / "go").write_text("")
         self.assertIn("closed", self.loom("braid", "launch", "--close"))
@@ -561,7 +561,7 @@ class PauseTests(HubCase):
         self.assertIn("aused", self.loom("shuttle", "edge/01", cwd=self.infra, ok=False))
         self.loom("shuttle", "words/01", cwd=self.plan)
         out = self.loom("tie")
-        self.assertIn("covers the Hub and plan, infra", out)
+        self.assertIn("covers the group's folder and plan, infra", out)
         self.assertIn("plan:words/01", out)
         out = self.loom("rethread", "--resume", cwd=self.infra)
         self.assertIn("the whole group of repos is still paused", out)
@@ -886,7 +886,7 @@ class RehomeTests(WorkspaceCase):
     def test_a_hub_that_has_not_moved_says_nothing_new(self):
         out = self.loom("pattern")
         self.assertNotIn("each keeps its own record", out)
-        self.assertIn("`loom workspace records`", self.loom("braid", "x", "--part", "infra=y", ok=False))
+        self.assertIn("`weave settings repos records`", self.loom("braid", "x", "--part", "infra=y", ok=False))
 
 
 class OneStepTests(unittest.TestCase):

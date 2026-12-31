@@ -424,7 +424,7 @@ class LayoutTests(Case):
         self.assertIn("Name a new parent folder", out)
         out = self.plan()
         for want in (f"mv {system.quote(self.here)} {system.quote(self.acme / 'proj')}", "git init", "/proj/", "/api/", "/proj.weave/",
-                     "loom warp --repo api=api --repo proj=proj", "--apply"):
+                     "weave settings project --repo api=api --repo proj=proj", "--apply"):
             self.assertIn(want, out)
         self.assertFalse(self.acme.exists())   # printing never moves anything
 
