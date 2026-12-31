@@ -257,7 +257,7 @@ def unique_path(directory: Path, stem: str, suffix: str) -> Path:
 
 
 def run(cmd: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, **T.TEXT)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, **T.TEXT, env=errand.git_env(cmd, cwd))
     if check and r.returncode != 0:
         raise LoomError(f"{' '.join(cmd)} failed in {cwd}:\n{r.stderr.strip() or r.stdout.strip()}")
     return r
@@ -954,7 +954,7 @@ class Loom:
             no[ch.profile.name] = why
         if ch.profile and ch.profile.name in G.UNSURE:
             ch.why.append(f"weave can't check whether {ch.profile.name} costs money beyond a subscription: {G.UNSURE[ch.profile.name]}")
-        if ch.profile and not worker and (said := hidden.warning(ch.profile.name, [self.repo_of(t).path], ch.profile.bin)):
+        if ch.profile and not worker and (said := hidden.warning(ch.profile.name, [self.repo_of(t).path, self.ticket_worktree(t)], ch.profile.bin)):
             ch.why.append(said)          # someone is there: they decide
         return ch
 
@@ -1620,7 +1620,7 @@ class Loom:
                 files = [f for f in files if f not in errand.hidden_in(d, errand.repo_of(d, repo.path))]
             self.warn_secret_files(repo, wtsetup.secret_names(files))
             wtsetup.apply(plan, files, repo.path, base, wt, lambda cmd: self.sh(cmd, wt, repo, setup=True)[:2], say)
-        except wtsetup.SetupError as exc:
+        except (wtsetup.SetupError, hidden.HiddenError) as exc:
             raise LoomError(self.clean(
                 f"worktree setup failed in {wt}: {exc}\nFix it and run the same loom command again "
                 f"([worktree] setup = false switches setup off).")) from None
@@ -1636,14 +1636,17 @@ class Loom:
                   "dummy values there, never production credentials.", file=sys.stderr)
 
     # -- running the project's commands; keeping secrets out of records (ADR-0016)
+    def env_names(self, repo: Repo | None = None) -> list[str] | None:
+        """The variables that this project's commands get, or None for all of them."""
+        return BASIC_ENV + self.rset(repo, "run", "env_allow", []) if self.rset(repo, "run", "env", "inherit") == "minimal" else None
+
     def cmd_env(self, repo: Repo | None = None, cwd: Path | None = None) -> dict[str, str]:
         mode, allow = self.rset(repo, "run", "env", "inherit"), self.rset(repo, "run", "env_allow", [])
         if mode not in ("inherit", "minimal"):
             raise LoomError(f"run.env must be \"inherit\" or \"minimal\", not {mode!r}")
         if not isinstance(allow, list):
             raise LoomError("run.env_allow must be a list of variable names")
-        env = {k: v for k, v in os.environ.items()
-               if mode == "inherit" or any(fnmatch.fnmatchcase(k, p) for p in BASIC_ENV + allow)}
+        env = {k: v for k, v in os.environ.items() if mode == "inherit" or any(fnmatch.fnmatchcase(k, p) for p in BASIC_ENV + allow)}
         return dict(system.tools(env), WEAVE_LOOM=str(LOOM_PATH), **(self.stack_env(cwd, repo) if cwd else {}))
 
     # -- runtime isolation (v0.20, ADR-0025)
@@ -1772,8 +1775,13 @@ class Loom:
         env = self.cmd_env(repo, cwd)
         if d := hidden.on(cwd):          # agents may not read its secrets, so neither may what they start (ADR-0016)
             if not setup and errand.covers(d, cmd):
-                r = errand.run(cwd, cmd, self.stack_env(cwd, repo), timeout)
+                try:
+                    r = errand.run(cwd, cmd, self.stack_env(cwd, repo), timeout)
+                except hidden.HiddenError as exc:
+                    return errand.FAILED, self.clean(str(exc)), []
                 return r.rc, tail(r.out), r.names
+            if why := errand.refused(d, cmd):
+                return errand.FAILED, why, []
             env = {k: v for k, v in env.items() if k not in d.get("vars", [])}
         try:
             r = run_group(cmd, cwd, env, timeout) if setup or system.WINDOWS else \
@@ -8393,7 +8401,7 @@ def claude_settings(loom: Loom) -> dict:
 
 def cmd_selvage(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
-    if not a.write and a.print != "claude-code":
+    if not a.write and (a.print != "claude-code" or hidden.on(loom.root)):
         return selvage.command(loom, a)
     text = json.dumps(claude_settings(loom), indent=2)
     if not a.write:

@@ -26,6 +26,7 @@ import guard as G
 import redact
 import system
 import textio as T
+import workspace
 import wtsetup
 
 # The one open rule (docs/proposals/v0-33.md, section 3): does a project with secrets get no unattended Session even before
@@ -68,7 +69,10 @@ def store_path(root: Path | str) -> Path:
 
 
 def save(d: dict) -> None:
+    old = d.pop("was_at", "")
     G.put(store_path(d["root"]), json.dumps(d, indent=1) + "\n")
+    if old:
+        store_path(old).unlink(missing_ok=True)
     forget()
 
 
@@ -102,6 +106,27 @@ def forget() -> None:
         f.cache_clear()
 
 
+def born(root: Path | str) -> str:
+    """The first commit of a project's repo: it stays the same when the folder moves."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        r = subprocess.run(["git", "rev-list", "--max-parents=0", "HEAD"], cwd=root, capture_output=True, **T.TEXT, timeout=20)
+        return (r.stdout.split() or [""])[-1]
+    return ""
+
+
+def moved_here(root: str) -> dict | None:
+    """The list of a project that was at another place, which is gone, now that it is here. `was_at` names that place."""
+    gone = [d for d in projects() if d.get("born") and not Path(d["root"]).exists()]
+    if not gone or not (b := born(root)) or not (d := next((d for d in gone if d["born"] == b), None)):
+        return None
+    old, new = Path(d["root"]), Path(root)
+    at = lambda p: str(new / Path(p).relative_to(old)) if Path(p).is_relative_to(old) else p  # noqa: E731
+    put = d.get("put") or {}
+    if put:
+        d["put"] = {**put, **{k: {at(p): v for p, v in (put.get(k) or {}).items()} for k in ("claude", "exclude")}}
+    return {**d, "root": root, "on": False, "was_at": str(old)}
+
+
 def main_of(path: Path | str) -> Path:
     """The main checkout that a folder belongs to, also from a linked worktree. The folder itself when git knows nothing of it."""
     p = Path(os.path.realpath(path))
@@ -118,12 +143,13 @@ def main_of(path: Path | str) -> Path:
 
 def of(path: Path | str) -> dict | None:
     """The approved list that covers a folder: the project's own folders, its worktrees and what is in them."""
-    here, best = Path(os.path.realpath(path)), (0, None)
-    spots = {here, main_of(here)}
+    here, best = Path(os.path.realpath(path)), ((0, False), None)
+    main = main_of(here)
     for d in projects():
+        its = any(system.inside(main, r["path"]) for r in d["repos"].values())         # two projects may keep their worktrees in one folder
         for top in {d["root"], *(x for r in d["repos"].values() for x in (r["path"], r["trees"]))}:
-            if len(top) > best[0] and any(system.inside(s, top) for s in spots):
-                best = (len(top), d)
+            if (len(top), its) > best[0] and any(system.inside(s, top) for s in (here, main)):
+                best = ((len(top), its), d)
     return best[1]
 
 
@@ -243,14 +269,14 @@ def untrusted(name: str, exe: str = "", variables: bool = False) -> str:
     if why := cannot(name):
         return why
     t, again = trials().get(name), "→ loom selvage --try"
-    if not t:
+    if not t or t.get("system") != system.NAME:
         return f"{title(name)} wasn't tried with a made-up secret on this computer yet {again}"
     if not t.get("ok"):
         return f"an agent in {title(name)} read a made-up secret on this computer" if "read" in t.get("what", {}).values() else \
             f"the last trial of {title(name)} with a made-up secret wasn't clear {again}"
     if (v := version_of(name, exe)) != t.get("version") or not v:
         return f"{title(name)} was updated since its trial ({t.get('version')} → {v or 'a version it does not tell'}) {again}"
-    if variables and t.get("what", {}).get("variable", "blocked") != "blocked":
+    if variables and t.get("what", {}).get("variable") != "blocked":
         return f"{title(name)} doesn't keep the variables on the project's list from its agents"
     return ""
 
@@ -261,7 +287,8 @@ def why_not(name: str, folders: list[Path], exe: str = "", how: str = "") -> str
     for f in dict.fromkeys(folders):
         d = of(f)
         if not d or not d.get("on"):
-            if BEFORE_ON and (d["files"] if d else suggest(main_of(f)).files):
+            main = main_of(f)
+            if BEFORE_ON and (missing({**d, "files": []}) if d else suggest(workspace.enclosing_hub(main) or main).files):
                 return "this project has secret files that agents can read → loom selvage --on, in your own terminal"
             continue
         if not d["files"] and not d.get("vars"):
@@ -270,7 +297,8 @@ def why_not(name: str, folders: list[Path], exe: str = "", how: str = "") -> str
             return f"{', '.join(new[:3])} looks secret and isn't on the project's list → loom selvage --on, in your own terminal"
         if why := untrusted(name, exe, bool(d.get("vars"))) or how:
             return f"this project has secrets, and {why}"
-        if gaps := blocks.holes(name, folders):
+        # what an app reads in the main checkout counts in a worktree too
+        if gaps := blocks.holes(name, [*dict.fromkeys([*folders, main_of(f), *(Path(r["path"]) for r in d["repos"].values())])]):
             return f"this project has secrets, and these settings let {title(name)}'s commands past the block: {'; '.join(gaps[:3])}"
     return ""
 
@@ -287,11 +315,15 @@ def loose(name: str, exe: str = "") -> str:
     if name == "antigravity":
         return "Antigravity's Auto mode can run a command outside its sandbox, and its desktop app has rules of its own"
     own = (trials().get(name) or {}).get("own")
-    return "" if own and "read" not in own.values() and "unclear" not in {v for k, v in own.items() if k != "variable"} else \
+    return "" if own and not {"read", "unclear"} & {*own.values()} else \
         f"weave hasn't seen a Session of {title(name)} that you open yourself keep a made-up secret hidden"
 
 
 def warning(name: str, folders: list[Path], exe: str = "") -> str:
     """What the user should know before a Session they watch starts here, or ''. They decide."""
-    why = why_not(name, folders, exe) or (loose(name, exe) if any((d := on(f)) and d["files"] + d.get("vars", []) for f in folders) else "")
+    import blocks
+    held = [d for f in folders if (d := on(f)) and d["files"] + d.get("vars", [])]
+    why = why_not(name, folders, exe) or (loose(name, exe) if held else "")
+    if not why and any(blocks.state(d).get(name, "part") != "on" for d in held):
+        why = f"weave's settings for {title(name)} are missing here, or part of them → loom selvage --on"
     return f"agents may read this project's secrets: {why}" if why else ""

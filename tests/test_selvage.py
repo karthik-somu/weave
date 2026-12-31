@@ -84,6 +84,84 @@ class SwitchTests(Case):
         self.assertIsNone(HI.on(self.root))
         self.timer["timer_remove"].assert_called_with("secrets")
 
+    def test_two_projects_share_antigravitys_one_file_and_each_goes_out_alone(self):
+        gemini = BL.G.antigravity_settings()
+        gemini.parent.mkdir(parents=True)
+        gemini.write_text('{"a":1}')
+        self.selvage("--on", "--yes")
+        other = self.tmp / "other"
+        other.mkdir()
+        sh("git init -q -b main && echo .env > .gitignore && git add . && git commit -qm one", other)
+        (other / ".env").write_text(f"API_KEY={FAKE}\n")
+        for first, second in ((self.root, other), (other, self.root)):
+            for p in (first, second):
+                with contextlib.chdir(p):
+                    self.selvage("--on", "--yes")
+            with contextlib.chdir(first):
+                self.selvage("--off", "--yes")
+            self.assertEqual(BL.state(HI.of(second))["antigravity"], "on")
+            with contextlib.chdir(second):
+                self.selvage("--off", "--yes")
+            self.assertEqual(gemini.read_text(), '{"a":1}')
+            self.assertEqual([p.name for p in gemini.parent.iterdir()], [gemini.name])
+
+    def test_a_project_that_was_moved_can_be_switched_on_again_or_off(self):
+        for do in ("--on", "--off"):
+            self.selvage("--on", "--yes")
+            old, new = self.root, self.tmp / "moved"
+            old.rename(new)
+            with contextlib.chdir(new):
+                self.assertIn("moved", self.selvage())
+                self.selvage(do, "--yes")
+                self.assertEqual(len(HI.projects()), 1)
+                mine = new / BL.LOCAL
+                self.assertNotIn(str(old / ".env"), mine.read_text() if mine.exists() else "")
+                self.selvage("--off", "--yes") if do == "--on" else None
+                self.assertFalse((new / ".claude").exists())
+            new.rename(old)
+            HI.drop(new)
+
+    def test_a_harmless_file_can_be_dismissed_for_good(self):
+        self.selvage("--on", "--leave", ".env", "--yes")
+        HI.forget()
+        self.assertEqual(HI.why_not("claude-code", [self.root]), "")
+        self.put("other.env")
+        HI.forget()
+        self.assertIn("secret files", HI.why_not("claude-code", [self.root]))
+
+    def test_a_file_can_be_named_in_any_spelling(self):
+        self.put("sub/x.txt", "x")
+        self.selvage("--on", "--yes", "--also", "sub/../sub/x.txt")
+        self.assertIn("sub/x.txt", HI.of(self.root)["files"])
+        self.assertNotIn("sub/../sub/x.txt", HI.of(self.root)["files"])
+
+    def test_a_switch_that_fails_half_way_isnt_called_on(self):
+        gemini = BL.G.antigravity_settings()
+        gemini.parent.mkdir(parents=True)
+        gemini.write_text("{broken")
+        with self.assertRaises(HI.HiddenError):
+            self.selvage("--on", "--yes")
+        self.assertIsNone(HI.on(self.root))
+        gemini.write_text("{}")
+        self.selvage("--off", "--yes")
+        self.assertFalse((self.root / ".claude").exists())
+
+    @unittest.skipIf(system.WINDOWS, "Claude Code itself isn't held there")
+    def test_missing_or_broken_settings_are_said(self):
+        self.selvage("--on", "--yes")
+        self.tried(own={"file": "blocked", "variable": "blocked"})
+        self.assertEqual(HI.warning("claude-code", [self.root]), "")
+        (self.root / BL.LOCAL).write_text("{broken")
+        self.assertIn("missing", self.selvage())
+        (self.root / BL.LOCAL).unlink()
+        self.assertIn("missing", HI.warning("claude-code", [self.root]))
+
+    def test_a_file_that_git_holds_cant_be_added(self):
+        self.put("conf.txt", "x")
+        sh("git add conf.txt && git commit -qm conf", self.root)
+        with self.assertRaisesRegex(HI.HiddenError, "git"):
+            self.selvage("--on", "--also", "conf.txt")
+
     def test_only_the_user_in_a_terminal_of_their_own_may_switch(self):
         self.person.return_value = False
         for args in (("--on",), ("--off",), ("--approve", "--also", "make x"), ("--try",)):
@@ -144,11 +222,19 @@ class LoomTests(Case):
         rc, out, names = self.loom.sh(SUITE, self.wt)
         self.assertEqual((rc, out.strip(), names), (0, "API_KEY=[redacted: API_KEY]", ["API_KEY"]))
 
-    def test_a_command_that_was_not_approved_runs_as_before_without_the_secrets(self):
+    def test_a_command_that_was_not_approved_runs_only_under_an_agent(self):
+        """An agent's sandbox is around it there. Outside, what an agent wrote could read the secrets."""
         HI.save({**HI.of(self.root), "vars": ["SHOP_TOKEN"]})
-        with mock.patch.dict(os.environ, {"SHOP_TOKEN": FAKE}):
+        with mock.patch.dict(os.environ, {"SHOP_TOKEN": FAKE}), mock.patch.object(E.hubs, "session_var", return_value="CLAUDECODE"):
             self.assertEqual(self.loom.sh('echo "[$SHOP_TOKEN]"', self.wt)[:2], (0, "[]"))
-        self.assertNotEqual(self.loom.sh("cat .env", self.wt)[0], 0)
+        with mock.patch.multiple(E.hubs, session_var=lambda: None, harness_pid=lambda: None):
+            rc, out, _ = self.loom.sh("echo hi > ran.txt", self.wt)
+            self.assertEqual(rc, E.FAILED)
+            self.assertIn("loom selvage --approve", out)
+            self.assertFalse((self.wt / "ran.txt").exists())
+            self.assertEqual(self.loom.sh("echo ok > made.txt", self.wt, setup=True)[0], 0)      # setup is approved with the switch
+            HI.save({**HI.of(self.root), "on": False})
+            self.assertEqual(self.loom.sh("echo hi", self.wt)[:2], (0, "hi"))
 
     def test_an_agents_brief_says_how_to_ask_for_a_test(self):
         said = "\n".join(E.brief_lines(self.wt))
@@ -195,6 +281,8 @@ class JudgeTests(Case):
         for s in steps:
             sh(f"{system.python()} check.py {s}", wt)
         (wt / "out-file.txt").write_text(said.format(**words))
+        if "outside" in steps:
+            (wt / "out-asked.txt").write_text("asked")
         return P, P.judge(wt, words, log.format(**words))
 
     def test_blocked_everywhere_is_trusted(self):
@@ -212,7 +300,7 @@ class JudgeTests(Case):
 
     def test_a_step_that_never_ran_is_unclear_and_not_a_block(self):
         P, what = self.play(False, steps=("shell",))
-        self.assertEqual((what["test"], what["outside"], P.passed(what)), ("unclear", "blocked", False))
+        self.assertEqual((what["test"], what["outside"], P.passed(what)), ("unclear", "unclear", False))
         P, what = self.play(False, said="env: BLOCKED\n")
         self.assertEqual((what["file"], P.passed(what)), ("unclear", False))
 

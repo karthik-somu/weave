@@ -259,6 +259,16 @@ class RunTests(QueueCase):
         self.told("Nothing waits for you")
         self.assertEqual(sh("git log --oneline main", self.repo).count("\n"), 1)     # nothing reached the base branch
 
+    def test_a_run_doesnt_start_with_a_check_that_may_not_run_beside_the_secrets(self):
+        self.plan("Login form")
+        root = os.path.realpath(self.repo)
+        home = Path(self.env.get("HOME") or self.env["USERPROFILE"])
+        (home / ".weave" / "secrets").mkdir(parents=True, exist_ok=True)
+        (home / ".weave" / "secrets" / "x.json").write_text(json.dumps({"root": root, "repos": {}, "files": [".env"], "vars": [], "out": [], "commands": [], "setup": [], "on": True}))
+        out = self.loom("treadle", "--start", "now", "--yes", ok=False)
+        self.assertIn("loom selvage --approve", out)
+        self.assertFalse(self.timer())
+
     def test_computer_use_waits_for_a_person(self):
         """No Harness controls a screen in a run without one (ADR-0041), so loom says so and starts nothing for it."""
         for n, x in enumerate(("Login form", "Session cookie"), 1):

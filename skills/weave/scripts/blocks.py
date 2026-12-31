@@ -46,7 +46,7 @@ def worktrees(repo: Path) -> list[Path]:
     out = []
     for g in sorted((repo / ".git" / "worktrees").glob("*/gitdir")):
         with contextlib.suppress(OSError):
-            p = Path(T.read(g).strip()).parent
+            p = (g.parent / T.read(g).strip()).parent          # git may name it from there
             if p.is_dir():
                 out.append(Path(os.path.realpath(p)))
     return out
@@ -60,9 +60,10 @@ def paths(d: dict) -> list[Path]:
     for f in d["files"]:
         p = root / f
         out.append(p)
-        repo = next((r for r in repos if system.inside(p, r)), None)
+        repo = next((r for r in repos if p.is_relative_to(r)), None)
         out += [c for wt in trees.get(repo, []) if os.path.lexists(c := wt / os.path.relpath(p, repo))]
     out += [Path(t) for p in list(out) if (t := os.path.realpath(p)) != str(p)]
+    out += map(Path, d.get("elsewhere", []))
     return list(dict.fromkeys(out))
 
 
@@ -74,7 +75,15 @@ def _folders(trees: str) -> list[Path]:
 
 def folders(d: dict) -> list[Path]:
     """Folders that hold copies of secrets: what a move of the project carried, and the private copies that tests run in."""
-    return [Path(d["root"]) / ".orchestrator" / x for x in ("carried", "moves")] + [errands() / "work"]
+    tops = dict.fromkeys([d["root"], *(r["path"] for r in d["repos"].values())])
+    return [Path(t) / ".orchestrator" / x for t in tops for x in ("carried", "moves")] + [errands() / "work"]
+
+
+def everywhere(d: dict) -> dict:
+    """The list of a Session that weave starts: this project's, with the files of every other project whose switch is on. An agent
+    could open those by their path."""
+    more = [p for o in HI.projects() if o.get("on") and o["root"] != d["root"] for p in (*paths(o), *folders(o))]
+    return {**d, "elsewhere": [str(p) for p in dict.fromkeys(more)]}
 
 
 # ---------------------------------------------------------------- Claude Code
@@ -172,11 +181,32 @@ def _put(p: Path, more: dict, old: dict | None) -> dict:
     bare = _unmerge(now, old["did"]) if old else now
     new, did = _merge(bare, more)
     rec = {"did": did, "fresh": old["fresh"] if old else not p.exists()}
-    if not old and p.exists():
+    if not old and p.exists() and not p.with_name(p.name + BEFORE).exists():       # another project's switch may have kept the first one
         shutil.copy2(p, p.with_name(p.name + BEFORE))        # beside it, with its permissions
     if new != now or not p.exists():
         G._write(p, new, text)
     return rec
+
+
+def _hand_on(rec: dict, d: dict) -> dict:
+    """Antigravity has one file for all projects. What another project still needs, and how the file was before any of them,
+    goes to that project's record; what is left goes out now."""
+    others = [o for o in HI.projects() if o["root"] != d["root"] and (o.get("put") or {}).get("antigravity")]
+    if not others:
+        return rec
+    need = {x for o in others for x in antigravity(o)["permissions"]["deny"]}
+    kept, mine = [], []
+    for what, where, *x in rec["did"]:
+        if what != "added":
+            kept.append([what, where, *x])
+            continue
+        for part, to in (([v for v in x[0] if v in need], kept), ([v for v in x[0] if v not in need], mine)):
+            if part:
+                to.append([what, where, part])
+    heir = others[0]
+    heir["put"]["antigravity"] = {"did": [*kept, *heir["put"]["antigravity"]["did"]], "fresh": rec["fresh"] or heir["put"]["antigravity"]["fresh"]}
+    HI.save(heir)
+    return {"did": mine, "fresh": False, "shared": True}
 
 
 def _take(p: Path, rec: dict) -> None:
@@ -192,7 +222,8 @@ def _take(p: Path, rec: dict) -> None:
             G.put(p, before.read_bytes().decode("utf-8"))    # to the letter
         elif bare != now:
             G._write(p, bare, text)
-    before.unlink(missing_ok=True)
+    if not rec.get("shared"):
+        before.unlink(missing_ok=True)
 
 
 def _exclude(repo: Path, lines: list[str], on: bool) -> list[str]:
@@ -240,7 +271,7 @@ def codex_args(d: dict, wt: Path | None = None, common: str = "", own: str = "",
 
 def git_runs(common: str, own: str = "") -> list[Path]:
     """What in a repo's git folder runs, or names what runs, the next time that someone uses git there, outside any sandbox."""
-    return [Path(common) / x for x in ("hooks", "config", "config.worktree")] + ([Path(own) / "config.worktree"] if own else []) if common else []
+    return [Path(common) / x for x in ("hooks", "config", "config.worktree")] + ([Path(own) / x for x in ("config.worktree", "commondir", "gitdir")] if own else []) if common else []
 
 
 def _toml(s: str) -> str:
@@ -252,6 +283,7 @@ def _toml(s: str) -> str:
 def flags(name: str, d: dict, wt: Path, common: str = "", own: str = "", pay: bool = False, brief: Path | str = "") -> list[str]:
     """What a Session of this app with nobody there gets on its command line, in a project whose switch is on."""
     _make()
+    d = everywhere(d)
     if name == "claude-code":
         return ["--settings", json.dumps({**({} if pay else json.loads(G.blank())), **claude(d)})]
     if name == "codex":
@@ -276,6 +308,8 @@ def flags(name: str, d: dict, wt: Path, common: str = "", own: str = "", pay: bo
 
 def holes(name: str, where: list[Path]) -> list[str]:
     """Settings that let an app's commands past the block, each as "WHAT in FILE"."""
+    if name == "codex":          # it reads such a path as a pattern, and then the file itself isn't blocked
+        return [f"a path with one of *?[]{{}} in it: {p}" for f in where if (d := HI.on(f)) for p in paths(everywhere(d)) if re.search(r"[*?\[\]{}]", str(p))]
     if name != "claude-code":
         return []
     out = []
@@ -285,7 +319,9 @@ def holes(name: str, where: list[Path]) -> list[str]:
         box = s.get("sandbox") if isinstance(s.get("sandbox"), dict) else {}
         fs = box.get("filesystem") if isinstance(box.get("filesystem"), dict) else {}
         out += [f"{k} in {p}" for k, v in (("sandbox.excludedCommands", box.get("excludedCommands")), ("sandbox.filesystem.allowRead", fs.get("allowRead")),
-                                          ("sandbox.filesystem.disabled", fs.get("disabled")), ("hooks", p in project and s.get("hooks"))) if v]
+                                          ("sandbox.filesystem.disabled", fs.get("disabled")), ("hooks", p in project and s.get("hooks")),
+                                          ("sandbox.enabled = false", box.get("enabled") is False and p not in project),
+                                          ("sandbox.allowUnsandboxedCommands", box.get("allowUnsandboxedCommands") is True and p not in project)) if v]
     return out
 
 
@@ -322,7 +358,7 @@ def take(d: dict) -> None:
     for repo, rec in (done.get("claude") or {}).items():
         _take(Path(repo) / LOCAL, rec)
     if done.get("antigravity"):
-        _take(G.antigravity_settings(), done["antigravity"])
+        _take(G.antigravity_settings(), _hand_on(done["antigravity"], d))
     for repo, lines in (done.get("exclude") or {}).items():
         if lines and Path(repo).is_dir():
             _exclude(Path(repo), lines, False)
@@ -333,11 +369,14 @@ def take(d: dict) -> None:
 
 def state(d: dict) -> dict[str, str]:
     """on | part | off, for each app whose settings hold the list. Reads the settings, not what weave remembers."""
-    out, done = {}, d.get("put") or {}
-    for repo in done.get("claude") or {}:
-        with contextlib.suppress(HiddenError):
-            missing = _merge(_settings(Path(repo) / LOCAL)[0], claude(d))[1]
-            out["claude-code"] = "part" if missing or out.get("claude-code") == "part" else "on"
+    done = d.get("put") or {}
+
+    def whole(p: Path, want: dict) -> bool:
+        try:
+            return not _merge(_settings(p)[0], want)[1]
+        except HiddenError:
+            return False
+    out = {"claude-code": all(whole(Path(repo) / LOCAL, claude(d)) for repo in done.get("claude") or [])} if done.get("claude") else {}
     if done.get("antigravity"):
-        out["antigravity"] = "part" if _merge(_settings(G.antigravity_settings())[0], antigravity(d))[1] else "on"
-    return out
+        out["antigravity"] = whole(G.antigravity_settings(), antigravity(d))
+    return {k: "on" if v else "part" for k, v in out.items()}

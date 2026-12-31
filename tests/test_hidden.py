@@ -222,6 +222,68 @@ class ClaudeTests(Case):
             BL.put(self.approve())
         self.assertEqual(self.file.read_text(), "{}\n")
 
+    def test_a_worktree_that_git_names_by_a_relative_path_is_found(self):
+        self.put(".env")
+        wt = self.tmp / "far away"
+        sh(f"git worktree add -q '{wt.as_posix()}' -b far", self.root)
+        g = next((self.root / ".git" / "worktrees").glob("*/gitdir"))
+        g.write_text(os.path.relpath(wt / ".git", g.parent) + "\n")
+        self.assertIn(Path(os.path.realpath(wt)), BL.worktrees(self.root))
+
+    def test_another_projects_secrets_are_kept_from_a_session_too(self):
+        import harness as H
+        self.put(".env")
+        self.approve()
+        other = self.tmp / "other"
+        other.mkdir()
+        HI.save({"root": str(other), "repos": {"o": {"path": str(other), "trees": str(self.tmp / "other.weave")}}, "files": [".env"], "vars": [], "commands": [], "setup": [], "on": True})
+        for name in ("claude-code", "codex", "antigravity"):
+            argv = " ".join(H.headless_argv(name, name, "m", self.root, self.tmp / "brief.md", str(self.root / ".git"))[0]).replace("\\\\", "/")
+            self.assertIn((other / ".env").as_posix().lstrip("C:"), argv, name)
+
+    def test_what_undoes_the_block_elsewhere_is_seen_from_a_worktree(self):
+        self.put(".env")
+        self.trees.mkdir()
+        wt = self.trees / "auth-01"
+        sh(f"git worktree add -q '{wt.as_posix()}' -b auth", self.root)
+        self.approve()
+        HI.note_trial("claude-code", {"version": "9", "system": system.NAME, "ok": True, "what": {"file": "blocked"}})
+        with mock.patch.object(HI, "version_of", return_value="9"), mock.patch.object(HI, "cannot", return_value=""):
+            self.assertEqual(HI.why_not("claude-code", [wt]), "")
+            p = self.put(".claude/settings.json", '{"hooks": {"Stop": []}}')
+            self.assertIn("hooks", HI.why_not("claude-code", [wt]))
+            p.unlink()
+            managed = self.tmp / "managed.json"
+            managed.write_text('{"sandbox": {"enabled": false, "allowUnsandboxedCommands": true}}')
+            with mock.patch.object(BL.G, "managed_files", return_value=[managed]):
+                self.assertIn("sandbox.enabled", HI.why_not("claude-code", [wt]))
+
+    def test_a_trial_counts_for_this_system_and_only_when_it_saw_the_variable(self):
+        good = {"version": "9", "system": system.NAME, "ok": True, "what": {"file": "blocked"}}
+        with mock.patch.object(HI, "version_of", return_value="9"):
+            HI.note_trial("codex", good)
+            self.assertEqual(HI.untrusted("codex"), "")
+            self.assertIn("variables", HI.untrusted("codex", variables=True))
+            HI.note_trial("codex", {**good, "system": "elsewhere"})
+            self.assertIn("wasn't tried", HI.untrusted("codex"))
+
+    def test_codex_isnt_used_where_it_would_take_a_path_for_a_pattern(self):
+        self.put("app/[slug]/.env")
+        self.approve()
+        self.assertTrue(BL.holes("codex", [self.root]))
+        self.assertEqual(BL.holes("antigravity", [self.root]), [])
+
+    def test_a_childs_carried_files_are_blocked_and_a_hubs_secrets_count_for_its_child(self):
+        child = self.root / "api"
+        child.mkdir()
+        sh("git init -q -b main . && git config user.email t@example.invalid && git config user.name t && git commit -qm one --allow-empty", child)
+        self.put(".env")
+        self.put(".orchestrator/config.toml", '[workspace]\n[workspace.repos.api]\npath = "api"\n')
+        with mock.patch.object(HI.workspace, "enclosing_hub", side_effect=lambda p: self.root if Path(p) == child else None):
+            self.assertIn("secret files", HI.why_not("claude-code", [child]))
+        d = self.approve(repos={**self.repos(), "api": {"path": str(child), "trees": str(self.root / "api.weave")}})
+        self.assertIn(child / ".orchestrator" / "carried", BL.folders(d))
+
     def test_a_copy_in_a_worktree_is_blocked_too(self):
         (self.trees / "auth-01").mkdir(parents=True)
         (self.trees / "auth-01" / ".env").write_text(FAKE)

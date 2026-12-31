@@ -38,9 +38,11 @@ def project(loom) -> dict:
     """What the user approved for this project, or what an approval would start from."""
     top = loom.top
     root = os.path.realpath(top.root)
-    repos = {r.name: {"path": os.path.realpath(r.path), "trees": os.path.realpath(top.wt_root(r)), "base": top.base_of(r)} for r in top.repos()}
+    repos = {r.name: {"path": os.path.realpath(r.path), "trees": os.path.realpath(top.wt_root(r)), "base": top.base_of(r), "env": top.env_names(r)} for r in top.repos()}
     d = HI.of(root)
     if d and d["root"] == root:
+        return {**d, "repos": repos}
+    if d := HI.moved_here(root):
         return {**d, "repos": repos}
     return {"root": root, "repos": repos, "files": [], "out": [], "vars": [], "commands": [], "setup": [], "on": False}
 
@@ -55,7 +57,7 @@ def _suggestion(d: dict) -> HI.Suggestion:
 
 
 def _tests(loom, d: dict) -> tuple[list[str], list[str]]:
-    """(the project's own test commands, the setup its worktrees run) as it asks for them now."""
+    """(the project's own test commands and the checks of its open Tickets, the setup its worktrees run) as it asks for them now."""
     top, cmds, setup = loom.top, [], []
     for r in top.repos():
         cmds += [c for c in top.suite_of(r) if isinstance(c, str)]
@@ -65,7 +67,12 @@ def _tests(loom, d: dict) -> tuple[list[str], list[str]]:
             plan = None
         if plan and top.rset(r, "worktree", "setup", True):
             setup += [c for _, c in plan.scripts]
-    return list(dict.fromkeys(cmds)), list(dict.fromkeys(setup))
+    return list(dict.fromkeys([*cmds, *checks(top)])), list(dict.fromkeys(setup))
+
+
+def checks(top) -> list[str]:
+    """What the Tickets that aren't done yet are checked with."""
+    return list(dict.fromkeys(c for t in top.tickets().values() if t.state not in ("INTEGRATED", "CANCELLED") for c in t.verify))
 
 
 def _only_you(loom, words: str) -> None:
@@ -79,7 +86,7 @@ def _only_you(loom, words: str) -> None:
 
 def limits(d: dict, names: list[str]) -> list[str]:
     """What isn't held, whatever the switch says."""
-    out = [HI.loose(n) for n in names if n in ("codex", "antigravity")]
+    out = [x for n in names if n in HI.ABLE and not HI.cannot(n) and (x := HI.loose(n))]
     if cant := [n for n in names if HI.cannot(n)]:
         out.append(f"{', '.join(map(HI.title, cant))} can't keep agents from a file here. weave starts no unattended Session of {'it' if len(cant) == 1 else 'them'} in a "
                    "project with secrets; in one you start yourself, its agents can read them")
@@ -93,6 +100,8 @@ def limits(d: dict, names: list[str]) -> list[str]:
 def show(loom) -> str:
     d, names = project(loom), _installed()
     s, out = _suggestion(d), []
+    if d.get("was_at"):
+        out.append(f"This project was moved from {d['was_at']}, and its secrets were hidden there. Here they aren't yet → loom selvage --on, or --off to take weave's settings out")
     if d["on"]:
         out.append(f"Secrets of {Path(d['root']).name}: hidden from agents on this computer")
         out += [f"  file: {f}" for f in d["files"]] + [f"  variable: {v}" for v in d["vars"]]
@@ -109,7 +118,7 @@ def show(loom) -> str:
         there = BL.state(d)
         for n in names:
             why = HI.untrusted(n, "", bool(d["vars"]))
-            gaps = BL.holes(n, [Path(r["path"]) for r in d["repos"].values()])
+            gaps = BL.holes(n, [x for r in d["repos"].values() for x in (Path(r["path"]), *BL.worktrees(Path(r["path"])))])
             t = HI.trials().get(n) or {}
             out.append(f"{HI.title(n)}: " + (why or f"its agent couldn't read a made-up secret here, with version {t['version']}")
                        + (f". These settings let its commands past the block: {'; '.join(gaps)}" if gaps else "")
@@ -135,7 +144,10 @@ def turn_on(loom, a) -> None:
     more, more_vars = [], []
     for x in a.also:
         if (root / x).is_file() and system.inside(os.path.realpath(root / x), root):
-            more.append(Path(x).as_posix())
+            repo = max((r["path"] for r in d["repos"].values() if (root / x).is_relative_to(r["path"])), key=len, default=str(root))
+            if HI._held(repo, [str(root / x)]):
+                raise HiddenError(f"--also {x}: git has that file, so hiding it would hide nothing. Nothing was changed")
+            more.append(Path(os.path.relpath(os.path.normpath(root / x), root)).as_posix())
         elif x.isidentifier():
             more_vars.append(x)
         else:
@@ -143,8 +155,14 @@ def turn_on(loom, a) -> None:
     leave = [*a.leave, *(x for x in d["out"] if x not in a.also)]
     files, vars_ = _pick(d["files"], s.files, more, leave), _pick(d["vars"], s.vars, more_vars, leave)
     cmds, setup = _tests(loom, d)
-    cmds = _pick(d["commands"], cmds, [], leave)
+    cmds, setup = _pick(d["commands"], cmds, [], leave), _pick([], setup, [], leave)
     if not files and not vars_:
+        if d["on"]:
+            raise HiddenError("that leaves nothing to hide → loom selvage --off")
+        if a.leave and a.yes:
+            _only_you(loom, "--on --leave …")
+            HI.save({**d, "files": [], "vars": [], "out": sorted({*leave})})
+            return print(f"Nothing is hidden, and weave doesn't ask about {', '.join(a.leave)} here again.")
         return print("Nothing here looks like a secret, so there is nothing to hide. A file or variable by another name: loom selvage --on --also NAME")
     apps = tuple(n for n in ("claude-code", "antigravity") if n in names)
     if not a.yes:
@@ -169,8 +187,10 @@ def turn_on(loom, a) -> None:
         print("\n".join(f"  {x}" for x in limits(d, names)))
         return print("Nothing has changed. To leave a file, variable or command out: --leave NAME. To add one: --also NAME. To do it: loom selvage --on --yes")
     _only_you(loom, "--on")
-    d |= {"files": files, "vars": vars_, "commands": cmds, "setup": setup if cmds else [], "out": sorted({*leave}), "on": True}
+    d |= {"files": files, "vars": vars_, "commands": cmds, "setup": setup, "out": sorted({*leave}), "born": HI.born(root)}
     BL.put(d, apps)
+    d["on"] = True               # only when every setting is in
+    HI.save(d)
     said = [f"Hidden from agents in {root.name}: {', '.join([*files, *vars_])}."]
     said += _program(d)
     for r in d["repos"].values():
@@ -211,7 +231,7 @@ def approve(loom, a) -> None:
     if not d["on"]:
         raise HiddenError("the switch isn't on here, so tests read the secrets as before → loom selvage --on")
     cmds, setup = _tests(loom, d)
-    cmds = _pick(d["commands"], cmds, a.also, a.leave)
+    cmds, setup = _pick(d["commands"], cmds, a.also, [*a.leave, *(x for x in d["out"] if x not in a.also)]), _pick([], setup, [], [*d["out"], *a.leave])
     if (cmds, setup) == (d["commands"], d["setup"]):
         return print("nothing to change. Approved:\n" + "\n".join(f"  {c}" for c in cmds))
     if not a.yes:
@@ -241,6 +261,8 @@ def printed(loom, name: str) -> str:
     d = project(loom)
     if not d["on"]:
         d["files"] = _suggestion(d).files
+    if name == "claude-code":
+        return json.dumps(BL.claude(d), indent=2)
     if name == "codex":
         return "# for ~/.codex/config.toml, or .codex/config.toml in this project. It does nothing when sandbox_mode or --sandbox is set\n" + "\n".join(BL.codex_args(d))
     return json.dumps(BL.antigravity(d), indent=2)

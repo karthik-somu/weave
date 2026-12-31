@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import fnmatch
 import hashlib
 import json
 import os
@@ -33,6 +34,7 @@ from pathlib import Path
 import blocks as BL
 import guard as G
 import hidden as HI
+import hubs
 import redact
 import runtime
 import system
@@ -74,12 +76,65 @@ def work_dir() -> Path:
     return BL.errands() / "work"
 
 
+def plain_env(*more: tuple[str, str]) -> dict[str, str]:
+    """Variables that switch off the programs git starts by itself, in nested repos too."""
+    n, out = int(os.environ.get("GIT_CONFIG_COUNT") or 0), {}
+    pairs = (("core.hooksPath", os.devnull), ("core.fsmonitor", "false"), *more)
+    for i, (k, v) in enumerate(pairs, n):
+        out |= {f"GIT_CONFIG_KEY_{i}": k, f"GIT_CONFIG_VALUE_{i}": v}
+    return {**out, "GIT_CONFIG_COUNT": str(n + len(pairs))}
+
+
+def _filters(checkout: Path) -> list[tuple[str, str]]:
+    """The programs a repo's own settings would run on its files, each switched off. The user's own, such as git-lfs, stay."""
+    r = subprocess.run(["git", "config", "--show-scope", "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process|required)$"], cwd=checkout, capture_output=True, **T.TEXT)
+    keys = dict.fromkeys(line.split("\t", 1)[1] for line in r.stdout.splitlines() if line.startswith(("local\t", "worktree\t")))
+    return [(k, "false" if k.endswith(".required") else "") for k in keys]
+
+
+def sound(checkout: Path | str, nested: bool = True) -> None:
+    """Refuse a checkout in which git would follow settings that an agent may have written: it can write everywhere in its
+    worktree, so also the `.git` file there, or a repo inside it. Only for projects whose switch is on."""
+    here = Path(os.path.realpath(checkout))
+    d = HI.on(here)
+    top = next((p for p in (here, *here.parents) if os.path.lexists(p / ".git")), None)
+    if not d or not top:
+        return
+    mains = [Path(r["path"]) for r in d["repos"].values()]
+    if top not in mains:
+        if not any(system.inside(top, r["trees"]) for r in d["repos"].values()) and (top / ".git").is_dir():
+            return                       # a repo of its own that isn't in the project's list
+        own = None
+        with contextlib.suppress(OSError):
+            own = Path(os.path.realpath(top / T.read(top / ".git").removeprefix("gitdir:").strip()))
+        # git's own folder for this worktree, straight inside the project's repo, which must lead back to that repo
+        main = next((m for m in mains if own and own.parent == Path(os.path.realpath(m / ".git" / "worktrees"))), None)
+        common = None
+        with contextlib.suppress(OSError):
+            common = own and os.path.realpath(own / T.read(own / "commondir").strip())
+        if not main or common != os.path.realpath(main / ".git"):
+            raise ErrandError(f"the git file or folder of {top} was changed and no longer leads to this project's repo, so weave runs no git there. Remove that worktree if nothing in it is needed")
+    if nested:
+        r = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=top, capture_output=True, **T.TEXT, env={**os.environ, **plain_env()})
+        for x in r.stdout.split("\0"):
+            if x.startswith("160000 ") and os.path.lexists(top / (f := x.split("\t", 1)[1]) / ".git"):
+                raise ErrandError(f"{top} holds a git repo of its own in {f}, whose settings git would follow, so weave doesn't go on there while the project's secrets are hidden")
+
+
+def git_env(cmd: list[str], cwd: Path | str) -> dict[str, str] | None:
+    """For loom's own git: nothing to change, or the variables it runs with in a project whose switch is on, after a look at the checkout."""
+    if cmd[0] != "git" or not HI.on(cwd):
+        return None
+    sound(cwd, nested=cmd[1:2] in (["status"], ["add"], ["commit"], ["diff"], ["merge"]))
+    with _plain_git():
+        more = _filters(Path(cwd))
+    return {**os.environ, **plain_env(*more)}
+
+
 @contextlib.contextmanager
 def _plain_git():
     """git runs no program that a repo names: an agent may have written its hooks and settings. For every git started meanwhile."""
-    n = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
-    more = {"GIT_CONFIG_COUNT": str(n + 2), f"GIT_CONFIG_KEY_{n}": "core.hooksPath", f"GIT_CONFIG_VALUE_{n}": os.devnull,
-            f"GIT_CONFIG_KEY_{n + 1}": "core.fsmonitor", f"GIT_CONFIG_VALUE_{n + 1}": "false"}
+    more = plain_env()
     was = {k: os.environ.get(k) for k in more}
     os.environ.update(more)
     try:
@@ -107,6 +162,15 @@ def covers(d: dict | None, cmd: str) -> bool:
     return bool(d and d.get("on") and cmd in d.get("commands", []))
 
 
+def refused(d: dict, cmd: str) -> str:
+    """Why loom doesn't run a command of the project here, or ''. With no agent around loom, nothing keeps the command from the
+    secrets, and an agent may have written what it runs. Under an agent it can read what that agent can, and no more."""
+    if cmd in [*d.get("commands", []), *d.get("setup", [])] or hubs.session_var() or hubs.harness_pid() or not outside(d):
+        return ""
+    return (f"`{redact.Redactor({}).clean(cmd)}` wasn't run: this project's secrets are hidden, and outside an agent it could read them. "
+            "To approve it, in your own terminal: loom selvage --approve")
+
+
 def outside(d: dict) -> bool:
     """Can this program itself read the project's secrets? Then no agent's sandbox is around it."""
     try:
@@ -124,7 +188,8 @@ def outside(d: dict) -> bool:
 def snapshot(checkout: Path, d: dict) -> str:
     """A commit of the checkout as it is now, with what isn't committed yet, and without the hidden files. No branch moves."""
     index = Path(_git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "index"))
-    secret = [f":(top,literal){f}" for f in hidden_in(d, repo_of(d, checkout))]
+    names = hidden_in(d, repo_of(d, checkout))
+    secret = [f":(top,literal){f}" for f in names]
     # git won't be told to leave out a file that it ignores already
     seen = _git(checkout, "ls-files", "-z", "--full-name", "--cached", "--others", "--exclude-standard", "--", *secret).split("\0") if secret else []
     # and in Claude Code's sandbox on Linux, devices stand where some files may not be made; git can't add those (tried 2026-12-31)
@@ -136,8 +201,10 @@ def snapshot(checkout: Path, d: dict) -> str:
         mine = Path(tmp) / "index"
         if index.exists():                      # git then looks only at files that changed
             mine.write_bytes(index.read_bytes())
-        env = {"GIT_INDEX_FILE": str(mine)}
+        env = {"GIT_INDEX_FILE": str(mine), **plain_env(*_filters(checkout))}
         _git(checkout, "add", "-A", "--", ":(top)", *away, env=env)
+        if names:                               # also one that somebody staged
+            _git(top, "update-index", "--force-remove", "--", *names, env=env)
         tree = _git(checkout, "write-tree", env=env)
     who = {f"GIT_{x}_{y}": z for x in ("AUTHOR", "COMMITTER") for y, z in (("NAME", "weave"), ("EMAIL", "weave@localhost"))}
     return _git(checkout, "commit-tree", tree, "-p", "HEAD", "-m", "weave: a test run", env=who)
@@ -149,7 +216,7 @@ def repo_of(d: dict, checkout: Path) -> str:
     for name, r in d["repos"].items():
         if os.path.realpath(r["path"]) == str(main):
             return name
-    raise ErrandError(f"{checkout} belongs to no repo of this project on this computer")
+    raise ErrandError(f"{checkout} belongs to no git repo on this project's list. A repo that was added since goes on it with: loom selvage --on")
 
 
 def hidden_in(d: dict, repo: str) -> list[str]:
@@ -158,7 +225,7 @@ def hidden_in(d: dict, repo: str) -> list[str]:
     out = []
     for f in d["files"]:
         p = Path(d["root"]) / f
-        if next((t for t in tops if system.inside(p, t)), None) == Path(d["repos"][repo]["path"]):
+        if next((t for t in tops if p.is_relative_to(t)), None) == Path(d["repos"][repo]["path"]):
             out.append(Path(os.path.relpath(p, d["repos"][repo]["path"])).as_posix())
     return out
 
@@ -175,6 +242,7 @@ def run(checkout: Path | str, cmd: str, env: dict | None = None, timeout: float 
     if not covers(d, cmd):
         raise ErrandError(f"`{redact.Redactor({}).clean(cmd)}` isn't approved to run with this project's secrets. The user can approve it in their own "
                           "terminal: loom selvage --approve")
+    sound(checkout)
     with _plain_git():
         top = Path(os.path.realpath(_git(checkout, "rev-parse", "--show-toplevel")))
         sha = snapshot(checkout, d)
@@ -265,7 +333,7 @@ def _in_copy(d: dict, repo: str, sha: str, cwd: str, cmd: str, env: dict, timeou
     try:
         with _plain_git():
             # its own git folder, which only borrows the objects: no hook, setting or branch of the agent's repo is used here
-            _git(top, "init", "-q", "--bare", str(bare))
+            _git(top, "init", "-q", "--bare", f"--object-format={_git(r['path'], 'rev-parse', '--show-object-format')}", str(bare))
             objects = Path(_git(r["path"], "rev-parse", "--path-format=absolute", "--git-path", "objects"))
             T.write(bare / "objects" / "info" / "alternates", objects.as_posix() + "\n")
             _git(bare, "worktree", "add", "-q", "--detach", str(wt), sha)
@@ -276,7 +344,8 @@ def _in_copy(d: dict, repo: str, sha: str, cwd: str, cmd: str, env: dict, timeou
         stack = f"weave-errand-{top.name}"          # never a name from the request: its containers are stopped below
         own = login_vars(d.get("vars", []))
         red = _redactor(d, own)
-        full = {**system.tools({k: v for k, v in os.environ.items() if k != G.NOBODY}), **own, **env, "COMPOSE_PROJECT_NAME": stack}
+        lets = r.get("env")          # the project's own `run.env`, as it was when the user approved
+        full = {**system.tools({k: v for k, v in os.environ.items() if k != G.NOBODY and (lets is None or any(fnmatch.fnmatchcase(k, p) for p in lets))}), **own, **env, "COMPOSE_PROJECT_NAME": stack}
         for s in d.get("setup", []):
             rc, out = _sh(s, wt, full, timeout)
             if rc:
@@ -335,6 +404,13 @@ def login_vars(names: list[str]) -> dict[str, str]:
     return out
 
 
+def _scalars(text: str) -> list[tuple[str, str]]:
+    """What stands after a name in a YAML, TOML, JSON or .netrc file, and the password at the end of a .pgpass line."""
+    out = [(k, v.strip().strip("\"'")) for k, v in re.findall(r"""([\w.-]+)["']?[ \t]*[:=][ \t]*("[^"\n]*"|'[^'\n]*'|[^\s,;{}\[\]]+)""", text)]
+    out += re.findall(r"\b(password|account|login)[ \t]+(\S+)", text)
+    return out + [("password", line.rsplit(":", 1)[1].strip()) for line in text.splitlines() if line.count(":") == 4]
+
+
 def _redactor(d: dict, own: dict[str, str]) -> redact.Redactor:
     """Knows every value in the approved files, also as base64 and hex would carry it."""
     pairs = [*own.items(), *((k, v) for k, v in os.environ.items() if redact.secret_name(k) and k not in ("PWD", "OLDPWD"))]
@@ -345,6 +421,8 @@ def _redactor(d: dict, own: dict[str, str]) -> redact.Redactor:
             pairs += redact.parse_env(text).items()
             pairs += [(f, line.strip()) for line in text.splitlines() if len(line.strip()) >= 12 and "=" not in line.strip().rstrip("=")]
             pairs += [(f, m) for m in re.findall(r"[\"']([^\"'\n]{8,})[\"']", text)]
+            if not (Path(f).name.startswith(".env") or f.endswith(".env")):       # whatever such a value is called, it is a secret
+                pairs += [(f"{k}_SECRET", v) for k, v in _scalars(text)]
     for k, v in list(pairs):
         if len(v) >= 8:
             raw = v.encode()

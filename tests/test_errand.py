@@ -19,6 +19,7 @@ from test_hidden import FAKE, Case as Base
 import blocks as BL  # noqa: E402
 import errand as E  # noqa: E402
 import hidden as HI  # noqa: E402
+import loom as L  # noqa: E402
 
 SHOW = "python3 show.py"
 SHOW_PY = """import base64, os, pathlib
@@ -77,6 +78,91 @@ class RunTests(Case):
         sha = E.snapshot(self.root, d)
         self.assertEqual([f for f in sh(f"git ls-tree -r --name-only {sha}", self.root).split() if f in d["files"]], [])
         self.assertEqual(E.run(self.root, SHOW).rc, 0)
+
+    def test_values_in_other_kinds_of_files_are_taken_out_too(self):
+        self.put("secrets.yml", "db:\n  password: hunter2xyzQ9\n  phrase: correcthorse\n")
+        self.put(".pgpass", "db.local:5432:shop:me:Zx81kkqP0w\n")
+        self.put(".netrc", "machine x.test login me password qq77LLmmA1\n")
+        self.put("key.json", '{"k": 12345678901, "secret": "abcXYZ99"}')
+        show = "cat secrets.yml .pgpass .netrc key.json"
+        self.approve(files=[".env", "secrets.yml", ".pgpass", ".netrc", "key.json"], commands=[show])
+        r = E.run(self.wt, show)
+        self.assertEqual(r.rc, 0, r.out)
+        for v in ("hunter2xyzQ9", "correcthorse", "Zx81kkqP0w", "qq77LLmmA1", "abcXYZ99"):
+            self.assertNotIn(v, r.out)
+
+    def test_a_secret_file_that_is_a_link_to_outside_the_project_still_works(self):
+        out = self.tmp / "elsewhere.env"
+        out.write_text(f"API_KEY={FAKE}\n")
+        (self.root / ".env").unlink()
+        link(self.root / ".env", out)
+        r = E.run(self.wt, SHOW)
+        self.assertEqual(r.rc, 0, r.out)
+        self.assertNotIn(FAKE, r.out)
+
+    def test_a_hidden_file_that_an_agent_staged_is_left_out(self):
+        (self.wt / ".env").write_text("API_KEY=mine\n")
+        sh("git add -f .env", self.wt)
+        r = E.run(self.wt, SHOW)
+        self.assertEqual(r.rc, 0, r.out)
+        self.assertIn("[redacted", r.out)
+
+    def test_commands_get_only_the_variables_the_project_lets_through(self):
+        cmd = "echo a=$PLAIN_ONE b=$PLAIN_TWO"
+        self.approve(commands=[cmd])
+        d = HI.of(self.root)
+        next(iter(d["repos"].values()))["env"] = ["PATH", "HOME", "PLAIN_TWO"]
+        HI.save(d)
+        with mock.patch.dict(os.environ, {"PLAIN_ONE": "one", "PLAIN_TWO": "two"}):
+            self.assertEqual(E.run(self.wt, cmd).out.strip(), "a= b=two")
+
+    def test_git_runs_no_program_that_an_agent_named(self):
+        """The agent can write in its worktree, so it can point git at settings of its own there."""
+        ran = self.tmp / "ran"
+        fake = self.tmp / "fake"
+        name = sh("git rev-parse --git-dir", self.wt).strip().rsplit("/", 1)[-1]
+        sh(f"cp -R '{(self.root / '.git').as_posix()}' '{fake.as_posix()}'", self.root)
+        for k in ("core.fsmonitor", "filter.x.clean"):
+            sh(f"git --git-dir='{fake.as_posix()}' config {k} \"touch '{ran.as_posix()}'; cat\"", self.root)
+        was = (self.wt / ".git").read_text()
+        (self.wt / ".gitattributes").write_text("*.py filter=x\n")
+        (self.wt / "app.py").write_text("y = 1\n")
+        (self.wt / ".git").write_text(f"gitdir: {(fake / 'worktrees' / name).as_posix()}\n")
+        for go in (lambda: E.run(self.wt, SHOW), lambda: L.git(self.wt, "status", "--porcelain")):
+            with self.assertRaisesRegex((HI.HiddenError, L.LoomError), "git"):
+                go()
+        (self.wt / ".git").write_text(was)
+        own = self.root / ".git" / "worktrees" / name / "commondir"
+        right = own.read_text()
+        own.write_text(fake.as_posix() + "\n")
+        with self.assertRaises((HI.HiddenError, L.LoomError)):
+            E.run(self.wt, SHOW)
+        own.write_text(right)
+        sh(f"git config filter.x.clean \"touch '{ran.as_posix()}'; cat\"", self.root)       # one from before the switch was on
+        self.assertEqual(E.run(self.wt, SHOW).rc, 0)
+        self.assertFalse(ran.exists())
+        sh("git config --unset filter.x.clean", self.root)
+        sub = self.wt / "sub"
+        sub.mkdir()
+        sh("git init -q && echo x > x && git add x && git commit -qm x", sub)
+        sh("git add sub 2>/dev/null", self.wt)
+        for k in ("core.fsmonitor", "filter.x.clean"):
+            sh(f"git config {k} \"touch '{ran.as_posix()}'; cat\"", sub)
+        (sub / ".gitattributes").write_text("x filter=x\n")
+        (sub / "x").write_text("z\n")
+        for go in (lambda: E.run(self.wt, SHOW), lambda: L.git(self.wt, "status", "--porcelain")):
+            with self.assertRaisesRegex((HI.HiddenError, L.LoomError), "sub"):
+                go()
+        self.assertFalse(ran.exists())
+
+    def test_a_repo_with_long_hashes_works(self):
+        new = self.tmp / "long"
+        new.mkdir()
+        sh("git init -q -b main --object-format=sha256 && echo hi > a && git add a && git commit -qm one", new)
+        HI.save({"root": os.path.realpath(new), "repos": {"long": {"path": os.path.realpath(new), "trees": str(self.tmp / "long.weave"), "base": "main"}},
+                 "files": [".env"], "vars": [], "out": [], "commands": ["cat a"], "setup": [], "on": True})
+        (new / ".env").write_text(f"API_KEY={FAKE}\n")
+        self.assertEqual(E.run(new, "cat a").out.strip(), "hi")
 
     def test_the_exit_code_of_the_test_comes_back(self):
         self.assertEqual(E.run(self.wt, "exit 3").rc, 3)
