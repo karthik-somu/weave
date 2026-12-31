@@ -50,7 +50,7 @@ class Case(unittest.TestCase):
         """A Helper paired through a folder, with what it last said."""
         code = mail.new_code()
         place = self.tmp / f"mail-{name}"
-        place.mkdir()
+        place.mkdir(exist_ok=True)
         mail.save(outpost.paired_file(), {**outpost.paired(), name: {"code": code, "way": "folder", "place": str(place), "at": time.time()}})
         self.loom.cfg["machine"][name] = {"helper": True, **({"os": os_} if os_ else {})}
         if heard:
@@ -161,6 +161,16 @@ class BusyOrOff(Case):
         self.assertIn("alpha", a.why)
         self.assertIn("off", a.why)
         self.assertFalse(a.wait)
+        self.paired("alpha", busy="runs `make test`")     # on again, and busy
+        self.ran("alpha", 100)
+        self.ran("beta", 240)                             # waiting ends at 200: not a fifth sooner than 240
+        a = self.choose()
+        self.assertEqual(("beta", False), (a.computer, a.wait))
+        self.assertIn("alpha is busy", a.why)
+        self.ran("beta", 20, kind="setup")                # with the copy it is 260 there
+        a = self.choose()
+        self.assertEqual(("alpha", True), (a.computer, a.wait))
+        self.assertIn("sooner", a.why)
 
     def test_busy_next_one_or_wait(self):
         self.paired("alpha", busy="runs `make test`")
