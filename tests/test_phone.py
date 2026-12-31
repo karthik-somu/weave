@@ -427,7 +427,8 @@ class PhoneTests(unittest.TestCase):
                 self.assertEqual({oct(m) for m in modes[i]}, {"0o600"}, "a file that gets the token was open to others before")
             self.assertEqual(self.phone.send(USER, "from the file", address=telegram.address), "")
         with self.subTest("a file that was open to others is private again"):
-            kept.chmod(0o644)
+            for p in self.holders():
+                p.chmod(0o644)
             self.set_up(telegram)
             (kept,) = self.holders()
             self.assertPrivate(kept)
