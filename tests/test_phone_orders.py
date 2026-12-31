@@ -587,6 +587,69 @@ class PhoneOrderTests(RunCase):
         self.take(telegram)
         self.assertEqual(len(self.record()), 2)
 
+    def test_a_title_is_not_taken_for_a_question(self):
+        telegram = self.telegram()
+        self.linked(telegram)
+        one = self.ask("auth/01", "Keep the old name?")
+        title = self.lm().ticket("auth/01").title
+
+        def reply(text: str) -> None:
+            self.take(telegram, "Rename it", reply_to_message={**self.told("auth/01"), "text": text})
+
+        for text in (f"proj: stopped — Clean up; question #{one}", f"proj: stopped — Clean up; question #{one} — another title",
+                     f"proj: stopped — See question #{one}", f"proj: question #{one} — {title}; question #{one + 50} — Another"):
+            with self.subTest(text):
+                telegram.sent.clear()
+                reply(text)
+                self.assertEqual(self.answers("auth/01"), [])
+                self.assertRegex(telegram.sent[0]["text"], rf"#{one}\b")        # weave asks which
+        for text in ("proj: question #{n} — Fix question #99", f"proj: finished — Pay; other: stopped; proj: question #{{n}} — {title}",
+                     f"proj: stopped — Pay; question #{{n}} — {title[:4]}…; finished"):
+            with self.subTest(text):
+                had, n = len(self.answers("auth/01")), self.number("auth/01")
+                reply(text.format(n=n))
+                self.assertEqual(self.answers("auth/01")[had:], ["Asked: Keep the old name?\n\nRename it"])
+            self.ask("auth/01", "Keep the old name?")
+
+    def test_a_break_around_the_record(self):
+        telegram = self.telegram()
+        self.linked(telegram)
+        self.ask("auth/01", "Which name?")
+        cases = {"status": ("status", {}, "status", True), "too old": ("pause", {"date": int(time.time()) - 2 * DAY}, "pause", False),
+                 "none named": ("Rename it", {}, "answer", False), "not waiting": ("#999 Yes", {}, "answer", False), "not paused": ("resume", {}, "resume", False)}
+        for when in ("before", "after"):
+            for name, (text, how, order, taken) in cases.items():
+                with self.subTest(name, when=when):
+                    seen = len(self.record())
+                    telegram.sent.clear()
+                    telegram.write(text, **how)
+                    p = self.step(telegram, "phone-order", when)
+                    out = p.communicate(timeout=120)[0]
+                    self.assertEqual(p.returncode, 9, out)
+                    self.take(telegram)
+                    self.take(telegram)
+                    self.assertEqual(self.record()[seen:], [(order, taken)])
+                    self.assertEqual(len(telegram.sent), 1)
+            with self.subTest("somebody else's, with one of the user's after it", when=when):
+                seen = len(self.record())
+                telegram.write("pause", user=STRANGER)
+                telegram.write("status")
+                p = self.step(telegram, "phone-order", when)
+                out = p.communicate(timeout=120)[0]
+                self.assertEqual(p.returncode, 9, out)
+                self.take(telegram)
+                self.take(telegram)
+                self.assertEqual(sorted(self.record()[seen:]), [("pause", False), ("status", True)])
+            with self.subTest("only somebody else's", when=when):
+                seen = len(self.record())
+                telegram.write("pause", user=STRANGER)
+                p = self.step(telegram, "phone-order", when)
+                out = p.communicate(timeout=120)[0]
+                self.assertEqual(p.returncode, 9, out)
+                self.take(telegram)
+                self.take(telegram)
+                self.assertEqual(self.record()[seen:], [("pause", False)])
+
     def test_numbers_that_cannot_be_read(self):
         telegram = self.telegram()
         self.linked(telegram)

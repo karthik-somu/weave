@@ -11,7 +11,7 @@ Whoever changes this keeps to the following:
 - There are four orders and no fifth. What a message says is stored as an answer's text, and never becomes a command, an argument or a path.
 - Each message counts once. Before an order changes anything, `orders.json` says that its message is dealt with and what is about to
   happen (`doing`). A step that breaks off leaves that there, and the next one compares it with the record: it does what is missing, or
-  only writes down that it was done.
+  only writes down that it was done. Once `doing` holds what came of the order (`why` and `say`), the order itself isn't tried again.
 - `orders.json` and `numbers.json` lie beside the bot's token, outside of every project. The account's number is there and nowhere else: not
   in an event, a printed line or an error.
 - One program at a time reads the bot's messages: while a linking waits for its code, `take` leaves them where they are.
@@ -41,7 +41,7 @@ FRESH = 5 * DAY                             # after a week without news Telegram
 FROM_PHONE = "asked from the phone"         # the reason of a pause and of a resume, by which a broken-off one is found again
 WORD = re.compile(r"/?(pause|resume|status)(?:@\w+)?", re.I)
 NUMBERED = re.compile(r"#?([0-9]{1,9})(?:\s*:|\s|$)\s*(.*)", re.S)
-ASKED = re.compile(r"question #([0-9]{1,9})\b")
+ASKED = re.compile(r"(?:.*: )?question #([0-9]{1,9})")       # one piece of news up to its title, as news.py writes it
 
 
 class _Busy(Exception):
@@ -72,8 +72,8 @@ def _load() -> dict:
     d = d if isinstance(d, dict) else {}
     bot = phone._bot(phone._state())
     if not bot or d.get("bot") != bot:
-        d = {"doing": d.get("doing") or {}}
-    return {"account": None, "last": 0, "at": 0, "seen": {}, "kept": [], "doing": {}, **d, "bot": bot}
+        d = {k: d.get(k) or {} for k in ("doing", "others")}
+    return {"account": None, "last": 0, "at": 0, "seen": {}, "kept": [], "doing": {}, "others": {}, **d, "bot": bot}
 
 
 def _save(st: dict, now: float) -> None:
@@ -122,22 +122,42 @@ def _text(message: dict) -> str:
     return x.encode("utf-8", "replace").decode("utf-8").strip() if isinstance(x, str) else ""
 
 
-def _replied_to(message: dict) -> int | None:
-    """The question in the bot's message that this one replies to, when it names exactly one. A title comes after a dash, and may hold anything."""
+def _replied_to(message: dict, title) -> int | None:
+    """The question in the bot's message that this one replies to, when it names exactly one. A title comes after a dash and may hold
+    anything, also what looks like the next piece of news. So a question that comes after a dash counts only with its own title behind it."""
     to = message.get("reply_to_message")
     if not isinstance(to, dict) or not isinstance(who := to.get("from"), dict) or who.get("is_bot") is not True:
         return None
-    text = _text(to)
-    found = list(ASKED.finditer(text))
-    return int(found[0][1]) if len(found) == 1 and " — " not in text[:found[0].start()] else None
+    text, at, found = _text(to), 0, []
+    for piece in text.split("; "):
+        head = piece.partition(" — ")[0]
+        if m := ASKED.fullmatch(head):
+            found.append((int(m[1]), at, at + len(head)))
+        at += len(piece) + 2
+    if len(found) != 1:
+        return None
+    n, start, end = found[0]
+    return n if " — " not in text[:start] or title is None or _has_title(text[end:], title(n)) else None
 
 
-def _meant(message: dict) -> tuple[str, int | None, str]:
-    """(order, number of the question, the answer's text)"""
+def _has_title(rest: str, title: str) -> bool:
+    """Whether the news goes on with this title, whole or cut short."""
+    if not title or not rest.startswith(" — "):
+        return False
+    shown = rest[3:]
+    if shown.startswith(title) and shown[len(title):][:2] in ("", "; "):
+        return True
+    cut, dots, _ = shown.partition("…")
+    return bool(dots) and len(cut) >= 3 and title.startswith(cut)
+
+
+def _meant(message: dict, title=None) -> tuple[str, int | None, str]:
+    """(order, number of the question, the answer's text). `title` gives a waiting question's title by its number; without it a reply is
+    taken at its word, which is enough to tell an order from other texts."""
     text = _text(message)
     if m := WORD.fullmatch(text):
         return m[1].lower(), None, ""
-    if n := _replied_to(message):
+    if n := _replied_to(message, title):
         return "answer", n, text
     if m := NUMBERED.fullmatch(text):
         return "answer", int(m[1]), m[2]
@@ -202,6 +222,14 @@ def _known(loom) -> dict[int, dict]:
 def questions(loom) -> dict[int, str]:
     """{number: Ticket id as loom.mark gives it}"""
     return {n: q["ticket"] for n, q in _known(loom).items()}
+
+
+def _title(top, number: int) -> str:
+    """The title of the Ticket whose question has this number, on one line as news.py writes it. "" when none waits."""
+    if not (q := _known(top).get(number)):
+        return ""
+    rec, tid = top.whose(q["ticket"])
+    return " ".join(rec.ticket(tid).title.splitlines()).strip()
 
 
 # ---------------------------------------------------------------- linking the user's account
@@ -294,7 +322,7 @@ def _which(waiting) -> str:
             f"Waiting: {_many(waiting)}")
 
 
-def _status(top) -> str:
+def _status_text(top) -> str:
     """Counts and numbers only: Telegram can read it."""
     recs = top.every_record()
     states = [t.state for r in recs for t in r.tickets().values() if t.state != "CANCELLED"]
@@ -308,6 +336,10 @@ def _status(top) -> str:
 def _since(top, d: dict, *kinds: str) -> list[dict]:
     """The events of these kinds since the order was begun."""
     return [e.get("data") or {} for e in top.events()[0][d["base"]:] if e.get("ev") in kinds]
+
+
+def _status(top, api, d: dict, late: bool) -> tuple[str, str]:
+    return ("older than a day", "") if late else ("", _status_text(top))
 
 
 def _pause(top, api, d: dict, late: bool) -> tuple[str, str]:
@@ -372,17 +404,30 @@ def _finish(top, api, st: dict, now: float, tell) -> None:
     """Carry out the order that `doing` holds for this project, put it on record and tell the user."""
     root = str(top.root)
     d = st["doing"][root]
-    late = now - d["date"] > DAY
-    try:
-        why, say = {"pause": _pause, "resume": _resume, "answer": _answer}[d["order"]](top, api, d, late)
-    except api.LoomError as exc:                # its words may quote a file or a question, so Telegram doesn't get them
-        why, say = f"it didn't work: {exc}", "That didn't work. Look at it on the computer."
+    if "why" not in d:                          # else a step got this far and broke off: what came of it stays, whatever has changed since
+        try:
+            d["why"], d["say"] = {"pause": _pause, "resume": _resume, "answer": _answer, "status": _status}[d["order"]](top, api, d, now - d["date"] > DAY)
+        except api.LoomError as exc:            # its words may quote a file or a question, so Telegram doesn't get them
+            d["why"], d["say"] = f"it didn't work: {exc}", "That didn't work. Look at it on the computer."
+        _save(st, now)
     if not any(e.get("key") == d["key"] for e in _since(top, d, "phone-order")):
-        _record(top, d["order"], why, key=d["key"], **({"question": d["number"]} if d["order"] == "answer" else {}))
+        _record(top, d["order"], d["why"], key=d["key"], **({"question": d["number"]} if "number" in d else {}))
     del st["doing"][root]
     _save(st, now)
-    if say:
-        tell(say)
+    if d["say"]:
+        tell(d["say"])
+
+
+def _record_others(top, st: dict, now: float) -> None:
+    """Put on record what others wrote to the bot: together, so that nobody can fill the record that way."""
+    if not (o := st["others"].get(str(top.root))):
+        return
+    had = [e.get("order") for e in _since(top, o, "phone-order") if e.get("key") == o["key"]]
+    for order, n in o["orders"].items():
+        if order not in had:
+            _record(top, order, "not typed by the linked account in its private chat", key=o["key"], count=n)
+    del st["others"][str(top.root)]
+    _save(st, now)
 
 
 def _record(top, order: str, why: str, **more) -> None:
@@ -391,35 +436,31 @@ def _record(top, order: str, why: str, **more) -> None:
 
 def _one(top, api, st: dict, number: int, message: dict, now: float, tell) -> None:
     """One message of the linked account."""
-    order, n, text = _meant(message)
+    order, n, text = _meant(message, lambda number: _title(top, number))
     date = message.get("date")
     old = not _is_number(date) or abs(now - date) > DAY         # far in the future: one of the clocks is wrong, so its age isn't known
     waiting = _known(top) if order == "answer" and not old else {}
+    d = {"order": order, "key": secrets.token_hex(6), "date": date, "base": len(top.events()[0]), "again": True}
+    why = say = ""
     if old:
         why, say = "older than a day", "That came more than a day ago, so nothing was done. Send it again if it still holds."
-    elif order == "status":
-        why, say = "", _status(top)
     elif order == "answer" and n is None:
         why, say = "no question named", _which(waiting) if text else "weave reads only text."
     elif order == "answer" and n not in waiting:
         why, say = "not waiting", f"No question #{n} is waiting.\n{_which(waiting)}"
     elif order == "answer" and not text:
         why, say = "no answer", f"There is no answer after the number. Such as: #{n} your answer"
-    else:
-        d = {"order": order, "key": secrets.token_hex(6), "date": date, "base": len(top.events()[0]), "again": True}
-        if order == "answer":
-            rec, tid = top.whose(waiting[n]["ticket"])
-            d.update(number=n, text=text, question=waiting[n], had=[p.name for p in rec.records("checkpoints", rec.ticket(tid))])
-        root = str(top.root)
-        st["doing"][root] = d
-        _dealt_with(st, number, now)
-        _save(st, now)                          # from here on the message counts, and only once
-        st["doing"][root] = {**d, "again": False}
-        return _finish(top, api, st, now, tell)
+    elif order == "answer":
+        rec, tid = top.whose(waiting[n]["ticket"])
+        d.update(number=n, text=text, question=waiting[n], had=[p.name for p in rec.records("checkpoints", rec.ticket(tid))])
+    if why:                                     # nothing is left to do but to say so
+        d.update(why=why, say=say)
+    root = str(top.root)
+    st["doing"][root] = d
     _dealt_with(st, number, now)
-    _save(st, now)
-    _record(top, order, why)
-    tell(say)
+    _save(st, now)                              # from here on the message counts, and only once
+    st["doing"][root] = {**d, "again": False}
+    _finish(top, api, st, now, tell)
 
 
 def take(loom, api, address: str = phone.ADDRESS, now=time.time) -> str:
@@ -446,7 +487,7 @@ def _take(top, api, address: str, now) -> str:
         return "no account is linked"
     if str(top.root) in st["doing"]:
         _finish(top, api, st, now(), tell)
-    others: dict[str, int] = {}
+    _record_others(top, st, now())
     why, got = "", st["kept"]
     for page in range(PAGES + 1):               # first what a linking left for this
         if page:
@@ -460,13 +501,13 @@ def _take(top, api, address: str, now) -> str:
                 continue
             _dealt_with(st, i, now())
             if isinstance(m := u.get("message"), dict):
+                o = st["others"].setdefault(str(top.root), {"key": secrets.token_hex(6), "base": len(top.events()[0]), "orders": {}})
                 order = _meant(m)[0]
-                others[order] = others.get(order, 0) + 1
+                o["orders"][order] = o["orders"].get(order, 0) + 1
+        if got:                                 # before the next read, which lets Telegram forget these
+            st["kept"] = []
+            _save(st, now())
         if page and len(got) < PAGE:
             break
-    for order, n in others.items():             # together, so that nobody can fill the record by writing to the bot
-        _record(top, order, "not typed by the linked account in its private chat", count=n)
-    if st["kept"] or others:
-        st["kept"] = []
-        _save(st, now())
+    _record_others(top, st, now())
     return why
