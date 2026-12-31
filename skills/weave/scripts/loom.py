@@ -983,6 +983,11 @@ class Loom:
     @property
     def machines(self) -> dict[str, MA.Machine]:
         ms = MA.load(self.cfg)
+        if not ms:
+            return {}
+        here = limits.sessions()
+        main = ms[MA.MAIN]
+        main.cap = min(main.cap, here) if main.cap_set else here
         for m in ms.values():
             if m.helper:
                 if m.name not in self._posts:
@@ -994,7 +999,7 @@ class Loom:
         ms = {n: m for n, m in ms.items() if m.main or m.helper}
         if len(ms) < 2:
             return {}
-        ms[MA.MAIN].cap = self.queue.slots
+        main.cap = min(main.cap, self.queue.slots)
         return ms
 
     def forget_config(self) -> None:
@@ -1017,6 +1022,49 @@ class Loom:
         """Sessions loom believes are running, with their Machine: what each Machine's `cap` counts."""
         return self.working_here(skip) + [dict(x, ticket=r.mark(x["ticket"])) for r in self.others() for x in r.working_here()]
 
+    def sessions_here(self, skip: tuple[str, str] = ("", "")) -> int:
+        """Sessions currently running on this computer (builds, reviewers, provers), across the Hub."""
+        return self._sessions_here_one(skip) + sum(r._sessions_here_one() for r in self.others())
+
+    def _sessions_here_one(self, skip: tuple[str, str] = ("", "")) -> int:
+        n = 0
+        for t in self.tickets().values():
+            c = self.claim(t.id)
+            if (t.state == "IN_PROGRESS" or self.claim_live(c)) and t.id != skip[0]:
+                if ((c or {}).get("machine") or MA.MAIN) == MA.MAIN:
+                    n += 1
+            elif t.state == "AWAITING_VERIFICATION":
+                rnd = self.round(t) if self.round_path(t).exists() else {}
+                for role, done in (("reviewer", "review"), ("prover", "proof")):
+                    s = session_of(self, t, role)
+                    at = s.get("dispatched") or s.get("started", "")
+                    if at and not s.get("collected") and not rnd.get(done) and at >= rnd.get("at", "") and (t.id, role) != skip \
+                            and (now() - parse_iso(at)).total_seconds() < 60 * self.c("run", "session_timeout", 240) \
+                            and (s.get("machine") or MA.MAIN) == MA.MAIN:
+                        n += 1
+        return n
+
+    def slot_limit(self, in_flight: int, here_busy: int, has_machines: bool) -> tuple[int, str]:
+        """(how many more Tickets may start, why none can when <= 0). Lower of project concurrency, run builds and computer limit wins."""
+        conc = self.c("run", "concurrency", 3)
+        caps: list[tuple[int, int, str]] = [(conc - in_flight, conc, f"[run] concurrency ({conc})")]
+        if self.queue is not None:
+            b = self.queue.slots
+            caps.append((b - in_flight, b, f"this run's builds limit ({b})"))
+        if not has_machines:
+            comp = limits.sessions()
+            caps.append((comp - here_busy, comp, f"this computer's limit ({comp} Session{'' if comp == 1 else 's'} at once; `loom limits`)"))
+        left = min(x[0] for x in caps)
+        if left > 0:
+            return left, ""
+        hit = [x for x in caps if x[0] <= 0]
+        tight = min(x[0] for x in hit)
+        best = [x for x in hit if x[0] == tight]
+        if len(best) > 1:
+            low = min(x[1] for x in best)
+            best = [x for x in best if x[1] == low]
+        return left, " and ".join(x[2] for x in best)
+
     def working_here(self, skip: tuple[str, str] = ("", "")) -> list[dict]:
         out = []
         for t in self.tickets().values():
@@ -1028,7 +1076,7 @@ class Loom:
                 rnd = self.round(t) if self.round_path(t).exists() else {}
                 for role, done in (("reviewer", "review"), ("prover", "proof")):
                     s = session_of(self, t, role)
-                    at = s.get("dispatched", "")
+                    at = s.get("dispatched") or s.get("started", "")
                     if at and not s.get("collected") and not rnd.get(done) and at >= rnd.get("at", "") and (t.id, role) != skip \
                             and (now() - parse_iso(at)).total_seconds() < 60 * self.c("run", "session_timeout", 240):
                         out.append({"ticket": t.id, "role": role, "machine": s.get("machine") or MA.MAIN})
@@ -2155,13 +2203,14 @@ class Loom:
         tix = tix if tix is not None else self.snapshot()["tickets"]
         busy = [t for t in tix.values() if t["state"] == "IN_PROGRESS" or t["claim_live"]]
         elsewhere = self.busy_elsewhere()
-        slots = (self.c("run", "concurrency", 3) if self.only is None else self.queue.slots) \
-            - len(busy) - len(elsewhere)
+        ms = self.machines
+        in_flight = len(busy) + len(elsewhere)
+        here_busy = self.sessions_here() if not ms else 0
+        slots, limit_why = self.slot_limit(in_flight, here_busy, bool(ms))
         fixing = U.fixing(tix)
         rest = U.behind(tix, fixing) if fixing else set()
         taken = [o for t in busy for o in t["owns"]]
         stacks: dict[str, dict | None] = {}
-        ms = self.machines
         given: dict[str, int] = {}
         screens: set[str] = set()
         self.waiting, self.held = {}, {}
@@ -2182,7 +2231,7 @@ class Loom:
             on = self.machine_of(c or {}) if ms else None
             if (x := r.stack_of({"id": t.id, "repo": "", "owns": t.owns}, on)):
                 up.append((on.name if on else MA.MAIN, x))
-        out = []
+        out, blocked_by_limit = [], []
         order = sorted(tix.values(), key=lambda t: ({"REWORK": 0, "PAUSED": 1, "READY": 2}.get(t["state"], 9), turn.rank(t), t["id"]))
         if self.only is not None:
             order = [tix[i] for i in self.only if i in tix]
@@ -2195,11 +2244,12 @@ class Loom:
             if t["id"] in yours:
                 self.held[t["id"]] = yours[t["id"]]
                 continue
-            if slots <= 0:
-                continue
             if any(tix.get(d, {}).get("state") != "INTEGRATED" for d in t["deps"]):
                 continue
             if owns_overlap(t["owns"], taken):
+                continue
+            if slots <= 0:
+                blocked_by_limit.append(t["id"])
                 continue
             if (why := self.no_screen(t)):
                 self.waiting[t["id"]] = why
@@ -2224,6 +2274,9 @@ class Loom:
             if mine:
                 up.append((where, mine))
             slots -= 1
+        if not out and blocked_by_limit and limit_why:
+            for tid in blocked_by_limit:
+                self.waiting[tid] = limit_why
         return out
 
     def next_steps(self, tix: dict, feats: list[dict], mp: dict | None = None, prog: dict | None = None) -> list[str]:
@@ -4947,6 +5000,9 @@ def plan_dispatch(loom: Loom, t: Ticket, role: str, avoid: tuple[str, str] = (""
         if worker and MA.LOOK in t.needs and role == "implementer":
             d.notes.append(f"{worker.name} runs {t.id}; open Screen Sharing to {worker.name} to watch")
         return d
+    here, cap = loom.sessions_here(skip=(t.id, role)), limits.sessions()
+    if here >= cap:
+        raise LoomError(f"{t.id}: its {role} waits: this computer's limit ({cap} Session{'' if cap == 1 else 's'} at once; `loom limits`)")
     ch = loom.choose(t, role, avoid)
     if loom.queue is not None:       # nobody is there: a Session that runs to its end by itself (ADR-0038)
         if not ch.profile:
@@ -7639,6 +7695,8 @@ def inspect_proof(loom: Loom, a) -> None:
             raise LoomError(f"machine checks must pass first: loom inspect {t.id}")
         if a.brief:
             loom.refuse_new_session()   # a Prover brief starts a Session too
+            d = plan_dispatch(loom, t, "prover", loom.dispatched(t) if loom.dispatched(t)[0] else
+                              (loom.harness, loom.model_for(t.tier)))
             if "proof_start" not in rnd or "proof" in rnd:  # a fresh Prover (or a redo the user asked for)
                 rnd.pop("proof", None)
                 dispatches = sum(1 for e in loom.events()[0] if e.get("ev") == "prover" and e.get("ticket") == t.id)
@@ -7647,8 +7705,6 @@ def inspect_proof(loom: Loom, a) -> None:
                 loom.save_round(t, rnd)
                 loom.event("prover", t.id, agent_id=rnd["prover"])
                 loom.rebuild(promote=False)
-            d = plan_dispatch(loom, t, "prover", loom.dispatched(t) if loom.dispatched(t)[0] else
-                              (loom.harness, loom.model_for(t.tier)))
             ready = make_ready(loom, t, d, wt, prover_brief(loom, t, wt, rnd["prover"], d)) if d.machine else ""
             loom.event("dispatch", t.id, role="prover", agent_id=rnd["prover"], harness=d.harness, model=d.model,
                        route=d.route, **d.where())
@@ -7720,6 +7776,8 @@ def inspect_feature(loom: Loom, a) -> None:
             loom.refuse_new_session()   # the journey Prover is a Session too
             if not journey:
                 raise LoomError(f"'{slug}' has no journey (**Journey:** in its {CH.spec(loom, slug).name})")
+            if (here := loom.sessions_here()) >= (cap := limits.sessions()):
+                raise LoomError(f"'{slug}': its journey Prover waits: this computer's limit ({cap} Session{'' if cap == 1 else 's'} at once; `loom limits`)")
             iw = iws[jr.name][1]
             if "journey_start" not in rec:
                 rec["journey_start"] = git(iw, "rev-parse", "HEAD")

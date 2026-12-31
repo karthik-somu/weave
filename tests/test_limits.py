@@ -15,6 +15,8 @@ from unittest import mock
 
 import quick
 from quick import RUN_LOOM, home, system
+from test_loom import L, LoomTestCase
+from test_treadle import QueueCase
 
 SCRIPTS = Path(system.__file__).parent
 
@@ -219,6 +221,113 @@ class SuiteTurnTests(unittest.TestCase):
                 with limits.suite_turn(wait=True, what="next-proj", say=said.append) as got:
                     self.assertTrue(got)
             self.assertEqual(said, [])                     # acquired right away, no wait message
+
+
+class SessionLimitDispatchTests(LoomTestCase):
+    def set_limit(self, n: int | str) -> None:
+        self.loom("limits", "--sessions", str(n))
+
+    def test_lower_of_concurrency_and_computer_limit_wins_and_says_which(self):
+        self.set_config("concurrency = 3", "concurrency = 3")
+        self.ticket("ui", 1, "A", owns="src/a.py")
+        self.ticket("ui", 2, "B", owns="src/b.py")
+        self.ticket("ui", 3, "C", owns="src/c.py")
+        self.loom("thread", "ui", "--approve")
+
+        # computer limit (1) < [run] concurrency (3)
+        self.set_limit(1)
+        front = [l.split("\t")[0] for l in self.loom("shuttle", "--frontier").splitlines() if "\t" in l]
+        self.assertEqual(front, ["ui/01"])
+        self.loom("shuttle", "ui/01")
+        out = self.loom("shuttle", "--frontier")
+        self.assertIn("ui/02 waits", out)
+        self.assertIn("this computer's limit", out)
+        err = self.loom("shuttle", "ui/02", ok=False)
+        self.assertIn("this computer's limit", err)
+
+        # [run] concurrency (1) < computer limit (4)
+        self.set_limit(4)
+        self.set_config("concurrency = 3", "concurrency = 1")
+        out = self.loom("shuttle", "--frontier")
+        self.assertIn("ui/02 waits", out)
+        self.assertIn("[run] concurrency (1)", out)
+        err = self.loom("shuttle", "ui/02", ok=False)
+        self.assertIn("[run] concurrency (1)", err)
+
+    def test_reviewers_and_provers_count_toward_computer_limit(self):
+        self.set_limit(1)
+        self.ticket("ui", 1, "A", owns="src/a.py")
+        self.ticket("ui", 2, "B", owns="src/b.py")
+        self.loom("thread", "ui", "--approve")
+        self.loom("shuttle", "ui/01")
+        self.implement("ui/01", {"src/a.py": "a = 1\n"})
+        self.loom("inspect", "ui/01")
+
+        # Reviewer running on this computer uses the 1 Session slot
+        self.loom("inspect", "ui/01", "--brief")
+        out = self.loom("shuttle", "--frontier")
+        self.assertNotIn("ui/02\t", out)
+        self.assertIn("this computer's limit", out)
+        self.assertIn("this computer's limit", self.loom("shuttle", "ui/02", ok=False))
+
+        # Finish ui/01's review so a build can start, then Reviewer of ui/02 is blocked while build runs
+        self.loom("inspect", "ui/01", "--review", "pass")
+        self.loom("shuttle", "ui/02")
+        self.implement("ui/02", {"src/b.py": "b = 1\n"})
+        self.loom("inspect", "ui/02")
+        self.ticket("ui", 3, "C", owns="src/c.py")
+        self.loom("thread", "ui", "--approve")
+        self.loom("shuttle", "ui/03")
+        err = self.loom("inspect", "ui/02", "--brief", ok=False)
+        self.assertIn("this computer's limit", err)
+
+    def test_prover_brief_respects_computer_limit_without_mutating_round(self):
+        self.set_limit(1)
+        self.ticket("ui", 1, "A", owns="src/a.py")
+        p = self.repo / ".orchestrator/features/ui/issues/01-a.md"
+        p.write_text(p.read_text(encoding="utf-8") + "\n**Proof:** `true`\n", encoding="utf-8")
+        self.ticket("ui", 2, "B", owns="src/b.py")
+        self.loom("thread", "ui", "--approve")
+        self.loom("shuttle", "ui/01")
+        self.implement("ui/01", {"src/a.py": "a = 1\n"})
+        self.loom("inspect", "ui/01")
+        self.loom("shuttle", "ui/02")
+        err = self.loom("inspect", "ui/01", "--proof", "--brief", ok=False)
+        self.assertIn("this computer's limit", err)
+        # Round should not have recorded proof_start since dispatch was refused
+        lm = L.Loom(root=self.repo)
+        self.assertNotIn("proof_start", lm.round(lm.ticket("ui/01")))
+
+    def test_machine_main_cap_keeps_working_within_computer_limit(self):
+        cfg = self.repo / ".orchestrator" / "config.toml"
+        base = cfg.read_text(encoding="utf-8") + '\n[machine.mini]\ncap = 2\nharnesses = ["claude-code"]\n'
+        with mock.patch.dict(os.environ, home(self.base / "a home")):
+            self.set_limit(4)
+
+            cfg.write_text(base, encoding="utf-8")
+            self.assertEqual(L.Loom(root=self.repo).machines["main"].cap, 4)
+
+            cfg.write_text(base + "\n[machine.main]\ncap = 0\n", encoding="utf-8")
+            self.assertEqual(L.Loom(root=self.repo).machines["main"].cap, 0)
+
+            cfg.write_text(base + "\n[machine.main]\ncap = 1\n", encoding="utf-8")
+            self.assertEqual(L.Loom(root=self.repo).machines["main"].cap, 1)
+
+            self.set_limit(2)
+            cfg.write_text(base + "\n[machine.main]\ncap = 5\n", encoding="utf-8")
+            self.assertEqual(L.Loom(root=self.repo).machines["main"].cap, 2)
+
+
+class UnattendedLimitTests(QueueCase):
+    def test_builds_and_computer_limit_are_separate_limits(self):
+        self.plan("Login form", "Session cookie")
+        self.start()
+        self.loom("limits", "--sessions", "1")
+        (self.ctl / "does").write_text(json.dumps({"auth/01 implementer": "wait"}), encoding="utf-8")
+        out = self.loom("treadle", "--step")
+        self.assertEqual(sum(self.state(f"auth/0{n}")["state"] == "IN_PROGRESS" for n in (1, 2)), 1)
+        self.assertIn("this computer's limit", out)
+        (self.ctl / "go").touch()
 
 
 if __name__ == "__main__":
