@@ -27,7 +27,6 @@ import changes as CH
 import harness as H
 import hubs
 import machines as MA
-import motif
 import pulls
 import runtime
 import spool
@@ -137,8 +136,6 @@ class Turn:
         self.herdr = H.host_running("herdr")
         self.waits: dict[str, float] = {}       # what a later start can do by itself, and when (0: not known)
         self.needs: list[str] = []              # what holds work up until the user sees to it
-        self.late: dict[str, set[str]] = {}     # built Changes whose pull request couldn't be opened, for each record
-        self.looked: set[str] = set()           # records whose merged and rejected Changes were looked up in this start
         every = loom.every_record()
         self.records = [r for r in every if r is loom or not r.paused()]
         for r in every:
@@ -165,10 +162,6 @@ class Turn:
             self.say(f"{rec.mark(what)}: {str(exc).removeprefix(what + ': ')}")
             return ""
         return buf.getvalue()
-
-    def unopened(self, rec) -> set[str]:
-        """What the next Change of this repo waits for, though it is built (ADR-0045)."""
-        return self.late.get(rec.name, set())
 
     def queued(self, rec) -> dict:
         return {i: t for i, t in rec.tickets().items() if U.covers(rec, t)}
@@ -367,10 +360,7 @@ class Turn:
     def verify(self) -> bool:
         moved = False
         for rec in self.records:
-            stopped = CH.Log(rec, rec.tickets()).stopped
-            for i, t in self.queued(rec).items():
-                if t.change in stopped:
-                    continue
+            for i, t in CH.going(rec, self.queued(rec)).items():
                 if t.state == "VERIFIED":
                     moved |= self.merge(rec, t)
                 elif t.state == "AWAITING_VERIFICATION":
@@ -505,7 +495,6 @@ class Turn:
                 t = tix[i]
                 rests = bool(U.before(tix, i) & soft)
                 cands.append((turn.rank(t), (0 if t.get("fixes") else 2 if rests else 1), {"REWORK": 0, "PAUSED": 1}.get(t["state"], 2), -len(U.behind(tix, {i})), rec.name, i, rec))
-        told = set()
         for *_, i, rec in sorted(cands, key=lambda c: c[:-1]):
             t = rec.ticket(i)
             if t.state not in self.api.DISPATCHABLE:
@@ -513,9 +502,7 @@ class Turn:
             rec.only = [i]
             try:
                 if i not in rec.frontier():
-                    if (why := rec.held.get(t.change)) and rec.mark(t.change) not in told:
-                        told.add(rec.mark(t.change))
-                        self.say(f"{rec.mark(t.change)} waits: {why}")
+                    CH.say_held(self, rec, t)
                     continue
                 if why := beside(rec, t):
                     self.say(f"{rec.mark(i)} waits: {why}")
@@ -530,19 +517,9 @@ class Turn:
         moved = False
         for rec in self.records:
             names = {t.change for t in self.queued(rec).values()}
-            if names and rec.name not in self.looked:
-                self.looked.add(rec.name)
-                for x in self.look(rec, names):
-                    self.say(x)
-            s = rec.snapshot() if names else {}
-            for q in CH.questions(rec) if names else []:
-                if q not in self.needs:
-                    self.needs.append(q)
-            stopped = CH.Log(rec, rec.tickets()).stopped if names else {}
-            for f in CH.each(s.get("features", [])):
-                if f["slug"] not in names or not f["done"] or f["slug"] in stopped:
-                    continue
-                late = self.late.setdefault(rec.name, set())
+            CH.look(self, rec, names)
+            late = CH.late(self, rec)
+            for f in CH.finished(rec, names):
                 step = f.get("proof_step") or ""
                 if step.startswith("verify: re-run"):
                     late.add(f["slug"])          # its pull request opens after this
@@ -553,8 +530,7 @@ class Turn:
                     continue
                 late.add(f["slug"])
                 try:
-                    with rec.lock():
-                        news = motif.freshen(rec, f["slug"])
+                    news = CH.freshen(rec, f["slug"])
                     lines, waits, did = pulls.feature(rec, self.api, f, self.rules["pull_requests"])
                 except (pulls.PullError, self.api.LoomError) as exc:
                     self.say(f"{rec.mark(f['slug'])}: {exc}")
@@ -568,17 +544,8 @@ class Turn:
                     self.waits[waits] = 0
                 moved |= did
                 if did:
-                    self.looked.discard(rec.name)      # it may be merged now
+                    CH.look_again(self, rec)
         return moved
-
-    def look(self, rec, names: set[str]) -> list[str]:
-        """Changes merged or rejected on GitHub since the last start."""
-        lg = CH.Log(rec, rec.tickets())
-        near = names | {x for k in names for x in lg.below(k)}
-        if lg.pulls:
-            pulls.fetch(rec)
-        with rec.lock():
-            return CH.settle(rec, near, ask=self.rules["pull_requests"])
 
     def left(self) -> list:
         return [(rec, t) for rec in self.records for t in self.queued(rec).values() if t.state not in U.FINAL]

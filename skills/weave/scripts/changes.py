@@ -255,7 +255,7 @@ class Turn:
     def __init__(self, loom, tix: dict, want: str = ""):
         self.tix, self.groups = tix, groups(tix)
         self.log = lg = Log(loom, tix)
-        late = getattr(loom.queue, "unopened", lambda _: set())(loom)      # built, but the run couldn't open its pull request yet
+        late = _run(loom.queue)["late"].get(loom.name, set()) if loom.queue else set()     # built, but the run couldn't open its pull request yet
         self.late = {k for k in late if k in self.groups}
         self.open = [k for k, ts in self.groups.items() if not over(ts) or k in self.late]
         self.begun = sorted((k for k in self.open if any(t["state"] in STARTED or t["id"] in lg.ids for t in self.groups[k])), key=lambda k: lg.began.get(k, -1))
@@ -528,6 +528,72 @@ def first_text(loom, k: str, repo) -> str:
         return ""
     return (f"**Merge first:** {', then '.join(at for _, at in xs)}. This one builds on {'it' if len(xs) == 1 else 'them'}, so until then it also shows "
             f"{'its' if len(xs) == 1 else 'their'} changes. If GitHub shows a conflict after that merge, weave settles it at its next step (`/weave-run`).\n\n")
+
+
+# ---------------------------------------------------------------- one start of the Queue script (`turn` is treadle's)
+
+def _run(turn) -> dict:
+    """What this start of the script knows about Changes: built ones without their pull request, the records it looked at, what it said."""
+    try:
+        return turn.changes
+    except AttributeError:
+        out = {"late": {}, "looked": set(), "said": set()}
+        with contextlib.suppress(AttributeError):          # a test's stand-in takes none
+            turn.changes = out
+        return out
+
+
+def going(rec, queued: dict) -> dict:
+    """The queued Tickets whose Change hasn't stopped."""
+    stopped = Log(rec, rec.tickets()).stopped
+    return {i: t for i, t in queued.items() if t.change not in stopped}
+
+
+def late(turn, rec) -> set[str]:
+    """This record's built Changes whose pull request isn't open yet. The next one waits for them."""
+    return _run(turn)["late"].setdefault(rec.name, set())
+
+
+def look(turn, rec, names: set[str]) -> None:
+    """Once in a start: which Changes were merged or rejected on GitHub since the last one, and what stopped ones ask."""
+    if not names:
+        return
+    if rec.name not in _run(turn)["looked"]:
+        _run(turn)["looked"].add(rec.name)
+        lg = Log(rec, rec.tickets())
+        if lg.pulls:
+            pulls.fetch(rec)
+        with rec.lock():
+            for x in settle(rec, names | {x for k in names for x in lg.below(k)}, ask=turn.rules["pull_requests"]):
+                turn.say(x)
+    turn.needs += [q for q in questions(rec) if q not in turn.needs]
+
+
+def look_again(turn, rec) -> None:
+    """A pull request was opened or merged, so the next look isn't the same."""
+    _run(turn)["looked"].discard(rec.name)
+
+
+def finished(rec, names: set[str]) -> list[dict]:
+    """The finished Changes among these, as the snapshot has them."""
+    if not names:
+        return []
+    s, stopped = rec.snapshot(), Log(rec, rec.tickets()).stopped
+    return [f for f in each(s["features"]) if f["slug"] in names and f["done"] and f["slug"] not in stopped]
+
+
+def freshen(rec, k: str) -> list[str]:
+    import motif
+    with rec.lock():
+        return motif.freshen(rec, k)
+
+
+def say_held(turn, rec, t) -> None:
+    """Say once why a Change waits."""
+    k = rec.mark(t.change)
+    if (why := rec.held.get(t.change)) and k not in _run(turn)["said"]:
+        _run(turn)["said"].add(k)
+        turn.say(f"{k} waits: {why}")
 
 
 # ---------------------------------------------------------------- approved Tickets join a run that goes on

@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import sys
 import unittest
 
+from test_harness import fake_bin
 from test_loom import sh
 from test_pause_runtime import Case
-from test_treadle import PullCase, QueueCase
+import test_treadle
+from test_treadle import QueueCase
 
 import changes as CH  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import system  # noqa: E402
 import motif as M  # noqa: E402
 
 MAP = """# Weave map
@@ -410,7 +414,26 @@ class RunChangeTests(QueueCase):
         self.assertIn("no Unattended run goes on", self.loom("treadle", "--add", "auth", "--yes", ok=False))
 
 
-class PullChangeTests(PullCase):
+# test_treadle's stand-in for `gh`, which also says how each pull request ended
+OLD = '[{"url": p["url"], "baseRefName": p["base"]} for p in prs if p["head"] == opt("--head")]'
+GH = test_treadle.GH.replace(OLD, OLD.replace('"baseRefName": p["base"]', '"baseRefName": p["base"], "headRefOid": git("rev-parse", p["head"]).stdout.strip(), "state": p.get("state") or "OPEN"'))
+
+
+class PullChangeTests(QueueCase):
+    prs, merged, switch_on, minutes_pass = (getattr(test_treadle.PullTests, x) for x in ("prs", "merged", "switch_on", "minutes_pass"))
+
+    def setUp(self):
+        super().setUp()
+        self.assertNotEqual(GH, test_treadle.GH)
+        self.bare = self.base / "gh/acme/app.git"
+        self.bare.parent.mkdir(parents=True)
+        sh(f"git clone -q --bare . '{self.bare}'", self.repo)
+        ssh = fake_bin(self.bin, "fake-ssh", f'for x; do last="$x"; done; cd "{self.base}/gh" && eval "$last"')     # GitHub over ssh is a folder here
+        self.env["GIT_SSH_COMMAND"] = system.quote(ssh)
+        sh("git remote add origin git@github.com:acme/app.git", self.repo)
+        (self.ctl / "gh.py").write_text(GH)
+        fake_bin(self.bin, "gh", f'exec "{sys.executable}" "{self.ctl}/gh.py" "{self.ctl}" "{self.bare}" "$@"')
+
     def shared(self, *features):
         for f, n in features:
             self.ticket(f, n, f"Login {f} {n}", owns=f"src/login.py, src/{f}_{n}.py", verify=f"test -f src/login.py && test -f src/{f}_{n}.py")
