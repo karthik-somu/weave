@@ -241,7 +241,7 @@ class Step:
             except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, OSError, subprocess.SubprocessError) as exc:
                 self.failed(j, str(exc))
                 self.forget(j)
-        cap = limits.sessions()
+        cap = limits.sessions() - limits.elsewhere(limits.HELPER)
         for j in [x for x in self.jobs() if x["kind"] == "session" and x["phase"] == "got"]:
             active = [x for x in self.jobs() if x["kind"] == "session" and x["phase"] != "got"]
             if len(active) >= cap:
@@ -254,6 +254,7 @@ class Step:
             except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, OSError, subprocess.SubprocessError) as exc:
                 self.failed(j, str(exc))
                 self.forget(j)
+        limits.note(limits.HELPER, sum(1 for x in self.jobs() if x["kind"] == "session" and x["phase"] != "got"), 240)
 
     def failed(self, j: dict, why: str) -> None:
         self.say(f"{j['kind']} {j.get('ticket', '')}: {why}")

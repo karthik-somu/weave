@@ -24,6 +24,7 @@ from pathlib import Path
 import changes as CH
 import copies as C
 import draft
+import limits
 import rejoin as R
 import spool as S
 import spool_far as F
@@ -468,10 +469,11 @@ def tried(top, e: dict) -> dict[str, str]:
                 if k not in lg.merged and k not in lg.rejected and api.git(repo.path, "rev-parse", "--verify", "-q", f"refs/heads/weave/{k}", check=False):
                     merge(f"weave/{k}", f"weave/{k}")
             suite = rec.suite_of(repo)
-            for cmd in suite:
-                rc, said, _ = rec.sh(cmd, wt, repo)
-                if rc:
-                    raise SpoolError(f"with the work here joined in, `{cmd}` fails for '{loan['mark']}'. Nothing here was changed; it is still lent to {e['name']}:\n{said}")
+            with limits.suite_turn(what=f"{rec.repo_label(repo)} {loan['change']}") if suite else contextlib.nullcontext():
+                failed = next(((cmd, said) for cmd in suite for rc, said, _ in [rec.sh(cmd, wt, repo)] if rc), None)
+            if failed:
+                cmd, said = failed
+                raise SpoolError(f"with the work here joined in, `{cmd}` fails for '{loan['mark']}'. Nothing here was changed; it is still lent to {e['name']}:\n{said}")
             if not suite:
                 say(f"  {loan['mark']}: this project names no full test run ([verify] suite), so nothing was tested")
         finally:

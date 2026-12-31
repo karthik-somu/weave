@@ -4,12 +4,14 @@ Every computer has its own Session limit, suggested from its processors and memo
 runs take turns across every project on this computer.
 
   ~/.weave/limits.json        {"sessions": N}, when the user chose their own limit
+  ~/.weave/busy/<id>.json     how many Sessions one project, or this computer's Helper, has here now
   ~/.weave/locks/suite.lock   held while any project's full test suite runs on this computer
   ~/.weave/locks/suite.json   what holds that lock now, so another run can say what it waits for
 """
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -24,6 +26,7 @@ import system
 import textio as T
 
 MAX_SUGGESTED = 6
+HELPER = "helper"
 _local = threading.local()
 
 
@@ -48,12 +51,12 @@ def power() -> tuple[int, int | None]:
 
 
 def suggested(cpus: int | None = None, gb: int | None = None) -> int:
-    """max(1, min(cpus // 4, GB // 6, 6)). When memory can't be read, only the processors count."""
+    """One Session for every two processors and every 4 GB, 6 at most: mostly they wait for their model, and full test runs take turns."""
     if cpus is None:
         cpus, gb = power()
     if gb is None or gb <= 0:
-        return max(1, min(cpus // 4, MAX_SUGGESTED))
-    return max(1, min(cpus // 4, int(gb) // 6, MAX_SUGGESTED))
+        return max(1, min(cpus // 2, MAX_SUGGESTED))
+    return max(1, min(cpus // 2, int(gb) // 4, MAX_SUGGESTED))
 
 
 def _load() -> dict:
@@ -108,6 +111,42 @@ def set_sessions(value: int | None) -> int:
     d["sessions"] = value
     _save(d)
     return value
+
+
+def _busy(who: str) -> Path:
+    return Path.home() / ".weave" / "busy" / f"{hashlib.sha256(who.encode()).hexdigest()[:16]}.json"
+
+
+def note(who: str, n: int, minutes: float) -> None:
+    """What this project (its folder) or the Helper has running here, so that others on this computer count it. It lapses by itself:
+    a project nobody opens again must not hold a place for ever."""
+    p = _busy(who)
+    with contextlib.suppress(OSError):          # a count that can't be kept never stops the work
+        if not n:
+            p.unlink(missing_ok=True)
+            return
+        p.parent.mkdir(parents=True, exist_ok=True)
+        T.write(p, json.dumps({"root": who, "sessions": n, "until": time.time() + 60 * minutes}) + "\n")
+
+
+def elsewhere(who: str) -> int:
+    """Sessions on this computer that aren't this project's."""
+    n = 0
+    for f in (Path.home() / ".weave" / "busy").glob("*.json"):
+        with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+            d = T.load_json(f)
+            if d["root"] != who and d["until"] > time.time() and (d["root"] == HELPER or Path(d["root"]).is_dir()):
+                n += int(d["sessions"])
+    return n
+
+
+def full(who: str, here: int) -> str:
+    """Why no more can start here, or ''. `here` is this project's own number."""
+    cap, others = sessions(), elsewhere(who)
+    if here + others < cap:
+        return ""
+    return (f"this computer's limit ({cap} Session{'' if cap == 1 else 's'} at once"
+            + (f", {others} of them in other projects" if others else "") + "; `loom limits`)")
 
 
 def _holder_path() -> Path:

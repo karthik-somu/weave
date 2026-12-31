@@ -63,7 +63,7 @@ class LoomTestCase(unittest.TestCase):
         # Deterministic Harnesses and Hosts: only git and python on PATH, no Hosts probed, no catalogue fetched
         self.env.update(isolated_path(self.base), WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", WEAVE_FIBRE_OFFLINE="1", CODEX_HOME=str(Path(self.base) / "codex-home"))
         self.env.update(quick.home(self.base / "a home"))       # never the one of whoever runs the tests
-        (self.base / "a home").mkdir()
+        quick.roomy(self.base / "a home")
         quick.copy_of(self.repo, self.first_repo)
 
     def first_repo(self, repo: Path) -> None:

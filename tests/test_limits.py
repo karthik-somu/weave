@@ -33,8 +33,8 @@ class HardwareAndFormulaTests(unittest.TestCase):
 
     def test_power_handles_unreadable_memory(self):
         import limits
-        with mock.patch.object(os, "cpu_count", return_value=12), mock.patch.object(system, "memory", return_value=0):
-            self.assertEqual(limits.power(), (12, None))
+        with mock.patch.object(os, "cpu_count", return_value=6), mock.patch.object(system, "memory", return_value=0):
+            self.assertEqual(limits.power(), (6, None))
             self.assertEqual(limits.suggested(), 3)
 
     def test_suggested_formula_and_bounds(self):
@@ -43,19 +43,17 @@ class HardwareAndFormulaTests(unittest.TestCase):
             ((1, 2), 1),
             ((2, 4), 1),
             ((4, 6), 1),
-            ((8, 16), 2),
-            ((10, 16), 2),
-            ((11, 18), 2),
-            ((12, 24), 3),
-            ((16, 18), 3),
-            ((16, 32), 4),
-            ((16, 64), 4),
-            ((32, 64), 6),
+            ((4, 8), 2),
+            ((8, 8), 2),
+            ((8, 16), 4),
+            ((11, 18), 4),
+            ((12, 24), 6),
+            ((16, 18), 4),
             ((64, 128), 6),
             ((2, None), 1),
-            ((16, None), 4),
+            ((8, None), 4),
             ((32, None), 6),
-            ((16, 0), 4),
+            ((8, 0), 4),
         ]
         for (cpus, gb), want in cases:
             with self.subTest(cpus=cpus, gb=gb):
@@ -65,7 +63,7 @@ class HardwareAndFormulaTests(unittest.TestCase):
     def test_sessions_uses_user_setting_or_suggested(self):
         import limits
         with tempfile.TemporaryDirectory() as d:
-            with mock.patch.dict(os.environ, home(d)), mock.patch.object(limits, "power", return_value=(16, 32)):
+            with mock.patch.dict(os.environ, home(d)), mock.patch.object(limits, "power", return_value=(8, 32)):
                 self.assertEqual(limits.sessions(), 4)
                 p = Path(d) / ".weave" / "limits.json"
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -254,6 +252,24 @@ class SessionLimitDispatchTests(LoomTestCase):
         self.assertIn("[run] concurrency (1)", out)
         err = self.loom("shuttle", "ui/02", ok=False)
         self.assertIn("[run] concurrency (1)", err)
+
+    def test_sessions_of_another_project_and_of_a_helper_count_too(self):
+        self.ticket("alpha", 1, "One", "`src/one.py`")
+        self.loom("thread", "alpha", "--approve")
+        self.loom("limits", "--sessions", "2")
+        busy = Path(self.env["HOME"]) / ".weave" / "busy"
+        busy.mkdir(parents=True, exist_ok=True)
+        other = self.repo.parent / "other"
+        other.mkdir()
+        row = lambda **k: json.dumps({"root": str(other), "sessions": 2, "until": time.time() + 600, **k})
+        (busy / "aaaa.json").write_text(row())
+        out = self.loom("shuttle", "alpha/01", ok=False)
+        self.assertIn("2 of them in other projects", out)
+        self.assertIn("this computer's limit", self.loom("shuttle", "--frontier"))
+        (busy / "aaaa.json").write_text(row(until=time.time() - 1))         # a project nobody opened again holds nothing for ever
+        self.assertIn("alpha/01", self.loom("shuttle", "alpha/01"))
+        mine = [json.loads(f.read_text()) for f in busy.glob("*.json") if f.name != "aaaa.json"]
+        self.assertEqual([(Path(m["root"]).name, m["sessions"]) for m in mine], [(self.repo.name, 1)])
 
     def test_reviewers_and_provers_count_toward_computer_limit(self):
         self.set_limit(1)

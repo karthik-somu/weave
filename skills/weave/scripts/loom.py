@@ -986,7 +986,7 @@ class Loom:
         ms = MA.load(self.cfg)
         if not ms:
             return {}
-        here = limits.sessions()
+        here = max(0, limits.sessions() - limits.elsewhere(str(self.top.root)))
         main = ms[MA.MAIN]
         main.cap = min(main.cap, here) if main.cap_set else here
         for m in ms.values():
@@ -1027,25 +1027,11 @@ class Loom:
 
     def sessions_here(self, skip: tuple[str, str] = ("", "")) -> int:
         """Sessions currently running on this computer (builds, reviewers, provers), across the Hub."""
-        return self._sessions_here_one(skip) + sum(r._sessions_here_one() for r in self.others())
+        return sum(1 for x in self.working(skip) if x["machine"] == MA.MAIN)
 
-    def _sessions_here_one(self, skip: tuple[str, str] = ("", "")) -> int:
-        n = 0
-        for t in self.tickets().values():
-            c = self.claim(t.id)
-            if (t.state == "IN_PROGRESS" or self.claim_live(c)) and t.id != skip[0]:
-                if ((c or {}).get("machine") or MA.MAIN) == MA.MAIN:
-                    n += 1
-            elif t.state == "AWAITING_VERIFICATION":
-                rnd = self.round(t) if self.round_path(t).exists() else {}
-                for role, done in (("reviewer", "review"), ("prover", "proof")):
-                    s = session_of(self, t, role)
-                    at = s.get("dispatched") or s.get("started", "")
-                    if at and not s.get("collected") and not rnd.get(done) and at >= rnd.get("at", "") and (t.id, role) != skip \
-                            and (now() - parse_iso(at)).total_seconds() < 60 * self.c("run", "session_timeout", 240) \
-                            and (s.get("machine") or MA.MAIN) == MA.MAIN:
-                        n += 1
-        return n
+    def note_sessions(self) -> None:
+        """This project's number, for the others on this computer (`limits`)."""
+        limits.note(str(self.top.root), self.sessions_here(), self.c("run", "session_timeout", 240))
 
     def slot_limit(self, in_flight: int, here_busy: int, has_machines: bool) -> tuple[int, str]:
         """(how many more Tickets may start, why none can when <= 0). Lower of project concurrency, run builds and computer limit wins."""
@@ -1055,8 +1041,8 @@ class Loom:
             b = self.queue.slots
             caps.append((b - in_flight, b, f"this run's builds limit ({b})"))
         if not has_machines:
-            comp = limits.sessions()
-            caps.append((comp - here_busy, comp, f"this computer's limit ({comp} Session{'' if comp == 1 else 's'} at once; `loom limits`)"))
+            top, comp = str(self.top.root), limits.sessions()
+            caps.append((comp - here_busy - limits.elsewhere(top), comp, limits.full(top, here_busy)))
         left = min(x[0] for x in caps)
         if left > 0:
             return left, ""
@@ -5015,9 +5001,8 @@ def plan_dispatch(loom: Loom, t: Ticket, role: str, avoid: tuple[str, str] = (""
         if worker and MA.LOOK in t.needs and role == "implementer":
             d.notes.append(f"{worker.name} runs {t.id}; open Screen Sharing to {worker.name} to watch")
         return d
-    here, cap = loom.sessions_here(skip=(t.id, role)), limits.sessions()
-    if here >= cap:
-        raise LoomError(f"{t.id}: its {role} waits: this computer's limit ({cap} Session{'' if cap == 1 else 's'} at once; `loom limits`)")
+    if why := limits.full(str(loom.top.root), loom.sessions_here(skip=(t.id, role))):
+        raise LoomError(f"{t.id}: its {role} waits: {why}")
     ch = loom.choose(t, role, avoid)
     if loom.queue is not None:       # nobody is there: a Session that runs to its end by itself (ADR-0038)
         if not ch.profile:
@@ -7802,8 +7787,8 @@ def inspect_feature(loom: Loom, a) -> None:
             loom.refuse_new_session()   # the journey Prover is a Session too
             if not journey:
                 raise LoomError(f"'{slug}' has no journey (**Journey:** in its {CH.spec(loom, slug).name})")
-            if (here := loom.sessions_here()) >= (cap := limits.sessions()):
-                raise LoomError(f"'{slug}': its journey Prover waits: this computer's limit ({cap} Session{'' if cap == 1 else 's'} at once; `loom limits`)")
+            if why := limits.full(str(loom.top.root), loom.sessions_here()):
+                raise LoomError(f"'{slug}': its journey Prover waits: {why}")
             iw = iws[jr.name][1]
             if "journey_start" not in rec:
                 rec["journey_start"] = git(iw, "rev-parse", "HEAD")
@@ -9614,6 +9599,8 @@ def main(argv: list[str] | None = None) -> int:
             leads.guard(loom, args, area_now)
             sit_down(loom, args)
             COMMANDS[args.cmd](loom, args)
+            if loom.warped:
+                loom.note_sessions()
     except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
             mail.MailError, H.HarnessError, G.GuardError, limits.LimitsError, *T.BAD_FILE) as exc:
         if isinstance(exc, BrokenPipeError):     # `loom pattern | head`: nobody reads any more
