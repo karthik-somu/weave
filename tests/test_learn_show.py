@@ -5,14 +5,24 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 import quick
+import guard
+import learn
 import learn_show
+import loom as L
+import names
 import textio as T
+
+CONFIG = """# made up
+[harness.claude-code]
+models = { deep = "opus", standard = "sonnet", fast = "sonnet" }  # kept
+"""
 
 
 class Case(unittest.TestCase):
@@ -47,6 +57,25 @@ class Case(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             learn_show.command(loom, ["status", "learned"])
         return out.getvalue()
+
+    def project(self, *features: str) -> Path:
+        """A project with only what is read here."""
+        root = self.tmp / "project"
+        for slug in features:
+            (root / ".orchestrator" / "features" / slug).mkdir(parents=True)
+        (root / ".orchestrator").mkdir(parents=True, exist_ok=True)
+        T.write(root / ".orchestrator" / "config.toml", CONFIG)
+        T.write(root / ".orchestrator" / "events.jsonl", '{"ts": "2026-05-01T00:00:00Z", "ev": "warp", "ticket": null}\n')
+        os.chdir(root)
+        return root
+
+    def as_the_user(self) -> None:
+        """Without what marks a Session that works on a Ticket, which may be set where the tests run."""
+        for name in ("WEAVE_ROLE", "WEAVE_ROOT", guard.NOBODY):
+            os.environ.pop(name, None)
+
+    def files(self) -> dict[str, bytes]:
+        return {str(f.relative_to(self.tmp)): f.read_bytes() for f in self.tmp.rglob("*") if f.is_file()}
 
 
 class Numbers(Case):
@@ -87,6 +116,77 @@ class Numbers(Case):
         self.made(10, 10, model="gpt", agent="codex")   # another agent's model can't take the place of this one
         self.made(10, 0, model="sonnet")
         self.assertNotIn("Consider", self.shown())
+
+    def test_changes_nothing(self):
+        self.as_the_user()
+        root = self.project("shop")
+        self.made(10, 9, model="opus")
+        self.made(10, 5, model="sonnet")
+        loom = L.Loom(root=root)
+        self.shown(loom)                  # the first look writes weave's own numbers and lock files
+        before = self.files()
+        out = self.shown(loom)
+        self.assertEqual(before, self.files())
+        self.assertEqual(1, out.count("weave settings"))
+        self.assertIn("weave settings model claude-code sonnet opus", out)
+
+    def test_cost_against_estimate(self):
+        root = self.project("both", "no-cost", "no-estimate", "neither", "empty")
+        for slug, cost, estimate in (("both", 1.5, 1.0), ("no-cost", None, 1.0), ("no-estimate", 1.5, None), ("neither", None, None)):
+            self.made(2, 2, cost=cost, estimate=estimate, feature=learn.feature_key(root, slug))
+        self.made(1, 1, cost=1.0, estimate=1.0, feature=learn.feature_key(root, "half"))
+        out = self.shown(L.Loom(root=root))
+        self.assertIn("  both: cost $3.00, estimate $2.00", out)
+        self.assertIn("  no-cost: cost unknown, estimate $2.00", out)
+        self.assertIn("  no-estimate: cost $3.00, estimate unknown", out)
+        self.assertIn("  neither: cost unknown, estimate unknown", out)
+        self.assertNotIn("empty", out)
+
+    def test_cost_unknown_when_one_ticket_has_none(self):
+        root = self.project("part")
+        self.made(1, 1, cost=2.0, feature=learn.feature_key(root, "part"))
+        self.made(1, 1, feature=learn.feature_key(root, "part"))
+        self.assertIn("  part: cost unknown, estimate unknown", self.shown(L.Loom(root=root)))
+
+    def test_words_reach_it(self):
+        row = next(r for r in names.rows() if r.words == "status learned")
+        self.assertEqual("learn_show", row.module)
+        self.made(1, 1)
+        out = quick.sh(f"{quick.system.quote(sys.executable)} {quick.system.quote(L.LOOM_PATH)} status learned", self.tmp)
+        self.assertIn("opus (claude-code): 1 finished", out)
+
+    def test_nothing_yet(self):
+        self.assertEqual(1, len(self.shown().splitlines()))
+        self.assertIn("No numbers yet", self.shown())
+
+
+class UseAnotherModel(Case):
+    """`weave settings model`: the command that a suggestion names."""
+
+    def setUp(self):
+        super().setUp()
+        self.as_the_user()
+        self.root = self.project()
+        self.config = self.root / ".orchestrator" / "config.toml"
+
+    def say(self, *words: str) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            learn_show.command(L.Loom(root=self.root), ["settings", "model", *words])
+        return out.getvalue()
+
+    def test_every_use_of_the_old_model_and_nothing_else(self):
+        self.say("claude-code", "sonnet", "haiku")
+        self.assertEqual(CONFIG.replace('"sonnet"', '"haiku"'), T.read(self.config))
+
+    def test_a_refusal_changes_nothing(self):
+        for words in (("claude-code", "gpt", "opus"), ("codex", "sonnet", "opus"), ("claude-code", "sonnet", "../x"), ("claude-code",)):
+            with self.assertRaises(names.Problem):
+                self.say(*words)
+        self.assertEqual(CONFIG, T.read(self.config))
+
+    def test_only_the_user(self):
+        self.assertTrue(next(r for r in names.rows() if r.words == "settings model").user)
 
 
 if __name__ == "__main__":

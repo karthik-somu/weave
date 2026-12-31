@@ -1,16 +1,21 @@
 """learn_show: `weave status learned`, what past work shows (v0.34, section 3): the numbers of learn.py by model and kind
-of work. It only looks. Standard library only."""
+of work, and what Features cost. It only looks. `weave settings model` is the one command a suggestion names: it puts
+another model in the place of one in the project's config. Standard library only."""
 from __future__ import annotations
 
 import statistics
+from pathlib import Path
 
+import harness as H
 import learn
 import names
+import settings
 
 ENOUGH = 10       # finished Tickets of a kind before weave judges a model
 LEAD = 20         # percentage points another model must be ahead, the first time round
 
-ROWS = [("status learned", "", "what past work shows about models, and what Features cost", names.MORE, False)]
+ROWS = [("status learned", "", "what past work shows about models, and what Features cost", names.MORE, False),
+        ("settings model", "AGENT OLD NEW", "in this project, use the model NEW wherever the agent uses OLD", names.MORE, True)]
 
 
 def _usually(seconds: list[float]) -> str:
@@ -49,9 +54,49 @@ def _suggestions(kind: str, models: dict[tuple[str, str], list[dict]]) -> list[s
             share, other, other_right, other_n = max(ahead)
             out += [f"Consider {other} for {kind} work: it was right the first time {share:.0%} of the time "
                     f"({other_right} of {other_n}), {model} {right / n:.0%} ({right} of {n}).",
-                    f"  To use it wherever you use {model} now: weave settings model {agent} {model} {other}"]
+                    f"  To use {other} wherever a project uses {model} now, run there: weave settings model {agent} {model} {other}"]
     return out
 
 
+def _dollars(values: list[float | None]) -> str:
+    """The sum, or unknown when one Ticket has none: a part of a Feature's cost would look like all of it."""
+    return "unknown" if None in values else f"${sum(values):.2f}"
+
+
+def _features(loom, rows: list[dict]) -> list[str]:
+    """The Features of this project, and in a group of repos of its other repos, that have finished Tickets."""
+    out = []
+    for record in [loom, *loom.others()]:
+        folder = Path(record.root, ".orchestrator", "features")
+        for feature in sorted(p.name for p in folder.glob("*") if p.is_dir()):
+            key = learn.feature_key(record.root, feature)
+            if some := [r for r in rows if r["feature"] == key]:
+                name = f"{record.name}:{feature}" if record.name else feature
+                out.append(f"  {name}: cost {_dollars([r['cost'] for r in some])}, estimate {_dollars([r['estimate'] for r in some])}")
+    return ["", "What each Feature cost:", *out] if out else []
+
+
+def _use(loom, words: list[str]) -> None:
+    """Every use of the model OLD by one agent, in this project's config, becomes NEW."""
+    if len(words) != 3 or not learn.NAME.fullmatch(words[2]):
+        raise names.Problem("weave settings model takes the agent, the model it uses now and the new one. Nothing was changed")
+    agent, old, new = words
+    if not loom or not loom.warped:
+        raise names.Problem("models belong to a project; run this in one that weave is set up in. Nothing was changed")
+    for name, table in H.tables(loom.own_cfg).items():
+        models = table.get("models") if isinstance(table, dict) else None
+        if H.canon(name) == H.canon(agent) and isinstance(models, dict) and old in models.values():
+            settings._write(settings._api(loom), loom, f"harness.{name}.models", {t: new if m == old else m for t, m in models.items()})
+            return print(f"{agent} now uses {new} where it used {old}.")
+    raise names.Problem(f"this project's config does not name the model {old} for {agent}. Nothing was changed")
+
+
 def command(loom, args: list[str]) -> None:
-    print("\n".join(_table(learn.rows(loom.root if loom else None))))
+    if args[:2] == ["settings", "model"]:
+        return _use(loom, args[2:])
+    if args[2:]:
+        raise names.Problem(f"`weave status learned` takes nothing after it, and got: {' '.join(args[2:])}")
+    loom = loom if loom and loom.warped else None
+    rows = learn.rows(loom.root if loom else None)
+    out = _table(rows) + (_features(loom, rows) if loom else [])
+    print("\n".join(out).lstrip("\n") or "No numbers yet: weave shows them once a Ticket is finished.")
