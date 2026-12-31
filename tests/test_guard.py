@@ -187,6 +187,41 @@ class FoundTests(Case):
         self.assertEqual(G.why_not("claude-code", (), {"ANTHROPIC_API_KEY": FAKE}), "")
 
 
+class RouteTests(Case):
+    """An attended Session: refused when it might cost money, and used when nothing can be read (the user is there)."""
+
+    def test_credits_are_named_and_a_reading_is_asked_for_only_now_and_then(self):
+        for charges, want in (("credits are on", "it might cost money: credits are on"), ("", "")):
+            (self.tmp / ".weave/allowances.json").unlink(missing_ok=True)
+            with mock.patch.object(G.AL, "read", return_value=G.AL.Reading("codex", charges=charges, windows=[G.AL.Window(300, 1, 0)], at=G.time.time())) as asked:
+                for _ in range(2):
+                    self.assertTrue(G.may_cost("codex", "codex").startswith(want))
+                    self.assertEqual(bool(G.may_cost("codex", "codex")), bool(want))
+                self.assertEqual(asked.call_count, 1)
+
+    def test_one_that_cannot_be_read_or_checked_is_used_with_the_user_there(self):
+        with mock.patch.object(G.AL, "read", return_value=G.AL.Reading("codex", error="no answer")):
+            self.assertEqual(G.may_cost("codex", "codex"), "")
+        self.assertEqual(G.may_cost("cursor", "cursor-agent"), "")
+
+    def test_another_computer_checks_itself_but_the_project_goes_along(self):
+        self.write({"env": {"ANTHROPIC_API_KEY": FAKE}})
+        p = self.tmp / "proj/.claude/settings.json"
+        p.parent.mkdir(parents=True)
+        self.assertEqual(G.why_project("claude-code", [self.tmp / "proj"]), "")
+        p.write_text(json.dumps({"apiKeyHelper": "echo x"}))
+        self.assertIn("apiKeyHelper in", G.why_project("claude-code", [self.tmp / "proj"]))
+
+    def test_what_another_computer_says_of_its_guards(self):
+        self.assertIn("not known", G.there("box", {}))
+        with mock.patch.object(G, "found", return_value=["ANTHROPIC_API_KEY in /home/x"]):
+            d = G.summary(["claude-code", "opencode"])
+        self.assertNotIn("/home", json.dumps(d))
+        line = G.there("box", d)
+        for x in ("the lock is off", "paid use off", "found for claude-code", "can't check opencode", "on box: loom guard --on"):
+            self.assertIn(x, line)
+
+
 class CommandTests(Case):
     def loom(self, *args, env=None, cwd=None):
         return subprocess.run([sys.executable, str(RUN_LOOM), "guard", *args], cwd=cwd or self.tmp, env={**os.environ, **(env or {})}, capture_output=True, encoding="utf-8")

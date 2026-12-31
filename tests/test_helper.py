@@ -120,7 +120,7 @@ class Pair(QueueCase):
         if system.NAME == "linux":
             fake_bin(self.apps, "orca-ide", f'exec "{sys.executable}" "{self.ctl}/app.py" "{self.ctl}" orca "$@"')
         self.env["WEAVE_WAIT_POLL"] = "0.05"
-        self.far_env = {k: v for k, v in self.env.items() if not k.startswith("WEAVE_") and k != "CLAUDECODE"}
+        self.far_env = {k: v for k, v in self.env.items() if not k.startswith("WEAVE_") and k not in ("CLAUDECODE", "ANTHROPIC_API_KEY")}
         self.far_env.update(home(self.far), PATH=os.pathsep.join([str(self.apps), self.env["PATH"]]))
 
     # -- what each computer is told

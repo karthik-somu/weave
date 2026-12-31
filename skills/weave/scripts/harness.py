@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+import guard
 import system
 import textio as T
 
@@ -692,6 +693,8 @@ def launch_herdr(p: Profile, model: str, wt: Path, brief_file: Path, agent: str,
     argv = with_env(agent_argv(p, host_id("herdr", p) or p.name, model, extra), env)
     if drop:   # variables of the Session that starts it, which would make the new one pass as that Session
         argv = ["env", *(x for v in drop for x in ("-u", v)), *(argv[1:] if argv[0] == "env" else argv)]
+    if system.WINDOWS and argv[0] == "env":        # not on a PC's PATH; Git for Windows has it beside its sh
+        argv = [re.sub(r"/(usr/)?bin/sh\.exe$", "", system.slash(Path(system.shell("")[0]))) + "/usr/bin/env.exe", *argv[1:]]
     cmd = [sys.executable, str(Path(__file__).resolve()), "herdr-launch", "--wt", str(wt), "--agent", herdr_name(agent),
            "--brief", str(brief_file), "--", *argv]
     return {"ok": True, "pid": detach(cmd, wt, log), "ref": herdr_name(agent)}
@@ -757,9 +760,9 @@ def herdr_state(d: dict) -> tuple[str, str]:
 # ---------------------------------------------------------------- Sessions with nobody there (v0.29, ADR-0038)
 
 # How each Harness runs one prompt to its end in its automatic mode, with its own safety checks on. One that isn't here isn't
-# used unattended. Grok Build is from its documentation (docs.grok.com, 2026-12-27) and has never been run by weave.
-UNATTENDED = ("claude-code", "codex", "antigravity", "grok")
-UNTRIED = ("antigravity", "grok")
+# used unattended. Neither are Cursor and Grok Build, since weave can't tell whether they cost money (ADR-0044).
+UNATTENDED = ("claude-code", "codex", "antigravity")
+UNTRIED = ("antigravity",)
 # Apps whose Sessions a test showed to stay within a permission limit. None does yet: in T3 Code 0.1.18 and Orca (December 2026) a
 # Session told to write outside its folder did so without asking, and neither has an option for it (2026-12-28, ADR-0043).
 HOLDS_LIMIT: tuple[str, ...] = ()
@@ -767,35 +770,33 @@ NO_LIMIT = ("no test has shown that T3 Code or Orca holds a Session to a permiss
             "with its own checks on, and its Session doesn't show in the app")
 
 
-def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, common: str, allow: list[str]) -> tuple[list[str], bool]:
-    """(command, does it read the brief on stdin). `common`: the repo's git folder, outside the worktree. `allow`: the Ticket's
-    own commands, for a Harness that denies whatever isn't listed."""
+def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, common: str, budget: float = 0, pay: bool = False) -> tuple[list[str], bool]:
+    """(command, does it read the brief on stdin). `common`: the repo's git folder, outside the worktree. `budget`: dollars it
+    may cost at most. `pay`: it may use the user's own key; without it, only the subscription."""
     follow = f"Follow the brief in {brief_file} from start to end."
     if name == "claude-code":     # no MCP servers: a Session nobody watches doesn't reach mail, chat or trackers
         return [exe, "-p", *(["--model", model] if model else []), "--permission-mode", "auto", "--permission-prompts", "none",
-                "--strict-mcp-config", "--output-format", "stream-json", "--verbose"], True
+                "--strict-mcp-config", "--output-format", "stream-json", "--verbose", *([] if pay else ["--settings", guard.blank()]),
+                *(["--max-budget-usd", f"{budget:.2f}"] if budget else [])], True
     if name == "codex":
         return [exe, "exec", *(["-m", model] if model else []), "-C", str(wt), "--approve-for-me", *(["--add-dir", common] if common else []), "-"], True
     if name == "antigravity":
         return [exe, "-p", follow, "--mode", "auto", *(["--model", model] if model else []), *(["--add-dir", common] if common else [])], False
-    if name == "grok":
-        rules = [x for r in ("Read", "Edit", "Write", "Bash(git *)", *(f"Bash({c})" for c in allow)) for x in ("--allow", r)]
-        return [exe, "-p", follow, *(["-m", model] if model else []), "--cwd", str(wt), "--no-auto-update", "--permission-mode", "dontAsk", *rules], False
     raise HarnessError(f"weave knows no automatic mode for {name}")
 
 
 def launch_headless(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None, minutes: int,
-                    common: str = "", allow: list[str] | None = None, terminal: str = "") -> dict:
+                    common: str = "", terminal: str = "", budget: float = 0, pay: bool = False) -> dict:
     """Run one Session to its end with nobody there: in a herdr terminal when `terminal` names one, else detached with a log.
-    Its helper (`run_headless`) leaves API keys out, writes the log, and an exit file when it has ended."""
-    argv, stdin = headless_argv(p.name, p.bin, model, wt, brief_file, common, allow or [])
+    Its helper (`run_headless`) leaves API keys out unless it may `pay`, writes the log, and an exit file when it has ended."""
+    argv, stdin = headless_argv(p.name, p.bin, model, wt, brief_file, common, budget, pay)
     done = log.with_suffix(".exit")
     for f in (done, log.with_suffix(".pid")):
         f.unlink(missing_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
     T.write(log, "")
     cmd = [sys.executable, str(Path(__file__).resolve()), "headless", "--wt", str(wt), "--log", str(log), "--minutes", str(minutes),
-           *(["--brief", str(brief_file)] if stdin else []), *(x for k, v in (env or {}).items() for x in ("--set", f"{k}={v}"))]
+           *(["--pay"] if pay else []), *(["--brief", str(brief_file)] if stdin else []), *(x for k, v in (env or {}).items() for x in ("--set", f"{k}={v}"))]
     if terminal and (exe := host_bin("herdr")):
         r = _run([exe, "run", "--bg", "--json", "--name", terminal, "--cwd", str(wt), "--outlive-parent", *cmd, "--echo", "--", *argv])
         if r.returncode == 0:
@@ -807,7 +808,7 @@ def run_headless(a, argv: list[str]) -> int:
     """The helper beside one Session. It outlives loom; its pid file tells a later loom that the Session still runs."""
     import allowance
     log = Path(a.log)
-    env = {**system.tools(allowance.clean_env()), **dict(x.split("=", 1) for x in a.set)}
+    env = {**system.tools(allowance.clean_env(keys=a.pay)), **dict(x.split("=", 1) for x in a.set), guard.NOBODY: "1"}
     T.write(log.with_suffix(".pid"), json.dumps({"pid": os.getpid(), "born": system.born(os.getpid())}))
     code, late = 127, []
     with open(log, "ab") as out, open(a.brief, "rb") if a.brief else open(os.devnull, "rb") as inp:
@@ -822,7 +823,7 @@ def run_headless(a, argv: list[str]) -> int:
             timer = threading.Timer(60 * a.minutes, stop)
             timer.daemon = True
             timer.start()
-            reader = threading.Thread(target=_copy, args=(q.stdout, out, a.echo), daemon=True)
+            reader = threading.Thread(target=_copy, args=(q.stdout, out, a.echo, None if a.pay else lambda: system.end_tree(q, hard=True)), daemon=True)
             reader.start()
             code = q.wait()
             timer.cancel()
@@ -839,8 +840,20 @@ def run_headless(a, argv: list[str]) -> int:
     return code
 
 
-def _copy(src, out, echo: bool) -> None:
+BILLED = re.compile(rb'"apiKeySource":\s*"(?!none")([^"]+)"')      # Claude Code's first line; `none` is the subscription
+
+
+def _copy(src, out, echo: bool, stop: Callable[[], None] | None = None) -> None:
+    """`stop`: ends the Session when its first line says that it bills a key. Nothing has been asked of the model by then."""
+    head = b""
     while data := os.read(src.fileno(), 65536):
+        if stop and head is not None:
+            head += data
+            if m := BILLED.search(head):
+                out.write(data + f"\nweave ended this Session: it would have been billed to a key ({m[1].decode(errors='replace')})\n".encode())
+                stop()
+                return
+            head = None if len(head) > 200_000 or b'"type":"assistant"' in head else head
         out.write(data)
         out.flush()
         if echo:
@@ -1042,7 +1055,7 @@ def main(argv: list[str]) -> int:
         import argparse
         ap = argparse.ArgumentParser()
         ap.add_argument("cmd"); ap.add_argument("--wt"); ap.add_argument("--log"); ap.add_argument("--brief"); ap.add_argument("--minutes", type=float)
-        ap.add_argument("--set", action="append", default=[]); ap.add_argument("--echo", action="store_true")
+        ap.add_argument("--set", action="append", default=[]); ap.add_argument("--echo", action="store_true"); ap.add_argument("--pay", action="store_true")
         cut = argv.index("--")
         return run_headless(ap.parse_args(argv[:cut]), argv[cut + 1:])
     if argv[:1] == ["herdr-launch"]:

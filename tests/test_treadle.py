@@ -40,6 +40,14 @@ for f in (sys.stdin, sys.stdout):
 ctl, name, argv = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
 if argv[:2] == ["-p", "/usage"]:
     sys.exit(print((ctl / "usage").read_text()))
+if argv[:1] == ["app-server"]:
+    used = int((ctl / "codex").read_text())
+    for line in sys.stdin:
+        m = json.loads(line)
+        says = {"account/rateLimits/read": {"rateLimits": {"primary": {"usedPercent": used, "windowDurationMins": 10080, "resetsAt": time.time() + 6 * 86400}}}}.get(m["method"], {})
+        if "id" in m:
+            print(json.dumps({"id": m["id"], "result": says}), flush=True)
+    sys.exit(0)
 if name == "codex" and argv[:1] != ["exec"]:
     sys.exit(1)
 text = sys.stdin.read()
@@ -53,12 +61,16 @@ with open(ctl / "calls", "a") as f:
     f.write(json.dumps({"name": name, "role": role, "id": tid, "argv": argv, "env": sorted(os.environ), "cwd": os.getcwd(), "text": text}) + "\n")
 def end(said, bad=False, denied=()):
     if name == "claude":
-        print(json.dumps({"type": "result", "subtype": "success", "is_error": bad, "result": said, "permission_denials": list(denied)}))
+        cost = {"total_cost_usd": float((ctl / "cost").read_text())} if (ctl / "cost").exists() else {}
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": bad, "result": said, "permission_denials": list(denied), **cost}))
     else:
         print(said)
     sys.exit(1 if bad else 0)
 if judge:
     sys.exit(print("JUDGED: the file is missing"))
+if name == "claude" and (ctl / "init").exists():
+    print(json.dumps({"type": "system", "subtype": "init", "apiKeySource": (ctl / "init").read_text()}), flush=True)
+    time.sleep(1)
 does = json.loads((ctl / "does").read_text()) if (ctl / "does").exists() else {}
 now = (does.get(f"{name} {role}") or does.get(f"{tid} {role}") or does.get(name) or [""])
 now = now.pop(0) if isinstance(now, list) and now else now if isinstance(now, str) else ""
@@ -67,6 +79,7 @@ if now == "limit":
     if name == "claude":
         (ctl / "usage").write_text(re.sub(r"session: \d+%", "session: 100%", (ctl / "usage").read_text()))
     else:
+        (ctl / "codex").write_text("100")
         end("ERROR: You\u2019ve hit your usage limit. Try again at 11:58 PM.", bad=True)
     end("You've hit your session limit \u00b7 resets 11:58pm", bad=True)
 if now == "talk":
@@ -145,6 +158,7 @@ class Fakes:
                      '\n[harness.codex]\ncontext = 200000\nmodels = { deep = "gpt-big", standard = "gpt-mid", fast = "gpt-small" }\n\n[queue]\nmin_free_gb = 0\n')
 
     def usage(self, short=10, week=20):
+        (self.ctl / "codex").write_text("10")
         (self.ctl / "usage").write_text(USAGE.format(short=short, week=week))
         (self.home / ".weave/allowances.json").unlink(missing_ok=True)
 
@@ -451,13 +465,137 @@ class GuardTests(QueueCase):
                 self.assertEqual(bool(turn.out("claude-code", "mid")), bool(want))
             turn = Q.Turn(lm, sys.modules["loom"], run)       # nothing can be read now, and nothing was before
             turn.readings = {n: A.Reading(n, error="no answer") for n in ("claude-code", "codex")}
-            self.assertIn("saved until", turn.out("claude-code", "mid"))
+            self.assertIn("isn't known", turn.out("claude-code", "mid"))
             A.note(reading(1))
             A.note(A.Reading("codex", charges="credits", at=now - 9999))
             turn.readings = {}
             with mock.patch.object(A, "read", side_effect=lambda n, *_: A.Reading(n, error="no answer")):
                 self.assertIn("not used unattended: credits", turn.out("codex", "mid"))     # what it said before still counts
-        self.assertIn("weave knows no automatic mode", turn.out("cursor", "x"))
+        self.assertIn("weave can't check whether it costs money", turn.out("cursor", "x"))
+
+
+class PaidTests(QueueCase):
+    """Paid use inside a run (ADR-0044), with stand-ins: no key here is real, and nothing is ever billed."""
+
+    def setUp(self):
+        super().setUp()
+        self.used_up()
+
+    def used_up(self):
+        self.usage(short=99)
+        (self.ctl / "codex").write_text("99")
+
+    def paid(self, key=True):
+        self.loom("guard", "--paid", "claude-code", "--yes")
+        if key:
+            p = self.home / ".claude/settings.json"
+            p.parent.mkdir(exist_ok=True)
+            p.write_text(json.dumps({"env": {"ANTHROPIC_API_KEY": "sk-made-up-0000"}}))
+
+    def cost(self, usd):
+        (self.ctl / "cost").write_text(str(usd))
+
+    def budgets(self):
+        return [float(c["argv"][c["argv"].index("--max-budget-usd") + 1]) if "--max-budget-usd" in c["argv"] else 0 for c in self.calls()]
+
+    def test_no_amount_no_money_also_when_paid_use_is_allowed(self):
+        self.plan("Login form")
+        self.paid()
+        self.assertIn("It spends no money", self.start())
+        self.step()
+        self.assertEqual(self.calls(), [])
+        self.usage()                                # there is room again: the subscription, and the key left out
+        self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+        for c in self.calls():
+            if c["name"] == "claude" and c["role"] != "judge":
+                self.assertEqual(json.loads(c["argv"][c["argv"].index("--settings") + 1])["env"]["ANTHROPIC_API_KEY"], "")
+        self.assertEqual(set(self.budgets()), {0})
+
+    def test_an_amount_needs_the_users_word_first(self):
+        self.plan("Login form")
+        self.assertIn("paid use isn't allowed", self.loom("treadle", "--start", "now", "--spend", "5", "--yes", ok=False))
+        self.assertIn("at least 0.5", self.loom("treadle", "--start", "now", "--spend", "0", "--yes", ok=False))
+        self.assertIn("go with --start", self.loom("treadle", "--spend", "5", ok=False))
+
+    def test_the_subscription_goes_first_and_the_amount_ends_it(self):
+        self.plan("Login form", "Footer")
+        self.paid()
+        self.cost(1.8)
+        p = self.repo / ".orchestrator/config.toml"
+        p.write_text(p.read_text().replace("[queue]\n", "[queue]\nbuilds = 1\n"))
+        out = self.start("--spend", "3")
+        self.assertIn("It may cost up to $3, through claude-code, and only once every subscription here is used up", out)
+        self.usage()
+        self.step()
+        self.assertEqual(set(self.budgets()), {0})              # room left, so no money
+        self.used_up()
+        out = self.step()
+        self.assertEqual(max(self.budgets()), 3.0)
+        paid = [c for c, b in zip(self.calls(), self.budgets()) if b]
+        self.assertNotIn("--settings", paid[0]["argv"])         # the user's own key setup
+        out = "\n".join(self.step() for _ in range(3))
+        self.assertIn("of this run's $3 are spent", out)
+        self.assertEqual([b for b in self.budgets() if b], [3.0, 1.2])       # the second gets only what is left
+        self.assertIn("used up", out)
+        self.assertIn("paid use: $3.60 of $3 spent", self.loom("treadle"))
+
+    def test_sessions_at_once_share_it_and_one_that_says_no_cost_counts_whole(self):
+        self.plan("Login form", "Footer")
+        self.paid()
+        run = {"at": "2020-01-01T00:00:00Z", "rules": {**Q.U.defaults(), "builds": 2}, "spend": 4, "mode": "now", "tickets": {}}
+        with mock.patch.dict(os.environ, self.env):
+            lm = self.lm()
+            turn = Q.Turn(lm, sys.modules["loom"], run)
+            self.assertTrue(turn.out("claude-code", "mid"))
+            self.assertEqual(turn.fund("claude-code", "mid"), {"budget": 2.0, "pay": True})
+            lm.event("spend", None, session=str(self.base / "a.exit"), usd=2.0, pay=True)
+            self.assertEqual(turn.share(), 2.0)
+            lm.event("spend", None, session=str(self.base / "b.exit"), usd=2.0, pay=True)
+            self.assertEqual((turn.share(), turn.fund("claude-code", "mid")), (0.0, {}))
+            turn.paid({"ref": str(self.base / "a.exit"), "harness": "claude-code"})       # no log, so no cost to read
+            self.assertEqual(turn.spent(), (2.0, 2.0, 1))
+            (self.base / "b.log").write_text(json.dumps({"type": "result", "total_cost_usd": 0.25}))
+            turn.paid({"ref": str(self.base / "b.exit"), "harness": "claude-code"})
+            self.assertEqual(turn.spent(), (2.25, 0, 0))
+            self.assertEqual(turn.share(), 0.87)
+
+    def test_with_paid_credits_on_the_subscription_costs_nothing_until_it_is_used_up(self):
+        self.plan("Login form")
+        self.usage()
+        with open(self.ctl / "usage", "a") as f:
+            f.write("Usage credits: $3.00 of $20.00 spent\n")
+        (self.ctl / "codex").write_text("99")
+        self.paid(key=False)
+        self.cost(1)
+        self.start("--spend", "4")
+        self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+        self.assertGreater(min(self.budgets()), 0)              # each could have run on into the credits
+        self.assertEqual({e["data"]["usd"] for e in self.lm().events()[0] if e["ev"] == "spent"}, {0})
+
+    def test_a_session_that_would_bill_a_key_is_ended(self):
+        self.usage()
+        self.plan("Login form")
+        (self.ctl / "init").write_text("ANTHROPIC_API_KEY")
+        self.does(claude=["silent"])
+        self.start()
+        self.step()
+        logs = "".join(p.read_text() for p in self.base.rglob("sessions/*.log"))
+        self.assertIn("weave ended this Session: it would have been billed to a key (ANTHROPIC_API_KEY)", logs)
+
+    def test_a_project_that_sets_a_key_is_named_and_nothing_starts(self):
+        self.usage()
+        d = self.repo / ".claude"
+        d.mkdir(exist_ok=True)
+        (d / "settings.local.json").write_text(json.dumps({"env": {"ANTHROPIC_API_KEY": "sk-made-up-1111"}}))
+        (self.ctl / "codex").write_text("99")
+        self.plan("Login form")
+        self.start()
+        out = self.step()
+        self.assertEqual(self.calls(), [])
+        self.assertRegex(out, r"ANTHROPIC_API_KEY in .*settings\.local\.json")
+        self.assertNotIn("sk-made-up", out)
 
 
 # Stands for `gh`, with the bare repo as GitHub: a pull request is merged when its head is in its base, as there.
@@ -750,10 +888,10 @@ class LaunchTests(unittest.TestCase):
 
     def test_every_known_harness_keeps_its_safety_checks(self):
         for n in H.UNATTENDED:
-            argv, _ = H.headless_argv(n, n, "m", Path("/wt"), Path("/b.md"), "/r/.git", ["npm test"])
+            argv, _ = H.headless_argv(n, n, "m", Path("/wt"), Path("/b.md"), "/r/.git")
             self.assertNotRegex(" ".join(argv), r"dangerous|bypass|yolo|always-approve")
         with self.assertRaises(H.HarnessError):
-            H.headless_argv("cursor", "cursor", "m", Path("/wt"), Path("/b.md"), "", [])
+            H.headless_argv("cursor", "cursor", "m", Path("/wt"), Path("/b.md"), "")
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import allowance as AL
 import system
 import textio as T
 
@@ -34,6 +35,9 @@ FULL = "disableBypassPermissionsMode"
 CHECKED = ("claude-code", "codex", "antigravity")      # weave can tell whether these might charge
 MEASURED = ("claude-code",)                            # and what a Session of these cost
 NOBODY = "WEAVE_UNATTENDED"                            # set in every Session weave starts with nobody there
+UNSURE = {"cursor": "sources disagree on whether it goes on at a price once the plan's limit is reached",
+          "grok": "no way was found to read its sign-in or its credit"}
+LOOK = 600               # seconds a reading of an Allowance is good for before an attended Session
 
 
 class GuardError(Exception):
@@ -257,6 +261,41 @@ def _toml(p: Path) -> dict:
     return {}
 
 
+def blank() -> str:
+    """Claude Code's `--settings` for a Session that may use nothing but the subscription. The command line's settings win over
+    the user's and a project's, so a key there isn't used either (tried 2026-12-31 with Claude Code 2.1.358)."""
+    return json.dumps({"env": {k: "" for k in BILLS}, HELPER: ""})
+
+
+def read(harness: str, program: str = "", now: float | None = None) -> AL.Reading:
+    """What a Harness says is left of the subscription, whatever key is around."""
+    return AL.read(harness, program, now, ["--settings", blank()] if harness == "claude-code" else [])
+
+
+def left_out(harness: str) -> list[str]:
+    """Variables weave takes out of a terminal it starts this Harness in."""
+    return list(BILLS) if harness == "claude-code" and not allowed(harness) else []
+
+
+def why_project(harness: str, folders: list[Path]) -> str:
+    """Why this project's own settings might make a Harness cost money on any computer, or ''."""
+    places = [x for x in found(harness, folders, {}) if any(str(f) in x for f in folders)]
+    return f"it might cost money: {'; '.join(places[:4])}. Clear that in the project" if places and not allowed(harness) else ""
+
+
+def may_cost(harness: str, program: str, folders: list[Path] | tuple = (), environ: dict | None = None) -> str:
+    """Why weave starts no attended Session of this Harness here, or ''. One whose Allowance can't be read is used, since the
+    user is there to see it."""
+    if allowed(harness) or harness not in CHECKED:
+        return ""
+    if why := why_not(harness, folders, environ):
+        return why
+    now, r = time.time(), AL.last(harness)
+    if not r or now - r.at > LOOK:
+        AL.note(r := read(harness, program, now))
+    return f"it might cost money: {r.charges}. Switch that off, or allow it: `loom guard --paid {harness}`" if r.charges else ""
+
+
 def antigravity_settings() -> Path:
     return Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
 
@@ -325,6 +364,30 @@ def lines(names: list[str], known: dict) -> list[str]:
         out.append(f"weave can't check {', '.join(rest)}: {'it' if len(rest) == 1 else 'they'} may use a key or credits of {'its' if len(rest) == 1 else 'their'} own, "
                    "so none is used unattended. Look at their settings yourself")
     return out
+
+
+def summary(names: list[str]) -> dict:
+    """The same in a few words, for the main computer: no path and no name of a key."""
+    lock = ""
+    if "claude-code" in names:
+        try:
+            lock = lock_state()
+        except GuardError:
+            lock = "unreadable"
+    return {"lock": lock, "paid": sorted(n for n in names if allowed(n)), "found": sorted(n for n in names if n in CHECKED and found(n)),
+            "unchecked": sorted(n for n in names if n not in CHECKED)}
+
+
+def there(name: str, d: dict | None) -> str:
+    """`summary` of another computer, as a line."""
+    if not d:
+        return f"guards on {name}: not known; its weave is older than 0.32, or only herdr reaches it"
+    says = {"on": "the lock is on", "part": "the lock is only partly there", "off": "the lock is off", "unreadable": "its Claude Code settings can't be read"}
+    parts = [says[d["lock"]]] if d.get("lock") in says else []
+    parts += [f"paid use of {', '.join(d['paid'])} allowed"] if d.get("paid") else ["paid use off"]
+    parts += [f"a key or paid credits found for {', '.join(d['found'])}"] if d.get("found") else []
+    parts += [f"weave can't check {', '.join(d['unchecked'])}"] if d.get("unchecked") else []
+    return f"guards on {name}: {'; '.join(parts)}" + (f" → on {name}: loom guard --on" if d.get("lock") in ("off", "part") else "")
 
 
 def command(a, names: list[str], known: dict, busy: str = "") -> None:

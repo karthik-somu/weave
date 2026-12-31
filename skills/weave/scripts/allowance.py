@@ -2,8 +2,8 @@
 
 An Allowance is read by asking the Harness's own program, which costs no tokens. Windows are told apart by their length,
 never by position. What is read is kept in `~/.weave/allowances.json`, only to measure how much of the week one short window
-uses. A Harness whose Allowance can't be read is used until it refuses (`limit_hit`), and one that might charge isn't used in
-an Unattended run. Nothing here needs loom.
+uses. In an Unattended run a Harness whose Allowance can't be read isn't used, and one that might charge only within the amount
+the user gave that run (v0.32, ADR-0044). Nothing here needs loom.
 """
 from __future__ import annotations
 
@@ -41,14 +41,16 @@ SESSION_ENV = ("CLAUDECODE", "CLAUDE_CODE_*", "CLAUDE_PID", "CLAUDE_EFFORT", "CL
                "CODEX_SANDBOX*", "GROK_SESSION_ID", "ANTIGRAVITY_*", "CURSOR_AGENT", "GEMINI_CLI", "PI_CODING_AGENT")
 
 
-def leave_out(environ: dict | None = None) -> list[str]:
-    """Names in the environment that a Harness started for an Unattended run must not see."""
-    return sorted(k for k in (os.environ if environ is None else environ) if any(fnmatch.fnmatchcase(k, p) for p in PAID_ENV + SESSION_ENV))
+def leave_out(environ: dict | None = None, keys: bool = False) -> list[str]:
+    """Names in the environment that a Harness started for an Unattended run must not see. `keys`: it may see the user's own keys."""
+    out = SESSION_ENV if keys else PAID_ENV + SESSION_ENV
+    return sorted(k for k in (os.environ if environ is None else environ) if any(fnmatch.fnmatchcase(k, p) for p in out)
+                  and not (keys and k.startswith("CLAUDE_CODE_USE_")))
 
 
-def clean_env(environ: dict | None = None) -> dict[str, str]:
+def clean_env(environ: dict | None = None, keys: bool = False) -> dict[str, str]:
     env = dict(os.environ if environ is None else environ)
-    for k in leave_out(env):
+    for k in leave_out(env, keys):
         del env[k]
     return env
 
@@ -225,8 +227,8 @@ def _codex(exe: str) -> tuple[dict, dict]:
 CAN_READ = {"claude-code": "claude", "codex": "codex", "antigravity": "agy"}
 
 
-def read(harness: str, program: str = "", now: float | None = None) -> Reading:
-    """Ask one Harness. Never raises: what can't be read says why."""
+def read(harness: str, program: str = "", now: float | None = None, more: list[str] | tuple = ()) -> Reading:
+    """Ask one Harness, with `more` on its command line. Never raises: what can't be read says why."""
     now = time.time() if now is None else now
     if harness not in CAN_READ:
         return Reading(harness, error="weave knows no way to read it", at=now)
@@ -235,7 +237,7 @@ def read(harness: str, program: str = "", now: float | None = None) -> Reading:
         return Reading(harness, error="not installed", at=now)
     try:
         if harness == "claude-code":
-            return parse_claude(_ask([exe, "-p", "/usage", "--no-session-persistence"]), now)
+            return parse_claude(_ask([exe, "-p", "/usage", "--no-session-persistence", *more]), now)
         if harness == "codex":
             return parse_codex(*_codex(exe), now)
         return parse_antigravity(json.loads(_ask([exe, "usage", "--json"])), now)
@@ -403,12 +405,12 @@ def clock(at: float) -> str:
 
 def describe(r: Reading, now: float) -> list[str]:
     if r.error:
-        return [f"{r.harness}: not known: {r.error}. It is used until it refuses"]
+        return [f"{r.harness}: not known: {r.error}. So it isn't used unattended"]
     out = [f"{r.harness}: {w.name} {w.used:g}% used" + (f", resets {clock(w.resets)}" if w.resets else "") for w in sorted(r.windows, key=lambda w: w.minutes)]
     share, measured = share_of(r.harness)
     if share and r.quick() and r.long():
         out.append(f"{r.harness}: one full {r.quick().name} window is about {share:g}% of the {r.long().name} one"
                    + ("" if measured else " (measured once on a Claude Pro plan; loom replaces it as it sees more of your own use)"))
     if r.charges:
-        out.append(f"{r.harness}: not used unattended: {r.charges}")
+        out.append(f"{r.harness}: might cost money: {r.charges}")
     return out

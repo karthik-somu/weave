@@ -33,7 +33,7 @@ ALWAYS = ("only the Tickets in the Queue, as you approved them; one that changes
           "a new Session for each build and each review, on another Harness or model for the review where one can take it",
           "one build at a time in a repo; a second only when its files, test stack and outside services provably don't overlap",
           "test suites run one after the other, by the Queue script",
-          "no API key in the environment of a Session, and no Harness that might charge",
+          "nothing beyond the subscriptions, unless you gave the run an amount: then no more than that, and only once they are used up",
           "nothing waiting for your review reaches the base branch",
           "a Ticket marked **Hold:**, and every Ticket behind it, isn't started")
 TOLD = ("no effect outside the repo: no deploying, no messages, no spending, no change to live data",

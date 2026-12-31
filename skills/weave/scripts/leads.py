@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import areas
+import guard as G
 import harness as H
 import hubs
 import system
@@ -423,6 +424,8 @@ def launch(hub, x: Lead, p: H.Profile, host: str, bf: Path) -> dict:
     root = rec_of(hub, x.repo).root
     model, text = H.flag_model(p.model("deep") or ""), T.read(bf)
     title = f"{hub.root.name} — {x.place} — Lead"
+    if why := G.may_cost(p.name, p.bin, [root]):
+        raise H.HarnessError(f"{p.name} isn't started: {why}")
     if host == "t3":
         return H.launch_t3(p, model, root, text, title)
     if host == "orca":

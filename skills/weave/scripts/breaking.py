@@ -18,6 +18,7 @@ import time
 from pathlib import Path, PurePosixPath
 
 import allowance as AL
+import guard as G
 import harness as H
 import machines as MA
 import system
@@ -401,7 +402,7 @@ def attack_lines(loom, tickets: dict[str, str]) -> tuple[list[str], bool]:
 def argv_for(p, model: str, root: Path | str, settings: Path | None = None) -> list[str]:
     """One Session of Claude Code or Codex that changes nothing: it can read `root`, or, for Claude Code without `settings`, not even that."""
     if p.name == "claude-code":
-        return [p.bin, "-p", "--model", model, "--tools", "Read,Grep,Glob" if settings else "", *(["--settings", str(settings)] if settings else []),
+        return [p.bin, "-p", "--model", model, "--tools", "Read,Grep,Glob" if settings else "", "--settings", str(settings) if settings else G.blank(),
                 "--strict-mcp-config", "--no-session-persistence"]
     return [p.bin, "exec", "-m", model, "-C", str(root), "--sandbox", "read-only", "--skip-git-repo-check", "-"]
 
@@ -427,13 +428,13 @@ def attack(loom, api, features: list[str]) -> None:
         model = H.flag_model(p.model("standard") or p.model("deep") or "")
         if p.name not in ("claude-code", "codex") or not p.installed or not model:
             continue
-        r = AL.read(p.name, p.bin, now)
-        if r.charges:
-            why.append(f"{p.name}: {r.charges}")
+        r = G.read(p.name, p.bin, now)
+        if x := r.charges or G.why_not(p.name, [loom.root], {}):       # nothing asks for paid use here, also when it is allowed
+            why.append(f"{p.name}: {x}")
             continue
         with tempfile.TemporaryDirectory() as d:
             s = Path(d) / "settings.json"
-            T.write(s, json.dumps({"permissions": api.claude_settings(loom)["permissions"]}))
+            T.write(s, json.dumps({**json.loads(G.blank()), "permissions": api.claude_settings(loom)["permissions"]}))
             try:
                 q = subprocess.run(system.program(argv_for(p, model, loom.root, s)), input=ASK + "\n".join(about) + "\n", cwd=loom.root, env=AL.clean_env(),
                                    capture_output=True, **T.TEXT, timeout=ATTACK_SECONDS)

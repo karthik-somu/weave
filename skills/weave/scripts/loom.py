@@ -915,10 +915,29 @@ class Loom:
         if self.queue is not None:
             return self.queue.choose(self, t, role, tier, avoid, busy, reading_tokens(self, t, role), on if on is not None and not on.main else None)
         worker = on is not None and not on.main
+        no: dict[str, str] = {}
+        while (ch := self._pick(t, role, tier, avoid, on if worker else None, screen, busy, no)).profile and (why := self.may_cost(ch.profile, t, on if worker else None)):
+            no[ch.profile.name] = why
+        if ch.profile and ch.profile.name in G.UNSURE:
+            ch.why.append(f"weave can't check whether {ch.profile.name} costs money beyond a subscription: {G.UNSURE[ch.profile.name]}")
+        return ch
+
+    def may_cost(self, p: "H.Profile", t: "Ticket", worker: "MA.Machine | None") -> str:
+        """Why weave starts no Session of this Harness for `t`, or '' (ADR-0044). A Helper checks its own computer itself."""
+        folders = [self.repo_of(t).path, self.ticket_worktree(t)]
+        if p.dispatch == "manual":
+            return ""
+        if worker:
+            return G.why_project(p.name, folders)
+        return G.may_cost(p.name, p.bin, folders)
+
+    def _pick(self, t: "Ticket", role: str, tier: str, avoid: tuple[str, str], on: "MA.Machine | None", screen: bool, busy: dict, no: dict[str, str]) -> H.Choice:
+        worker = on is not None
         return H.choose(MA.profiles(on, self.cfg) if worker else self.profiles, self.cfg, "" if worker else self.harness,
                         have=set(on.harnesses) if worker else None, screen=screen, tier=tier, size=t.size or "M", role=role,
                         reading=reading_tokens(self, t, role), pinned=t.get("harness").strip("` ") if role in
-                        {"implementer", "test-author"} else "", busy=busy, avoid_harness=avoid[0], avoid_model=avoid[1])
+                        {"implementer", "test-author"} else "", busy=busy, avoid_harness=avoid[0], avoid_model=avoid[1],
+                        out=(lambda n, _: no.get(n, "")) if no else None)
 
     def dispatched(self, t: "Ticket", roles: tuple[str, ...] = ("implementer",)) -> tuple[str, str]:
         """(harness, model) of the latest dispatch of `t` in one of `roles`."""
@@ -4859,7 +4878,7 @@ def session_files(loom: Loom, t: Ticket, agent: str) -> tuple[Path, Path]:
 
 def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Path, launch: bool = True, undo: str = "") -> str:
     """Print the brief for the Orchestrator (native, sequential, manual) or start the Session (Hosts, ACP, VS Code)."""
-    notes = [f"note: {n}" for n in d.notes] + [f"note: {w}" for w in d.choice.why if w.startswith("no other Harness")]
+    notes = [f"note: {n}" for n in d.notes] + [f"note: {w}" for w in d.choice.why if w.startswith(("no other Harness", "weave can't check"))]
     who = f"{d.harness or 'any Harness'} · {d.model}"
     if d.machine:
         return start_there(loom, t, d, agent, text, wt, notes, launch, undo)
@@ -4893,13 +4912,16 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
             res = H.launch_orca(p, model, wt, text, loom.cfg, bf, label)
         elif d.route == "herdr":
             res = H.launch_herdr(p, model, wt, bf, H.herdr_session(loom.repo_label(repo), t.id, d.role, n), log, env,
-                                 d.extra(loom))
+                                 d.extra(loom), drop=G.left_out(p.name))
         elif d.route == "hermes":
             res = H.launch_hermes(p, model, wt, bf, agent, label, loom.cfg)
         elif d.route == "background":
             common = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
-            res = H.launch_headless(p, model, wt, bf, log, env, loom.c("run", "session_timeout", 240), common, [*t.verify, *t.proof],
-                                    H.herdr_session(loom.repo_label(repo), t.id, d.role, n) if loom.queue.herdr else "")
+            paid = loom.queue.fund(p.name, d.model)
+            res = H.launch_headless(p, model, wt, bf, log, env, loom.c("run", "session_timeout", 240), common,
+                                    H.herdr_session(loom.repo_label(repo), t.id, d.role, n) if loom.queue.herdr else "", **paid)
+            if paid:
+                loom.top.event("spend", None, session=res["ref"], usd=paid["budget"], **({"pay": True} if paid.get("pay") else {}))
         elif d.route == "acp":
             res = H.launch_acp(p, model, wt, bf, log, env)
         else:
@@ -6469,6 +6491,11 @@ def cmd_host(loom: Loom, a) -> None:
         if h == "t3" and (linked := H.t3_environments()):
             print(f"  linked in T3 Code: {', '.join(linked)}. T3 has no command that starts work in one, so weave can't use it (untested). "
                   "`loom frame` adds a computer that herdr reaches")
+    for line in G.lines(H.installed(loom.cfg), H.KNOWN):
+        print(f"guard · {line}")
+    for m in loom.machines.values():
+        if not m.main:
+            print(G.there(m.name, m.post.state().get("guards") if m.helper else None))
 
 
 def wait_mark(loom: Loom, t: Ticket) -> tuple:
@@ -7059,6 +7086,8 @@ def start_there(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: P
                 f"{'Its Helper brings in the newest work, runs the checks and sends the result' if d.role == 'implementer' else 'Its Helper sends what it wrote'}; "
                 f"`loom wait {t.id}` returns then, and collects it."])
         argv = H.with_env(H.agent_argv(p, H.host_id("herdr", p), d.model, d.extra(loom)), loom.stack_env(wt, repo, m))
+        if d.harness == "claude-code":        # what is allowed here says nothing about that computer
+            argv = ["env", *(x for v in G.BILLS for x in ("-u", v)), *(argv[1:] if argv[0] == "env" else argv)]
         ref = MA.launch(m, argv, d.rwt, name, bf, log)
     except MA.MachineError as exc:
         maybe = f" It may have started anyway: check `hc ls` for {name} on {m.name} before you try again." if exc.lost else ""
@@ -9212,6 +9241,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--rule", metavar="KEY=VALUE"); g.add_argument("--step", action="store_true")
     p.add_argument("--root", metavar="DIR", help="with --step, which the timer runs: the project")
     p.add_argument("--until", metavar="TIME"); p.add_argument("--yes", action="store_true")
+    p.add_argument("--spend", type=float, metavar="USD", help="with --start: what the run may cost at most, once the subscriptions are used up")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan", "records"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
     p.add_argument("--records", action="append", metavar="NAME=commit|private", help="with `records`: the user's answer for a public or shared repo")

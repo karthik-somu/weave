@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 
 import allowance as AL
+import guard as G
 import harness as H
 import machines as MA
 import mail
@@ -460,8 +461,15 @@ class Step:
             self.keep(j)
             return False
         p = H.profiles({"harness": {j["harness"]: {"models": H.KNOWN.get(j["harness"], {}).get("models", {})}}})[j["harness"]]
-        if route == "background" and (r := AL.read(p.name, p.bin)).charges:
-            raise HelperError(f"refused: {p.name} on this computer isn't used unattended: {r.charges}")
+        if j["unattended"]:           # paid use needs an amount, and only the main computer adds up what a run costs
+            r, last = G.read(p.name, p.bin), AL.last(p.name)
+            AL.note(r)
+            r = last if r.error and last and time.time() - last.at < 24 * 3600 else r
+            why = G.why_not(p.name, [wt], {}) or r.charges or (f"what is left of its Allowance isn't known ({r.error})" if r.error else "")
+            if why:
+                raise HelperError(f"refused: {p.name} on this computer isn't used unattended: {why}")
+        elif why := G.may_cost(p.name, p.bin, [wt]):
+            raise HelperError(f"refused: {p.name} isn't started on this computer: {why}")
         n = j.get("starts", 0) + 1
         before = sum(s["route"] == "herdr" for s in mail.load(top() / "started.json").get(f"{j['project']}/{j['worktree']}", []))      # their terminals are open
         d = top() / "sessions"
@@ -477,9 +485,9 @@ class Step:
             H.orca_allow(clone_of(j["project"]))         # or it wouldn't see the worktree
             res = H.launch_orca(p, j["model"], wt, text, {}, None, j["title"], environ={})
         elif route == "herdr":
-            res = H.launch_herdr(p, j["model"], wt, bf, H.herdr_name(j["terminal"] + (f"-{before + 1}" if before else "")), log, env)
+            res = H.launch_herdr(p, j["model"], wt, bf, H.herdr_name(j["terminal"] + (f"-{before + 1}" if before else "")), log, env, drop=G.left_out(p.name))
         else:
-            res = H.launch_headless(p, j["model"], wt, bf, log, env, j["minutes"], git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"), j.get("allow") or [])
+            res = H.launch_headless(p, j["model"], wt, bf, log, env, j["minutes"], git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"))
         j |= {"phase": "running", "ref": res.get("ref", ""), "via": res.get("via", ""), "began": time.time()}
         self.keep(j)
         self.remember(j)
@@ -671,7 +679,7 @@ class Step:
         jobs = [j for j in self.jobs() if j["kind"] == "session"]
         return {"name": self.p["name"], "version": self.api.LOOM_VERSION, "os": system.NAME if system.WINDOWS else "", "system": system.TITLE,
                 "off": bool(self.p.get("off")), "app": self.p.get("app", ""), "busy": self.busy, "tools": self.p.get("tools") or {},
-                "apps": self.p.get("open") or [], "refused": mail.load(top() / "refused.json"), "left": mail.load(top() / "left.json"),
+                "apps": self.p.get("open") or [], "guards": G.summary(list(self.p.get("tools") or {})), "refused": mail.load(top() / "refused.json"), "left": mail.load(top() / "left.json"),
                 "jobs": {j["id"]: {"phase": j["phase"], "state": j.get("state", ""), "detail": j.get("wait") or j.get("detail", ""), "route": j.get("route", ""),
                                    "fixing": bool(j.get("fixing")), "note": self.clean_text(j, self.note(j)) if j["phase"] != "got" else ""} for j in jobs},
                 "projects": {n: {"ready": d.get("ready"), "why": d.get("why", ""), "asked": d.get("asked", ""), "has": has(clone_of(n))} for n, d in self.projects.items()}}

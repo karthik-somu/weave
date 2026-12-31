@@ -413,7 +413,10 @@ class DispatchTests(Case):
         self.loom("thread", "auth", "--approve")
         self.loom("shuttle", "auth/01")
         self.assertEqual((self.rwt("auth/01") / "out.txt").read_text(), "proj-auth-01 5432\n")
-        self.assertEqual(self.terms()["mini/t1"]["argv"][:3], ["env", "COMPOSE_PROJECT_NAME=proj-auth-01", "WEAVE_PORT_5432=5432"])
+        argv = self.terms()["mini/t1"]["argv"]
+        self.assertEqual(argv[:3], ["env", "-u", "ANTHROPIC_API_KEY"])     # nothing there may bill a key (v0.32)
+        i = argv.index("COMPOSE_PROJECT_NAME=proj-auth-01")
+        self.assertEqual(argv[i + 1], "WEAVE_PORT_5432=5432")
         slots = json.loads((self.repo / ".orchestrator/runtime.json").read_text())
         self.assertEqual(slots["machines"]["mini"]["slots"], {"proj-auth-01": 0})
 
