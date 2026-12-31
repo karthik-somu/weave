@@ -106,6 +106,16 @@ else:
 phone_orders.take(L.Loom(Path(project)), L, address=address)
 """
 
+# The same, but it ends right after the first order is on record
+AFTER_RECORD = STEP.partition("def broken")[0].replace("project, address, order, when", "project, address") + """
+record = phone_orders._record
+def boom(*a, **kw):
+    record(*a, **kw)
+    os._exit(9)
+phone_orders._record = boom
+phone_orders.take(L.Loom(Path(project)), L, address=address)
+"""
+
 _started: list[str] | None = None        # what programs were started with, while a test looks
 
 
@@ -425,6 +435,22 @@ class PhoneOrderTests(RunCase):
             self.take(telegram, f"{self.number('auth/01')} Yes")
             self.assertEqual(self.answers("auth/01")[1:], ["Asked: Something else?\n\nYes"])
 
+    def test_answer_goes_to_its_question_in_joined_news(self):
+        """On its own, since it looks at all the answers of a Ticket that has none before."""
+        telegram = self.telegram()
+        self.linked(telegram)
+        one = self.ask("auth/01", "Keep the old name?")
+        at = time.time() - 10 * MINUTE
+        texts, _ = news.decide([{"id": "s1", "kind": "stopped", "ticket": "auth/02", "title": "Build failed", "at": at},
+                                {"id": "q1", "kind": "needs_you", "ticket": "auth/01", "title": self.lm().ticket("auth/01").title, "at": at + 10}],
+                               time.time(), quiet="off", short=False, project="proj", questions=self.orders.questions(self.lm()))
+        self.assertEqual(len(texts), 1)
+        self.assertIn(f"question #{one}", texts[0])
+        bot_msg = {"message_id": 8, "from": BOT, "chat": {"id": USER, "type": "private"}, "date": int(at), "text": texts[0]}
+        self.take(telegram, "Rename it", reply_to_message=bot_msg)
+        self.assertEqual(self.answers("auth/01"), ["Asked: Keep the old name?\n\nRename it"])
+        self.assertEqual(self.state("auth/01")["state"], "READY")
+
     def test_nothing_else_can_be_ordered(self):
         self.ticket("pay", 1, "Card form", risk="high")             # a plan that waits for the user's yes
         self.loom("thread", "pay")
@@ -472,6 +498,19 @@ class PhoneOrderTests(RunCase):
         telegram = self.telegram(Repeats)
         self.linked(telegram)
 
+        with self.subTest("a break after a refused pause is on record"):       # first, while the record is empty
+            self.loom("tie")
+            self.assertTrue(self.paused())
+            telegram.write("pause")
+            p = subprocess.run([sys.executable, "-c", AFTER_RECORD, str(self.repo), telegram.address], cwd=self.repo, stdin=subprocess.DEVNULL,
+                               capture_output=True, encoding="utf-8", timeout=120)
+            self.assertEqual(p.returncode, 9, p.stdout + p.stderr)
+            self.assertEqual(self.record(), [("pause", False)])
+            self.loom("rethread", "--resume")
+            self.assertFalse(self.paused())
+            self.take(telegram)
+            self.assertFalse(self.paused(), "already-refused pause was applied after the user resumed")
+            self.assertEqual(self.record(), [("pause", False)])
         with self.subTest("a repeated update"):
             self.take(telegram, "pause", "status", f"#{self.ask('auth/01', 'Which name?')} Rename it")
             self.assertTrue(self.paused())
