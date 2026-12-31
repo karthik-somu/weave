@@ -12,6 +12,8 @@ import system
 
 MAX_LENGTH = 300
 JOIN_SECONDS = 300
+MAX_PROJECT = 60  # so that a long project name leaves room for the number
+MIN_TITLE = 4  # a title with less room than this is left out
 DEFAULT_QUIET = "22:00-07:00"
 DEFAULT_SHORT = False
 KINDS = ("needs_you", "stopped", "finished")
@@ -24,6 +26,7 @@ _KIND_LABEL = {
     "finished": "finished",
 }
 
+_DASH = " — "
 _FINISHED_REASON = "every ticket in the queue is done"
 _STOPPED_WORDS = ("fail", "error", "problem", "crash", "couldn't", "could not", "broke", "missing", "stopped because")
 
@@ -220,56 +223,47 @@ def _group_within_window(items: list[dict]) -> list[list[dict]]:
     return groups
 
 
-def _format_item(item: dict, *, include_project: bool = True) -> str:
+def _label(item: dict) -> str:
     if item["kind"] == "needs_you" and item.get("number"):
-        label = f"question #{item['number']}"
-    else:
-        label = _KIND_LABEL[item["kind"]]
-    head = f"{item['project']}: {label}" if include_project else label
-    if item["title"]:
-        return f"{head} — {item['title']}"
-    return head
+        return f"question #{item['number']}"
+    return _KIND_LABEL[item["kind"]]
 
 
-def format_message(items: list[dict], *, short: bool = DEFAULT_SHORT) -> str:
-    if not items:
-        return ""
+def _share_room(titles: list[str], room: int) -> list[str]:
+    """The titles, each with its dash, in `room` characters: short ones stay whole and the long ones share what is left."""
+    out = [""] * len(titles)
+    todo = sorted((i for i, title in enumerate(titles) if title), key=lambda i: len(titles[i]))
+    while todo:
+        share = room // len(todo) - len(_DASH)
+        i = todo.pop(0)
+        if share >= min(len(titles[i]), MIN_TITLE):
+            out[i] = _DASH + _cut(titles[i], share)
+            room -= len(out[i])
+    return out
+
+
+def _compose(items: list[dict], *, short: bool = DEFAULT_SHORT) -> tuple[str, int]:
+    """One message about the items, and how many of them it tells about, counted from the first.
+
+    Titles are shortened before an item is left out. What is left out is counted in the message and not yet told."""
     if short:
-        counts = {k: 0 for k in KINDS}
-        for item in items:
-            counts[item["kind"]] += 1
-        parts = [_short_part(k, counts[k]) for k in KINDS if counts[k]]
-        return _cut("weave: " + "; ".join(parts), MAX_LENGTH)
+        parts = [_short_part(k, n) for k in KINDS if (n := sum(item["kind"] == k for item in items))]
+        return "weave: " + "; ".join(parts), len(items)
 
-    if len(items) == 1:
-        return _cut(_format_item(items[0], include_project=True), MAX_LENGTH)
-
-    projects = {item["project"] for item in items}
-    if len(projects) == 1:
-        prefix = f"{items[0]['project']}: "
-        parts = [_format_item(item, include_project=False) for item in items]
+    projects = [_cut(item["project"], MAX_PROJECT) for item in items]
+    if len({item["project"] for item in items}) == 1:
+        prefix, heads = f"{projects[0]}: ", [_label(item) for item in items]
     else:
-        prefix = ""
-        parts = [_format_item(item, include_project=True) for item in items]
+        prefix, heads = "", [f"{name}: {_label(item)}" for name, item in zip(projects, items)]
 
-    joined = prefix + "; ".join(parts)
-    if len(joined) <= MAX_LENGTH:
-        return joined
-
-    # Fit as many items as possible within MAX_LENGTH, summarizing any overflow.
-    budget = MAX_LENGTH - len(prefix)
-    out: list[str] = []
-    for idx, part in enumerate(parts):
-        remaining = len(parts) - idx - 1
-        tail = f"; +{remaining} more" if remaining > 0 else ""
-        candidate = "; ".join([*out, part]) + tail
-        if len(candidate) <= budget:
-            out.append(part)
-            continue
-        if not out:
-            return _cut(prefix + _cut(part, budget - len(tail)) + tail, MAX_LENGTH)
-        return _cut(prefix + "; ".join(out) + f"; +{len(parts) - idx} more", MAX_LENGTH)
-    return _cut(prefix + "; ".join(out), MAX_LENGTH)
+    for count in range(len(items), 0, -1):
+        left = len(items) - count
+        tail = f"; +{left} more" if left else ""
+        room = MAX_LENGTH - len(prefix + "; ".join(heads[:count]) + tail)
+        if room >= 0:
+            break
+    titles = _share_room([item["title"] for item in items[:count]], room)
+    return prefix + "; ".join(head + title for head, title in zip(heads, titles)) + tail, count
 
 
 def _unparked_times(
@@ -339,7 +333,10 @@ def decide(
     project: str | None = None,
     titles: dict[str, str] | None = None,
 ) -> tuple[list[str], dict]:
-    """Work out which Telegram messages to send now from recorded run events."""
+    """Work out which Telegram messages to send now from recorded run events.
+
+    Returns the messages and the state for the next call. News that waits is in `state["pending"]`: held for the quiet hours
+    or for what may join it, or because one message had no room for it. Go on calling until that list is empty."""
     now_ts = _timestamp(now, tz=tz)
     prev = state if isinstance(state, dict) else {}
     sent = list(prev.get("sent") or [])
@@ -403,21 +400,24 @@ def decide(
         return [], {"sent": sent, "pending": new_pending}
 
     messages: list[str] = []
+    left: list[dict] = []
+
+    def _tell(items: list[dict]) -> None:
+        text, count = _compose(items, short=short)
+        messages.append(text)
+        for item in items[:count]:
+            _mark_sent(item["id"])
+        left.extend(items[count:])
+
     quiet_items = sorted((x for x in pending_map.values() if x.get("from_quiet")), key=lambda x: x["at"])
     awake_items = sorted((x for x in pending_map.values() if not x.get("from_quiet")), key=lambda x: x["at"])
 
     if quiet_items:
-        messages.append(format_message(quiet_items, short=short))
-        for item in quiet_items:
-            _mark_sent(item["id"])
-
-    remaining_pending: list[dict] = []
+        _tell(quiet_items)
     for group in _group_within_window(awake_items):
         if now_ts - group[0]["at"] >= JOIN_SECONDS:
-            messages.append(format_message(group, short=short))
-            for item in group:
-                _mark_sent(item["id"])
+            _tell(group)
         else:
-            remaining_pending.extend(group)
+            left.extend(group)
 
-    return messages, {"sent": sent, "pending": remaining_pending}
+    return messages, {"sent": sent, "pending": left}

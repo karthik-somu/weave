@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import os
+import re
 import time
 import unittest
 from unittest import mock
@@ -249,6 +250,50 @@ class NewsTests(unittest.TestCase):
         # Calling again sends nothing.
         out, _ = news.decide([s1, s2, s3], now=DAY + dt.timedelta(minutes=10), state=st, quiet="off")
         self.assertEqual(out, [])
+
+    def test_joined_news_is_never_lost(self):
+        # Three questions with long titles: each is there with its number and the start of its title.
+        three = [
+            {"id": f"L{n}", "kind": "needs_you", "project": "shop", "title": f"Title {n} " + "x" * 142, "number": n, "at": DAY}
+            for n in (1, 2, 3)
+        ]
+        msgs, state = news.decide(three, now=DAY + dt.timedelta(minutes=5), quiet="off")
+        self.assertEqual(len(msgs), 1)
+        self.assertLessEqual(len(msgs[0]), 300)
+        for n in (1, 2, 3):
+            self.assertIn(f"question #{n} — Title {n} xxx", msgs[0])
+        self.assertEqual(state["pending"], [])
+
+        # A short title beside a long one stays whole.
+        mixed = [dict(three[0]), {"id": "s", "kind": "stopped", "project": "docs", "title": "Fix the guide", "at": DAY},
+                 {"id": "m", "kind": "finished", "project": "shop", "title": "y" * 280, "at": DAY}]
+        msgs, _ = news.decide(mixed, now=DAY + dt.timedelta(minutes=5), quiet="off")
+        self.assertEqual(len(msgs), 1)
+        self.assertLessEqual(len(msgs[0]), 300)
+        self.assertIn("docs: stopped — Fix the guide;", msgs[0])
+        self.assertIn("shop: finished — yyy", msgs[0])
+
+        # More than one message can name: the rest is not marked as sent, and comes with the next calls.
+        many = [
+            {"id": f"M{n}", "kind": "needs_you", "project": "shop", "title": "Choose " + "z" * 60, "number": n, "at": DAY}
+            for n in range(1, 41)
+        ]
+        told: list[str] = []
+        state = None
+        for minute in range(5, 15):
+            msgs, state = news.decide(many, now=DAY + dt.timedelta(minutes=minute), state=state, quiet="off")
+            self.assertLessEqual(len(msgs), 1)
+            for msg in msgs:
+                self.assertLessEqual(len(msg), 300)
+                told += re.findall(r"#(\d+)", msg)
+        self.assertEqual(told, [str(n) for n in range(1, 41)])
+        self.assertEqual(state["pending"], [])
+
+        # A very long project name leaves room for the number.
+        ev = [{"id": "P", "kind": "needs_you", "project": "p" * 400, "title": "Pick", "number": 7, "at": DAY}]
+        msgs, _ = news.decide(ev, now=DAY + dt.timedelta(minutes=5), quiet="off")
+        self.assertLessEqual(len(msgs[0]), 300)
+        self.assertIn("question #7 — Pick", msgs[0])
 
     def test_quiet_hours(self):
         # Across midnight in default 22:00-07:00, with one item settled before morning
