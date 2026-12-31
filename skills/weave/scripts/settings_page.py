@@ -25,14 +25,24 @@ def of(root: str) -> str:
 
 
 def render(items: list[dict]) -> str:
-    out = []
+    out = ['<p class="muted">For viewing only. To change a setting, ask <code>/weave-settings</code> or type its command in a terminal.</p>'
+           '<div class="mapctl"><input id="setq" type="search" placeholder="Search by name or meaning…" aria-label="Search the settings"></div>'
+           '<p class="muted" id="setnone" hidden>No setting matches.</p>']
     for topic in dict.fromkeys(x["topic"] for x in items):
-        rows = "".join(_row(x) for x in items if x["topic"] == topic)
-        out.append(f'<div class="card"><h3>{escape(topic.capitalize())}</h3><table>{rows}</table></div>')
+        mine = [x for x in items if x["topic"] == topic]
+        common = [x for x in mine if x["level"] == "common"]
+        rest = [x for x in mine if x["level"] != "common"]
+        more = f'<details><summary class="muted">{len(rest)} advanced</summary>{_table(rest)}</details>' if rest else ""
+        out.append(f'<div class="card settopic"><h3>{escape(topic.capitalize())}</h3>{_table(common)}{more}</div>')
     return "".join(out)
+
+
+def _table(items: list[dict]) -> str:
+    return f'<div class="settable"><table>{"".join(map(_row, items))}</table></div>' if items else ""
 
 
 def _row(x: dict) -> str:
     e = {k: escape(str(v)) for k, v in x.items()}
-    return (f'<tr data-key="{e["key"]}"><td><code>{e["key"]}</code><br>{e["meaning"]}</td>'
+    find = escape(f'{x["key"]} {x["meaning"]}'.lower())
+    return (f'<tr data-key="{e["key"]}" data-find="{find}"><td><code>{e["key"]}</code><br>{e["meaning"]}</td>'
             f'<td><b>{e["value"]}</b> <span class="muted">{e["default"]}</span></td><td><code>{e["how"]}</code></td></tr>')

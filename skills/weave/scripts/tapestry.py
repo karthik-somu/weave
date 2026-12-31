@@ -328,6 +328,26 @@ TABS.decisions = () => {
 };
 /* v0.34: every setting, made by settings_page.py; the page only shows it */
 TABS.settings = () => S.settings_page;
+/* what was typed in its search, and which advanced folds the user opened, kept while the page is drawn again */
+let SETQ = "", SETTYPING = false;
+const SETOPEN = new Set();
+function wireSettings() {
+  const q = document.getElementById('setq'); if (!q) return;
+  const folds = [...document.querySelectorAll('.settopic details')];
+  const filter = () => { const s = SETQ.trim().toLowerCase(); let any = false;
+    document.querySelectorAll('.settopic').forEach(card => { let here = false;
+      card.querySelectorAll('tr[data-find]').forEach(r => { r.hidden = !r.dataset.find.includes(s); here = here || !r.hidden; });
+      card.hidden = !here; any = any || here; });
+    folds.forEach((d, i) => d.open = s ? !![...d.querySelectorAll('tr[data-find]')].find(r => !r.hidden) : SETOPEN.has(i));
+    document.getElementById('setnone').hidden = any; };
+  folds.forEach((d, i) => d.querySelector('summary').addEventListener('click', () => { if (!SETQ.trim()) d.open ? SETOPEN.delete(i) : SETOPEN.add(i); }));
+  q.value = SETQ;
+  q.oninput = () => { SETQ = q.value; filter(); };
+  q.onfocus = () => SETTYPING = true;
+  q.onblur = () => { if (q.isConnected) SETTYPING = false; };
+  filter();
+  if (SETTYPING) q.focus();
+}
 /* v0.32: everything still to do and whose it is, read from where it is; the page only shows it */
 function taskCard(rows, title) {
   const who = {you: ["You", "var(--s-ready)"], both: ["You and an agent", "var(--s-progress)"], agent: ["Agents", "var(--s-planned)"]};
@@ -468,6 +488,7 @@ function show() {
   }
   if (TAB === "map" && SEL) drawInside();
   if (TAB === "deploy") drawDeploy();
+  if (TAB === "settings") wireSettings();
   const el = TAB === "start" && SEC ? document.getElementById(SEC) : null;
   if (el) { el.scrollIntoView(); SEC = ""; } else window.scrollTo(0, y);
 }

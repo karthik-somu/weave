@@ -68,6 +68,15 @@ class SettingsPageTests(PageCase):
         shell = self.written()[0]
         self.assertIn("TABS.settings", shell)
 
+    def test_common_advanced_and_search(self):
+        page, want = self.tab(), self.every()
+        for key, s in want.items():
+            with self.subTest(key):
+                self.assertEqual(page.rows[key]["folded"], s.level == "advanced")
+                self.assertIn(key.lower(), page.rows[key]["find"])
+                self.assertIn(s.meaning.lower(), page.rows[key]["find"])
+        self.assertIn(("input", "search"), [(t, a.get("type")) for t, a in page.tags])
+
 
 if __name__ == "__main__":
     unittest.main()
