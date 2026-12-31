@@ -212,6 +212,8 @@ class Turn:
     def out(self, name: str, model: str, folders: tuple = ()) -> str:
         """Why this Harness and model can't take a Session on its subscription now, or ''. `folders`: where a project may set a key."""
         self.dry.discard(name)
+        if (only := self.rules.get("only")) and name != only:
+            return f"this run uses only {only}"
         if why := unfit(name, self.run, folders):
             return why
         if name in (r := self.refused()):
@@ -953,10 +955,12 @@ def settle(loom, api, turn: Turn) -> None:
 
 # ---------------------------------------------------------------- the command
 
-def usable(loom, now: float, spend: float = 0) -> tuple[list[str], list[str], dict[str, AL.Reading]]:
+def usable(loom, now: float, spend: float = 0, only: str = "") -> tuple[list[str], list[str], dict[str, AL.Reading]]:
     """(Harnesses a run can use, why the others can't, what each said)."""
     good, why, seen = [], [], {}
     for name, p in sorted(loom.profiles.items()):
+        if only and name != only:
+            continue
         if not p.installed:
             why.append(f"{name}: not installed")
         elif x := unfit(name, {}, (loom.root,)):
@@ -967,7 +971,7 @@ def usable(loom, now: float, spend: float = 0) -> tuple[list[str], list[str], di
             pays = spend and G.allowed(name) and name in G.MEASURED
             if r.charges and not pays:
                 why.append(f"{name}: not used unattended: {r.charges}")
-            elif r.error and not (pays and G.found(name, [loom.root])):
+            elif r.error and not (pays and G.found(name, [loom.root], {})):
                 why.append(f"{name}: not used unattended: what is left of its Allowance isn't known ({r.error})")
             else:
                 good.append(name)
@@ -1008,10 +1012,12 @@ def begin(loom, api, a) -> None:
         raise api.LoomError(f"--spend takes an amount in dollars, at least {LEAST:g}")
     if a.spend and not (paid := [n for n in G.MEASURED if G.allowed(n)]):
         raise api.LoomError(f"paid use isn't allowed on this computer for {', '.join(G.MEASURED)}, the only one whose cost weave can measure: `loom guard --paid {G.MEASURED[0]}` first")
-    good, why, seen = usable(loom, now, a.spend or 0)
+    if a.only and a.only not in loom.profiles:
+        raise api.LoomError(f"no Harness called {a.only}; there are {', '.join(loom.profiles)}")
+    good, why, seen = usable(loom, now, a.spend or 0, a.only)
     if not good:
         raise api.LoomError("no subscription can be used unattended:\n  " + "\n  ".join(why))
-    rules = U.configured(loom)
+    rules = U.configured(loom) | ({"only": a.only} if a.only else {})
     until = 0.0
     starts = {n: at for n in good if (at := latest(seen[n], rules, now)) is not None}
     if a.start == "week":
@@ -1032,6 +1038,12 @@ def begin(loom, api, a) -> None:
         print("\n".join("  " + x for x in AL.describe(seen[n], now)) + (f"\n  {n}: starts {AL.clock(at) if at > now else 'at once: its latest useful start has passed'}" if a.start == "week" and at is not None else ""))
     for x in why:
         print(f"  {x}")
+    if a.only:
+        print(f"It uses only {a.only}, for reviews too.")
+    if G.lock_state() == "on" and (x := G.project_line(loom.root)):
+        print(x + ".")
+    if a.spend and (x := [y for n in paid if not G.found(n, [loom.root], {}) for y in G.found(n, [loom.root])]):
+        print(f"{x[0]}: a run's timer doesn't see that, so it can't use this key. It must be in Claude Code's own settings.")
     if a.spend:
         print(f"It may cost up to ${a.spend:g}, through {', '.join(paid)}, and only once every subscription here is used up. A Session under way can pass that "
               f"slightly. Set a limit with the provider too, since only that one holds in every app: {'; '.join(G.LIMIT_AT[n] for n in paid)}.")
@@ -1065,7 +1077,7 @@ def begin(loom, api, a) -> None:
               + system.join(step_argv(loom)))
     if not a.yes:
         creel.before_a_run(loom, tickets)
-        return print(f"\nNothing has started. On the user's yes: loom treadle --start {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --spend {a.spend:g}" if a.spend else "")
+        return print(f"\nNothing has started. On the user's yes: loom treadle --start {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
                      + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():
         loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}))
@@ -1177,6 +1189,8 @@ def command(loom, a, api) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
     loom = loom.top
+    if (a.stop or a.yes and (a.start or a.rule or a.add)) and (why := G.refuse_here()):
+        raise api.LoomError(why)
     if a.step:
         try:
             step(loom, api)
@@ -1212,6 +1226,6 @@ def command(loom, a, api) -> None:
             return begin(loom, api, a)
         except ValueError as exc:
             raise api.LoomError(f"config.toml [queue]: {exc}") from None
-    if a.features or a.until or a.yes or a.spend is not None:
+    if a.features or a.until or a.yes or a.only or a.spend is not None:
         raise api.LoomError("these go with --start now or --start week")
     show(loom, api)

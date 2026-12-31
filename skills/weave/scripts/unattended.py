@@ -31,7 +31,7 @@ RULES = {
 KINDS = ("code", "infra", "data", "doc", "review")
 ALWAYS = ("only the Tickets in the Queue, as you approved them; one that changes since then leaves it",
           "a new Session for each build and each review, on another Harness or model for the review where one can take it",
-          "one build at a time in a repo; a second only when its files, test stack and outside services provably don't overlap",
+          "one Change at a time in a repo; within it, a second build only when its files, test stack and outside services provably don't overlap",
           "test suites run one after the other, by the Queue script",
           "nothing beyond the subscriptions, unless you gave the run an amount: then no more than that, and only once they are used up",
           "nothing waiting for your review reaches the base branch",

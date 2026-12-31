@@ -266,7 +266,7 @@ class Turn:
         late = _run(loom.queue)["late"].get(loom.name, set()) if loom.queue else set()     # built, but the run couldn't open its pull request yet
         self.late = {k for k in late if k in self.groups}
         self.open = [k for k, ts in self.groups.items() if not over(ts) or k in self.late]
-        self.begun = sorted((k for k in self.open if any(t["state"] in STARTED or t["id"] in lg.ids for t in self.groups[k])), key=lambda k: lg.began.get(k, -1))
+        self.begun = sorted((k for k in self.open if k not in lg.stopped and any(t["state"] in STARTED or t["id"] in lg.ids for t in self.groups[k])), key=lambda k: lg.began.get(k, -1))
         self.now: dict[str, str] = {}
         run = running(loom)
         order = queue_order(loom)
@@ -333,6 +333,19 @@ def newest_base(loom, repo) -> str:
     return far if pulls.sha(repo.path, far) and _in(repo.path, f"refs/heads/{base}", far) else base
 
 
+def base_with(loom, repo, tips: list[str], fetch: bool = False) -> str:
+    """The base branch, here or as fetched from origin, that holds the work of all these commits, or ''. Someone's word that a
+    Change is merged isn't enough: a base branch without that work would take it out again."""
+    base = loom.base_of(repo)
+    refs = [newest_base(loom, repo), f"refs/remotes/origin/{base}", f"refs/heads/{base}"]
+    have = lambda: next((r for r in dict.fromkeys(refs) if pulls.sha(repo.path, r) and all(hubs.landed(repo.path, x, r) for x in tips)), "")  # noqa: E731
+    if (got := have()) or not fetch or not workspace.origin(repo):
+        return got
+    with contextlib.suppress(pulls.PullError):
+        pulls.call(["git", "fetch", "--quiet", "origin", base], repo.path)
+    return have()
+
+
 def touches(loom, a: list, b: list) -> bool:
     """Do two Changes have a Feature, a file or a dependency in common?"""
     api, ids = _api(loom), {t.id for t in b}
@@ -354,15 +367,21 @@ def start(loom, k: str, repo) -> tuple[str, dict[str, str]]:
     tix = loom.tickets()
     g, lg = groups(tix), Log(loom, tix)
     here = lambda ts: [t for t in ts if loom.repo_of(t).name == repo.name]  # noqa: E731
-    base, mine, tips = loom.base_of(repo), here(g.get(k, [])), {}
+    base, mine, tips, in_base = loom.base_of(repo), here(g.get(k, [])), {}, {}
     for x, ts in sorted(g.items(), key=lambda kv: lg.ended.get(kv[0], -1)):
         if x == k or not built(ts) or x in lg.rejected or not touches(loom, mine, here(ts)):
             continue
         tip = pulls.sha(repo.path, f"refs/heads/{loom.feature_branch(x)}")
-        if x in lg.merged or not tip or (how := hubs.merged(repo.path, loom.feature_branch(x), base)[0]) == "remote":
+        if not tip:
             base = newest_base(loom, repo)
+        elif x in lg.merged or (how := hubs.merged(repo.path, loom.feature_branch(x), loom.base_of(repo))[0]) == "remote":
+            in_base[x] = tip
         elif how == "no":
             tips[x] = tip
+    if in_base and (at := base_with(loom, repo, list(in_base.values()), fetch=True)):
+        base = at
+    else:                      # said to be merged, but no base branch here has it
+        tips |= in_base
     tips = {x: s for x, s in tips.items() if not any(y != x and s != s2 and _in(repo.path, s, s2) for y, s2 in tips.items())}
     return (next(iter(tips.values())) if tips else base), tips
 
@@ -426,7 +445,9 @@ def catch_up(loom, k: str, repo) -> list[str]:
             out.append(f"{fb} has the latest of {name} now")
         if x not in lg.merged:
             continue
-        ref = newest_base(loom, repo)
+        if not (ref := base_with(loom, repo, [tip], fetch=True)):
+            out.append(f"{fb} still rests on {name}: that is said to be merged, but {loom.base_of(repo)} doesn't have its work here. Pull {loom.base_of(repo)} first")
+            continue
         if not _in(repo.path, tip, ref):
             # the base branch as it is, with the earlier Change's own commits as a second parent: git then compares from there
             tree = api.git(repo.path, "rev-parse", f"{ref}^{{tree}}")
@@ -586,8 +607,8 @@ def finished(rec, names: set[str]) -> list[dict]:
     """The finished Changes among these, as the snapshot has them."""
     if not names:
         return []
-    s, stopped = rec.snapshot(), Log(rec, rec.tickets()).stopped
-    return [f for f in each(s["features"]) if f["slug"] in names and f["done"] and f["slug"] not in stopped]
+    s, lg = rec.snapshot(), Log(rec, rec.tickets())
+    return [f for f in each(s["features"]) if f["slug"] in names and f["done"] and f["slug"] not in lg.stopped and f["slug"] not in lg.rejected]
 
 
 def freshen(rec, k: str) -> list[str]:

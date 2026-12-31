@@ -222,6 +222,38 @@ class RouteTests(Case):
             self.assertIn(x, line)
 
 
+class WorkerTests(Case):
+    def test_a_workers_folder_is_known_before_its_note(self):
+        (self.tmp / "wt/.weave").mkdir(parents=True)
+        self.assertEqual(G.refuse_here({}, self.tmp / "wt"), "")
+        (self.tmp / "wt/.weave/worker").write_text("x")
+        self.assertIn("a worker's", G.refuse_here({}, self.tmp / "wt"))
+
+    def test_with_paid_use_allowed_a_key_stays_out_while_the_subscription_has_room(self):
+        now = G.time.time()
+        reading = lambda used: G.AL.Reading("claude-code", windows=[G.AL.Window(300, used, now + 3600)], at=now)  # noqa: E731
+        self.assertIn("ANTHROPIC_API_KEY", G.left_out("claude-code"))
+        with mock.patch.object(G, "allowed", return_value=True):
+            for r, keeps in ((reading(10), False), (reading(100), True), (G.AL.Reading("claude-code", error="no sign-in"), True), (None, True)):
+                with mock.patch.object(G.AL, "last", return_value=r):
+                    self.assertEqual(G.left_out("claude-code") == [], keeps)
+
+    def test_a_codex_profile_that_bills_another_provider(self):
+        d = self.tmp / "cx"
+        d.mkdir()
+        (d / "config.toml").write_text('profile = "work"\n[profiles.work]\nmodel_provider = "azure"\n')
+        self.assertIn("azure", " ".join(G.found("codex", [], {"CODEX_HOME": str(d)})))
+        (d / "config.toml").write_text('openai_base_url = "https://example.com"\n')
+        self.assertIn("openai_base_url", " ".join(G.found("codex", [], {"CODEX_HOME": str(d)})))
+
+    def test_a_project_that_needs_a_blanked_key_is_named(self):
+        subprocess.run(["git", "init", "-q", str(self.tmp / "p")], check=True)
+        (self.tmp / "p/app.py").write_text("key = os.environ['ANTHROPIC_API_KEY']\n")
+        self.assertEqual(G.project_line(self.tmp / "p"), "")
+        subprocess.run(["git", "add", "-A"], cwd=self.tmp / "p", check=True)
+        self.assertIn("mention ANTHROPIC_API_KEY", G.project_line(self.tmp / "p"))
+
+
 class CommandTests(Case):
     def loom(self, *args, env=None, cwd=None):
         return subprocess.run([sys.executable, str(RUN_LOOM), "guard", *args], cwd=cwd or self.tmp, env={**os.environ, **(env or {})}, capture_output=True, encoding="utf-8")

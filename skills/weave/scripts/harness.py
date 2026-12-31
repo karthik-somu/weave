@@ -428,6 +428,32 @@ def orca_agents() -> set[str] | None:
     return _ORCA_AGENTS["ids"]
 
 
+def t3_mode() -> str:
+    """The mode T3 Code starts a thread in when nobody says one. Its own default is full access."""
+    top = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        return T.load_json(top / "userdata" / "settings.json").get("defaultRuntimeMode") or "full-access"
+    return "full-access"
+
+
+def t3_open(p: Profile) -> str:
+    """Why T3 Code would give this Harness full access, or ''. weave's lock holds Claude Code to Auto whatever T3 Code says."""
+    if t3_mode() != "full-access":
+        return ""
+    with contextlib.suppress(guard.GuardError):
+        if p.name == "claude-code" and guard.lock_state() == "on":
+            return ""
+    return "T3 Code would start it with full access: set its default permission to Auto in T3 Code's settings" + \
+        (", or put weave's lock on (`loom guard --on`)" if p.name == "claude-code" else "")
+
+
+def t3_model(p: Profile, model: str) -> tuple[str, str]:
+    """(model, how hard it thinks) as T3 Code takes them. Antigravity's own names end in the second (`gemini-4-neon-high`); T3 Code
+    has that as an option (trial 2026-12-31)."""
+    m = re.fullmatch(r"(.+)-(low|medium|high|xhigh)", model) if p.name == "antigravity" else None
+    return (m[1], m[2]) if m else (model, "")
+
+
 def pick_host(cfg: dict, p: Profile, environ: dict | None = None) -> tuple[str | None, list[str]]:
     """The first running Host that can run this Harness. loom never starts a Host."""
     notes = []
@@ -435,6 +461,9 @@ def pick_host(cfg: dict, p: Profile, environ: dict | None = None) -> tuple[str |
         if not host_id(h, p):
             continue
         if not host_running(h):
+            continue
+        if h == "t3" and (why := t3_open(p)):
+            notes.append(f"{p.name} isn't started in T3 Code. {why}")
             continue
         if h == "orca" and not host_cfg(cfg, "orca").get("allowed"):
             notes.append("Orca is running but not set up for weave: ask the user, then `loom host orca --allow`")
@@ -473,6 +502,11 @@ def _run(cmd: list[str], cwd: Path | None = None, stdin: str | None = None, time
         raise HarnessError(f"`{shlex.join(cmd)[:160]}` failed: {why[:300]}") from exc
 
 
+def unsure(exc: BaseException) -> bool:
+    """The program gave no answer in time, so what it was asked to do may still happen."""
+    return isinstance(exc.__cause__, subprocess.TimeoutExpired)
+
+
 def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None, env: dict | None = None) -> int:
     """Start a process that outlives loom, output to `log`, with `env` added to loom's environment. Returns its pid."""
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -504,11 +538,13 @@ def t3_environments() -> list[str]:
 
 
 def launch_t3(p: Profile, model: str, wt: Path, brief: str, title: str = "") -> dict:
+    if why := t3_open(p):
+        raise HarnessError(why)
     exe = host_bin("t3") or "t3"
-    _run([exe, "project", "add", str(wt)])   # already known → harmless failure; thread start reports a real one
-    # Antigravity's own names end in how hard the model thinks (`gemini-4-neon-high`); T3 Code has that as an option (trial 2026-12-31)
-    m = re.fullmatch(r"(.+)-(low|medium|high|xhigh)", model) if p.name == "antigravity" else None
-    model, more = (m[1], ["--option", f"thought_level={m[2]}"]) if m else (model, [])
+    with contextlib.suppress(HarnessError):
+        _run([exe, "project", "add", str(wt)])   # already known → harmless failure; thread start reports a real one
+    model, hard = t3_model(p, model)
+    more = ["--option", f"thought_level={hard}"] if hard else []
     r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, *(["--model", model] if model else []), *more,
               *(["--title", title] if title else []), "--json",
               str(wt), "-"], cwd=wt, stdin=brief)   # T3's CLI wants flags before its arguments

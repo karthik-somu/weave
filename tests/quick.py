@@ -45,6 +45,15 @@ def no_background_git() -> None:
     os.environ["GIT_CONFIG_COUNT"] = str(n + 2)
 
 
+def t3_in_auto() -> None:
+    """T3 Code's own settings, as weave asks for them. Never the ones of whoever runs the tests."""
+    f = scratch() / "t3" / "userdata" / "settings.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text('{"defaultRuntimeMode": "auto"}')
+    os.environ["T3CODE_HOME"] = str(f.parent.parent)
+
+
+t3_in_auto()
 TRIED = "## Findings\n\nnone\n\n## Tried to break it\n\n- sent it twice \u2192 one record\n"      # a breaking review that found nothing
 
 

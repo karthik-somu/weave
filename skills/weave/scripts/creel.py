@@ -132,6 +132,15 @@ def ticket_of(rec, tid: str, memo: dict):
     return memo[r.root].get(i)
 
 
+def merged_for_good(rec, x, memo: dict) -> bool:
+    """Merged, reviewed where the user has to, and with the fix merged too when the user rejected it."""
+    if x.state != "INTEGRATED" or x.get("provisional"):
+        return False
+    m = re.search(r"fixed by (\S+)", x.get("rejected"))
+    fix = ticket_of(rec, m[1], memo) if m else None
+    return not fix or fix.id == x.id or fix.state == "CANCELLED" or merged_for_good(rec, fix, memo)
+
+
 @dataclass
 class Now:
     live: dict                      # its Tickets that weren't cancelled
@@ -151,7 +160,7 @@ def now_of(rec, t: Task, memo: dict) -> Now:
         return Now({}, t.owner == "you" or mine and not t.part_done, t.owner != "you", "")
     # without a yes to its plan, what was the user's own stays theirs to close
     asks = bool(t.part) or mine and not set(live) <= set(t.approved)
-    return Now(live, asks and not t.part_done, any(x.state != "INTEGRATED" for x in live.values()), t.part)
+    return Now(live, asks and not t.part_done, any(not merged_for_good(rec.whose(i)[0], x, memo) for i, x in live.items()), t.part)
 
 
 def lists_over(rec) -> list:

@@ -433,7 +433,7 @@ def launch(hub, x: Lead, p: H.Profile, host: str, bf: Path) -> dict:
     if host == "orca":
         return H.launch_orca(p, model, root, text, hub.cfg, bf, title, environ={})   # not a worker of the Coordinator's terminal
     return H.launch_herdr(p, model, root, bf, f"{hub.root.name}-{x.key}-lead-{int(time.time()) % 100000}", bf.with_suffix(".log"),
-                          drop=[*hubs.SESSION_VARS, "CLAUDE_PID", "WEAVE_ROOT", "WEAVE_ROLE", "WEAVE_AGENT", "WEAVE_SESSION"])
+                          drop=[*G.left_out(p.name), *hubs.SESSION_VARS, "CLAUDE_PID", "WEAVE_ROOT", "WEAVE_ROLE", "WEAVE_AGENT", "WEAVE_SESSION"])
 
 
 def pick_host(hub, p: H.Profile) -> tuple[str | None, list[str]]:

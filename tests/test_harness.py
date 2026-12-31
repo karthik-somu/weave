@@ -354,6 +354,19 @@ class DocDisagreementTests(unittest.TestCase):
         self.assertIn("--provider antigravity --model gemini-4-neon --option thought_level=high", self.log())
         self.assertIn("--model some-model-high", self.log())
 
+    def test_t3_with_full_access_gets_no_session(self):
+        fake_bin(self.bin, "t3", f'''echo "$@" >> '{self.calls}'; echo "{{}}"''')
+        with mock.patch.dict(os.environ, {"T3CODE_HOME": self.tmp.name}), mock.patch.object(H.guard, "lock_state", return_value="off"):       # no settings there, so T3 Code's own default
+            for name in ("claude-code", "antigravity"):
+                with self.subTest(name), self.assertRaisesRegex(H.HarnessError, "full access.*Auto"):
+                    H.launch_t3(H.Profile(name), "", Path(self.tmp.name), "brief")
+            self.assertEqual(self.log(), "")
+            host, notes = H.pick_host({"run": {"hosts": ["t3"]}}, H.Profile("antigravity"), {})
+            self.assertIsNone(host)
+            self.assertIn("isn't started in T3 Code", " ".join(notes))
+            with mock.patch.object(H.guard, "lock_state", return_value="on"):   # the lock holds Claude Code to Auto there, and only that
+                self.assertEqual([bool(H.t3_open(H.Profile(n))) for n in ("claude-code", "antigravity")], [False, True])
+
     # Orca
     def test_orca_status_exit_0_with_app_not_running_is_down(self):
         fake_bin(self.bin, "orca", """echo '{"ok":true,"result":{"app":{"running":false}}}'""")

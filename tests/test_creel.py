@@ -8,12 +8,14 @@ from pathlib import Path
 import quick
 from test_hubs import HubCase
 from test_loom import LoomTestCase, sh
+from test_pause_runtime import Case as PauseCase
 from test_rejoin import RejoinCase
 from test_spool import SECRET, SpoolCase
 from test_treadle import QueueCase
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "skills/weave/scripts"))
 import creel  # noqa: E402
+import loom as L  # noqa: E402
 import hubs  # noqa: E402
 
 RUN = Path(__file__).resolve().parent / "run_loom.py"
@@ -339,6 +341,27 @@ class HubTests(Lists, HubCase):
         self.assertIn("**Closed:**", self.todo(self.hub)[0].read_text())
         self.loom("creel", "--add", "x", cwd=self.plan)
         self.assertIn("goes on the Hub's list", self.loom("creel", "T1", "--tickets", "infra:edge/01", cwd=self.plan, ok=False))
+
+
+class ProvisionalTests(PauseCase):
+    def test_a_task_waits_for_the_users_review_and_for_the_fix(self):
+        self.set_config("suite = []", 'suite = ["true"]')
+        self.loom("creel", "--add", "make login", "--for", "agent")
+        self.ticket("auth", 1, "Login form")
+        self.loom("thread", "auth")
+        self.loom("creel", "T1", "--tickets", "auth/01")
+        self.loom("thread", "auth", "--approve")
+        self.loom("shuttle", "auth/01")
+        self.implement("auth/01", {"src/login_form.py": "x = 1\n"})
+        self.loom("inspect", "auth/01")
+        self.loom("inspect", "auth/01", "--review", "pass", "--note", "-", stdin="VERDICT: pass\n\nTried: ran it, and it works.")
+        L.Loom(root=self.repo).ticket("auth/01").set_field("Provisional", "your review (Risk: high)")
+        self.loom("bind", "auth/01")
+        closed = lambda: [bool(t.closed) for t in creel.tasks(L.Loom(root=self.repo))]  # noqa: E731
+        self.assertEqual(closed(), [False])
+        self.loom("inspect", "auth/01", "--human", "fail", "--note", "-", stdin="make it blue")
+        self.loom("rethread")
+        self.assertEqual(closed(), [False])
 
 
 if __name__ == "__main__":

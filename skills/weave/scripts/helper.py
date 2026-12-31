@@ -76,6 +76,15 @@ def clone_of(project: str) -> Path:
     return Path.home() / ".weave" / "clones" / project
 
 
+def unattended_here() -> str:
+    """What an Unattended run of the main computer does here now, or ''."""
+    for f in (top() / "jobs").glob("*.json"):
+        with contextlib.suppress(OSError, ValueError, AttributeError):
+            if (j := T.load_json(f)).get("unattended") and j.get("kind") == "session" and j.get("phase") != "got":
+                return f"{j.get('ticket') or 'a Ticket'}, for another computer"
+    return ""
+
+
 def keep_of(project: str) -> Path:
     return Path.home() / ".weave" / "keep" / project
 
@@ -466,7 +475,8 @@ class Step:
             r, last = G.read(p.name, p.bin), AL.last(p.name)
             AL.note(r)
             r = last if r.error and last and time.time() - last.at < 24 * 3600 else r
-            why = G.why_not(p.name, [wt], {}) or r.charges or (f"what is left of its Allowance isn't known ({r.error})" if r.error else "")
+            cost = [] if p.name == "claude-code" else G.found(p.name, [wt], {})       # also with paid use allowed: that is for the user's own work
+            why = f"it might cost money: {'; '.join(cost[:4])}" if cost else G.why_not(p.name, [wt], {}) or r.charges or (f"what is left of its Allowance isn't known ({r.error})" if r.error else "")
             if why:
                 raise HelperError(f"refused: {p.name} on this computer isn't used unattended: {why}")
         elif why := G.may_cost(p.name, p.bin, [wt]):

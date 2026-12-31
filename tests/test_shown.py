@@ -90,6 +90,7 @@ class Shown(QueueCase):
             fake_bin(self.bin, "orca-ide", f'exec "{sys.executable}" "{self.ctl}/apps.py" "{self.ctl}" orca "$@"')
         self.env.update(WEAVE_LOOK="0.05", WEAVE_TEST_BASE=str(self.lm().wt_root()))
         self.lock()
+        self.env.pop("T3CODE_HOME")
         p = self.home / ".t3/userdata/settings.json"
         p.parent.mkdir(parents=True)
         p.write_text(json.dumps({"defaultRuntimeMode": "auto"}))
@@ -202,6 +203,21 @@ class RunTests(Shown):
         out = self.steps()
         self.assertIn("claude-code reached a limit", out)
         self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+
+
+    def test_an_app_that_gives_no_answer_gets_no_second_session(self):
+        slow = H.HarnessError("no answer in 60 s")
+        slow.__cause__ = subprocess.TimeoutExpired("t3", 60)
+        log = Path(self.base) / "slow.log"
+        with mock.patch.object(S, "why_not", return_value=""), mock.patch.object(S, "in_t3", side_effect=slow), \
+                mock.patch.object(H, "launch_headless", return_value={"ok": True}) as second:
+            res = S.launch("t3", H.Profile("claude-code"), "", self.repo, log, log, {}, 5, "", "x", "x")
+            self.assertEqual(second.call_count, 0)
+            self.assertIn("didn't say whether it started", log.read_text())
+            self.assertEqual(Path(res["ref"]).read_text().strip(), "0")
+            slow.__cause__ = None                       # a plain refusal: nothing started, so it works in the background
+            self.assertEqual(S.launch("t3", H.Profile("claude-code"), "", self.repo, log, log, {}, 5, "", "x", "x")["why"], "no answer in 60 s")
+            self.assertEqual(second.call_count, 1)
 
 
 class LookTests(unittest.TestCase):

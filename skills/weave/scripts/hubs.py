@@ -329,7 +329,7 @@ def finished(rec, feature: str) -> tuple[bool, str, dict]:
         d = e.get("data") or {}
         if e.get("ev") == "transition" and d.get("to") == "INTEGRATED" and e.get("ticket") in tix:
             last, said = d.get("commit") or last, False      # the user's word covers what was integrated when they gave it
-        elif e.get("ev") == "merged" and d.get("feature") == feature:
+        elif e.get("ev") == "merged" and d.get("feature") == feature or e.get("ev") == "change-merged" and d.get("change") == feature:
             said = True
     if said:
         return True, "merged (you said so)", n

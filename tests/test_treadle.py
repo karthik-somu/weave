@@ -575,6 +575,27 @@ class PaidTests(QueueCase):
     def budgets(self):
         return [float(c["argv"][c["argv"].index("--max-budget-usd") + 1]) if "--max-budget-usd" in c["argv"] else 0 for c in self.calls()]
 
+    def test_a_run_may_use_one_harness_alone(self):
+        self.usage()
+        (self.ctl / "codex").write_text("5")
+        self.plan("Login form")
+        self.assertIn("no Harness called nobody", self.loom("treadle", "--start", "now", "--only", "nobody", ok=False))
+        out = self.loom("treadle", "--start", "now", "--only", "codex")
+        self.assertIn("It uses only codex", out)
+        self.assertIn("--only codex --yes", out)
+        self.loom("treadle", "--start", "now", "--only", "codex", "--yes")
+        self.steps()
+        self.assertEqual({c["name"] for c in self.calls()}, {"codex"})
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+
+    def test_a_worker_starts_and_ends_no_run(self):
+        self.usage()
+        self.plan("Login form")
+        (self.repo / ".weave").mkdir()
+        (self.repo / ".weave/worker").write_text("x")
+        for args in (("--start", "now", "--yes"), ("--stop",), ("--rule", "builds=9", "--yes")):
+            self.assertIn("a worker's", self.loom("treadle", *args, ok=False))
+
     def test_no_amount_no_money_also_when_paid_use_is_allowed(self):
         self.plan("Login form")
         self.paid()

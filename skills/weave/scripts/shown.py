@@ -36,18 +36,14 @@ AWAY = 24                             # looks in a row without an answer before 
 TITLES = {**{k: h["title"] for k, h in H.HOSTS.items()}, "claude": "Claude Code's background sessions"}
 
 
+class NoName(H.HarnessError):
+    """The app started a Session and didn't say which."""
+
+
 def started_from(home: str, environ: dict | None = None) -> str:
     """The app that a run started now shows in: the one this Session is in, else Claude Code itself, else ''."""
     inner = H.inside_host(environ)
     return inner if inner in HOLDS else "claude" if home == "claude-code" else ""
-
-
-def t3_mode() -> str:
-    """The mode T3 Code starts a thread in when nobody says one. Its own default is full access."""
-    top = Path(os.environ.get("T3CODE_HOME") or Path.home() / ".t3")
-    with contextlib.suppress(OSError, ValueError, AttributeError):
-        return T.load_json(top / "userdata" / "settings.json").get("defaultRuntimeMode") or "full-access"
-    return "full-access"
 
 
 def why_not(app: str, harness: str, paid: bool = False, builds: bool = False) -> str:
@@ -74,7 +70,7 @@ def why_not(app: str, harness: str, paid: bool = False, builds: bool = False) ->
             return "Codex's sandbox can't commit there, so only its reviews show in T3 Code"
         if paid or G.allowed(harness):
             return "weave can't measure what a T3 Code thread costs, and paid use is allowed"
-        if (mode := t3_mode()) != "auto":
+        if (mode := H.t3_mode()) != "auto":
             return f"T3 Code's default permission is {mode}, not Auto (its Settings), so its threads could do anything"
     return ""
 
@@ -98,6 +94,11 @@ def launch(app: str, p: H.Profile, model: str, wt: Path, brief: Path, log: Path,
             return {"ok": True, "pid": watched(app, ref, p, wt, log, minutes), "ref": str(log.with_suffix(".exit")), "show": app, "shown": ref}
         except H.HarnessError as exc:
             why = " ".join(str(exc).split())[-300:]
+            if H.unsure(exc) or isinstance(exc, NoName):           # it may have started: a second one would work in the same folder
+                asked = f"{TITLES[app]} didn't say whether it started this Session. Look there, stop it if it did, then let the Ticket go on"
+                T.write(log, json.dumps({"type": "result", "is_error": False, "result": asked, "permission_denials": [{"tool_name": asked}]}) + "\n")
+                T.write(log.with_suffix(".exit"), "0\n")
+                return {"ok": True, "ref": str(log.with_suffix(".exit")), "show": app, "why": why}
     return {**H.launch_headless(p, model, wt, brief, log, env, minutes, common, **paid), **({"why": why} if why else {})}
 
 
@@ -121,8 +122,16 @@ def in_orca(cmd: list[str], wt: Path, log: Path, title: str) -> dict:
     T.write(f, json.dumps([*cmd[2:cmd.index("--")], "--echo", *cmd[cmd.index("--"):]]))
     words = [cmd[0], cmd[1], "from", str(f)]
     line = subprocess.list2cmdline(words) if system.WINDOWS else system.join(words)
-    r = H._run([exe, "terminal", "create", "--worktree", f"path:{wt}", "--title", title, *(["--shell", "cmd.exe"] if system.WINDOWS else []),
-                "--command", line, "--json"], cwd=wt)
+    log.with_suffix(".pid").unlink(missing_ok=True)
+    try:
+        r = H._run([exe, "terminal", "create", "--worktree", f"path:{wt}", "--title", title, *(["--shell", "cmd.exe"] if system.WINDOWS else []),
+                    "--command", line, "--json"], cwd=wt)
+    except H.HarnessError as exc:
+        f.unlink(missing_ok=True)              # a terminal that opens now finds nothing to run
+        time.sleep(SURE)
+        if log.with_suffix(".pid").exists():
+            return {"ok": True, "ref": str(log.with_suffix(".exit"))}
+        raise H.HarnessError(str(exc)) from None
     if r.returncode != 0:
         raise H.HarnessError(f"orca terminal create failed ({r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
     return {"ok": True, "ref": str(log.with_suffix(".exit")), "terminal": H.json_find(r.stdout, "handle")}
@@ -131,7 +140,7 @@ def in_orca(cmd: list[str], wt: Path, log: Path, title: str) -> dict:
 def in_t3(p: H.Profile, model: str, wt: Path, brief: Path, title: str) -> str:
     ref = H.launch_t3(p, model, wt, T.read(brief), title).get("ref")
     if not ref:
-        raise H.HarnessError("T3 Code gave no id for the thread")
+        raise NoName("T3 Code gave no id for the thread")
     return ref
 
 
@@ -149,7 +158,7 @@ def in_claude(p: H.Profile, model: str, wt: Path, brief: Path, title: str, env: 
                                            "--settings", json.dumps(s), "Follow the brief in .weave/session.md from start to end."]),
                            cwd=wt, env=system.tools(AL.clean_env()), stdin=subprocess.DEVNULL, capture_output=True, **T.TEXT, timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise H.HarnessError(f"claude --bg: {exc}") from None
+        raise H.HarnessError(f"claude --bg: {exc}") from exc
     said = AL.ANSI.sub("", r.stdout + r.stderr)
     if r.returncode or not (m := re.search(r"backgrounded\W+([0-9a-f]{6,})", said)):
         raise H.HarnessError("the project's folder isn't trusted in Claude Code yet: open it there once and answer its question" if "not trusted" in said else f"claude --bg: {said.strip()}")

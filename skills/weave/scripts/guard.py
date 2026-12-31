@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -233,7 +234,7 @@ def refuse_here(environ: dict | None = None, cwd: Path | None = None) -> str:
     if env.get("WEAVE_ROLE", "orchestrator") != "orchestrator" or env.get(NOBODY):
         return "a Session that works on a Ticket can't change this; only the user can"
     here = Path(cwd or Path.cwd())
-    if any((d / ".weave" / x).exists() for d in (here, *here.parents) for x in ("handover.md", "review.md", "proof.md", "brief")):
+    if any((d / ".weave" / x).exists() for d in (here, *here.parents) for x in ("worker", "handover.md", "review.md", "proof.md", "brief")):
         return "this folder is a worker's; only the user can change this, in their own terminal or Session"
     return ""
 
@@ -273,8 +274,26 @@ def read(harness: str, program: str = "", now: float | None = None) -> AL.Readin
 
 
 def left_out(harness: str) -> list[str]:
-    """Variables weave takes out of a terminal it starts this Harness in."""
-    return list(BILLS) if harness == "claude-code" and not allowed(harness) else []
+    """Variables weave takes out of a terminal it starts this Harness in: also with paid use allowed, as long as the subscription
+    has room, since Claude Code uses a key before the subscription."""
+    if harness != "claude-code":
+        return []
+    r = AL.last(harness) if allowed(harness) else None
+    return list(BILLS) if not allowed(harness) or r and not r.error and not AL.spent(r, time.time())[0] else []
+
+
+def blanked(folder: Path) -> list[str]:
+    """Names the lock empties that this project's own files mention, so its programs may miss them when Claude Code starts them."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        r = subprocess.run(["git", "grep", "-hoIwE", "|".join(BILLS)], cwd=folder, capture_output=True, **T.TEXT, timeout=20)
+        return sorted(set(r.stdout.split()))
+    return []
+
+
+def project_line(folder: Path) -> str:
+    names = blanked(folder)
+    return f"This project's own files mention {', '.join(names)}. With the lock on, programs that Claude Code starts here see {'it' if len(names) == 1 else 'them'} empty: " \
+        "run what needs a key in your own terminal, or have it read the key from a file" if names else ""
 
 
 def why_project(harness: str, folders: list[Path]) -> str:
@@ -316,8 +335,13 @@ def found(harness: str, folders: list[Path] | tuple = (), environ: dict | None =
     elif harness == "codex":
         home = Path(env.get("CODEX_HOME") or os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         for p in (home / "config.toml", *(f / ".codex" / "config.toml" for f in folders)):
-            if (x := _toml(p).get("model_provider")) and x != "openai":
+            d = _toml(p)
+            own = (d.get("profiles") or {}).get(d.get("profile")) if isinstance(d.get("profiles"), dict) else None
+            d = {**d, **(own if isinstance(own, dict) else {})}
+            if (x := d.get("model_provider")) and x != "openai":
                 out.append(f"model_provider = {x} in {p}")
+            if d.get("openai_base_url"):
+                out.append(f"openai_base_url in {p}")
     elif harness == "antigravity":
         d = _json(p := antigravity_settings())
         if d.get("modelProvider") == "gemini":
@@ -360,6 +384,8 @@ def lines(names: list[str], known: dict) -> list[str]:
             continue
         places = found(n)
         out.append(f"{n}: paid use {'allowed since ' + load()['paid'][n]['since'] if allowed(n) else 'off'}" + (f" · found: {'; '.join(places)}" if places else ""))
+    if "codex" in names and os.environ.get("CODEX_API_KEY"):
+        out.append("CODEX_API_KEY is in the environment: weave leaves it out of the background Sessions it starts")
     if rest := [n for n in names if n not in CHECKED]:
         out.append(f"weave can't check {', '.join(rest)}: {'it' if len(rest) == 1 else 'they'} may use a key or credits of {'its' if len(rest) == 1 else 'their'} own, "
                    "so none is used unattended. Look at their settings yourself")
@@ -408,6 +434,8 @@ def command(a, names: list[str], known: dict, busy: str = "") -> None:
                       "choosing full access by hand, until `loom guard --off`. A program Claude Code starts, such as your tests, sees those names empty. "
                       "Your other settings stay as they are"
                       + (f", and a copy of the file as it is now goes to {backup_path()}." if settings_path().exists() and not load().get("lock") else "."))
+                if x := project_line(Path.cwd()):
+                    print(x + ".")
             return print(f"Nothing has changed. On the user's yes: loom guard --{'on' if a.on else 'off'} --yes")
         done = lock(bool(a.on))
         return print("\n".join([f"The lock is {'on' if a.on else 'off'}, in {settings_path()}:", *(f"  {x}" for x in done)]))
@@ -419,7 +447,7 @@ def command(a, names: list[str], known: dict, busy: str = "") -> None:
             return print(f"nothing to change: paid use of {name} is {'allowed' if a.paid else 'off'} already")
         if a.paid and not a.yes:
             print(f"To allow {name} to cost money on this computer: weave then starts Sessions of it with whatever sign-in, key or credits it has. "
-                  "weave never stores a key, and full access stays off. The subscription still goes first. An Unattended run spends nothing until it gets "
+                  "weave never stores a key, and full access stays off. In a run, and in terminals that weave opens, the subscription goes first. Anywhere else Claude Code uses a key it finds before the subscription. An Unattended run spends nothing until it gets "
                   "an amount of its own (`loom treadle --start … --spend USD`).")
             print(f"Set a limit with the provider too, since only that one holds in every app: {LIMIT_AT.get(name, 'in its own account settings')}.")
             return print(f"Nothing has changed. Only when the user asked for this in the conversation: loom guard --paid {name} --yes")

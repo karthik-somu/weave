@@ -356,6 +356,75 @@ class StackTests(ChangeCase):
         self.assertEqual([q for q in CH.questions(self.lm()) if "'auth.2'" in q], [])
 
 
+class MergedElsewhereTests(ChangeCase):
+    """A Change that rests on another one, whose pull request was merged on origin and not fetched here."""
+
+    def stacked(self, squash=True):
+        self.set_config("suite = []", 'suite = ["true"]')
+        self.keep_records()
+        sh(f"git init -q --bare '{self.base}/o.git' && git remote add origin '{self.base}/o.git' && git push -q origin main", self.repo)
+        self.add("auth", 1, "Login form")
+        self.build("auth/01")
+        self.add("auth", 2, "Login by mail")
+        self.build("auth/02")
+        sh("git push -q origin weave/auth", self.repo)
+        sh(f"git clone -q '{self.base}/o.git' '{self.base}/c'", self.base)
+        sh("git config user.email a@example.com && git config user.name a && git checkout -q main && "
+           + ("git merge -q --squash origin/weave/auth && git commit -qm squashed" if squash else "git merge -q --no-ff -m pr origin/weave/auth") + " && git push -q origin main", self.base / "c")
+
+    def files(self, ref="weave/auth.2", where=None):
+        return sh(f"git ls-tree -r --name-only {ref} src", where or self.repo).split()
+
+    def test_the_earlier_work_stays_whatever_was_fetched(self):
+        for n, (squash, first) in enumerate(((True, ""), (False, ""), (True, "echo x > local.txt && git add local.txt && git commit -qm local"))):
+            if n:
+                self.tearDown()
+                self.setUp()
+            with self.subTest(squash=squash, first=first):
+                self.stacked(squash)
+                if first:
+                    sh(first, self.repo)
+                self.loom("motif", "auth", "--merged")
+                self.loom("rethread")
+                self.assertIn("src/login_form.py", self.files())
+                sh("git push -q origin weave/auth.2", self.repo)
+                sh("git fetch -q && git merge -q --no-ff -m second origin/weave/auth.2", self.base / "c")
+                self.assertEqual(len(self.files("HEAD", self.base / "c")), 2)
+
+    def test_merged_by_word_only_changes_nothing_and_says_so(self):
+        self.stacked()
+        sh("git reset -q --hard HEAD~1 && git push -qf origin main", self.base / "c")
+        self.loom("motif", "auth", "--merged")
+        tip = sh("git rev-parse weave/auth.2", self.repo)
+        self.assertIn("Pull main first", self.loom("rethread"))
+        self.assertEqual(sh("git rev-parse weave/auth.2", self.repo), tip)
+        self.add("auth", 3, "Login sounds")              # and a new one starts from the work, not from a base without it
+        self.loom("shuttle", "auth/03")
+        self.assertIn("src/login_form.py", self.files("weave/auth.3"))
+
+    def test_a_rejected_change_is_not_published(self):
+        self.add("auth", 1, "Login form")
+        self.build("auth/01")
+        self.assertEqual([f["slug"] for f in CH.finished(self.lm(), {"auth"})], ["auth"])
+        self.loom("motif", "auth", "--reject", "not wanted")
+        self.assertEqual(CH.finished(self.lm(), {"auth"}), [])
+
+    def test_a_stopped_change_leaves_the_repo_to_others(self):
+        self.stacked()
+        self.add("auth", 3, "Login sounds")
+        self.loom("shuttle", "auth/03")
+        self.implement("auth/03", {"src/login_sounds.py": "x = 1\n"})
+        self.add("pay", 1, "Card form")
+        self.loom("motif", "auth", "--reject", "no")
+        self.assertIn("pay/01", self.loom("shuttle", "--frontier"))
+
+    def test_a_hub_goes_by_the_word_too(self):
+        import hubs
+        self.stacked()
+        self.loom("motif", "auth", "--merged")
+        self.assertTrue(hubs.finished(self.lm(), "auth")[0])
+
+
 class RunChangeTests(QueueCase):
     def order(self):
         """The Tickets in the order in which their builds started."""

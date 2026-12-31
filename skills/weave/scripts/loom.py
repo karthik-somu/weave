@@ -170,7 +170,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   spool --undo-rejoin          go back to this copy as it was before the Rejoin (the user, in a terminal)
   treadle                      the Unattended run: its Queue, rules, timer and last step (ADR-0037 to ADR-0040)
   treadle --attack [features…] one Session of another agent looks for what would make the run fail, before the user says yes
-  treadle --start now|week [features…] [--until TIME]   what a run would do, or with --yes start it: a script works the
+  treadle --start now|week [features…] [--until TIME] [--only HARNESS] [--spend USD]   what a run would do, or with --yes start it: a script works the
                                Queue and a timer keeps it going; week: at the latest useful start of each subscription
   treadle --add FEATURE|ID... [--next]   approved Tickets join the run that goes on, at the end or next; with --yes
   treadle --rule KEY=VALUE     the exact change to a rule, or with --yes make it
@@ -2837,6 +2837,10 @@ def cmd_warp(loom: Loom, a) -> None:
             upsert_block(target, agents_block(loom))
         loom.event("warp", None, harness=loom.harness, **({"repos": [r.name for r in loom.repos()[1:]]} if loom.ws else {}))
         loom.rebuild()
+    with contextlib.suppress(G.GuardError):
+        if "claude-code" in loom.profiles and loom.profiles["claude-code"].installed and G.lock_state() != "on":
+            print("offer once: weave's lock keeps Claude Code to the subscription and out of full access, in every app here. Show the user what "
+                  "`loom guard --on` prints; nothing changes without their yes")
     print(f"warped {loom.root}" + (" (a Hub; each repo keeps its own record)" if loom.split else
                                     " (a workspace hub; child repos get no weave files)" if loom.ws else ""))
     for r in loom.repos()[1:] if loom.ws else []:
@@ -4853,6 +4857,7 @@ def cmd_shuttle(loom: Loom, a) -> None:
         loom.event("shuttle", t.id, role=role, agent_id=agent, tier=loom.tier, worktree=str(wt),
                    harness=d.harness, model=d.model, route=d.route, **d.where(), **({"scope": t.scope} if loom.name else {}))
         (wt / NOTE_DIR).mkdir(exist_ok=True)
+        T.write(wt / NOTE_DIR / "worker", "An agent works here on a Ticket, so weave's guards can't be loosened from this folder.\n")
         old = wt / NOTE_DIR / NOTES[role]
         old.unlink(missing_ok=True)   # a note from an earlier Session was collected or is stale
         p = loom.claim_path(t.id)
@@ -4956,12 +4961,13 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
     if d.route == "manual":
         return "\n".join(notes + [f"Paste into: {who} (a new Session, in any folder)", "", text])
     if d.route == "t3" and H.inside_host() == "t3":
+        m, hard = H.t3_model(d.choice.profile, H.flag_model(d.model))
         return "\n".join(notes + [
             f"Route: T3 Code (you are inside it). Call delegate_task: provider {H.host_id('t3', d.choice.profile)}, "
-            f"model {d.model}, folder {wt} (use this folder; no new worktree), prompt = the brief below. "
+            f"model {m or d.model}, {f'option thought_level = {hard}, ' if hard else ''}folder {wt} (use this folder; no new worktree), prompt = the brief below. "
             f"If delegate_task can't use that folder: `t3 project add {system.quote(wt)}`, then "
             f"`t3 thread start --provider {H.host_id('t3', d.choice.profile)} "
-            f"{'--model ' + system.quote(m) + ' ' if (m := H.flag_model(d.model)) else ''}"
+            f"{'--model ' + system.quote(m) + ' ' if m else ''}{f'--option thought_level={hard} ' if hard else ''}"
             f"{system.quote(wt)} -` with the brief on stdin.", "", text])
     bf, log = session_files(loom, t, agent)
     T.write(bf, text + "\n")
@@ -9370,6 +9376,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--rule", metavar="KEY=VALUE"); g.add_argument("--step", action="store_true")
     p.add_argument("--root", metavar="DIR", help="with --step, which the timer runs: the project")
     p.add_argument("--until", metavar="TIME"); p.add_argument("--yes", action="store_true")
+    p.add_argument("--only", default="", metavar="HARNESS", help="with --start: the run uses this one alone")
     p.add_argument("--spend", type=float, metavar="USD", help="with --start: what the run may cost at most, once the subscriptions are used up")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan", "records"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
@@ -9453,7 +9460,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "heddle":       # on a computer that works for another one: there is no record here (ADR-0043)
             helper.command(sys.modules[__name__], args)
         elif args.cmd == "guard":        # one computer's, not one project's
-            G.command(args, H.installed({}), H.KNOWN, treadle.run_here())
+            G.command(args, H.installed({}), H.KNOWN, treadle.run_here() or helper.unattended_here())
         elif args.cmd == "update":
             install.update(args.file)
         elif args.cmd == "uninstall":
