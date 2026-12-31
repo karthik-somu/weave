@@ -1,5 +1,6 @@
 """One Live copy, also when the two computers can't reach each other; and what stays true around a switch (v0.33, ADR-0047)."""
 import unittest
+from pathlib import Path
 
 import spool_far as F
 from test_live import LiveCase
@@ -45,7 +46,43 @@ class MarkTests(MarkCase):
         self.assertFalse(self.pushes(self.repo))
 
 
+    def test_a_teammates_copies_of_the_same_repo_are_another_family(self):
+        self.make()
+        self.switch("mini", answers="y\ny\nn\n")
+        mate = self.base / "mate"
+        sh(f"git clone -q '{sh('git remote get-url origin', self.repo).strip()}' '{mate}'", self.base)
+        F.set_copy(str(mate), [str(mate)], {"kind": "live", "id": "abcdefabcdef", "name": "first", "at": "2026-12-31"})
+        self.assertIn("no other copy", self.loom("spool", "--check-live", cwd=mate))
+        self.assertEqual(self.kind(mate), "live")
+
+    def test_a_move_after_a_switch_leaves_a_live_copy_that_can_push(self):
+        self.make()
+        self.switch("mini", answers="y\ny\nn\n")
+        self.switch("--to", f"mini:{self.test}", answers="y\ny\nn\n")
+        self.assertEqual(self.kind(self.repo), "live")
+        self.go(to="mini:~/moved/proj", answers="y\n" * 6)
+        there = self.far / "moved/proj"
+        self.assertEqual(self.kind(there), "live")
+        self.assertIn("no other copy", self.loom("spool", "--check-live", cwd=there))
+
+    def test_a_lost_copy_is_replaced_while_the_repo_cant_be_reached(self):
+        self.make()
+        self.switch("mini", answers="y\ny\nn\n")
+        origin = Path(sh("git remote get-url origin", self.repo).strip())
+        origin.rename(origin.with_name("away"))
+        self.tty("spool", "--live", "--lost", "--to", f"down:{self.test}", answers="y\ny\n")
+        origin.with_name("away").rename(origin)
+        self.assertIn("no other copy", self.loom("spool", "--check-live"))
+        self.assertEqual(self.kind(self.repo), "live")
+
+
 class LostTests(MarkCase):
+    def test_a_live_copy_on_the_same_computer_isnt_lost(self):
+        self.loom("spool", "--to", f"here:{self.base / 'other/proj'}", "--test", "--name", "beside", "--go")
+        beside = self.base / "other/proj"
+        self.assertIn("is on this computer", self.tty("spool", "--live", "--lost", cwd=beside, answers="y\ny\n", ok=False))
+        self.assertEqual((self.kind(self.repo), self.kind(beside)), ("live", "test"))
+
     def test_only_when_it_is_out_of_reach_and_after_a_warning(self):
         self.make()
         out = self.tty("spool", "--live", "--lost", "--to", f"mac:{self.repo}", cwd=self.test, home=self.far, env={"FAR_HOME": str(self.base)}, answers="y\n", ok=False)

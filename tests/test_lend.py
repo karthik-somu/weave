@@ -238,6 +238,33 @@ class ReturnTests(LendCase):
         self.assertEqual(self.kinds(), ("test", "live"))
 
 
+class BrokenOffTests(LendCase):
+    def test_a_return_that_broke_off_after_the_work_was_in_goes_on(self):
+        self.lend()
+        with self.there_now():
+            self.build("auth/01")
+            self.build("auth/02")
+        import lend
+        with mock.patch.dict("os.environ", {**self.env, "WEAVE_ROLE": "orchestrator"}), mock.patch.object(lend, "over", side_effect=KeyboardInterrupt), contextlib.suppress(KeyboardInterrupt), \
+                contextlib.redirect_stdout(None):
+            lm = L.Loom(root=self.repo)
+            lend.back(lm, mock.Mock(back=["mini"]))
+        self.assertIn("src/login_form.py", self.on("weave/auth"))
+        brought = lambda: [x for x in (self.repo / ".orchestrator/events.jsonl").read_text().splitlines() if '"copy": "mini"' in x and "lent-back" not in x]  # noqa: E731
+        before = brought()
+        self.assertTrue(before)
+        F.op_loan({"folder": str(self.test), "copy": self.copies()[0]["id"], "was": self.loan()["id"], "loan": None}, None)        # and the other copy had let go
+        self.loom("lend", "--back", "mini")
+        self.assertEqual(brought(), before)
+        self.assertIsNone(self.loan())
+        self.assertIsNone(self.copies()[0].get("loan"))
+
+    def test_a_lent_copy_approves_and_plans_only_its_own(self):
+        self.lend()
+        with self.there_now():
+            self.assertIn("Live copy only", self.loom("creel", "--add", "x", ok=False))
+
+
 class HubTests(HubCase):
     def test_a_change_of_one_repo_is_lent_and_comes_back(self):
         far = self.base.resolve() / "elsewhere"

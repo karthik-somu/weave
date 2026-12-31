@@ -1218,6 +1218,8 @@ def op_loan(q, _):
     c = load(copy_file(folder))
     if c.get("id") != q["copy"] or c.get("kind") != "test":
         raise Far("the folder there isn't that Test copy any more")
+    if not q["loan"] and not c.get("loan"):
+        return {}                       # ended already, by a run that broke off after it
     if (c.get("loan") or {}).get("id", "") != q["was"]:
         raise Far("that copy has another loan than the Live copy thinks")
     if q["loan"] and c.get("secrets", True):

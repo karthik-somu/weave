@@ -188,6 +188,17 @@ class MakeTests(TestCopyCase):
         sh("git add app/server.key", self.repo)                         # git holds it from here on
         self.assertIn("server.key", self.loom("spool", "--refresh", "mini", ok=False))
 
+    def test_a_token_in_a_remotes_address_stays_here(self):
+        sh("git remote add gh https://ghp_madeUp1234567890madeUp1234567890@github.com/a/b.git", self.repo)
+        self.assertIn("password or token", self.make(ok=False))
+        self.assertFalse(self.test.exists())
+
+    def test_an_approved_secret_counts_for_every_copy_on_that_computer(self):
+        self.tty("spool", "--to", "mini", "--test", "--secrets", "--go", answers="y\n" * 6)
+        out = self.tty("spool", "--to", "mini:~/tests/second", "--test", "--name", "second", "--secrets", "--go", answers="n\n" * 6)
+        self.assertNotIn("Copy .env", out)
+        self.assertIn(SECRET, (self.far / "tests/second/.env").read_text())
+
     def test_a_password_in_a_remotes_address_stays_here(self):
         sh(f"git remote add other https://user:{SECRET}@example.invalid/x.git", self.repo)
         self.assertIn("other", self.make(ok=False))
