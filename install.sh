@@ -8,9 +8,13 @@
 set -euo pipefail
 
 main() {
-  local repo=karthik-somu/weave name file="" here="" tmp
+  local repo=karthik-somu/weave name file="" here="" tmp found said
   python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null || {
-    echo "weave needs Python 3.11 or later, as python3. Install it, then run this again." >&2; exit 1; }
+    found="$(python3 -c 'import sys; print(".".join(map(str, sys.version_info[:3])))' 2>/dev/null)" || found=""
+    said="there is no python3 here"; [ -z "$found" ] || said="python3 here is $found"
+    echo "weave needs Python 3.11 or later, and $said. Nothing was installed." >&2
+    echo "Get it from https://www.python.org/downloads/ or your system's package manager (Ubuntu 24.04 or later: sudo apt install python3), then run this again." >&2
+    exit 1; }
 
   here="$(cd "$(dirname "${BASH_SOURCE[0]:-/}")" && pwd)"
   if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "$here/skills/weave/scripts/install.py" ]; then
@@ -31,10 +35,10 @@ main() {
   trap "rm -rf '$tmp'" EXIT
   if [ -z "$file" ]; then
     file="$tmp/$name"
-    # Your own GitHub sign-in while the repo is private; without one it works once the repo is public
-    { command -v gh >/dev/null && gh release download --repo "$repo" --pattern "$name" --output "$file" </dev/null; } ||
+    # Your own GitHub sign-in when `gh` has one; without it the plain download works too, so what `gh` says of that isn't shown
+    { command -v gh >/dev/null && gh release download --repo "$repo" --pattern "$name" --output "$file" </dev/null 2>/dev/null; } ||
       curl -fsSL -o "$file" "https://github.com/$repo/releases/latest/download/$name" || {
-        echo "$name can't be downloaded. While weave's repo is private this needs GitHub's CLI, signed in: gh auth login" >&2; exit 1; }
+        echo "$name can't be downloaded; the reason is above. Look at your internet connection, then run this again. Nothing was installed." >&2; exit 1; }
   fi
   python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$file" "$tmp/new"
   python3 -B "$tmp/new/skills/weave/scripts/install.py" "$@"

@@ -18,7 +18,7 @@
     try { $exe = & $try[0] @more -c "import sys; print(sys.executable if sys.version_info >= (3, 11) else '')" 2>$null } catch { }
     if ($LASTEXITCODE -eq 0 -and $exe) { $python = "$exe".Trim(); break }
   }
-  if (-not $python) { Write-Output 'weave needs Python 3.11 or later (https://www.python.org/downloads/). Install it, then run this again.'; return }
+  if (-not $python) { Write-Output 'weave needs Python 3.11 or later and finds none here. Get it from https://www.python.org/downloads/, open a new PowerShell window, then run this again. Nothing was installed.'; return }
 
   if ($PSScriptRoot -and (Test-Path "$PSScriptRoot\skills\weave\scripts\install.py")) {
     & $python -B "$PSScriptRoot\skills\weave\scripts\install.py" --clone @rest
@@ -35,13 +35,13 @@
   try {
     if (-not $file) {
       $file = Join-Path $tmp $name
-      # Your own GitHub sign-in while the repo is private; without one it works once the repo is public
-      if (Get-Command gh -ErrorAction SilentlyContinue) { gh release download --repo $repo --pattern $name --output $file }
+      # Your own GitHub sign-in when gh has one; without it the plain download works too, so what gh says of that isn't shown
+      if (Get-Command gh -ErrorAction SilentlyContinue) { try { gh release download --repo $repo --pattern $name --output $file 2>$null } catch { } }
       if (-not (Test-Path $file)) {
         try {
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
           Invoke-WebRequest -UseBasicParsing "https://github.com/$repo/releases/latest/download/$name" -OutFile $file
-        } catch { Write-Output "$name can't be downloaded. While weave's repo is private this needs GitHub's CLI, signed in: gh auth login"; return }
+        } catch { Write-Output "$name can't be downloaded: $($_.Exception.Message) Look at your internet connection, then run this again. Nothing was installed."; return }
       }
     }
     & $python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" $file "$tmp\new"
