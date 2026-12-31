@@ -6,13 +6,18 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+TESTS = Path(__file__).resolve().parent
+ROOT = TESTS.parent
+sys.path.insert(0, str(TESTS))
 sys.path.insert(0, str(ROOT / "skills" / "weave" / "scripts"))
 
+import quick  # noqa: E402
 import features_view  # noqa: E402
+import loom  # noqa: E402
 import tapestry  # noqa: E402
 
 
@@ -378,6 +383,37 @@ class FeaturesViewTests(unittest.TestCase):
             self.assertIsNotNone(m1, "builds-on edge SVG path missing")
             self.assertIsNotNone(m2, "shares-code edge SVG path missing")
             self.assertNotEqual(m1.group(1), m2.group(1))
+
+        # Real loom record: Change resting on Change survives more than 60 later events
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "demo"
+            repo.mkdir()
+            quick.sh("git init -b main && git config user.name test && git config user.email test@example.com", repo)
+            (repo / "README.md").write_text("hi\n", encoding="utf-8")
+            quick.sh("git add -A && git commit -qm init", repo)
+            orch = repo / ".orchestrator"
+            (orch / "features" / "core" / "issues").mkdir(parents=True)
+            (orch / "features" / "ui" / "issues").mkdir(parents=True)
+            (orch / "config.toml").write_text('[project]\nname = "demo"\nbase_branch = "main"\n', encoding="utf-8")
+            (orch / "features" / "core" / "issues" / "01-base.md").write_text(
+                "# 01: Base\n\n**State:** INTEGRATED\n\n**Owns:** src/core.py\n\n- [x] done\n",
+                encoding="utf-8",
+            )
+            (orch / "features" / "ui" / "issues" / "01-screen.md").write_text(
+                "# 01: Screen\n\n**State:** READY\n\n**Owns:** src/ui.py\n\n- [ ] works\n",
+                encoding="utf-8",
+            )
+            lm = loom.Loom(repo)
+            lm.event("branch", None, change="ui", rests_on={"core": "abc1234"})
+            for i in range(65):
+                lm.event("note", None, n=i)
+            snap = lm.snapshot()
+            self.assertFalse(any(e.get("ev") == "branch" for e in snap["events_tail"]))
+            real_fv = features_view.build(snap)
+            self.assertIn(
+                ("ui", "core"),
+                [(e["from"], e["to"]) for e in real_fv["edges"] if e["kind"] == "builds_on"],
+            )
 
     def test_click_target(self):
         state = sample_state(
