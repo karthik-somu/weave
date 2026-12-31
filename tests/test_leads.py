@@ -274,7 +274,7 @@ class AddedTests(LeadCase):
         for force in ((), ("--force",)):
             out = self.loom("shuttle", "edge/02", *force, cwd=self.infra, env=env, ok=False)
             self.assertIn("edge/02 waits for the user's yes", out)
-            self.assertIn("thread edge --approve", out)
+            self.assertIn("review plan edge --approve", out)
 
     def test_it_waits_and_the_rest_goes_on(self):
         self.add()
@@ -440,7 +440,7 @@ class ChangedTests(LeadCase):
                 for force in ((), ("--force",)):
                     out = self.run_it("shuttle", *force, ok=False)
                     self.assertIn(f"edge/01 waits for the user's yes: its {what} changed since the last one", out)
-                    self.assertIn("thread edge --approve", out)
+                    self.assertIn("review plan edge --approve", out)
                 self.assertIn(f"({what} changed)", self.loom("thread", "edge", cwd=self.infra, env=self.LEAD))
                 self.assertIn("never approves", self.yes(env=self.LEAD, ok=False))
                 self.assertIn(f"({what} changed)", self.yes())

@@ -257,7 +257,7 @@ class LoomPictureTests(LoomTestCase):
         self.assertIsNone((st["lenses"]["deploy"] or {}).get("picture"))
         html = tapestry.render(st)
         self.assertTrue("No Deployment rows yet" in html)
-        self.assertTrue("loom draft --nodes" in html)
+        self.assertTrue("weave map draw --nodes" in html)
 
 if __name__ == "__main__":
     unittest.main()

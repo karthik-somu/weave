@@ -33,12 +33,12 @@ SECOND_RUNS = {
     "settings secrets try": ([], "--yes", "Nothing has changed. To do it: weave settings secrets try --yes"),
     "autorun now": (["auth"], "--yes", "Nothing has started. On the user's yes: weave autorun now auth --yes"),
     "autorun week": ([], "--yes", "Nothing has started. On the user's yes: weave autorun week --yes"),
-    "autorun add": (["shop"], "--yes", "Nothing has changed. On the user's yes: loom treadle --add shop --yes"),
+    "autorun add": (["shop"], "--yes", "Nothing has changed. On the user's yes: weave autorun add shop --yes"),
     "autorun rule": (["builds=2"], "--yes", "Nothing has changed. On the user's yes: weave autorun rule builds=2 --yes"),
-    "copies lend --suggest": ([], "--yes", "Nothing has changed. To lend them all: loom lend --suggest --yes"),
-    "copies test": (["--to", "mini:~/tests/second", "--name", "second"], "--go", "--test --name second --go"),
-    "copies move": (["--to", "mini"], "--go", "--to mini --go"),
-    "copies join": (["--to", "mini"], "--go", "--to mini --rejoin --go"),
+    "copies lend --suggest": ([], "--yes", "Nothing has changed. To lend them all: weave copies lend --suggest --yes"),
+    "copies test": (["--to", "mini:~/tests/second", "--name", "second"], "--go", "--name second --go"),
+    "copies move": (["--to", "mini"], "--go", "copies move --to mini --go"),
+    "copies join": (["--to", "mini"], "--go", "copies join --to mini --go"),
     "update --remove": ([], "--go", "uninstall --go"),
 }
 ASKED = "[y/N]"

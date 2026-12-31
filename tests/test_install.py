@@ -663,7 +663,7 @@ class RunTests(QueueCase):
         app = self.installed()
         self.assertTrue(self.timer())
         for args in (["update", "--from", "x.zip"], ["uninstall", "--go"]):
-            self.assertIn(f"an Unattended run goes on in {self.repo.resolve()}", self.loom(*args, ok=False))
+            self.assertIn(f"an autorun goes on in {self.repo.resolve()}", self.loom(*args, ok=False))
         self.assertTrue(app.is_dir() and self.timer())
         system.rmtree(self.repo / ".orchestrator")                   # the project is gone, and its timer was left behind
         (self.base / "x").mkdir()

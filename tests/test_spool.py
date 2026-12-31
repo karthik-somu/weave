@@ -1035,15 +1035,7 @@ import machines  # noqa: E402
 
 OWNED = ("spool", "spool_far", "switch", "live", "lend", "share_out", "copies", "mark", "rejoin", "rejoin_build", "rejoin_diff",
          "machines", "helper", "outpost", "mail", "hubs", "leads", "workspace", "rehome")
-SECOND_RUN = "names.Offer reads the old command off this line to choose its yes/no question, and test_ask_once.py compares it"
-# (module, text or command, why it keeps the old name)
-KEPT = (
-    ("spool", "spool … --go", SECOND_RUN),
-    ("switch", "spool … --go", SECOND_RUN),
-    ("rejoin", "spool … --go", SECOND_RUN),
-    ("share_out", "Nothing has changed. To lend them all: loom lend --suggest --yes", SECOND_RUN),
-    ("helper", "`loom treadle`", "not said: the words of system.timer_note() that this line replaces"),
-)
+KEPT: tuple = ()
 COMMANDS = ("loom_cmd", "outside_cmd", "let_go", "there", "loom")
 
 
@@ -1116,7 +1108,7 @@ class PlainWordsTests(unittest.TestCase):
                             wrong.append(f"{m}:{line} no such command: weave {' '.join(words)}")
             for line, words in built(m):
                 if words[0] in N.OLD:
-                    said = f"{words[0]} … --go" if words[-1] == "--go" else " ".join(words)      # a second run, with what was typed before
+                    said = " ".join(words)
                     used.add((m, said))
                     if (m, said) not in kept:
                         wrong.append(f"{m}:{line} old name: {said}")

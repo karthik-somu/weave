@@ -1568,7 +1568,6 @@ OWNED_PLAIN_MODULES = (
 
 # Short exception list for old command names in non-brief strings, with a reason for each.
 ALLOWED_OLD_COMMANDS = {
-    ("changes.py", "On the user's yes: loom treadle --add "): "tests/test_ask_once.py, which no Ticket on texts owns, expects this line word for word",
     ("areas.py", "`loom mend` writes this file."): "the head of a generated CHANGELOG.md, compared byte for byte, also by older versions",
 }
 
@@ -1600,6 +1599,7 @@ ALLOWED_OLD_WORDS = {
     ("draft.py", "  hub  (this folder)"): "repo identifier `hub` in workspace outline",
     ("draft.py", " (hub)"): "repo identifier `hub` in mermaid frame label",
     ("loom.py", "top-level `harness`"): "a comment naming the old config.toml key",
+    ("status.py", "Parked \\("): "reads the stored `Snag` field to say it in the new words",
     ("areas.py", "(not in this repo or hub)"): "a line of a generated INDEX.md, compared byte for byte, also by older versions",
 }
 
