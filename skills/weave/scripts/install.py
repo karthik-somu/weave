@@ -209,12 +209,17 @@ def leads(p: Path) -> Path | None:
     return Path(said.splitlines()[0]) if said.strip() else None
 
 
+def ours(p: str | Path) -> bool:
+    """Is what `p` leads to a program of weave's? The user's own link to one is, though weave never changes such a link."""
+    return leads(Path(os.path.realpath(p))) is not None
+
+
 def others(name: str) -> list[Path]:
     """Every program on PATH that goes by `name` and isn't weave's."""
     ends = [*os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";"), ".ps1", ""] if system.WINDOWS else [""]
     found = (Path(d) / f"{name}{e}" for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d) for e in ends)
     # os.path.isfile, because before Python 3.14 Path.is_file raises on a folder that may not be entered
-    return [p for p in found if os.path.isfile(p) and os.access(p, os.X_OK) and leads(p) is None]
+    return [p for p in found if os.path.isfile(p) and os.access(p, os.X_OK) and not ours(p)]
 
 
 def programs_into_copy() -> list[Path]:
@@ -553,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     if not a.again:
         print(f"\n{CALLS}")
         if not a.clone:
-            name = next((n for n in PROGRAMS if (at := shutil.which(n)) and leads(Path(at))), "")
+            name = next((n for n in PROGRAMS if (at := shutil.which(n)) and ours(at)), "")
             update_, remove = (f"{name} update", f"{name} update --remove") if name else (loom_line("update"), loom_line("uninstall"))
             print(f"\nTo update:  {update_}\nTo remove:  {remove}")
     for x in missing():               # last, where it is seen

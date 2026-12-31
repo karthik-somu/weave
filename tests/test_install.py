@@ -517,6 +517,15 @@ class ProgramTests(InstallCase):
         self.program("loom").write_text("mine")
         self.assertNotIn("isn't on your PATH", self.install())
 
+    @unittest.skipIf(system.WINDOWS, "a link to a file needs a special right on Windows")
+    def test_the_users_own_link_to_our_program_is_not_another_weave(self):
+        self.install()
+        (self.bin / "weave").symlink_to(self.program("weave"))
+        out = self.loom("update", "--from", self.version("99.1"))
+        self.assertNotIn("Another program called weave", out)
+        self.assertIn("weave help", self.typed("weave", "help"))
+        self.assertIn("To update:  weave update\n", self.install())      # the link is how `weave` is found here
+
     def test_clone_points_at_the_clone(self):
         clone = self.top / "my clone"
         shutil.copytree(REPO / "skills", clone / "skills", ignore=shutil.ignore_patterns("__pycache__"))
