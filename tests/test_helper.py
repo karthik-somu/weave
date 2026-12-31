@@ -973,6 +973,7 @@ class RunTests(GitHubTests):
         self.assertRegex(out, "started .*auth/01.* in T3 Code")
         starts = [json.loads(x)["argv"] for x in (self.ctl / "apps").read_text().splitlines() if '"thread", "start"' in x]
         self.assertEqual(len(starts), 1)
+        self.far_over()                          # Windows deletes no folder that a program still writes in
 
     def test_with_no_app_it_runs_there_in_the_background(self):
         sh("git remote remove origin", self.repo)
