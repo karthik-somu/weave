@@ -8,11 +8,15 @@ from __future__ import annotations
 import datetime as dt
 import re
 
+import system
+
 MAX_LENGTH = 300
 JOIN_SECONDS = 300
 DEFAULT_QUIET = "22:00-07:00"
 DEFAULT_SHORT = False
 KINDS = ("needs_you", "stopped", "finished")
+
+_QUIET_RE = re.compile(r"^(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})$")
 
 _FENCED_CODE = re.compile(r"```.*?```", re.S)
 _INLINE_CODE = re.compile(r"`[^`]*`")
@@ -44,6 +48,67 @@ _KIND_LABEL = {
 }
 
 _STOPPED_WORDS = ("fail", "error", "problem", "crash", "couldn't", "broke", "missing", "stopped because")
+
+
+def _resolve_tz(tz) -> dt.tzinfo:
+    if tz is None:
+        return dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
+    if isinstance(tz, dt.tzinfo):
+        return tz
+    if isinstance(tz, str):
+        zone = system.zone(tz)
+        if zone is None:
+            raise ValueError(f"unknown time zone: {tz!r}")
+        return zone
+    raise ValueError(f"unsupported time zone: {tz!r}")
+
+
+def _to_datetime(value, tz=None) -> dt.datetime:
+    zone = _resolve_tz(tz) if tz is not None else None
+    if isinstance(value, (int, float)):
+        return dt.datetime.fromtimestamp(float(value), tz=zone or _resolve_tz(None))
+    if isinstance(value, dt.datetime):
+        if value.tzinfo is None:
+            return value.replace(tzinfo=zone or _resolve_tz(None))
+        return value.astimezone(zone) if zone is not None else value
+    if isinstance(value, str):
+        parsed = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=zone or _resolve_tz(None))
+        return parsed.astimezone(zone) if zone is not None else parsed
+    raise ValueError(f"unsupported time value: {value!r}")
+
+
+def parse_quiet(quiet: str | bool | None) -> tuple[int, int] | None:
+    """Parse a quiet-hours setting like '22:00-07:00' or 'off'."""
+    if quiet is None or quiet is False:
+        return None
+    if isinstance(quiet, bool):
+        raise ValueError("quiet takes 'HH:MM-HH:MM' or 'off'")
+    text = str(quiet).strip().lower()
+    if not text or text in ("off", "none", "false"):
+        return None
+    m = _QUIET_RE.match(text)
+    if not m:
+        raise ValueError(f"invalid quiet hours {quiet!r}; use HH:MM-HH:MM or off")
+    sh, sm, eh, em = (int(x) for x in m.groups())
+    if not (0 <= sh <= 23 and 0 <= sm <= 59 and 0 <= eh <= 23 and 0 <= em <= 59):
+        raise ValueError(f"invalid quiet hours {quiet!r}; hours 00-23, minutes 00-59")
+    start, end = sh * 60 + sm, eh * 60 + em
+    return None if start == end else (start, end)
+
+
+def in_quiet(now, quiet: str | bool | None = DEFAULT_QUIET, tz=None) -> bool:
+    """True when `now` falls inside the quiet-hours window in local wall-clock time."""
+    window = parse_quiet(quiet)
+    if window is None:
+        return False
+    local = _to_datetime(now, tz=tz)
+    cur = local.hour * 60 + local.minute
+    start, end = window
+    if start < end:
+        return start <= cur < end
+    return cur >= start or cur < end
 
 
 def _timestamp(value, fallback: float = 0.0) -> float:
@@ -126,13 +191,16 @@ def _normalize(event: dict, default_at: float) -> dict | None:
     project = clean_title(str(event.get("project") or "")) or "weave"
     title = clean_title(str(event.get("title") or ""))
     at = _timestamp(event.get("at", event.get("ts")), default_at)
+    ticket = str(event.get("ticket") or "").strip()
     key = _item_key(event, kind, project, title)
     return {
         "id": key,
         "kind": kind,
         "project": project,
         "title": title,
+        "ticket": ticket,
         "at": at,
+        "settled": bool(event.get("settled")),
     }
 
 
@@ -211,6 +279,15 @@ def format_message(items: list[dict], *, short: bool = DEFAULT_SHORT) -> str:
     return _cut(prefix + "; ".join(out), MAX_LENGTH)
 
 
+def _is_settled(item: dict, settled_set: set[str]) -> bool:
+    if item.get("settled"):
+        return True
+    if item["id"] in settled_set:
+        return True
+    ticket = item.get("ticket") or ""
+    return bool(ticket and ticket in settled_set)
+
+
 def decide(
     events,
     now,
@@ -227,7 +304,13 @@ def decide(
     prev = state if isinstance(state, dict) else {}
     sent = list(prev.get("sent") or [])
     sent_set = set(sent)
-    pending = list(prev.get("pending") or [])
+    settled_set = {str(x).strip() for x in (settled or ()) if str(x).strip()}
+
+    # Index any pending items from previous quiet hours.
+    pending_map: dict[str, dict] = {}
+    for p in prev.get("pending") or ():
+        if isinstance(p, dict) and p.get("id") and p["id"] not in sent_set:
+            pending_map[p["id"]] = dict(p)
 
     fresh: list[dict] = []
     seen_batch: set[str] = set()
@@ -238,12 +321,42 @@ def decide(
         if item["id"] in sent_set or item["id"] in seen_batch:
             continue
         seen_batch.add(item["id"])
-        fresh.append(item)
+        if _is_settled(item, settled_set):
+            pending_map.pop(item["id"], None)
+            sent.append(item["id"])
+            sent_set.add(item["id"])
+            continue
+        if item["id"] in pending_map:
+            pending_map[item["id"]] = item
+        else:
+            fresh.append(item)
+
+    # Drop any pending items that have now been settled.
+    for pid in list(pending_map):
+        if _is_settled(pending_map[pid], settled_set):
+            pending_map.pop(pid)
+            sent.append(pid)
+            sent_set.add(pid)
+
+    if in_quiet(now, quiet=quiet, tz=tz):
+        for item in fresh:
+            pending_map[item["id"]] = item
+        new_pending = sorted(pending_map.values(), key=lambda x: x["at"])
+        return [], {"sent": sent, "pending": new_pending}
+
+    messages: list[str] = []
+    surviving_pending = sorted(pending_map.values(), key=lambda x: x["at"])
+    if surviving_pending:
+        messages.append(format_message(surviving_pending, short=short))
+        for item in surviving_pending:
+            sent.append(item["id"])
+            sent_set.add(item["id"])
 
     fresh.sort(key=lambda x: x["at"])
-    messages = [format_message(group, short=short) for group in _group_within_window(fresh)]
-    for item in fresh:
-        sent.append(item["id"])
-        sent_set.add(item["id"])
+    for group in _group_within_window(fresh):
+        messages.append(format_message(group, short=short))
+        for item in group:
+            sent.append(item["id"])
+            sent_set.add(item["id"])
 
-    return messages, {"sent": sent, "pending": pending}
+    return messages, {"sent": sent, "pending": []}

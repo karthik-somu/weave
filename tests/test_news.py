@@ -151,6 +151,51 @@ class NewsTests(unittest.TestCase):
         self.assertNotIn("Order receipt", msgs[0])
         self.assertIn("Order receipt", msgs[1])
 
+    def test_quiet_hours(self):
+        # Across midnight in default 22:00-07:00, with one item settled before morning
+        tz = "Europe/Berlin"
+        # 2026-06-10 is CEST (UTC+2): 22:30 local = 20:30Z, 01:30 local = 23:30Z, 06:59 local = 04:59Z, 07:00 local = 05:00Z
+        ev1 = {"id": "q1", "kind": "needs_you", "project": "shop", "title": "Settled overnight", "at": "2026-06-10T20:30:00Z"}
+        ev2 = {"id": "q2", "kind": "needs_you", "project": "shop", "title": "Still waiting", "at": "2026-06-10T23:30:00Z"}
+        ev3 = {"id": "q3", "kind": "finished", "project": "shop", "title": "Nightly build", "at": "2026-06-11T04:15:00Z"}
+
+        msgs, state = news.decide([ev1], now="2026-06-10T20:35:00Z", tz=tz)
+        self.assertEqual(msgs, [])
+
+        msgs, state = news.decide([ev1, ev2], now="2026-06-10T23:35:00Z", state=state, tz=tz)
+        self.assertEqual(msgs, [])
+
+        msgs, state = news.decide([ev1, ev2, ev3], now="2026-06-11T04:59:00Z", state=state, tz=tz)
+        self.assertEqual(msgs, [])
+
+        # At 07:00 local (05:00Z), quiet hours end. q1 was settled, so only q2 and q3 come as one message.
+        msgs, state = news.decide([ev1, ev2, ev3], now="2026-06-11T05:00:00Z", state=state, tz=tz, settled={"q1"})
+        self.assertEqual(len(msgs), 1)
+        self.assertNotIn("Settled overnight", msgs[0])
+        self.assertIn("Still waiting", msgs[0])
+        self.assertIn("Nightly build", msgs[0])
+
+        # Spring forward (Europe/Berlin 2026-03-29: 02:00 CET -> 03:00 CEST, only 8 real hours from 22:00 to 07:00)
+        sf = [{"id": "sf1", "kind": "finished", "project": "shop", "title": "Spring run", "at": "2026-03-28T21:30:00Z"}]
+        msgs, sf_state = news.decide(sf, now="2026-03-29T04:59:00Z", tz=tz)  # 06:59 CEST
+        self.assertEqual(msgs, [])
+        msgs, _ = news.decide(sf, now="2026-03-29T05:00:00Z", state=sf_state, tz=tz)  # 07:00 CEST
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("Spring run", msgs[0])
+
+        # Fall back (Europe/Berlin 2026-10-25: 03:00 CEST -> 02:00 CET, 10 real hours from 22:00 to 07:00)
+        fb = [{"id": "fb1", "kind": "stopped", "project": "shop", "title": "Autumn run", "at": "2026-10-24T20:30:00Z"}]
+        msgs, fb_state = news.decide(fb, now="2026-10-25T05:00:00Z", tz=tz)  # 06:00 CET (9 real hours later, still quiet)
+        self.assertEqual(msgs, [])
+        msgs, _ = news.decide(fb, now="2026-10-25T06:00:00Z", state=fb_state, tz=tz)  # 07:00 CET
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("Autumn run", msgs[0])
+
+        # quiet="off" sends immediately even at 23:00 local
+        off_ev = [{"id": "off1", "kind": "finished", "project": "shop", "title": "Late finish", "at": "2026-06-10T21:00:00Z"}]
+        msgs, _ = news.decide(off_ev, now="2026-06-10T21:00:00Z", quiet="off", tz=tz)
+        self.assertEqual(len(msgs), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
