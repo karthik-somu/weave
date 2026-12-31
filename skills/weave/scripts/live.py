@@ -76,6 +76,10 @@ class Old:
     def ends(self) -> str:
         return f"{self.ssh.call('id')['id'] if self.ssh else F.computer_id()}:{self.folder}"
 
+    def blocked(self) -> dict:
+        """What `loom selvage --on` put into settings that lie in this folder."""
+        return (self.ssh.call("blocked", folder=self.folder) if self.ssh else F.op_blocked({"folder": self.folder}, None))["blocked"]
+
     def turn(self, **req) -> None:
         q = dict(req, folder=self.folder, wts=self.here.specs, repos=list(self.here.repos))
         self.ssh.call("turn", **q) if self.ssh else F.op_turn(q, None)
@@ -228,6 +232,8 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
         if not old.ssh and not W.arrived(ssh, e, mid):
             S.forget(loom, here, mid)
         raise
+    if {*held, *only_there} - out:
+        closing.append(S.hide_there(e["name"]))
     # 4. the write that decides it, and then the new Live copy hears of it
     mirrored = old.ssh is not None
     knew = st["copy"].get("live") or {}                    # how that copy reached this one before, if it ever did
@@ -235,7 +241,7 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
     if listed["name"] == e["name"]:
         listed["name"] = "first" if e["name"] != "first" else "old"
     known = moved([x for x in W.listed(loom) if x["id"] != e["id"]], e.get("seen", e["to"]), listed["to"])
-    turn = {"folder": e["folder"], "wts": e["wts"], "repos": list(going.repos), "ends": ends, "copy": new, "copies": [*known, listed],
+    turn = {"folder": e["folder"], "wts": e["wts"], "repos": list(going.repos), "ends": ends, "copy": new, "copies": [*known, listed], "blocked": old.blocked(),
             "move": {"id": mid, "role": "new", "at": today(), "checked": True, "from": old.c["name"]}}
     where = {"name": F.platform.node() if mirrored else e["to"], "to": "" if mirrored else e["to"], "folder": e["folder"]}
     done = {"e": {"name": e["name"], "to": "" if mirrored else e["to"], "folder": e["folder"]}, "turn": turn, "missing": missing(loom, here, sorted({*out, *only_there})), "closing": closing,

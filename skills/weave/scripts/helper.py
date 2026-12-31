@@ -231,7 +231,7 @@ class Step:
                 self.on()
                 try:
                     quick[j["kind"]](j)
-                except (HelperError, MA.MachineError, mail.MailError, OSError, subprocess.SubprocessError) as exc:
+                except (HelperError, MA.MachineError, mail.MailError, hidden.HiddenError, OSError, subprocess.SubprocessError) as exc:
                     self.failed(j, str(exc))
                 self.forget(j)
         mine = [j for j in self.jobs() if j["kind"] == "session"]
@@ -239,7 +239,7 @@ class Step:
             self.on()
             try:
                 self.advance(j)
-            except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, OSError, subprocess.SubprocessError) as exc:
+            except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, hidden.HiddenError, OSError, subprocess.SubprocessError) as exc:
                 self.failed(j, str(exc))
                 self.forget(j)
         cap = limits.sessions() - limits.elsewhere(limits.HELPER)
@@ -252,7 +252,7 @@ class Step:
             self.on()
             try:
                 self.advance(j)
-            except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, OSError, subprocess.SubprocessError) as exc:
+            except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, hidden.HiddenError, OSError, subprocess.SubprocessError) as exc:
                 self.failed(j, str(exc))
                 self.forget(j)
         limits.note(limits.HELPER, sum(1 for x in self.jobs() if x["kind"] == "session" and x["phase"] != "got"), 240)

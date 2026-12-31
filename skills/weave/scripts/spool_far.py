@@ -1209,6 +1209,56 @@ def op_setup(q, _):
     return {"rows": [x[7:].strip() for x in decode(r.stdout).splitlines() if x.startswith("setup: ")], "code": r.returncode}
 
 
+def unmerge(now, did):
+    """An app's settings without what `loom selvage --on` put in (blocks.py). What the user changed since stays."""
+    d = json.loads(json.dumps(now))
+    for what, where, *x in reversed(did):
+        at = d
+        for k in where[:-1]:
+            at = at.get(k) if isinstance(at, dict) else None
+        k = where[-1]
+        if not isinstance(at, dict) or k not in at:
+            continue
+        if what == "added" and isinstance(at[k], list):
+            at[k] = [v for v in at[k] if v not in x[0]]
+        elif what == "set" and at[k] == x[0]:
+            if x[1] is None:
+                del at[k]
+            else:
+                at[k] = x[1]
+        elif what == "made" and at[k] in ({}, []):
+            del at[k]
+    return d
+
+
+LOCAL, BEFORE = ".claude/settings.local.json", ".before-weave"
+
+
+def op_blocked(q, _):
+    """What the blocking of secrets put into Claude Code's settings in this folder: {repo: its record}. It is for this computer only,
+    so the new Live copy takes it out of its own (`unblock`)."""
+    top, d, out = os.path.realpath(the_folder(q["folder"])), os.path.expanduser("~/.weave/secrets"), {}
+    for n in os.listdir(d) if os.path.isdir(d) else []:
+        for repo, r in ((load(os.path.join(d, n)).get("put") or {}).get("claude") or {}).items():
+            if (p := os.path.realpath(repo)) == top or p.startswith(top + os.sep):
+                out[under(p, top) if p != top else "."] = r["did"]
+    return {"blocked": out}
+
+
+def op_unblock(q, _):
+    folder = the_folder(q["folder"])
+    for repo, did in q["blocked"].items():
+        p = os.path.join(folder, repo, LOCAL)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(p + BEFORE)
+        if now := load(p):
+            if bare := unmerge(now, did):
+                save(p, bare)
+            else:
+                os.unlink(p)
+    return {}
+
+
 def op_turn(q, _):
     """Make this copy the Live one, or a Test copy. The first write decides it; the rest only follows from it, so it is safe to run twice."""
     folder = the_folder(q["folder"])
@@ -1231,6 +1281,8 @@ def op_turn(q, _):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(os.path.join(orch, "copies.json"))
     drop_records(folder, tops, q["repos"], q["move"]["id"], q["ends"])
+    if q.get("blocked"):
+        op_unblock(q, None)
     return {}
 
 

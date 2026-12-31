@@ -20,12 +20,13 @@ from pathlib import Path
 
 import guard as G
 import hidden as HI
+import spool_far as F
 import system
 import textio as T
 from hidden import HiddenError
 
-LOCAL = ".claude/settings.local.json"
-BEFORE = ".before-weave"
+LOCAL = F.LOCAL
+BEFORE = F.BEFORE
 STATE = ("secrets", "errands/done", "errands/work", "guard.json")     # in ~/.weave: an agent that could write these could change what is blocked
 
 
@@ -142,28 +143,6 @@ def _merge(was: dict, more: dict, at: tuple = ()) -> tuple[dict, list]:
     return out, did
 
 
-def _unmerge(now: dict, did: list) -> dict:
-    """The settings without what weave put in. What the user changed since stays."""
-    d = json.loads(json.dumps(now))
-    for what, where, *x in reversed(did):
-        at = d
-        for k in where[:-1]:
-            at = at.get(k) if isinstance(at, dict) else None
-        k = where[-1]
-        if not isinstance(at, dict) or k not in at:
-            continue
-        if what == "added" and isinstance(at[k], list):
-            at[k] = [v for v in at[k] if v not in x[0]]
-        elif what == "set" and at[k] == x[0]:
-            if x[1] is None:
-                del at[k]
-            else:
-                at[k] = x[1]
-        elif what == "made" and at[k] in ({}, []):
-            del at[k]
-    return d
-
-
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
     return T.ask(["git", *args], repo)
 
@@ -178,7 +157,7 @@ def _settings(p: Path) -> tuple[dict, str]:
 def _put(p: Path, more: dict, old: dict | None) -> dict:
     """Bring one settings file up to date. Returns the record that takes it out again."""
     now, text = _settings(p)
-    bare = _unmerge(now, old["did"]) if old else now
+    bare = F.unmerge(now, old["did"]) if old else now
     new, did = _merge(bare, more)
     rec = {"did": did, "fresh": old["fresh"] if old else not p.exists()}
     if not old and p.exists() and not p.with_name(p.name + BEFORE).exists():       # another project's switch may have kept the first one
@@ -213,7 +192,7 @@ def _take(p: Path, rec: dict) -> None:
     before = p.with_name(p.name + BEFORE)
     if p.exists():
         now, text = _settings(p)
-        bare = _unmerge(now, rec["did"])
+        bare = F.unmerge(now, rec["did"])
         if rec["fresh"] and not bare:
             p.unlink()
             with contextlib.suppress(OSError):

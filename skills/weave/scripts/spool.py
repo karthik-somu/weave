@@ -548,9 +548,13 @@ class Here:
             alt = os.path.join(path, ".git", "objects", "info", "alternates")
             if os.path.exists(alt) and os.path.getsize(alt):
                 out.append(f"{what} borrows git objects from another folder; run `git repack -a -d`, then delete .git/objects/info/alternates")
-        if self.unreadable:
-            out.append(f"loom can't read {names(map(far_label, self.unreadable))}")
+        if closed := self.closed():
+            out.append(f"loom can't read {names(map(far_label, closed))}")
         return out
+
+    def closed(self) -> list[str]:
+        """What should go along and can't be read."""
+        return [k for k in self.unreadable if k not in self.leave]
 
     def uses_lfs(self) -> bool:
         for key in self.repos:
@@ -575,8 +579,8 @@ class Here:
         self.look()
         if self.stay:
             self.leave = self.stay()
-        if self.unreadable:
-            raise SpoolError(f"loom can't read {names(map(far_label, self.unreadable))}")
+        if closed := self.closed():
+            raise SpoolError(f"loom can't read {names(map(far_label, closed))}")
         again = set()             # Ticket worktrees whose dependencies stay behind run their setup again (ADR-0016)
         for wts in self.repos.values():
             for k in wts:
@@ -1378,6 +1382,8 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
     got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed, known=known)
     # only now is this the old copy
     lock(loom, here, mid, to, folder, names_, got["ends"], copy)
+    if blocked := F.op_blocked({"folder": str(loom.root)}, None)["blocked"]:
+        ssh.call("unblock", folder=folder, blocked=blocked)
     switch.mark.leave(loom, copy)
     pending.unlink(missing_ok=True)
     say(f"done: {loom.root.name} is on {ssh.target}, checked, and it is the Live copy now. This one is a Test copy")
@@ -1490,6 +1496,10 @@ def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], e
         loom.rebuild(promote=False)
 
 
+def hide_there(name: str) -> str:
+    return f"secret files went along, and hiding them from agents is set on each computer: in {name}, `loom selvage` says how. Until then no Unattended run starts there"
+
+
 def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried: int, weave: str, python: str, behind: list[str]) -> None:
     t = ssh.target
     there = lambda *args: system.there(folder, system.join([python, weave, *args], ssh.windows), windows=ssh.windows)  # noqa: E731
@@ -1518,6 +1528,9 @@ def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried:
         n += 1
     if here.skipped and not here.other:
         say(f"  {n}. Install what was skipped: {names(map(far_label, here.skipped))}")
+        n += 1
+    if switch.split_files(loom, here)[1]:
+        say(f"  {n}. {hide_there(folder)}")
         n += 1
     say(f"  {n}. Sign in to the apps this project uses (gh, cloud tools, your coding app)")
     say(f"  {n + 1}. Open {folder} in your coding app and type /weave-run")

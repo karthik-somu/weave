@@ -132,6 +132,7 @@ def secret_names(rels) -> list[str]:
 def split_files(loom, here) -> tuple[set[str], list[str]]:
     """(what stays here: all that git ignores but for weave's record, and secret files git doesn't track; which of those are secret files)."""
     kinds = {f"{i}/{r}": v[0] for i, w in enumerate(here.walks) if w for r, v in w["files"].items() if not F.in_git(r)}
+    kinds.update({k: "f" for k in here.unreadable if not F.in_git(k)})        # an agent can't read what `loom selvage --on` hides, and that stays here anyway
     kids = [r.root.relative_to(loom.root).as_posix() + "/" for r in loom.every_record()[1:]]
     private = re.compile(r"(^|/)\.orchestrator/(carried(/|\.json$|$)|moves/|move-note)")
     rel = lambda k: k.partition("/")[2]  # noqa: E731
@@ -248,6 +249,7 @@ def prepared(loom, e: dict, ask_more: bool):
     (loom.orch / "moves").mkdir(mode=0o700, exist_ok=True)
     here = S.Here(loom)
     here.look()
+    here.leave = split_files(loom, here)[0]
     if stops := here.stops():
         raise SpoolError("not yet:\n" + "\n".join(f"  - {x}" for x in stops))
     go = choose(loom, here, e, ask_more)
