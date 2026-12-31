@@ -1,6 +1,7 @@
 """Tests for loom. Run: python3 -m unittest discover -s tests -v"""
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -1554,6 +1555,91 @@ class MendTests(LoomTestCase):
         self.assertIn("`src/api/routes.py:5`: the cited line changed", out)
         self.assertEqual(g.read_text(), before)  # untouched, still out of date, until a model reads it
         self.assertIn("out of date", self.loom("unravel", "stale", cwd=r))
+
+
+OWNED_PLAIN_MODULES = (
+    "loom.py", "status.py", "harness.py", "models.py", "runtime.py", "external.py",
+    "areas.py", "weft.py", "migrate.py", "motif.py", "changes.py", "ply.py",
+    "unravel.py", "mend.py", "draft.py",
+)
+
+# Short exception list for old command names in non-brief strings, with a reason for each.
+ALLOWED_OLD_COMMANDS = {
+    ("changes.py", "On the user's yes: loom treadle --add "): "names.Offer parses the old command name from this second-run offer line",
+}
+
+
+def _non_brief_strings(path: Path) -> list[tuple[int, str, str]]:
+    """Every non-docstring string literal in `path` outside `brief`, `brief_lines`, and `*_brief`."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    out: list[tuple[int, str, str]] = []
+
+    def is_brief(name: str) -> bool:
+        return name in ("brief", "brief_lines") or name.endswith("_brief")
+
+    def skip_doc(body):
+        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+            return body[1:]
+        return body
+
+    class Visitor(ast.NodeVisitor):
+        def __init__(self):
+            self.stack: list[str] = []
+
+        def visit_Module(self, node):
+            for s in skip_doc(node.body):
+                self.visit(s)
+
+        def visit_ClassDef(self, node):
+            for s in skip_doc(node.body):
+                self.visit(s)
+
+        def visit_FunctionDef(self, node):
+            self.stack.append(node.name)
+            if not is_brief(node.name):
+                for s in skip_doc(node.body):
+                    self.visit(s)
+            self.stack.pop()
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Constant(self, node):
+            if isinstance(node.value, str):
+                out.append((node.lineno, ".".join(self.stack) or "<module>", node.value))
+
+    Visitor().visit(tree)
+    return out
+
+
+class PlainWordsTests(LoomTestCase):
+    def test_named_commands_exist(self):
+        import names as NM
+
+        scripts_dir = Path(L.__file__).resolve().parent
+        old_cmds = sorted({r.old.split()[0] for r in NM.TABLE if r.old and r.words and r.old.split()[0] != r.words.split()[0]})
+        old_re = re.compile(r"\b(?:loom(?:\.py)?|weave)\s+(" + "|".join(re.escape(c) for c in old_cmds) + r")\b")
+        table_cmds = {r.words for r in NM.rows() if r.words and not r.option and r.layer != NM.CHAT}
+        table_cmds |= {"unravel"}  # top-level prefix for unravel subcommands
+        weave_cmd_re = re.compile(r"(?:`|→\s*|:\s*|&&\s*|\brun\s+)weave\s+([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*){0,2})")
+        prose_after_weave = {"was", "in", "can", "is", "has", "does", "may", "will", "won", "didn", "doesn", "uses", "plans", "knows", "ended", "snapshot"}
+
+        bad_old: list[str] = []
+        bad_new: list[str] = []
+        for mod in OWNED_PLAIN_MODULES:
+            for lineno, fn, text in _non_brief_strings(scripts_dir / mod):
+                if m := old_re.search(text):
+                    if not any(f == mod and sub in text for (f, sub) in ALLOWED_OLD_COMMANDS):
+                        bad_old.append(f"{mod}:{lineno} ({fn}): {m.group(0)!r} in {text[:120]!r}")
+                for m in weave_cmd_re.finditer(text):
+                    words = m.group(1).split()
+                    if words[0] in prose_after_weave:
+                        continue
+                    matched = [w for n in (3, 2, 1) if len(words) >= n and (w := " ".join(words[:n])) in table_cmds]
+                    if not matched:
+                        bad_new.append(f"{mod}:{lineno} ({fn}): unknown `weave {m.group(1)}` in {text[:120]!r}")
+
+        self.assertEqual(bad_old, [], "Old command names found outside brief functions:\n" + "\n".join(bad_old[:30]))
+        self.assertEqual(bad_new, [], "Unknown `weave ...` commands found:\n" + "\n".join(bad_new[:30]))
 
 
 if __name__ == "__main__":

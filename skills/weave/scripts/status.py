@@ -24,7 +24,7 @@ def build(state: dict, facts: dict) -> str:
     tix = state.get("tickets") or {}
     feats = [c for f in state.get("features") or [] for c in f.get("changes") or [f]]      # a row for each Change (ADR-0045)
     out = [f"# Status: {state.get('project', '')}", "",
-           f"_Written by loom from its state at {state.get('generated', '')}; rewritten whenever loom changes its state (`loom tapestry` rewrites it now). "
+           f"_Written by loom from its state at {state.get('generated', '')}; rewritten whenever loom changes its state (`weave map file` rewrites it now). "
            "Don't edit it: the Ticket files are the record._", ""]
 
     if copy := facts.get("copy"):
@@ -43,7 +43,7 @@ def build(state: dict, facts: dict) -> str:
     out += _table(["Whose", "What", "Now", "How"], [[who[r["owner"]], f"{r['id']}: {r['text']}", " · ".join(filter(None, [
         r["now"], "added by an agent" if r.get("by") == "agent" else ""])), f"`{r['do']}`" if r["do"].startswith("loom ") else r["do"]] for r in mine]) if mine else ["Nothing to do."]
     if state.get("workspace") and "repo_tasks" in state:
-        out += ["", "Each repo of this Hub has its own list; `loom creel` here shows them together."]
+        out += ["", "Each repo of this Hub has its own list; `weave tasks` here shows them together."]
     out.append("")
 
     out += ["## Features", ""]
@@ -103,7 +103,7 @@ def build(state: dict, facts: dict) -> str:
     gates = [n for n in nxt if n.startswith("human:")]
     dec = state.get("waiting_decisions") or []
     if dec:
-        blk.append(f"- Decisions waiting for you: {len(dec)} (`loom weft --accept <id>…`): "
+        blk.append(f"- Decisions waiting for you: {len(dec)} (`weave review decisions --accept <id>…`): "
                    + "; ".join(f"{d['id']} {d['title']}" for d in dec[:8]) + (f"; {len(dec) - 8} more" if len(dec) > 8 else ""))
     out += blk + [f"- {g}" for g in gates] or ["Nothing is waiting for you."]
     out.append("")
@@ -135,7 +135,7 @@ def build(state: dict, facts: dict) -> str:
             out += [f"- {w}" for w in rt["warnings"]]
         if rt.get("volumes"):
             out += ["", "Volumes left by bound Tickets (kept with their data; each is removed only when you say yes, "
-                    "with `loom bind --remove-volumes <project>`):"]
+                    "with `weave merge --remove-volumes <project>`):"]
             out += [f"- {v['project']}: {', '.join(v['volumes'])}" for v in rt["volumes"]]
     out.append("")
 

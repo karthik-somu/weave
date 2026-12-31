@@ -535,7 +535,7 @@ def check(st: State | None, bases: dict[str, str] | None = None) -> list[dict]:
         a = next((x for x in st.areas if x.index == path), None)
         what = f"index · {a.shown}" if a else f"generated text · {path}"
         out.append({"check": "stale index", "file": path, "line": None, "what": what,
-                    "text": f"STALE: {what} (`loom mend` rewrites it)"})
+                    "text": f"STALE: {what} (`weave refresh` rewrites it)"})
     return out
 
 
@@ -755,7 +755,7 @@ def outputs(st: State) -> dict[str, str]:
         if same and not is_generated(old):
             continue   # a person's changelog: loom fills only a `changelog` region in it
         new = (f"{MARK}\n# Decision changelog\n\nEvery Decision in this repo by date, newest first. "
-               f"`loom mend` writes this file.\n\n{changelog_md(st, prefix) or 'None yet.'}\n")
+               f"`weave refresh` writes this file.\n\n{changelog_md(st, prefix) or 'None yet.'}\n")
         if new != old:
             out[path] = new
     trackers = [d.relative_to(st.root).as_posix() + "/" for d in external.tracker_dirs(st.root)]

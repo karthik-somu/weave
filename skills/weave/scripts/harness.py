@@ -265,7 +265,7 @@ def fits(p: Profile, size: str, reading: int, cfg: dict, home: str) -> tuple[boo
     if not p.context:
         if p.name == home:
             return True, "context unknown (the Home Harness is assumed to fit, as before v0.13)"
-        return False, "context unknown: set `context` in its profile, or run `loom rethread` to look it up"
+        return False, "context unknown: set `context` in its profile, or run `weave recover` to look it up"
     free = p.context * 2 // 3 - p.overhead - reading
     if free < need:
         return False, f"{free // 1000}k free after overhead and reading; Size {size} needs {need // 1000}k"
@@ -446,7 +446,7 @@ def t3_open(p: Profile) -> str:
         if p.name == "claude-code" and guard.lock_state() == "on":
             return ""
     return "T3 Code would start it with full access: set its default permission to Auto in T3 Code's settings" + \
-        (", or put weave's lock on (`loom guard --on`)" if p.name == "claude-code" else "")
+        (", or put weave's lock on (`weave settings spending on`)" if p.name == "claude-code" else "")
 
 
 def t3_model(p: Profile, model: str) -> tuple[str, str]:
@@ -468,7 +468,7 @@ def pick_host(cfg: dict, p: Profile, environ: dict | None = None) -> tuple[str |
             notes.append(f"{p.name} isn't started in T3 Code. {why}")
             continue
         if h == "orca" and not host_cfg(cfg, "orca").get("allowed"):
-            notes.append("Orca is running but not set up for weave: ask the user, then `loom host orca --allow`")
+            notes.append("Orca is running but not set up for weave: ask the user, then `weave settings apps orca --allow`")
             continue
         if h == "orca" and (have := orca_agents()) is not None and host_id(h, p) not in have:
             continue   # this Orca can't launch that agent

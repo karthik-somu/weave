@@ -405,7 +405,7 @@ def begin(loom, k: str, repo) -> None:
     loom.event("branch", None, branch=fb, **({"repo": repo.name} if loom.ws else {}), **({"change": k, "rests_on": tips} if tips else {}))
     if tips:
         print(f"{fb} starts from {' and '.join(loom.feature_branch(x) for x in tips)}, not merged yet. "
-              f"If it was, say so: loom motif {next(iter(tips))} --merged", file=sys.stderr)
+              f"If it was, say so: weave status features {next(iter(tips))} --merged", file=sys.stderr)
 
 
 def _merge(loom, k: str, repo, ref: str, what: str, test: bool) -> None:
@@ -553,7 +553,7 @@ def questions(loom, tix: dict | None = None) -> list[str]:
     """What stopped Changes ask the user."""
     tix = tix if tix is not None else loom.tickets()
     g = groups(tix)
-    return [f"'{k}' has stopped: it rests on {why}. Go on with that work in it → loom motif {k} --keep; or cancel its Tickets (loom cut <ID> --reason …) and plan it again"
+    return [f"'{k}' has stopped: it rests on {why}. Go on with that work in it → weave status features {k} --keep; or cancel its Tickets (weave review cancel <ID> --reason …) and plan it again"
             for k, why in Log(loom, tix).stopped.items() if any(_get(t, "state") != "CANCELLED" for t in g.get(k, []))]
 
 
@@ -644,9 +644,9 @@ def add(loom, api, a) -> None:
     loom = loom.top
     run = U.active(loom)
     if not run:
-        raise api.LoomError("no Unattended run goes on here, so there is nothing to join; `loom treadle --start now` starts one")
+        raise api.LoomError("no Unattended run goes on here, so there is nothing to join; `weave autorun now` starts one")
     if not a.features:
-        raise api.LoomError("name what joins: loom treadle --add <feature or Ticket>…")
+        raise api.LoomError("name what joins: weave autorun add <feature or Ticket>…")
     join, out, named = {}, [], set()
     for rec in loom.every_record():
         tix, ok, late = rec.tickets(), rec.approved_features(), rec.waits_for_yes()
@@ -669,7 +669,7 @@ def add(loom, api, a) -> None:
         return print(f"\nNothing has changed. On the user's yes: loom treadle --add {' '.join(a.features)}{' --next' if a.next else ''} --yes")
     with loom.lock():
         if not U.active(loom):
-            raise api.LoomError("the run ended meanwhile; `loom treadle --start now` starts another")
+            raise api.LoomError("the run ended meanwhile; `weave autorun now` starts another")
         loom.event("queue-add", None, tickets=join, **({"next": True} if a.next else {}))
         loom.rebuild(promote=False)
     print("They are in the Queue.")
