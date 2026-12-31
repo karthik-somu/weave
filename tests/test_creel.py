@@ -108,6 +108,11 @@ class OneListTests(ListCase):
         self.assertEqual([(r["owner"], r["kind"]) for r in self.rows()], [("you", "question"), ("agent", "ticket")])
         self.assertIn("which colour?", self.loom("creel"))
 
+    def test_status_md_sets_a_tasks_command_in_backticks(self):
+        self.ticket("auth", 1, "Login form")
+        self.loom("tapestry")
+        self.assertIn("`weave review plan auth --approve`", (self.repo / ".orchestrator/STATUS.md").read_text())
+
     def test_a_ticket_the_user_looks_at_too_is_shared(self):
         self.ticket("auth", 1, "Login form")
         t = next((self.repo / ".orchestrator/features/auth/issues").glob("01-*"))
