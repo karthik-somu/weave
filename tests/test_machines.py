@@ -831,7 +831,7 @@ class SameAsV020Tests(LoomTestCase):
                           ("  harness claude-code (home) · window", "  agent claude-code (home) · window"),
                           ("loom warp --token-mode high", "weave settings detail high"), ("`loom welcome modes`", "`weave help --open modes`"),
                           ("loom shuttle", "weave dispatch"), ("loom inspect", "weave check"), ("loom bind", "weave merge"),
-                          ("loom tapestry", "weave map file"), ("no other Harness", "no other agent"), ("Host · Harness · model", "App · Agent · model")):
+                          ("loom tapestry", "weave map file"), ("loom pipeline", "weave pipeline"), ("no other Harness", "no other agent"), ("Host · Harness · model", "App · Agent · model")):
             self.assertIn(was, then)
             then = then.replace(was, word)
         self.assertEqual(then.split("\n"), now)
