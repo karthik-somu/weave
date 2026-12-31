@@ -158,6 +158,14 @@ def _group_within_window(items: list[dict]) -> list[list[dict]]:
     return groups
 
 
+def _format_item(item: dict, *, include_project: bool = True) -> str:
+    label = _KIND_LABEL[item["kind"]]
+    head = f"{item['project']}: {label}" if include_project else label
+    if item["title"]:
+        return f"{head} — {item['title']}"
+    return head
+
+
 def format_message(items: list[dict], *, short: bool = DEFAULT_SHORT) -> str:
     if not items:
         return ""
@@ -168,14 +176,39 @@ def format_message(items: list[dict], *, short: bool = DEFAULT_SHORT) -> str:
         parts = [_short_part(k, counts[k]) for k in KINDS if counts[k]]
         return _cut("weave: " + "; ".join(parts), MAX_LENGTH)
 
-    item = items[0]
-    label = _KIND_LABEL[item["kind"]]
-    head = f"{item['project']}: {label}"
-    if item["title"]:
-        msg = f"{head} — {item['title']}"
+    if len(items) == 1:
+        return _cut(_format_item(items[0], include_project=True), MAX_LENGTH)
+
+    projects = {item["project"] for item in items}
+    if len(projects) == 1:
+        prefix = f"{items[0]['project']}: "
+        parts = [_format_item(item, include_project=False) for item in items]
     else:
-        msg = head
-    return _cut(msg, MAX_LENGTH)
+        prefix = ""
+        parts = [_format_item(item, include_project=True) for item in items]
+
+    joined = prefix + "; ".join(parts)
+    if len(joined) <= MAX_LENGTH:
+        return joined
+
+    # Fit as many items as possible within MAX_LENGTH, summarizing any overflow.
+    budget = MAX_LENGTH - len(prefix)
+    out: list[str] = []
+    for idx, part in enumerate(parts):
+        remaining = len(parts) - idx - 1
+        tail = f"; +{remaining} more" if remaining > 0 else ""
+        candidate = ("; ".join([*out, part])) + tail
+        if len(candidate) <= budget:
+            out.append(part)
+        elif not out:
+            out.append(_cut(part, budget - len(tail)))
+            if remaining > 0:
+                return prefix + out[0] + tail
+            return _cut(prefix + out[0], MAX_LENGTH)
+        else:
+            left = len(parts) - idx
+            return _cut(prefix + "; ".join(out) + f"; +{left} more", MAX_LENGTH)
+    return _cut(prefix + "; ".join(out), MAX_LENGTH)
 
 
 def decide(

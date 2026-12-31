@@ -134,6 +134,23 @@ class NewsTests(unittest.TestCase):
             self.assertNotIn("secretproj", text)
             self.assertNotIn("Done", text)
 
+    def test_joined_within_five_minutes(self):
+        events = [
+            {"id": "j1", "kind": "needs_you", "project": "shop", "title": "Choose payment", "at": DAY},
+            {"id": "j2", "kind": "stopped", "project": "shop", "title": "Tax calculator", "at": DAY + dt.timedelta(minutes=2)},
+            {"id": "j3", "kind": "finished", "project": "shop", "title": "Cart summary", "at": DAY + dt.timedelta(minutes=4, seconds=30)},
+            {"id": "j4", "kind": "finished", "project": "shop", "title": "Order receipt", "at": DAY + dt.timedelta(minutes=6)},
+        ]
+        msgs, _ = news.decide(events, now=DAY + dt.timedelta(minutes=7), quiet="off")
+        self.assertEqual(len(msgs), 2)
+        self.assertLessEqual(len(msgs[0]), 300)
+        self.assertIn("shop", msgs[0])
+        self.assertIn("Choose payment", msgs[0])
+        self.assertIn("Tax calculator", msgs[0])
+        self.assertIn("Cart summary", msgs[0])
+        self.assertNotIn("Order receipt", msgs[0])
+        self.assertIn("Order receipt", msgs[1])
+
 
 if __name__ == "__main__":
     unittest.main()
