@@ -191,12 +191,17 @@ def _numbered(loom) -> dict[int, dict]:
     return {mine[k]: q for k, q in waiting.items()}
 
 
-def questions(loom) -> dict[int, str]:
-    """{number: Ticket id as loom.mark gives it}. Empty when the numbers can't be read: a guessed one could reach the wrong question."""
+def _known(loom) -> dict[int, dict]:
+    """Empty when the numbers can't be read: a guessed one could reach the wrong question, and pause has to work all the same."""
     try:
-        return {n: q["ticket"] for n, q in _numbered(loom).items()}
+        return _numbered(loom)
     except (*T.BAD_FILE, KeyError, TypeError, AttributeError):
         return {}
+
+
+def questions(loom) -> dict[int, str]:
+    """{number: Ticket id as loom.mark gives it}"""
+    return {n: q["ticket"] for n, q in _known(loom).items()}
 
 
 # ---------------------------------------------------------------- linking the user's account
@@ -389,7 +394,7 @@ def _one(top, api, st: dict, number: int, message: dict, now: float, tell) -> No
     order, n, text = _meant(message)
     date = message.get("date")
     old = not _is_number(date) or abs(now - date) > DAY         # far in the future: one of the clocks is wrong, so its age isn't known
-    waiting = _numbered(top) if order == "answer" and not old else {}
+    waiting = _known(top) if order == "answer" and not old else {}
     if old:
         why, say = "older than a day", "That came more than a day ago, so nothing was done. Send it again if it still holds."
     elif order == "status":

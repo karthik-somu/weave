@@ -81,6 +81,31 @@ elif order:
 phone_orders.take(L.Loom(Path(project)), L, address=address)
 """
 
+# The same, but it ends within the answer: once the call `n` of what `what` names is over ("queue": before it)
+INSIDE = STEP.partition("def broken")[0].replace("project, address, order, when", "project, address, what, n") + """
+def ends(owner, name, before=False):
+    change, left = getattr(owner, name), [int(n)]
+    def run(*a, **kw):
+        left[0] -= 1
+        if before and not left[0]:
+            os._exit(9)
+        got = change(*a, **kw)
+        if not left[0]:
+            os._exit(9)
+        return got
+    setattr(owner, name, run)
+
+if what == "queue":
+    ends(U, "queue", True)
+elif what == "record":
+    ends(L, "write_record")
+elif what == "field":
+    ends(L.Ticket, "set_field")
+else:
+    ends(L.Loom, "move")
+phone_orders.take(L.Loom(Path(project)), L, address=address)
+"""
+
 _started: list[str] | None = None        # what programs were started with, while a test looks
 
 
@@ -529,6 +554,48 @@ class PhoneOrderTests(RunCase):
             self.loom("rethread", "--resume")
         if self.lm().ticket("auth/01").state == "BLOCKED":
             self.loom("snag", "auth/01", "--answer", "-", stdin="ok")
+
+    def test_a_break_within_an_answer(self):
+        telegram = self.telegram()
+        self.linked(telegram)
+        # its record is written; the question is gone from the Ticket; the Ticket has its new state, but no event says so; the event is there
+        for what, n in (("record", 1), ("field", 1), ("field", 2), ("move", 1), ("queue", 1)):
+            with self.subTest(what, n=n):
+                had, seen, queued = len(self.answers("auth/01")), len(self.record()), len(self.events("queue-add"))
+                telegram.write(f"#{self.ask('auth/01', f'{what} {n}?')} Yes")
+                p = subprocess.run([sys.executable, "-c", INSIDE, str(self.repo), telegram.address, what, str(n)], cwd=self.repo, stdin=subprocess.DEVNULL,
+                                   capture_output=True, encoding="utf-8", timeout=120)
+                self.assertEqual(p.returncode, 9, p.stdout + p.stderr)
+                self.take(telegram)
+                self.take(telegram)
+                self.assertEqual(self.answers("auth/01")[had:], [f"Asked: {what} {n}?\n\nYes"])
+                self.assertEqual(self.state("auth/01")["state"], "READY")
+                self.assertFalse(self.field("auth/01", "snag"))
+                self.assertEqual(self.record()[seen:], [("answer", True)])
+                self.assertEqual(len(self.events("queue-add")), queued + 1)
+                self.assertEqual(self.orders.questions(self.lm()), {})
+
+    def test_a_linking_that_fails_keeps_the_linked_account_and_its_orders(self):
+        telegram = self.telegram()
+        self.linked(telegram)
+        telegram.write("pause")
+        why, _ = self.link(telegram, (5, lambda code, at: telegram.write("status", date=at)), (6, lambda code, at: telegram.write("no", user=STRANGER, date=at)))
+        self.assertTrue(why)
+        self.take(telegram)
+        self.assertTrue(self.paused())
+        self.assertEqual(self.record(), [("pause", True), ("status", True)])
+        self.take(telegram)
+        self.assertEqual(len(self.record()), 2)
+
+    def test_numbers_that_cannot_be_read(self):
+        telegram = self.telegram()
+        self.linked(telegram)
+        n = self.ask("auth/01", "Which name?")
+        (Path(os.environ["HOME"]) / ".weave" / "phone" / "numbers.json").write_text("{")
+        self.assertEqual(self.orders.questions(self.lm()), {})
+        self.take(telegram, f"#{n} Rename it", "pause")
+        self.assertEqual(self.answers("auth/01"), [])
+        self.assertTrue(self.paused())
 
     def test_on_record_without_the_id(self):
         telegram = self.telegram()
