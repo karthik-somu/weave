@@ -5,6 +5,7 @@ import io
 import json
 import re
 import unittest
+import urllib.error
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
@@ -426,6 +427,69 @@ class AllPassedTests(unittest.TestCase):
                 self.assertEqual(message, "passed: docs.yml, tests.yml")
                 self.assertEqual(polls["tests"], 2)
                 self.assertEqual(slept, [5.0])
+
+    def test_retries_transient_api_errors(self):
+        with self.subTest("recovers after 502 and timeout"):
+            calls = {"runs": 0}
+            slept = []
+
+            def routes(url):
+                if "/pulls/16/files" in url:
+                    return [{"filename": "loom.py"}]
+                if "/actions/workflows/tests.yml/runs" in url:
+                    calls["runs"] += 1
+                    if calls["runs"] == 1:
+                        raise urllib.error.HTTPError(url, 502, "Bad Gateway", {}, None)
+                    if calls["runs"] == 2:
+                        raise TimeoutError("timed out")
+                    return {
+                        "workflow_runs": [
+                            {
+                                "id": 80,
+                                "run_number": 1,
+                                "run_attempt": 1,
+                                "head_sha": "sha-retry",
+                                "event": "pull_request",
+                                "status": "completed",
+                                "conclusion": "success",
+                            }
+                        ]
+                    }
+                if "/actions/runs/80/jobs" in url:
+                    return {"jobs": [{"name": "Python 3.11, part 1/3", "status": "completed", "conclusion": "success"}]}
+                raise AssertionError(f"unexpected request: {url}")
+
+            with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
+                ok, message = all_passed.check_pr(
+                    "owner/repo", 16, "sha-retry", poll_interval=5.0, sleep=slept.append
+                )
+
+            self.assertTrue(ok, message)
+            self.assertEqual(message, "passed: tests.yml")
+            self.assertEqual(calls["runs"], 3)
+            self.assertEqual(slept, [5.0, 5.0])
+
+        with self.subTest("gives up after repeated errors"):
+            calls = {"runs": 0}
+            slept = []
+
+            def failing_routes(url):
+                if "/pulls/16/files" in url:
+                    return [{"filename": "loom.py"}]
+                if "/actions/workflows/tests.yml/runs" in url:
+                    calls["runs"] += 1
+                    raise urllib.error.URLError("connection reset")
+                raise AssertionError(f"unexpected request: {url}")
+
+            with mock.patch("urllib.request.urlopen", _fake_urlopen(failing_routes)):
+                ok, message = all_passed.check_pr(
+                    "owner/repo", 16, "sha-retry", poll_interval=5.0, sleep=slept.append
+                )
+
+            self.assertFalse(ok)
+            self.assertIn("connection reset", message)
+            self.assertEqual(calls["runs"], 5)
+            self.assertEqual(slept, [5.0, 5.0, 5.0, 5.0])
 
     def test_rights(self):
         self.assertTrue(WORKFLOW.is_file(), f"missing workflow file: {WORKFLOW}")

@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -109,6 +110,7 @@ def check_pr(
     tests_after: str = "",
     start_timeout: float = 600.0,
     poll_interval: float = 15.0,
+    max_errors: int = 5,
     sleep=time.sleep,
     now=time.monotonic,
 ) -> tuple[bool, str]:
@@ -119,28 +121,42 @@ def check_pr(
 
     started_at = now()
     pending = list(workflows)
+    consecutive_errors = 0
     while pending:
         still_pending: list[str] = []
-        for workflow in pending:
+        poll_error = False
+        for idx, workflow in enumerate(pending):
             min_created_at = tests_after if workflow == TESTS_WORKFLOW else ""
-            run = _latest_run(_workflow_runs(repo, workflow, sha), sha, min_created_at=min_created_at)
-            if run is None:
-                if now() - started_at >= start_timeout:
-                    return False, f"{workflow}: never started within {int(start_timeout)}s"
-                still_pending.append(workflow)
-                continue
-            if run.get("status") != "completed":
-                still_pending.append(workflow)
-                continue
-            if run.get("conclusion") not in GOOD_CONCLUSIONS:
-                return False, f"{workflow}: run {run.get('id')} ended {run.get('conclusion')}"
-            jobs = _run_jobs(repo, run["id"])
+            try:
+                run = _latest_run(_workflow_runs(repo, workflow, sha), sha, min_created_at=min_created_at)
+                if run is None:
+                    if now() - started_at >= start_timeout:
+                        return False, f"{workflow}: never started within {int(start_timeout)}s"
+                    still_pending.append(workflow)
+                    continue
+                if run.get("status") != "completed":
+                    still_pending.append(workflow)
+                    continue
+                if run.get("conclusion") not in GOOD_CONCLUSIONS:
+                    return False, f"{workflow}: run {run.get('id')} ended {run.get('conclusion')}"
+                jobs = _run_jobs(repo, run["id"])
+            except (urllib.error.URLError, TimeoutError) as exc:
+                if isinstance(exc, urllib.error.HTTPError) and 400 <= exc.code < 500 and exc.code != 429:
+                    return False, f"GitHub API error: {exc}"
+                consecutive_errors += 1
+                if consecutive_errors >= max_errors:
+                    return False, f"GitHub API error after {consecutive_errors} attempts: {exc}"
+                still_pending.extend(pending[idx:])
+                poll_error = True
+                break
             if any(j.get("status") != "completed" for j in jobs):
                 still_pending.append(workflow)
                 continue
             for job in jobs:
                 if job.get("conclusion") not in GOOD_CONCLUSIONS:
                     return False, f"{workflow}: job {job.get('name')} ended {job.get('conclusion')}"
+        if not poll_error:
+            consecutive_errors = 0
         pending = still_pending
         if pending:
             sleep(poll_interval)
