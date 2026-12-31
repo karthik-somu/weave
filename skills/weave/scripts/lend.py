@@ -613,6 +613,13 @@ def command(loom, a, api) -> None:
     top = loom.top
     if a.widen is not None:
         return widen(loom, a)
+    if a.suggest:
+        if C.test_copy(top):
+            raise SpoolError("this is a Test copy; the Live copy lends")
+        import share_out
+        return share_out.command(top, a, api)
+    if a.yes:
+        raise SpoolError("`--yes` goes with `--suggest`")
     if held(top):
         return say("\n".join(lines(top)))
     if C.test_copy(top):
