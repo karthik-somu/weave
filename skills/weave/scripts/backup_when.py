@@ -142,12 +142,17 @@ def _check_occasion(occasion: str) -> None:
 
 
 def _is_due(st: dict, occasion: str, now: float) -> bool:
-    if occasion in (END, PAUSE):
+    if occasion in (END, PAUSE) or st.get("pending_retry"):
         return True
     last_ok = st.get("last_ok_at")
     if last_ok is None:
         return True
     return (now - float(last_ok)) >= HOUR
+
+
+def _clear_failure(st: dict) -> None:
+    for k in ("pending_retry", "failed_at", "said_at", "said_mono", "last_error"):
+        st.pop(k, None)
 
 
 def _git_env() -> dict:
@@ -392,33 +397,50 @@ def run(
     listed_fn = backup.listed if listed is None else listed
     drop_fn = backup.drop if drop is None else drop
 
-    existing = _project_backups(listed_fn, target, root)
-    latest = existing[0] if existing else None
-    chosen = latest.chosen if latest else ()
-    fp = _fingerprint_project(loom, chosen)
+    try:
+        existing = _project_backups(listed_fn, target, root)
+        latest = existing[0] if existing else None
+        chosen = latest.chosen if latest else ()
+        fp = _fingerprint_project(loom, chosen)
 
-    checked_iso = _iso(now)
-    prev_checked = st.get("checked_at", "")
-    if prev_checked and checked_iso < prev_checked:
-        checked_iso = prev_checked
+        checked_iso = _iso(now)
+        prev_checked = st.get("checked_at", "")
+        if prev_checked and checked_iso < prev_checked:
+            checked_iso = prev_checked
 
-    if latest is not None and st.get("last_id") == latest.id and st.get("fingerprint") == fp:
-        _write_checked(latest.folder, checked_iso)
+        if latest is not None and st.get("last_id") == latest.id and st.get("fingerprint") == fp:
+            _write_checked(latest.folder, checked_iso)
+            _clear_failure(st)
+            st.update({
+                "last_ok_at": now,
+                "checked_at": checked_iso,
+            })
+            _save_state(root, st)
+            return Outcome("unchanged", backup=latest, checked_at=checked_iso)
+
+        made = make_fn(loom, target)
+        _write_checked(made.folder, checked_iso)
+        dropped = _trim(target, root, made, listed_fn, drop_fn)
+        _clear_failure(st)
         st.update({
+            "last_id": made.id,
+            "fingerprint": fp,
             "last_ok_at": now,
             "checked_at": checked_iso,
         })
         _save_state(root, st)
-        return Outcome("unchanged", backup=latest, checked_at=checked_iso)
-
-    made = make_fn(loom, target)
-    _write_checked(made.folder, checked_iso)
-    dropped = _trim(target, root, made, listed_fn, drop_fn)
-    st.update({
-        "last_id": made.id,
-        "fingerprint": fp,
-        "last_ok_at": now,
-        "checked_at": checked_iso,
-    })
-    _save_state(root, st)
-    return Outcome("made", backup=made, checked_at=checked_iso, dropped=tuple(dropped))
+        return Outcome("made", backup=made, checked_at=checked_iso, dropped=tuple(dropped))
+    except Exception as exc:
+        reason = str(exc) or type(exc).__name__
+        said_at = st.get("said_at")
+        should_say = said_at is None or (now - float(said_at)) >= DAY
+        st["pending_retry"] = True
+        st["failed_at"] = now
+        st["last_error"] = reason
+        note = ""
+        if should_say:
+            st["said_at"] = now
+            note = f"Backup didn't finish: {reason}. Work goes on; weave will try again at the next occasion"
+        with contextlib.suppress(OSError):
+            _save_state(root, st)
+        return Outcome("failed", checked_at=st.get("checked_at", ""), note=note, error=reason)

@@ -187,6 +187,77 @@ class BackupWhenTests(LoomTestCase):
         self.assertEqual(len(remaining), 7)
         self.assertEqual({b.id for b in remaining}, {b.id for b in made[1:]} | {eighth.backup.id})
 
+    def test_a_failure_is_said_once(self):
+        """A failed backup never stops the work: it is tried again at the next occasion and said once, and again after a day."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0 = 1_800_000_000.0
+
+        # Start with one complete backup, then change a file
+        ok = W.run(lm, W.END, now=t0)
+        self.assertEqual(ok.status, "made")
+        self.put("work.txt", "unsaved change\n")
+
+        attempts = []
+
+        def fail_make(loom_obj, place_obj):
+            attempts.append(1)
+            raise backup.BackupError("disk full")
+
+        # First failure: never raises, said once
+        t1 = t0 + 60.0
+        f1 = W.run(lm, W.PAUSE, now=t1, make=fail_make)
+        self.assertEqual(f1.status, "failed")
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("disk full", f1.note)
+        self.assertEqual(len(backup.listed(self.place)), 1)
+
+        # Next occasion (even WORK within the hour): tried again, NOT said again
+        t2 = t1 + 60.0
+        self.assertTrue(W.due(lm, W.WORK, now=t2))
+        f2 = W.run(lm, W.WORK, now=t2, make=fail_make)
+        self.assertEqual(f2.status, "failed")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(f2.note, "")
+
+        # Still just under a day later: tried again, still silent
+        t3 = t1 + W.DAY - 1.0
+        f3 = W.run(lm, W.END, now=t3, make=fail_make)
+        self.assertEqual(f3.status, "failed")
+        self.assertEqual(len(attempts), 3)
+        self.assertEqual(f3.note, "")
+
+        # After a full day: tried again and said again
+        t4 = t1 + W.DAY
+        f4 = W.run(lm, W.END, now=t4, make=fail_make)
+        self.assertEqual(f4.status, "failed")
+        self.assertEqual(len(attempts), 4)
+        self.assertIn("disk full", f4.note)
+
+        # Immediately after being said again: silent for the next day
+        t5 = t4 + 60.0
+        f5 = W.run(lm, W.PAUSE, now=t5, make=fail_make)
+        self.assertEqual(f5.status, "failed")
+        self.assertEqual(f5.note, "")
+
+        # Once a backup succeeds, failure state clears so a new failure later is said once again
+        t6 = t5 + 60.0
+        recovered = W.run(lm, W.END, now=t6)
+        self.assertEqual(recovered.status, "made")
+        self.assertEqual(len(backup.listed(self.place)), 2)
+
+        self.put("work.txt", "another change\n")
+        t7 = t6 + 60.0
+        f6 = W.run(lm, W.END, now=t7, make=fail_make)
+        self.assertEqual(f6.status, "failed")
+        self.assertIn("disk full", f6.note)
+
+        # Missing/disconnected disk also fails gracefully without stopping work
+        missing = W.run(lm, W.END, place=self.base / "not-connected", now=t7 + 60.0)
+        self.assertEqual(missing.status, "failed")
+
 
 if __name__ == "__main__":
     unittest.main()
