@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import datetime as dt
+import json
 import os
 import posixpath
 import re
@@ -31,6 +33,9 @@ MODES = ("100644", "100755", "120000", "160000")
 
 class RestoreError(backup.BackupError):
     """A backup couldn't be restored; nothing outside the new folder was written."""
+
+    def __init__(self, said: str):
+        super().__init__(backup._text(said))        # a part of it can come from the backup
 
 
 @dataclass(frozen=True)
@@ -306,7 +311,6 @@ def _validate_backup(src: Path) -> dict:
         or not m.get("id")
         or not isinstance(m.get("project"), str)
         or not m.get("project")
-        or (m.get("at") is not None and not isinstance(m.get("at"), str))
         or not isinstance(m.get("repos"), list)
         or not isinstance(m.get("checkouts"), list)
         or not isinstance(m.get("files"), dict)
@@ -317,6 +321,10 @@ def _validate_backup(src: Path) -> dict:
         or not _is_str_tuple_list(m.get("missed"), 2)
     ):
         raise RestoreError("this folder isn't a valid weave backup. Nothing was written")
+    try:
+        _when(m.get("at"))
+    except ValueError:
+        raise RestoreError("this backup doesn't say when it was made. Nothing was written") from None
 
     for rel, meta in m["files"].items():
         if not isinstance(rel, str) or not rel.startswith("files/") or not _is_safe_rel(rel):
@@ -424,43 +432,72 @@ def _wt_dest(dest: Path, repo_dir: Path, raw_path: str, used: set[Path]) -> Path
     return cand
 
 
-def _set_worktree_dir(dest: Path, has_worktrees: bool) -> str:
-    """Point loom in this copy at a worktree folder inside it. The copied setting can name the original's, which loom would
-    then write in. What to tell the user, or ''."""
+def _keep_worktrees_inside(dest: Path, repo_dirs: list[Path], has_worktrees: bool) -> list[str]:
+    """Point loom in this copy at worktree folders inside it, for each repo. A copied setting can name the original's, which
+    loom would then write in. What to tell the user."""
+    said = []
+    for d in repo_dirs:
+        if d != dest:
+            said.append(_set_worktree_dir(dest, d, d / ".orchestrator" / "config.toml", ("git",), f"../{d.name}.weave", False))
     cfg = dest / ".orchestrator" / "config.toml"
+    with contextlib.suppress(*T.BAD_FILE):
+        for name, folder in _table(T.load_toml(cfg), ("workspace", "repos")).items():
+            if isinstance(folder, str) and _is_place(rel := posixpath.normpath(_norm_slash(folder))):
+                said.append(_set_worktree_dir(dest, dest / rel, cfg, ("workspace", name), f"../{posixpath.basename(rel)}.weave", False))
+    said.append(_set_worktree_dir(dest, dest, cfg, ("git",), WORKTREES, has_worktrees))
+    return [x for x in said if x]
+
+
+def _table(settings: dict, path: tuple[str, ...]) -> dict:
+    for key in path:
+        settings = settings.get(key) if isinstance(settings, dict) else None
+    return settings if isinstance(settings, dict) else {}
+
+
+def _set_worktree_dir(dest: Path, repo_dir: Path, cfg: Path, table: tuple[str, ...], value: str, always: bool) -> str:
+    """Set `worktree_dir` in one table of one config when it leads out of this copy. `always`: also when it isn't set. What to
+    tell the user, or ''."""
     if not backup._real_file(cfg):
         return ""
+    name = backup._text(F.under(str(cfg), str(dest)))
     try:
-        now = T.load_toml(cfg).get("git", {}).get("worktree_dir")
+        settings = T.load_toml(cfg)
     except T.BAD_FILE:
-        return "loom's worktree folder couldn't be set, since .orchestrator/config.toml can't be read"
-    if now is None and not has_worktrees or now is not None and system.inside(dest / str(now), dest):
+        return f"loom's worktree folder couldn't be set, since {name} can't be read"
+    now = _table(settings, table).get("worktree_dir")
+    if now is None and not always or now is not None and system.inside(repo_dir / str(now), dest):
         return ""
     lines = T.read(cfg).split("\n")
-    line = f'worktree_dir = "{WORKTREES}"'
-    table, at = "", None
+    head, line = ".".join(table), f"worktree_dir = {json.dumps(value, ensure_ascii=False)}"
+    here, at = "", None
     for i, text in enumerate(lines):
-        if head := re.match(r"\s*\[+\s*([^\]]*?)\s*\]", text):
-            table = head[1]
-            if table == "git":
+        if found := re.match(r"\s*\[+\s*([^\]]*?)\s*\]", text):
+            here = re.sub(r"[\s\"']", "", found[1])
+            if here == head:
                 at = i
-        elif table == "git" and re.match(r"\s*worktree_dir\s*=", text):
+        elif here == head and re.match(r"\s*worktree_dir\s*=", text):
             lines[i] = line
             break
     else:
         lines[at + 1:at + 1] = [line] if at is not None else []
         if at is None:
-            lines += ["[git]", line, ""]
+            lines += [f"[{head}]", line, ""]
     text = "\n".join(lines)
+    wanted = copy.deepcopy(settings)
+    inner = wanted
+    for key in table:
+        inner = inner.setdefault(key, {}) if isinstance(inner, dict) else {}
+    if isinstance(inner, dict):
+        inner["worktree_dir"] = value
     try:
-        ok = tomllib.loads(text).get("git", {}).get("worktree_dir") == WORKTREES
+        ok = tomllib.loads(text) == wanted
     except tomllib.TOMLDecodeError:
         ok = False
     if not ok:
-        return f'set worktree_dir under [git] in .orchestrator/config.toml to "{WORKTREES}" before you run any work here'
+        return backup._text(f'set worktree_dir under [{head}] in {name} to "{value}" before you run any work here')
     T.write(cfg, text)
-    _add_exclude(dest, f"{WORKTREES}/*")
-    return f"worktree_dir in .orchestrator/config.toml is now \"{WORKTREES}\", so that loom keeps its worktrees inside this copy"
+    _add_exclude(dest, f"{F.under(os.path.normpath(repo_dir / value), str(dest))}/*")
+    return backup._text(f'worktree_dir under [{head}] in {name} is now "{value}", so that loom keeps its worktrees inside this copy')
 
 
 def _add_exclude(repo_dir: Path, pattern: str) -> None:
@@ -487,13 +524,16 @@ def _bundle_prereqs(bundle_path: Path) -> list[str]:
     return out
 
 
-def _format_age(at: str, now: dt.datetime | None = None) -> str:
+def _when(at) -> dt.datetime:
+    """The moment that a backup was made, in UTC. ValueError when `at` isn't one."""
     try:
         made = dt.datetime.fromisoformat(at)
-        if made.tzinfo is None:
-            made = made.replace(tzinfo=dt.timezone.utc)
-    except ValueError:
-        return "of unknown age"
+        return made.replace(tzinfo=dt.timezone.utc) if made.tzinfo is None else made.astimezone(dt.timezone.utc)
+    except (TypeError, OverflowError) as exc:
+        raise ValueError("no date") from exc
+
+
+def _format_age(made: dt.datetime, now: dt.datetime | None = None) -> str:
     ref = now if now is not None else dt.datetime.now(dt.timezone.utc)
     if ref.tzinfo is None:
         ref = ref.replace(tzinfo=dt.timezone.utc)
@@ -921,12 +961,12 @@ def _build(src: Path, dest_path: Path, m: dict, now: dt.datetime | None, fetch: 
                 _add_exclude(dest_path, f"{F.under(str(co_dir.parent), str(dest_path))}/*")
         missing.extend(_check_out(src, dest_path, m, c, co_dir, rdir, chosen))
 
-    moved = _set_worktree_dir(dest_path, dest_path in repo_dirs and bool(worktrees))
+    moved = _keep_worktrees_inside(dest_path, repo_dirs, dest_path in repo_dirs and bool(worktrees))
 
     (dest_path / ".orchestrator").mkdir(parents=True, exist_ok=True)
     for pat in (".orchestrator/copy.json", ".orchestrator/COPY.md"):
         _add_exclude(dest_path, pat)
-    at_str = m.get("at") or ""
+    made, project = _when(m["at"]), backup._text(m["project"])
     F.set_copy(
         str(dest_path),
         [str(d) for d in repo_dirs],
@@ -934,10 +974,10 @@ def _build(src: Path, dest_path: Path, m: dict, now: dt.datetime | None, fetch: 
             "kind": C.TEST,
             "id": C.new_id(),
             "name": "restored",
-            "at": at_str[:10],
-            "refreshed": at_str[:16].replace("T", " "),
+            "at": f"{made:%Y-%m-%d}",
+            "refreshed": f"{made:%Y-%m-%d %H:%M}",
             "secrets": bool(chosen or m.get("in_commits")) or _holds_secrets([dest_path, *co_dirs, *repo_dirs]),
-            "live": {"name": "the backed-up computer", "to": "", "folder": m.get("project") or ""},
+            "live": {"name": "the backed-up computer", "to": "", "folder": project},
         },
     )
 
@@ -950,10 +990,11 @@ def _build(src: Path, dest_path: Path, m: dict, now: dt.datetime | None, fetch: 
         missing.append(f"what git ignores: {', '.join(ignored)}")
 
     secrets_left_out = tuple(backup._text(name) for name, why in (m.get("left_out") or []) if why == backup.SECRET)
-    age = _format_age(at_str, now)
+    age = _format_age(made, now)
+    missing = [backup._text(x) for x in missing]
     notes = [
-        f"Restored {backup._text(m['project'])} into {backup._text(dest_path)} as a Test copy, so it can't push or merge.",
-        f"This backup is {age} (from {at_str[:19].replace('T', ' ')} UTC).",
+        f"Restored {project} into {backup._text(dest_path)} as a Test copy, so it can't push or merge.",
+        f"This backup is {age} (from {made:%Y-%m-%d %H:%M:%S} UTC).",
     ]
     if secrets_left_out:
         notes.append("Secret files left out of this backup: " + ", ".join(secrets_left_out))
@@ -961,15 +1002,14 @@ def _build(src: Path, dest_path: Path, m: dict, now: dt.datetime | None, fetch: 
         notes.append("These look like secrets and came back inside commits: " + ", ".join(backup._text(x) for x in m["in_commits"]))
     if missing:
         notes.append("Missing: " + "; ".join(missing))
-    if moved:
-        notes.append(moved)
+    notes += moved
     notes.append(f"To make this the Live copy (only you may run this, in your own terminal, in {backup._text(dest_path)}): {LIVE_COMMAND}")
 
     return Restored(
         folder=dest_path,
-        backup_id=m["id"],
-        project=m["project"],
-        at=at_str,
+        backup_id=backup._text(m["id"]),
+        project=project,
+        at=made.isoformat(),
         age=age,
         worktrees=tuple(worktrees),
         secrets_left_out=secrets_left_out,

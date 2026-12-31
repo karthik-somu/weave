@@ -823,6 +823,72 @@ class BackupRestoreTests(LoomTestCase):
         for name in ("origin", "mirror", "third"):
             self.assertEqual(sh(f"git config --get-all remote.{name}.pushurl", res.folder).strip(), F.NO_PUSH)
 
+    def group(self) -> Path:
+        """A group of two repos, `api` and `web`, each with its own record. Becomes the project of this test."""
+        group = self.base / "group"
+        me = "git config user.name Tester && git config user.email tester@example.com"
+        for name in ("api", "web"):
+            sh(f"git init -q -b main {system.quote(group / name)}", self.base)
+            sh(me, group / name)
+            self.commit("r.txt", f"{name}\n", group / name)
+        self.put(".gitignore", "api/\nweb/\n*.weave/\n", group)
+        sh(f"git init -q -b main . && {me} && git add . && git commit -qm group", group)
+        self.loom("warp", "--repo", "api=api", "--repo", "web=web", cwd=group)
+        self.repo = group
+        return group
+
+    def test_the_worktrees_of_a_repo_in_a_group(self):
+        group, outside = self.group(), self.base / "api-worktrees"
+        cfg = group / "api" / ".orchestrator" / "config.toml"
+        self.assertIn('worktree_dir = "../api.weave"', cfg.read_text(encoding="utf-8"))
+        self.put("api/.orchestrator/config.toml", cfg.read_text(encoding="utf-8").replace('"../api.weave"', json.dumps(str(outside))))
+        self.assertEqual(L.Loom(root=group / "api").worktree_root, outside)
+        sh(f"git worktree add -q -b weave/x-01 {system.quote(outside / 'x-01')} main", group / "api")
+
+        res = self.restore_mod.restore(self.make_backup(), self.base / "elsewhere" / "restored")
+        child, top = L.Loom(root=res.folder / "api"), L.Loom(root=res.folder)
+        self.assertEqual(res.worktrees, (child.worktree_root / "x-01",))
+        for root in (child.worktree_root, *(top.wt_root(r) for r in top.repos()[1:])):
+            self.assertTrue(system.inside(root, res.folder), root)
+        self.assertIn("api/.orchestrator/config.toml", self.restore_mod.report(res))
+        self.assertNotIn("web/.orchestrator/config.toml", self.restore_mod.report(res))
+
+    def test_a_worktree_folder_set_in_the_groups_own_settings(self):
+        group, outside = self.group(), self.base / "api-worktrees"
+        for name in ("api", "web"):
+            shutil.rmtree(group / name / ".orchestrator")
+        cfg = group / ".orchestrator" / "config.toml"
+        text = cfg.read_text(encoding="utf-8").replace('records = "own"\n', "")
+        self.put(".orchestrator/config.toml", f'{text}\n[workspace.api]\nbase = "main"\nworktree_dir = {json.dumps(str(outside))}\n')
+        before = L.Loom(root=group)
+        self.assertEqual(before.wt_root(before.repo_named("api")), outside)
+
+        res = self.restore_mod.restore(self.make_backup(), self.base / "elsewhere" / "restored")
+        top = L.Loom(root=res.folder)
+        self.assertEqual(top.wt_root(top.repo_named("api")), res.folder / "api.weave")
+        self.assertEqual(top.repo_named("api").settings["base"], "main")
+        self.assertIn("[workspace.api]", self.restore_mod.report(res))
+
+    def test_nothing_of_the_backup_steers_the_terminal(self):
+        self.pushed()
+        bk = self.make_backup()
+        for i, at in enumerate(("\x1b[31mred", "soon", "", None)):
+            self.refused(self.tampered(bk, f"bad-{i}", lambda m, at=at: m.update(at=at)), f"dest-{i}")
+
+        def change(m):
+            m["project"] = "proj\x1b[2J\nnext line"
+            m["at"] = m["at"].replace("T", "\x1b")
+            m["repos"][0]["remotes"] = {"origin": "/nowhere\x1b[2J", "c1\x9b2J": "/nowhere-else"}
+            m["repos"][0]["refs"].append(["refs/heads/c1\x9b2J", "1" * 40, ""])
+            m["missed"] = [["a.txt", "gone\x1b[2J"]]
+
+        res = self.restore_mod.restore(self.tampered(bk, "bad", change), self.base / "restored", now=dt.datetime.fromisoformat(bk.at))
+        said = [*res.notes, *res.missing, res.at, res.project, (res.folder / ".orchestrator" / "COPY.md").read_text(encoding="utf-8").replace("\n", "")]
+        for text in said:
+            self.assertTrue(text.isprintable(), repr(text))
+        self.assertIn("less than a minute old", res.age)
+        self.assertNotIn("\nnext line", (res.folder / ".orchestrator" / "COPY.md").read_text(encoding="utf-8"))
+
     def test_from_another_system(self):
         self.pushed()
         pushed_sha = sh("git rev-parse HEAD", self.repo).strip()
