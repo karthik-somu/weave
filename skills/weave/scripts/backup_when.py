@@ -14,6 +14,7 @@ import contextlib
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import stat
 import threading
@@ -38,6 +39,8 @@ DAY = 86400
 KEEP = 7
 CHECKED = "checked.txt"
 UNSAVED = "unsaved.txt"         # a backup's project fingerprint, kept beside it when the schedule couldn't be saved
+_TIMES = ("last_ok_at", "last_ok_mono", "failed_at", "said_at", "said_mono")      # numbers in the schedule file
+_TEXTS = ("last_id", "fingerprint", "checked_at", "last_error")
 _CHUNK = 1 << 20
 _LOCKS_GUARD = threading.Lock()
 _LOCKS: dict[str, threading.Lock] = {}
@@ -98,14 +101,22 @@ def _iso(ts: float) -> str:
 
 
 def _load_state(root: Path | str) -> dict:
-    p = _state_path(root)
+    """What the schedule file says. A damaged one counts as none, and a value that can't be right as absent."""
     try:
-        if not p.exists():
-            return {}
-        data = T.load_json(p)
-        return data if isinstance(data, dict) else {}
-    except (T.BAD_FILE, OSError):
+        data = T.load_json(_state_path(root))
+    except T.BAD_FILE:
         return {}
+    if not isinstance(data, dict):
+        return {}
+    for k in _TIMES:
+        if type(data.get(k)) not in (int, float) or not math.isfinite(data[k]):
+            data.pop(k, None)
+    for k in _TEXTS:
+        if not isinstance(data.get(k), str):
+            data.pop(k, None)
+    history = data.get("history")
+    data["history"] = [x for x in history if isinstance(x, str)] if isinstance(history, list) else []
+    return data
 
 
 def _save_state(root: Path | str, data: dict) -> None:
@@ -139,7 +150,7 @@ def _write_beside(folder: Path, name: str, text: str) -> None:
 
 
 def _read_beside(folder: Path, name: str) -> str:
-    with contextlib.suppress(T.BAD_FILE, OSError):
+    with contextlib.suppress(*T.BAD_FILE):
         return T.read(folder / name).strip()
     return ""
 
@@ -157,7 +168,7 @@ def checked_at(b: backup.Backup | Path) -> str:
         return text
     if isinstance(b, backup.Backup):
         return b.at
-    with contextlib.suppress(T.BAD_FILE):
+    with contextlib.suppress(*T.BAD_FILE):
         m = T.load_json(folder / backup.LIST)
         if isinstance(m, dict) and isinstance(m.get("at"), str):
             return m["at"]
@@ -347,7 +358,7 @@ def _fingerprint_project(loom, chosen: Iterable[str] = ()) -> str:
 def _belongs_to_project(b: backup.Backup, key: str, project_name: str) -> bool:
     p = b.folder / backup.LIST
     if p.is_file():
-        with contextlib.suppress(T.BAD_FILE):
+        with contextlib.suppress(*T.BAD_FILE):
             m = T.load_json(p)
             if isinstance(m, dict) and "key" in m:
                 return m["key"] == key
@@ -462,7 +473,7 @@ def _back_up(loom, target: Path, st: dict, now: float, mono: float, make_fn, lis
     """Make a backup, or renew the check date of the newest one when nothing changed since. The lock is held."""
     root = Path(loom.root)
     checked_iso = _iso(now)
-    history = st.get("history") if isinstance(st.get("history"), list) else []
+    history = st.get("history", [])
     order = _newest_first(_project_backups(listed_fn, target, root), history, checked_iso)
     newest = order[0] if order else None
     fp = _fingerprint_project(loom, newest.chosen if newest else ())

@@ -739,6 +739,51 @@ class BackupWhenTests(LoomTestCase):
             t += 60.0
             self.assertEqual(W.run(lm, W.END, now=t).status, "made")
 
+    def test_damaged_schedule_file(self):
+        """A schedule file that is empty, half-written, unreadable or holds nonsense counts as none: work and backups go on."""
+        import backup_when as W
+
+        self.set_place(self.place)
+        lm = L.Loom(root=self.repo)
+        t0, m0 = 1_800_000_000.0, 50_000.0
+        self.assertEqual(W.run(lm, W.END, now=t0, mono=m0).status, "made")
+        folder = self.home_dir / ".weave" / "backup"
+        schedule = next(folder.glob("*.json"))
+
+        nonsense = (
+            '{"last_ok_at": "soon", "last_ok_mono": [], "said_at": "x", "said_mono": {}, "failed_at": "x", '
+            '"checked_at": 5, "history": [[1], {}, 2], "last_id": [], "fingerprint": 7}'
+        )
+        damaged = (b"", b'{"last_id": "ab', b"\xff\x00\xfa", b"[1, 2]", nonsense.encode(), b'{"last_ok_at": NaN}')
+        for i, raw in enumerate(damaged, start=1):
+            with self.subTest(raw=raw):
+                t, m = t0 + i * 60.0, m0 + i * 60.0
+                schedule.write_bytes(raw)
+                W.state(lm)
+                self.assertTrue(W.due(lm, W.WORK, now=t, mono=m))
+                self.put("step.txt", f"step {i}\n")
+                out = W.run(lm, W.WORK, now=t, mono=m)
+                self.assertEqual((out.status, out.note), ("made", ""))
+                self.assertFalse(W.due(lm, W.WORK, now=t + 1.0, mono=m + 1.0))       # the file is whole again
+
+                # A failure with a damaged file is still said, and only once
+                def fail_make(loom_obj, place_obj):
+                    raise backup.BackupError("disk full")
+
+                self.put("step.txt", f"step {i}, again\n")
+                schedule.write_bytes(raw)
+                self.assertIn("disk full", W.run(lm, W.END, now=t + 2.0, mono=m + 2.0, make=fail_make).note)
+                self.assertEqual(W.run(lm, W.END, now=t + 3.0, mono=m + 3.0, make=fail_make).note, "")
+
+        # With the lock failing as well, it is reported and never raised
+        lock = next(folder.glob("*.lock"), None)
+        if lock is None:
+            return
+        lock.unlink()
+        lock.mkdir()
+        schedule.write_bytes(b"")
+        self.assertEqual(W.run(lm, W.END, now=t0 + 900.0, mono=m0 + 900.0).status, "failed")
+
 
 if __name__ == "__main__":
     unittest.main()
