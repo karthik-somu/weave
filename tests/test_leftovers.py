@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -181,6 +182,19 @@ class ListTests(Base):
         self.assertEqual(stayed, [])
         self.assertFalse(part.exists())
 
+    def test_two_writers_of_one_path(self):
+        self.folder("first", "warm up")                 # makes ~/.weave/leftovers
+        target = self.dir / "shared"
+        code = "try:\n    leftovers.folder(Path(sys.argv[1]), 'same')\nexcept OSError:\n    pass"
+        with open(self.home / ".weave" / "leftovers" / "list.lock", "a+", encoding="utf-8") as fh:
+            system.lock(fh)                             # both get as far as waiting for the list
+            two = [self.child(code, target) for _ in range(2)]
+            time.sleep(3)
+        self.assertEqual([(p.wait(60), p.stderr.read()) for p in two], [(0, ""), (0, "")])
+        self.assertTrue(target.is_dir())
+        self.clear("same")
+        self.assertFalse(target.exists(), "the folder weave made was struck off the list, and stays for good")
+
     def test_only_what_is_listed(self):
         listed = self.folder("weave-trial-1")
         twin = self.dir / "weave-trial-1-copy"
@@ -258,8 +272,8 @@ class ListTests(Base):
         quick.sh("git checkout -q -b finished && echo more >> README.md && git commit -qam more && git checkout -q main && git merge -q finished", clean)
 
         stay = {p: tree(p) for p in (changed, new, deeper, branch, built)}
-        for time in ("first", "second"):                        # still on the list, and still refused
-            with self.subTest(time):
+        for turn in ("first", "second"):                        # still on the list, and still refused
+            with self.subTest(turn):
                 _, stayed = self.clear()
                 self.assertEqual({p: tree(p) for p in stay}, stay)
                 self.assertTrue(record.exists())
@@ -395,6 +409,90 @@ class EdgeTests(Base):
         self.assertEqual(self.clear()[1], {})
         self.assertFalse(repo.exists() or trees.exists())
 
+    def test_uncommitted_files_in_a_worktree_outside_the_folder(self):
+        repo = self.repo(self.folder("shop"))
+        tree = self.dir / "shop.weave-one"
+        quick.sh(f"git worktree add -q -b one '{quick.slash(tree)}'", repo)
+        (tree / "idea.py").write_text("x = 1\n", encoding="utf-8")
+        quick.sh("git add idea.py", tree)
+        _, stayed = self.clear()
+        self.assertTrue((repo / ".git").is_dir(), "the repo of a worktree with uncommitted work was removed")
+        self.assertIn(tree.name, self.reason(stayed, repo.name))
+
+    def test_commits_of_a_detached_worktree_outside_the_folder(self):
+        repo = self.repo(self.folder("shop"))
+        tree = self.dir / "shop.weave-two"
+        quick.sh(f"git worktree add -q --detach '{quick.slash(tree)}'", repo)
+        quick.sh("echo more >> README.md && git commit -qam more", tree)
+        self.clear()
+        self.assertTrue((repo / ".git").is_dir(), "commits that are on no branch were removed with the repo")
+
+    def test_a_worktree_outside_of_a_bare_repo_or_on_a_disk_that_is_away(self):
+        source = self.repo(self.plain("source"))
+        bare = self.folder("bare")
+        quick.sh(f"git clone -q --bare '{quick.slash(source)}' '{quick.slash(bare)}/shop.git'", bare)
+        tree = self.dir / "beside"
+        quick.sh(f"git worktree add -q --detach '{quick.slash(tree)}'", bare / "shop.git")
+        self.assertIn(tree.name, self.reason(self.clear()[1], bare.name))
+        shutil.move(tree, self.dir / "away")
+        quick.sh(f"git worktree lock '{quick.slash(tree)}'", bare / "shop.git")       # what git has for a disk that isn't always there
+        self.assertIn(tree.name, self.reason(self.clear()[1], bare.name))
+        quick.sh(f"git worktree unlock '{quick.slash(tree)}'", bare / "shop.git")
+        self.assertEqual(self.clear()[1], {})                   # one that is gone holds nothing back
+        self.assertFalse(bare.exists())
+
+    @unittest.skipIf(system.WINDOWS or not getattr(os, "getuid", int)(), "needs a folder that its owner can't read")
+    def test_a_worktree_outside_where_weave_cannot_look(self):
+        repo = self.repo(self.folder("shop"))
+        shut = self.plain("shut")
+        quick.sh(f"git worktree add -q -b one '{shut}/tree'", repo)
+        self.addCleanup(shut.chmod, 0o700)
+        shut.chmod(0)
+        self.assertTrue(self.reason(self.clear()[1], repo.name))
+        self.assertTrue((repo / ".git").is_dir())
+
+    def test_what_a_process_started_goes_with_it_or_is_named(self):
+        if system.WINDOWS:
+            self.skipTest("a process that was ended by hand takes its job with it there")
+        def leader(then: str) -> tuple[subprocess.Popen, int]:
+            """A process whose child doesn't end when it is asked to."""
+            child = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(120)"
+            code = f"import subprocess, sys, time\nc = subprocess.Popen([sys.executable, '-c', {child!r}], stdout=subprocess.PIPE)\nc.stdout.readline()\nprint(c.pid, flush=True)\n{then}"
+            p = system.start([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+            self.addCleanup(p.communicate)
+            self.addCleanup(system.end_tree, p, True)
+            return p, int(p.stdout.readline())
+
+        with self.subTest("the noted one has ended by itself"):
+            p, child = leader("sys.stdin.readline()")
+            self.left.note("process", p.pid, "ended")
+            p.stdin.write("\n")
+            p.stdin.flush()
+            p.wait(15)
+            for _ in range(2):                                  # it stays on the list
+                gone, stayed = self.clear("ended")
+                self.assertEqual(gone, "")
+                self.assertIn(str(child), self.reason(stayed, f"process {p.pid}"))
+                self.assertTrue(system.alive(child))            # its own number isn't on the list
+            self.assertIn(f"process {p.pid}", self.weave("settings", "leftovers", typed="n\n").stdout)
+            os.kill(child, 9)
+            self.wait_for(lambda: not system.alive(child))
+            self.assertEqual(self.clear("ended"), ("", {}))
+            self.assertNotIn(f"process {p.pid}", self.weave("settings", "leftovers", typed="n\n").stdout)
+
+        with self.subTest("the noted one still runs"):
+            p, child = leader("time.sleep(120)")
+            threading.Thread(target=p.wait, daemon=True).start()
+            self.left.note("process", p.pid, "runs")
+            self.assertEqual(self.clear("runs"), (f"process {p.pid}", {}))
+            self.wait_for(lambda: not system.alive(child))
+
+    def wait_for(self, true) -> None:
+        end = time.monotonic() + 15
+        while not true():
+            self.assertLess(time.monotonic(), end, "it took too long")
+            time.sleep(0.05)
+
     def test_a_removal_that_broke_off(self):
         p = self.folder("half gone")
         part = p.with_name(f".weave-{(p / self.left.MARKER).read_text(encoding='utf-8').strip()}")
@@ -468,9 +566,28 @@ class EdgeTests(Base):
                 raise PermissionError(13, "Permission denied", str(p))
             return real(p)
         with mock.patch.object(Path, "read_bytes", read_bytes):
-            self.assertEqual(self.clear()[1], {})
+            for _ in range(2):                                  # still on the list, and still named
+                _, stayed = self.clear()
+                self.assertEqual(list(stayed), [str(locked)])
+                self.assertRegex(stayed[str(locked)], "can't be read.*Permission denied")
         self.assertFalse(trial.exists())
         self.assertEqual([f for f in (mine, locked, marked) if f.exists()], [locked])
+        self.assertEqual(self.clear()[1], {})                   # it can be read again
+        self.assertFalse(locked.parent.exists())
+
+    def test_a_record_from_before_the_folder_is_not_named(self):
+        trial = self.folder("trial one")
+        before = self.claude_record(trial, "made-up-1")
+        os.utime(before, (1, 1))
+        real = Path.read_bytes
+
+        def read_bytes(p: Path) -> bytes:
+            if p == before:
+                raise PermissionError(13, "Permission denied", str(p))
+            return real(p)
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            self.assertEqual(self.clear()[1], {})
+        self.assertTrue(before.exists())
 
     @unittest.skipIf(system.WINDOWS or not getattr(os, "getuid", int)(), "needs a folder that its owner can't read")
     def test_a_record_folder_that_cannot_be_read(self):
@@ -482,6 +599,7 @@ class EdgeTests(Base):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertFalse(trial.exists())
         self.assertTrue(shut.exists())
+        self.assertRegex(r.stdout.rpartition("Still there:")[2], re.escape(str(shut)) + ".*can't be read")
 
     def test_an_app_that_can_delete(self):
         log = self.dir / "codex.log"

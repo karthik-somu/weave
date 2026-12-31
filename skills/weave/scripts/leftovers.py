@@ -135,10 +135,10 @@ def _part(e: dict) -> Path:
 def folder(path, why: str) -> Path:
     """It gets its name only once the marker is in it, so no break leaves a folder that weave wouldn't know again."""
     p = _place(path)
-    if os.path.lexists(p):
-        raise FileExistsError(17, "it is there already, so weave didn't make it for a test", str(p))
     e = _new("folder", str(p), why)
     with _held():
+        if os.path.lexists(p):                  # looked at in here, since another program may be making the same one
+            raise FileExistsError(17, "it is there already, so weave didn't make it for a test", str(p))
         # one that was removed by hand since: its line would only stand in the way, but its Sessions' records still have to go
         old = [x for x in _read().values() if x["kind"] == "folder" and x["what"] == str(p) and not os.path.lexists(_part(x))]
         e["at"] = min([e["at"], *(x["at"] for x in old)])
@@ -263,6 +263,22 @@ def _told(d, *args: str) -> str:
     return r.stdout
 
 
+def _outside(d: Path, top: Path) -> str:
+    """A worktree outside `top` of a repo in it. All its commits are in that repo, so the repo stays for as long as the worktree does."""
+    for block in _told(d, "worktree", "list", "--porcelain").split("\n\n"):
+        lines = block.split("\n")
+        tree = lines[0].removeprefix("worktree ")
+        if not tree or system.inside(tree, top):
+            continue
+        if not any(x.split(" ")[0] == "locked" for x in lines):         # a locked one may be on a disk that is away
+            try:
+                os.lstat(tree)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+        return f"{d} is the repo of the worktree {tree}, which would lose its history"
+    return ""
+
+
 def _unsaved(d: Path, top: Path, bare: bool) -> str:
     """The work in one git repo that would be lost with it: "" when all is committed and merged."""
     if not bare:
@@ -276,6 +292,8 @@ def _unsaved(d: Path, top: Path, bare: bool) -> str:
         shared = Path(_told(d, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
         if not any(os.path.samefile(x, top) for x in shared.parents):
             return ""                       # a worktree of a repo that stays, and its branches with it
+    if outside := _outside(d, top):
+        return outside
     tips = dict(x.split(" ", 1)[::-1] for x in _told(d, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads").splitlines())
     main = next((b for b in ("main", "master") if b in tips), None)
     if main:
@@ -335,13 +353,14 @@ def _folder(e: dict) -> Said:
                 os.rename(part, p)              # what is left has its own name, for whoever looks for it
             raise
         gone.append(str(p))
-    for r in _records(e):                       # last, since they stay as long as the folder does
+    records, unread = _records(e)               # last, since they stay as long as the folder does
+    for r in records:
         try:
             _drop(r)
             gone.append(str(r))
         except OSError as exc:
             kept.append((str(r), _failed(exc)))
-    return gone, kept
+    return gone, kept + unread
 
 
 # ---------------------------------------------------------------- a process
@@ -356,26 +375,41 @@ def _look(e: dict) -> str:
     return "over" if now != e["born"] or "<defunct>" in system.table().get(pid, (0, "", ""))[1] else "runs"
 
 
+def _others(e: dict) -> list[int]:
+    """What still runs of all that a process which is over had started: the rest of the group it led, or on Windows its children. While a
+    group is there the system gives its number to no new process, so when another one has the number, nothing is left."""
+    pid, table, group = e["what"], system.table(), getattr(os, "getpgid", None)
+    if "<defunct>" not in table.get(pid, (0, "<defunct>", ""))[1]:
+        return []
+    out = []
+    for n, (parent, program, _) in table.items():
+        with contextlib.suppress(OSError):              # it ended meanwhile
+            if n not in (pid, os.getpid()) and "<defunct>" not in program and (group(n) if group else parent) == pid:
+                out.append(n)
+    return sorted(out)
+
+
 def _process(e: dict) -> Said:
-    pid, name = e["what"], _name(e)
-    if (state := _look(e)) == "over":
-        return [], []                       # its number may be another one's by now
+    pid, name, left = e["what"], _name(e), []
+    if (state := _look(e)) == "over":           # its number may be another one's by now
+        left = _others(e)
+        return [], [(name, f"it ended, and what it started still runs: process {', '.join(map(str, left))}")] if left else []
     if state == "unsure":
         return [], [(name, "when it started can't be read, so it may be another one with the same number")]
     if pid in (os.getpid(), getattr(os, "getpgrp", int)()):
         return [], [(name, "the command that removes things runs in it")]
     for hard in (False, True):
-        if _look(e) == "runs":
+        if _look(e) == "runs" or left:
             system.end_tree(SimpleNamespace(pid=pid, poll=lambda: None), hard)      # with all it started, where it leads a group
         if _look(e) == "runs":
             with contextlib.suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL if hard and not system.WINDOWS else signal.SIGTERM)
         end = time.monotonic() + 5
-        while (state := _look(e)) != "over" and time.monotonic() < end:
+        while ((state := _look(e)) != "over" or (left := _others(e))) and time.monotonic() < end:
             time.sleep(0.05)
-        if state == "over":
+        if state == "over" and not left:
             return [name], []
-    return [], [(name, "it doesn't end")]
+    return [], [(name, f"what it started doesn't end: process {', '.join(map(str, left))}" if state == "over" else "it doesn't end")]
 
 
 # ---------------------------------------------------------------- what the agents' apps keep of a Session
@@ -409,37 +443,54 @@ def _same_name(path) -> str:
 
 
 def _ran(f: Path) -> tuple[str, float]:
-    """(the folder a Session of Claude Code started in, when) by its record. The folder is "" when the record doesn't say or can't be read."""
-    with contextlib.suppress(OSError):
-        for line in T.read(f, "replace").split("\n"):
-            with contextlib.suppress(ValueError, AttributeError, TypeError):
-                d = json.loads(line)
-                if isinstance(cwd := d.get("cwd"), str) and cwd:
-                    with contextlib.suppress(ValueError, TypeError):
-                        return cwd, dt.datetime.fromisoformat(d.get("timestamp")).timestamp()
-                    return cwd, f.stat().st_mtime
+    """(the folder a Session of Claude Code started in, when) by its record. The folder is "" when the record doesn't say."""
+    for line in T.read(f, "replace").split("\n"):
+        with contextlib.suppress(ValueError, AttributeError, TypeError):
+            d = json.loads(line)
+            if isinstance(cwd := d.get("cwd"), str) and cwd:
+                with contextlib.suppress(ValueError, TypeError):
+                    return cwd, dt.datetime.fromisoformat(d.get("timestamp")).timestamp()
+                return cwd, f.stat().st_mtime
     return "", 0.0
 
 
-def _records(e: dict) -> list[Path]:
-    """What Claude Code keeps of the Sessions that ran in a listed folder, or in a folder inside it, since weave made it. Several paths
-    share one name there, so the name only says where to look, and the path in each record decides. What can't be read isn't known to be
-    the trial's, so it stays."""
+@contextlib.contextmanager
+def _reading(p: Path, e: dict, unread: list[tuple[str, str]]):
+    """What can't be read isn't known to be the trial's, so it stays and is named. Not when it is gone, or older than the trial."""
+    try:
+        yield
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        with contextlib.suppress(OSError):
+            if p.lstat().st_mtime < e["at"] - 2:
+                return
+        unread.append((str(p), f"it can't be read, so weave can't tell whether a Session in {e['what']} made it: {exc.strerror or exc}"))
+
+
+def _records(e: dict) -> tuple[list[Path], list[tuple[str, str]]]:
+    """What Claude Code keeps of the Sessions that ran in a listed folder, or in a folder inside it, since weave made it, and what can't
+    be read, with the reason. Several paths share one name there, so the name only says where to look, and the path in each record decides."""
     top = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
     start = re.sub(r"[^A-Za-z0-9]", "-", re.match(r"[\x00-\x7f]{0,200}", e["what"])[0])       # it shortens a long name, and has its own way with other letters
     out: list[Path] = []
-    with contextlib.suppress(OSError):
+    unread: list[tuple[str, str]] = []
+    with _reading(top, e, unread):
         for d in sorted(top.iterdir()):
             if d.name.lower().startswith(start.lower()) and _is_folder(d):
-                with contextlib.suppress(OSError):
-                    out += _records_in(d, e)
-    return out
+                with _reading(d, e, unread):
+                    out += _records_in(d, e, unread)
+    return out, unread
 
 
-def _records_in(d: Path, e: dict) -> list[Path]:
+def _records_in(d: Path, e: dict, unread: list[tuple[str, str]]) -> list[Path]:
     """The trial's part of one of Claude Code's folders: `ID.jsonl` for each Session, and for some a folder `ID` beside it."""
     where, things = _same_name(e["what"]), list(d.iterdir())
-    ran = {f: _ran(f) for f in things if f.suffix == ".jsonl" and f.is_file() and not _link(f)}
+    ran = {}
+    for f in things:
+        if f.suffix == ".jsonl" and stat.S_ISREG(f.lstat().st_mode):
+            with _reading(f, e, unread):
+                ran[f] = _ran(f)
     mine = {f for f, (cwd, at) in ran.items() if (_same_name(cwd) == where or _inside(_same_name(cwd), where)) and at >= e["at"] - 2}
     ids = {f.stem for f in mine}
     mine |= {x for x in things if x.suffix != ".jsonl" and x.name in ids}
@@ -473,8 +524,8 @@ def _name(e: dict) -> str:
 
 def _there(e: dict) -> bool:
     if e["kind"] == "process":
-        return _look(e) != "over"
-    return e["kind"] == "session" or os.path.lexists(e["what"]) or os.path.lexists(_part(e)) or bool(_records(e))
+        return _look(e) != "over" or bool(_others(e))
+    return e["kind"] == "session" or os.path.lexists(e["what"]) or os.path.lexists(_part(e)) or any(_records(e))
 
 
 def _remove(things: list[dict]) -> Said:
@@ -528,7 +579,8 @@ def _line(e: dict) -> str:
     if e["kind"] != "folder":
         return f"  {what} ({more})"
     here = [p for p in (Path(e["what"]), _part(e)) if os.path.lexists(p)]
-    n = sum(map(_bytes, here + _records(e)))
+    records, unread = _records(e)
+    n = sum(map(_bytes, [*here, *records, *(Path(p) for p, _ in unread)]))
     if not here:
         what = f"what Claude Code keeps of its Sessions in {what}"
     return f"  {what}: {f'{n / 1e6:.1f} MB' if n >= 100_000 else f'{n / 1000:.1f} kB'} ({more})"
