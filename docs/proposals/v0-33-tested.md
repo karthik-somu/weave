@@ -12,6 +12,7 @@ Tried on 2026-12-31 on small throwaway projects: a Mac, a Windows 11 PC, and Ubu
 | Secrets: kept back, approved one by one, and removed from the old copy after a switch | works; only names were shown |
 | A file that git ignores and only the Test copy had, at a switch | works; it was kept in a dated folder, and named |
 | `git push` in a Test copy | blocked |
+| `loom spool --run` in a Test copy on Ubuntu and on Windows | works; in a copy with an approved `.env` only an approved command ran, and the value it printed came back as `[redacted: DEMO_TOKEN]` |
 | The Live copy lost, a Test copy made live, and the lost one coming back | works; it became a Test copy, and its own work could be brought in |
 | The hidden mark in a private GitHub repo | works, also for a copy that was away and found out before its push |
 

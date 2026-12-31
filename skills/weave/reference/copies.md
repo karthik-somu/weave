@@ -8,7 +8,8 @@ For `/weave-move`. One copy is live; the others are Test copies (ADR-0047).
 2. `loom spool --to <computer> --test [--name <name>]` shows the plan, `--go` makes the copy. Without secrets you may run it. A copy on this computer: `--to here:<folder>`.
 3. `.env` and other ignored files stay behind and are listed by name. When a test needs one, the user makes the copy in their own terminal with `--secrets` and says yes to each file. No agent works in such a copy.
 4. In the copy: `loom spool --set-up` installs its packages. Edits made there stay there.
-5. When the tests are done, offer `loom spool --remove <name>`.
+5. `loom spool --run <name>` runs the project's tests there from here (`--command "<command>"` for another one). In a copy with secrets the user approves each command once, in their own terminal; its output comes back redacted.
+6. When the tests are done, offer `loom spool --remove <name>`.
 
 ## Go on there
 

@@ -235,6 +235,7 @@ Harnesses set up only the worktrees they make themselves, so loom reads the same
 
 - **What a Test copy refuses:** approving, queueing, merging and pushing. An ordinary `git push` fails there too, also from an app. Pushing to an address typed by hand still works, so this stops a slip, not a person who means it.
 - **Agents stay out of a Test copy that holds secrets.** They work freely in one without.
+- **Run the tests there from here:** `loom spool --run NAME`. In a copy with secrets only the commands you approved run, and what they print comes back without the values.
 - **Every copy holds a note,** `.orchestrator/COPY.md`, that tells a Session which kind it is in. git ignores it.
 - **Refresh:** weave says how old each copy is when you pause and when a run ends. `loom spool --auto on` refreshes this project's copies then. It never replaces something you changed there without asking.
 - **Keep the Live copy on the computer you mainly use,** so that it is never out of reach. If it is lost, `loom spool --live --lost` makes a Test copy the live one, after telling you how old it is. When the other computer comes back, its copy becomes a Test copy, and `loom spool --bring NAME` brings in what was only there.
