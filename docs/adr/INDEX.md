@@ -75,6 +75,9 @@ generated: weave
 | 0064-a-restore-runs-no-git-hooks-and-refuses-a-link.md | A restore runs no git hooks and refuses a link that leads into .git | human | proposed |
 | 0065-every-repo-of-a-restored-copy-keeps-its-worktrees-inside.md | Every repo of a restored copy keeps its worktrees inside the copy | human | proposed |
 | 0066-a-restore-writes-links-last-and-checks-them-on-the.md | A restore writes links last and checks them on the disk | human | proposed |
+| 0067-a-model-suggestion-is-carried-out-with-weave-settings-model.md | A model suggestion is carried out with `weave settings model AGENT OLD NEW` | human | proposed |
+| 0068-weave-suggests-only-a-model-of-the-same-agent.md | weave suggests only a model of the same agent | human | proposed |
+| 0069-a-feature-s-cost-or-estimate-is-unknown-when-any.md | A Feature's cost or estimate is unknown when any of its finished Tickets lacks it | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -145,3 +148,6 @@ generated: weave
 - ADR-0064 A restore runs no git hooks and refuses a link that leads into .git (proposed)
 - ADR-0065 Every repo of a restored copy keeps its worktrees inside the copy (proposed)
 - ADR-0066 A restore writes links last and checks them on the disk (proposed)
+- ADR-0067 A model suggestion is carried out with `weave settings model AGENT OLD NEW` (proposed)
+- ADR-0068 weave suggests only a model of the same agent (proposed)
+- ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it (proposed)

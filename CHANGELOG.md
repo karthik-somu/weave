@@ -24,6 +24,9 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0064 A restore runs no git hooks and refuses a link that leads into .git · proposed
 - ADR-0065 Every repo of a restored copy keeps its worktrees inside the copy · proposed · replaces ADR-0060
 - ADR-0066 A restore writes links last and checks them on the disk · proposed
+- ADR-0067 A model suggestion is carried out with `weave settings model AGENT OLD NEW` · proposed
+- ADR-0068 weave suggests only a model of the same agent · proposed
+- ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it · proposed
 
 ## 2026-12-31
 
