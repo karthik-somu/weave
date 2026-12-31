@@ -3,6 +3,10 @@
 
 Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
+## 2027-01-01
+
+- ADR-0048 A backup is a folder of contents under their fingerprints, and gets its name only when it is whole · proposed
+
 ## 2026-12-31
 
 - ADR-0045 A Feature lasts, and each round of work on it is a Change · accepted
