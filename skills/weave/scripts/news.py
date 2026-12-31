@@ -6,12 +6,22 @@ it works out which messages to send now. It sends nothing itself.
 from __future__ import annotations
 
 import datetime as dt
+import re
 
 MAX_LENGTH = 300
 JOIN_SECONDS = 300
 DEFAULT_QUIET = "22:00-07:00"
 DEFAULT_SHORT = False
 KINDS = ("needs_you", "stopped", "finished")
+
+_FENCED_CODE = re.compile(r"```.*?```", re.S)
+_INLINE_CODE = re.compile(r"`[^`]*`")
+_TRACEBACK = re.compile(r"\bTraceback\s*\(most recent call last\).*", re.I | re.S)
+_ERROR_TEXT = re.compile(r"\b[A-Za-z_]*?(?:Error|Exception|Warning)\s*:.*", re.S)
+_WIN_PATH = re.compile(r"(?:[A-Za-z]:\\|\\\\)[^\s,;)\"']+")
+_UNIX_PATH = re.compile(r"(?<!\w)(?:~|\.\.?|)/(?:[\w.\-]+/)*[\w.\-]+")
+_REL_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+)+")
+_SPACE = re.compile(r"\s+")
 
 _KIND_ALIASES = {
     "needs_you": "needs_you",
@@ -81,14 +91,40 @@ def _item_key(event: dict, kind: str, project: str, title: str) -> str:
     return f"{kind}:{project}:{ticket or title}"
 
 
+def clean_title(text: str) -> str:
+    """Strip code, file paths, and error text from a Ticket title or project name."""
+    if not text:
+        return ""
+    s = str(text)
+    s = _FENCED_CODE.sub(" ", s)
+    s = _INLINE_CODE.sub(" ", s)
+    s = _TRACEBACK.sub(" ", s)
+    s = _ERROR_TEXT.sub(" ", s)
+    s = _WIN_PATH.sub(" ", s)
+    s = _UNIX_PATH.sub(" ", s)
+    s = _REL_PATH.sub(" ", s)
+    s = _SPACE.sub(" ", s).strip(" \t\r\n-:;,")
+    return s
+
+
+def _cut(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    if limit == 1:
+        return "…"
+    return text[: limit - 1].rstrip(" ,;:-") + "…"
+
+
 def _normalize(event: dict, default_at: float) -> dict | None:
     if not isinstance(event, dict):
         return None
     kind = _classify(event)
     if kind not in KINDS:
         return None
-    project = str(event.get("project") or "weave").strip() or "weave"
-    title = str(event.get("title") or "").strip()
+    project = clean_title(str(event.get("project") or "")) or "weave"
+    title = clean_title(str(event.get("title") or ""))
     at = _timestamp(event.get("at", event.get("ts")), default_at)
     key = _item_key(event, kind, project, title)
     return {
@@ -105,9 +141,12 @@ def format_message(items: list[dict], *, short: bool = DEFAULT_SHORT) -> str:
         return ""
     item = items[0]
     label = _KIND_LABEL[item["kind"]]
+    head = f"{item['project']}: {label}"
     if item["title"]:
-        return f"{item['project']}: {label} — {item['title']}"
-    return f"{item['project']}: {label}"
+        msg = f"{head} — {item['title']}"
+    else:
+        msg = head
+    return _cut(msg, MAX_LENGTH)
 
 
 def decide(

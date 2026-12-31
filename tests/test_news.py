@@ -45,6 +45,68 @@ class NewsTests(unittest.TestCase):
         self.assertIn("docs", once[0])
         self.assertIn("Guide", once[0])
 
+    def test_nothing_private(self):
+        events = [
+            {
+                "id": "p1",
+                "kind": "stopped",
+                "project": "shop",
+                "title": "Fix login in /etc/secret/keys.txt and src/auth/login.py `def secret(): pass` ValueError: bad token",
+                "code": "API_KEY = 'fake-secret-999'",
+                "file_contents": "top secret contents",
+                "path": "/var/private/app.env",
+                "error": "PermissionError: cannot read /var/private/app.env",
+                "traceback": "Traceback (most recent call last):\n  File \"app.py\", line 1",
+                "at": DAY,
+            },
+            {
+                "id": "p2",
+                "kind": "needs_you",
+                "project": "shop",
+                "title": "Check C:\\private\\token.txt ```print('leaked')``` RuntimeError: crash",
+                "at": DAY + dt.timedelta(minutes=10),
+            },
+            {
+                "id": "p3",
+                "kind": "finished",
+                "project": "shop",
+                "title": "Refactor checkout flow " + ("with very long details " * 25),
+                "at": DAY + dt.timedelta(minutes=20),
+            },
+        ]
+        msgs, _ = news.decide(events, now=DAY + dt.timedelta(minutes=25), quiet="off")
+        self.assertEqual(len(msgs), 3)
+
+        for msg in msgs:
+            self.assertLessEqual(len(msg), 300)
+            self.assertIn("shop", msg)
+
+        for forbidden in (
+            "/etc/secret/keys.txt",
+            "src/auth/login.py",
+            "def secret",
+            "ValueError",
+            "bad token",
+            "API_KEY",
+            "fake-secret-999",
+            "top secret",
+            "/var/private",
+            "PermissionError",
+            "Traceback",
+            "C:\\private",
+            "token.txt",
+            "leaked",
+            "RuntimeError",
+            "crash",
+        ):
+            for msg in msgs:
+                self.assertNotIn(forbidden, msg)
+
+        self.assertIn("Fix login", msgs[0])
+        self.assertIn("Check", msgs[1])
+        self.assertIn("Refactor checkout flow", msgs[2])
+        self.assertTrue(msgs[2].endswith("…") or msgs[2].endswith("..."))
+
 
 if __name__ == "__main__":
     unittest.main()
