@@ -24,6 +24,7 @@ from pathlib import Path
 
 import allowance as AL
 import breaking as B
+import creel
 import guard as G
 import harness as H
 import hubs
@@ -914,6 +915,7 @@ def settle(loom, api, turn: Turn) -> None:
     left = turn.left()
     for r in turn.records:
         turn.needs += [f"{r.mark(i)}: {t.unread}" for i, t in r.tickets().items() if t.unread and r.mark(i) in turn.run["tickets"]]
+    turn.needs += creel.held_lines(loom, turn.run["tickets"])
     working = [r.mark(t.id) for r, t in left if at_work(r, t, api)]
     if not left and not turn.waits and not turn.needs:
         return finish(loom, "every Ticket in the Queue is done", turn.said)
@@ -1053,6 +1055,7 @@ def begin(loom, api, a) -> None:
         print(f"weave installs no timer, since {no_timer}. Have a scheduler of your own, such as cron, run this every {EVERY // 60} minutes: "
               + system.join(step_argv(loom)))
     if not a.yes:
+        creel.before_a_run(loom, tickets)
         return print(f"\nNothing has started. On the user's yes: loom treadle --start {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --spend {a.spend:g}" if a.spend else "")
                      + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():

@@ -11,6 +11,7 @@ Settle all of these with the user in one round, the most blocking first:
 3. Criteria a worker could read two ways. Rewrite them.
 4. Steps with an effect outside the repo: deploying, publishing, sending messages, spending money, changing live data. Take them out of the Ticket, or give the Ticket `**Hold:** <the step>`. Then it, and what builds on it, stays out of the Queue.
 5. Paid extra usage, credits and overage are off in each subscription's own settings. loom can't always see them.
+6. `loom creel --plan`: when it names tasks to go through, offer `/weave tasks` once ([tasks.md](tasks.md)). An agent may be able to do part of them in the same run. On a no, go on.
 
 ## Attack the plan, before approval
 
@@ -19,7 +20,7 @@ Once the stops are cleared, tell the user that one Session of another agent will
 ## Start, after approval
 
 1. Ask: **start now**, **save it for the end of the week** (what is left of each weekly Allowance goes to it, from the latest useful start), or **I'll run it myself**.
-2. For the first two, run `loom treadle --start now` or `loom treadle --start week`. It starts nothing yet. Show the user everything it prints: Tickets in and out, Allowances, start and end, and the rules, enforced and told. With more than one subscription, offer once to set which takes which kind of work first: `loom treadle --rule prefer.code=codex,claude-code` (also `infra`, `data`, `doc`, `review`).
+2. For the first two, run `loom treadle --start now` or `loom treadle --start week`. It starts nothing yet. Show the user everything it prints: an `offer:` of `/weave tasks`, Tickets in and out, Allowances, start and end, and the rules, enforced and told. With more than one subscription, offer once to set which takes which kind of work first: `loom treadle --rule prefer.code=codex,claude-code` (also `infra`, `data`, `doc`, `review`).
 3. On their yes, run the command it prints, with `--yes`. Say that the computer must stay awake, a laptop with its lid open, and that they get one notification, when it ends or needs them.
 
 A rule changes only when the user asks: run `loom treadle --rule <key>=<value>`, show the change it prints, and on their yes run it again with `--yes`. Merging into the base branch is off. Only the user can switch it on, in their own terminal, with `loom bind --base-merge on`: give them the command, never run it.

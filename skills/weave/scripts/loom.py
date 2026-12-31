@@ -66,6 +66,7 @@ import system  # noqa: E402  (sibling module: what differs between a Mac, Window
 import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is said about a file loom can't use)
 import shown  # noqa: E402  (sibling module: unattended Sessions in the app their run was started from, ADR-0044)
 import spool  # noqa: E402  (sibling module: moving work in progress to another app or computer, ADR-0031)
+import creel  # noqa: E402  (sibling module: the Task list, v0.32)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
@@ -98,7 +99,7 @@ ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["cod
 LOOM_VERSION = "0.31.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
-           "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json"]
+           "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json", "todo.lock", "merged.json"]
 # keys whose values loom itself reads back or matches on (IDs, paths, states); redaction leaves them alone
 PLAIN_KEYS = frozenset("""id agent_id feature features slug state frm to worktree path branch root project ticket tickets deps
     owns commit start skill repo repos prefix base num name components files changed tests_touched deleted_tests out_of_scope
@@ -120,6 +121,13 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   draft [--outline | --new] [--progress]
                                validate the Weave map or PROGRESS.md        (architecture map, progress)
   draft --nodes | --node FILE   where things run: the opt-in Terraform, Helm and Kubernetes pass (Nodes)
+  creel [T1] [--json]          everything still to do, and whose it is: you, an agent or both (Task list)
+  creel --add "TEXT" [--for you|agent|both]  put a task on it (--asked: the user asked for it)
+  creel --plan                 the user's and shared tasks that /weave tasks goes through, to make Tickets of them
+  creel T1 --tickets ID... [--yours "PART" [--behind ID...]]  what it was turned into, and what only the user can do
+  creel T1 --keep "WHY"        it stays as it is                            (left as it was)
+  creel T1 --done | --drop     the user only, in their own terminal: their part is done / take it off the list
+  creel --in-git on|off        the user only: may git have the tasks that were added? · --merged F: this Feature is merged
   shuttle <ID> | --frontier [--no-launch]  dispatch (print the brief, or start it in a Host / over ACP) (dispatch)
   collect [<ID>...]            record what workers' note files say        (collect handover, verdict, proof)
   pick <ID> [--beat]           claim a Ticket / heartbeat (briefs before v0.15) (claim)
@@ -687,7 +695,7 @@ class Loom:
         self._hc: dict | None = None            # {"lines": …}: `hc machine ls`, asked once per command or poll
         self._posts: dict[str, outpost.Outpost] = {}      # a Machine's name → its Helper, as this computer knows it (ADR-0043)
         self.waiting: dict[str, str] = {}       # Tickets the last frontier held back for a Machine, and why
-        self.held: dict[str, str] = {}          # Features the last frontier held back for a Hub task's order, and why
+        self.held: dict[str, str] = {}          # Features held back for a Hub task's order, and Tickets for the user's part of a task, and why
         self._kids: list[Loom] | None = None
         self.queue = None                       # the Queue script's turn (treadle.Turn), only inside that script
         self.only: list[str] | None = None      # with it: the Tickets the next frontier may give, in this order
@@ -1087,10 +1095,10 @@ class Loom:
     def ensure_gitignore(self) -> None:
         gi = self.orch / ".gitignore"
         have = T.read(gi).split() if gi.exists() else []
-        missing = [x for x in DERIVED if x not in have]
-        if missing:
+        want = creel.ignored(self, have + [x for x in DERIVED if x not in have])
+        if want != have:
             self.orch.mkdir(parents=True, exist_ok=True)
-            T.write(gi, "\n".join(have + missing) + "\n")
+            T.write(gi, "\n".join(want) + "\n")
 
     def detail(self, override: str | None = None, stamped: str | None = None) -> str:
         # your key, then high token mode's "full" (ADR-0021), then the detail the map was drawn at
@@ -1937,6 +1945,7 @@ class Loom:
     # -- derived state
     def rebuild(self, promote: bool = True) -> dict:
         self.ensure_gitignore()
+        creel.settle(self)
         tickets = self.tickets()
         approved = self.approved_features()
         if self.name and leads.governed(self) and (lost := self._yeses()[0] - set(tickets)):
@@ -2065,6 +2074,7 @@ class Loom:
             "map": mp, "default_tab": tab, "warped": self.warped, "external": ext, "progress": prog,
             "hygiene": self.hygiene(ext), "areas": ars, "decisions": decided,
             "waiting_decisions": waiting(self) if ars else [],
+            "tasks": creel.facts(self, sys.modules[__name__], tickets) if self.warped else None,
             "unravel": un, "lenses": self.lens_state(self.lens_data((un or {}).get("flows"))) if mp else None,
             "work_order": wo,
             "check_seconds": self.c("dashboard", "check_seconds", 30),
@@ -2119,6 +2129,7 @@ class Loom:
         self.waiting, self.held = {}, {}
         no_yes = self.waits_for_yes()
         order_of = functools.cache(lambda f: hubs.waits(self, f))
+        yours = creel.waits(self)
 
         def st(t: dict, on: MA.Machine | None = None) -> dict | None:
             key = f"{t['id']}@{on.name if on else ''}"
@@ -2141,6 +2152,9 @@ class Loom:
                 continue
             if (why := order_of(t["feature"])):
                 self.held[t["feature"]] = why
+                continue
+            if t["id"] in yours:
+                self.held[t["id"]] = yours[t["id"]]
                 continue
             if slots <= 0:
                 continue
@@ -2819,7 +2833,7 @@ def cmd_thread(loom: Loom, a) -> None:
     if a.stops:
         if not loom.tickets(feature):
             raise LoomError(f"no Tickets under .orchestrator/features/{feature}/issues/")
-        print("\n".join(U.stops(loom, sys.modules[__name__], feature)))
+        print("\n".join(creel.held_lines(loom, {loom.mark(i) for i in loom.tickets(feature)}) + U.stops(loom, sys.modules[__name__], feature)))
         return
     by = ""
     if a.approve and leads.governed(loom):
@@ -2936,8 +2950,10 @@ def cmd_thread(loom: Loom, a) -> None:
             live = {i: t.scope for i, t in tix.items() if t.state != "CANCELLED"}
             ids = {"tickets": list(live), "scope": live} if loom.name else {}   # only a Hub has Leads
             loom.event("approve", None, feature=feature, **ids, **({"by": by} if by else {}))
+            from_tasks = creel.approved(loom, live) if loom.gate("plan_approval") else []
             loom.rebuild()
             print(f"approved '{feature}' ({len(tix)} Tickets)" + (f"; new in this yes: {'; '.join(new)}" if by and new else ""))
+            print("".join(f"  task {x}\n" for x in from_tasks), end="")
         else:
             loom.rebuild(promote=not loom.gate("plan_approval"))
             print(f"'{feature}': {len(tix)} Tickets valid"
@@ -3103,6 +3119,8 @@ def cmd_pattern(loom: Loom, a) -> None:
         print(f"The whole Hub is paused. {pause_line(p)} `/weave-run` in the Hub ({loom.hub.root}) resumes.")
     for line in hub_lines(loom, s):
         print(line)
+    if s["tasks"]:
+        print(f"tasks · {creel.counts(s['tasks'])} (loom creel)")
     if (n := len(spool.carried_waiting(loom.top))):
         print(f"{n} secret file{'s' if n != 1 else ''} from the old computer wait to be put back; no Session starts before that (`loom spool` prints the command)")
     for m in s.get("machines") or []:
@@ -4742,6 +4760,8 @@ def cmd_shuttle(loom: Loom, a) -> None:
         return
     if not a.id:
         raise LoomError("give a Ticket ID or --frontier")
+    if creel.ID.fullmatch(a.id):
+        raise LoomError(f"{a.id} is a task, and work starts only on an approved Ticket: /weave tasks makes Tickets of it")
     loom.refuse_new_session()   # the one door new Sessions go through, rework included (ADR-0024)
     refuse_queued(loom, loom.ticket(a.id))
     with loom.dispatching(), loom.lock():
@@ -4749,6 +4769,8 @@ def cmd_shuttle(loom: Loom, a) -> None:
         if (why := hubs.waits(loom, t.feature)):   # --force doesn't get past it (ADR-0035)
             raise LoomError(f"{t.id} can't start yet: {why}")
         loom.refuse_without_yes(t)                 # nor past this (ADR-0036)
+        if (why := creel.waits(loom).get(t.id)):
+            raise LoomError(f"{t.id} can't start yet: {why}")
         s = loom.snapshot()
         c = loom.claim(t.id)
         again = a.force and t.state == "IN_PROGRESS" and c and c.get("by") == "loom"
@@ -5190,7 +5212,7 @@ def cmd_pick(loom: Loom, a) -> None:
         if c and loom.claim_live(c) and c["agent"] != loom.agent and c.get("by") != "loom":
             raise LoomError(f"{t.id} is claimed by {c['agent']} (last beat {ago(c['beat'])})")
         if t.state != "IN_PROGRESS":
-            if (why := hubs.waits(loom, t.feature)):
+            if (why := hubs.waits(loom, t.feature) or creel.waits(loom).get(t.id)):
                 raise LoomError(f"{t.id} can't start yet: {why}")
         loom.refuse_without_yes(t)                 # whatever State its file says: a Ticket really started is on record
         if t.state != "IN_PROGRESS":
@@ -7905,6 +7927,7 @@ def cmd_adopt(loom: Loom, a) -> None:
             report.append(adopt_progress(loom, src / "PROGRESS.md", pre, files))
         if (src / "unravel").is_dir():
             report += adopt_unravel(loom, src / "unravel", pre, files)
+        report += filter(None, [creel.adopt(src, loom)])
         with contextlib.suppress(OSError, tomllib.TOMLDecodeError):
             old = T.load_toml(src / "config.toml")
             report.append(f"config: not copied; the child had base {old.get('git', {}).get('base', '?')} and suite "
@@ -7939,9 +7962,9 @@ FIBRE_REPO = FIBRE_SOURCES[""]["repo"]
 # Every skill a weave file or brief can name, then the ones those skills name in turn. The Skill
 # pack holds all of them, and each has a Stand-in (a test enforces both).
 FIBRE_NAMED = ("grill-with-docs", "wayfinder", "to-spec", "to-tickets", "triage", "diagnosing-bugs",
-               "prototype", "research", "tdd", "code-review", "pstack:blast-radius", "pstack:benchmark-checklist",
+               "prototype", "research", "tdd", "code-review", "grilling", "pstack:blast-radius", "pstack:benchmark-checklist",
                "pstack:create-formal-verification-skill")
-FIBRE_NESTED = ("grilling", "domain-modeling", "codebase-design", "pstack:unslop")
+FIBRE_NESTED = ("domain-modeling", "codebase-design", "pstack:unslop")
 FIBRE_ALL = FIBRE_NAMED + FIBRE_NESTED
 # pstack skills that run their own orchestration or model setup; weave owns those jobs.
 FIBRE_SKIP = {"arena", "swarm", "poteto-mode", "setup-pstack", "poteto-help", "automate-me"}
@@ -8499,7 +8522,7 @@ def cmd_spool(loom: Loom, a) -> None:
 
 # ---------------------------------------------------------------- a record per repo: Hub tasks and seats (v0.27, ADR-0035)
 
-LIVE = ("records", "hub_tasks", "hub_next", "under", "seats", "leads")   # read from other repos' records when asked, never kept in STATE.json
+LIVE = ("records", "hub_tasks", "hub_next", "under", "seats", "leads", "repo_tasks")   # read from other repos' records when asked, never kept in STATE.json
 
 
 def task_facts(loom: Loom) -> list[dict]:
@@ -8567,7 +8590,8 @@ def hub_facts(loom: Loom) -> dict:
             nxt.append(f"lead: the Lead of {x['place']} has stopped; start it again → loom lead {x['place']} --start")
         elif x["status"] == leads.DONE:
             nxt.append(f"lead: the Lead of {x['place']} says its work is done; check it, then → loom lead {x['place']} --close")
-    return {"records": recs, "hub_tasks": tasks, "hub_next": nxt, "seats": seat_facts(loom), "leads": team}
+    return {"records": recs, "hub_tasks": tasks, "hub_next": nxt, "seats": seat_facts(loom), "leads": team,
+            "repo_tasks": creel.lists(loom, sys.modules[__name__])}
 
 
 def seat_facts(loom: Loom) -> list[dict]:
@@ -8608,6 +8632,10 @@ def hub_lines(loom: Loom, s: dict) -> list[str]:
         if (n := sum(bool(t["closed"]) for t in ts)):
             out.append(f"  {n} closed (`loom braid` lists them)")
     return out
+
+
+def cmd_creel(loom: Loom, a) -> None:
+    creel.command(loom, a, sys.modules[__name__])
 
 
 def cmd_braid(loom: Loom, a) -> None:
@@ -9246,6 +9274,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--accept", nargs="*", metavar="ID", help="only on the user's yes (ADR-0029)")
     p.add_argument("--leave", nargs="*", metavar="ID", help="the user says these may stay proposed")
     p = sp.add_parser("ply"); p.add_argument("fact", nargs="*")
+    p = sp.add_parser("creel"); p.add_argument("id", nargs="?"); p.add_argument("--json", action="store_true")
+    p.add_argument("--add", metavar="TEXT"); p.add_argument("--for", dest="owner", choices=creel.OWNERS)
+    p.add_argument("--asked", action="store_true", help="the user asked for this task, so it isn't marked as an agent's idea")
+    p.add_argument("--tickets", nargs="+", metavar="ID"); p.add_argument("--yours", metavar="PART"); p.add_argument("--behind", nargs="*", metavar="ID")
+    p.add_argument("--keep", metavar="WHY"); p.add_argument("--in-git", choices=("on", "off")); p.add_argument("--merged", metavar="FEATURE")
+    for flag in ("--plan", "--done", "--drop"):
+        p.add_argument(flag, action="store_true")
     p = sp.add_parser("rethread"); p.add_argument("--resume", action="store_true")
     p = sp.add_parser("spool"); p.add_argument("--to"); p.add_argument("--volumes", action="store_true")
     p.add_argument("--also", action="append", default=[]); p.add_argument("--note"); p.add_argument("--replace", action="store_true")
@@ -9327,7 +9362,7 @@ COMMANDS = {
     "cut": cmd_cut, "rethread": cmd_rethread, "adopt": cmd_adopt, "draft": cmd_draft, "unravel": cmd_unravel, "mend": cmd_mend,
     "checklist": cmd_checklist, "pipeline": cmd_pipeline, "selvage": cmd_selvage,
     "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect, "tie": cmd_tie, "workspace": cmd_workspace,
-    "frame": cmd_frame, "ply": cmd_ply, "weft": cmd_weft, "migrate": cmd_migrate,
+    "frame": cmd_frame, "ply": cmd_ply, "creel": cmd_creel, "weft": cmd_weft, "migrate": cmd_migrate,
     "spool": cmd_spool, "braid": cmd_braid, "seat": cmd_seat, "lead": cmd_lead, "skein": cmd_skein, "watch": cmd_watch, "treadle": cmd_treadle,
 }
 

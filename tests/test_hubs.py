@@ -690,6 +690,13 @@ class RehomeTests(WorkspaceCase):
             self.assertFalse((d / ".orchestrator.moving").exists())
             self.assertFalse((d / ".orchestrator.before").exists())
 
+    def test_a_task_still_names_its_tickets_after_the_move(self):
+        self.loom("creel", "--add", "Audit it all", "--for", "agent")
+        self.loom("creel", "T1", "--tickets", "audit/01", "notes/01")
+        self.loom("workspace", "records", "--apply")
+        self.assertIn("**Tickets:** infra:audit/01, notes/01", next((self.hub / ".orchestrator/todo").glob("T1-*")).read_text())
+        self.assertIn("goes on as infra:audit/01, notes/01", self.loom("creel", "T1"))
+
     def test_the_plan_changes_nothing_and_the_move_loses_nothing(self):
         before = self.tree(self.hub / ".orchestrator")
         out = self.loom("workspace", "records")

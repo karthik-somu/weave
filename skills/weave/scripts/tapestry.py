@@ -179,6 +179,8 @@ const ago = ts => { if(!ts) return "never"; const s=(Date.now()-Date.parse(ts))/
 let SEL = null, SELNODE = null, SELSVC = null, ENV = "", ENVD = null, SPLIT = false;
 const TABS = {
   start() { return S.welcome ? `<div class="card welcome">${S.welcome}</div>` : `<div class="card">Run <code>loom welcome</code> to build the Start here page.</div>`; },
+  tasks() { return taskCard(S.tasks || [], (S.repo_tasks || []).length ? "The Hub's own" : "Task list") + (S.repo_tasks || []).map(r => taskCard(r.tasks, r.name)).join("")
+    + `<p class="muted">Only you close a task of yours, in a terminal of your own. An agent's closes when its Ticket is merged. <code>/weave tasks</code> goes through yours and the shared ones to see what an agent could do.</p>`; },
   map() { return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : ""); },
   deploy() { return deployView(); },
   flows() { return flowsView(); },
@@ -307,7 +309,15 @@ TABS.decisions = () => {
       <tr><td>${d.accepted}</td><td>${d.proposed}</td><td>${d.superseded + d.retired}</td><td>${n(fs, "stale tag")}</td><td>${n(fs, "unknown id", "broken link", "not self-contained")}</td></tr></table>
       ${a.entries.length ? `<details data-k="area-${esc(a.path)}"><summary>${a.entries.length} Decision${a.entries.length > 1 ? "s" : ""}</summary><table><tr><th>Id</th><th>Decision</th><th>Status</th><th>Date</th><th></th><th>Where</th></tr>${a.entries.map(row).join("")}</table></details>` : '<p class="muted">No Decisions yet.</p>'}</div>`; }).join("");
 };
-const TAB_ON = k => (k !== "start" || S.welcome) && (k !== "decisions" || (S.areas || []).length);
+/* v0.32: everything still to do and whose it is, read from where it is; the page only shows it */
+function taskCard(rows, title) {
+  const who = {you: ["You", "var(--s-ready)"], both: ["You and an agent", "var(--s-progress)"], agent: ["Agents", "var(--s-planned)"]};
+  const part = o => { const rs = rows.filter(r => r.owner === o); return rs.length ? `<tr><th colspan="3">${xpill(who[o][0], who[o][1])} <span class="muted">${rs.length}</span></th></tr>`
+    + rs.map(r => `<tr><td><code>${esc(r.id)}</code></td><td>${esc(r.text)}${r.by === "agent" ? ' <span class="muted">· added by an agent</span>' : ""}</td>
+      <td>${/^https:\/\//.test(r.now) ? `<a href="${esc(r.now)}">${esc(r.now)}</a>` : esc(r.now)}${r.do ? ` <code>${esc(r.do)}</code>` : ""}</td></tr>`).join("") : ""; };
+  return `<div class="card"><b>${esc(title)}</b>${rows.length ? `<table>${Object.keys(who).map(part).join("")}</table>` : ' <span class="muted">· nothing to do</span>'}</div>`;
+}
+const TAB_ON = k => (k !== "start" || S.welcome) && (k !== "tasks" || S.tasks) && (k !== "decisions" || (S.areas || []).length);
 const HOST = {native: "sub-agent", sequential: "this Session", manual: "pasted", t3: "T3 Code", orca: "Orca", herdr: "herdr", hermes: "Hermes kanban", acp: "ACP", vscode: "VS Code"};
 function noteLine(t) { const n = t.note; return n ? `<br>${n.final ? '<span class="bad">stopped, not yet checked</span>' : esc(n.status || "no note yet")} · ${ago(n.changed)}` : ""; }
 const BCOL = {"open": "var(--s-ready)", "in progress": "var(--s-progress)", "done": "var(--s-integrated)", "other": "var(--s-planned)"};

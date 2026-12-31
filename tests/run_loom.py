@@ -9,4 +9,6 @@ import loom  # noqa: E402
 
 if os.environ.get("TEST_TERMINAL"):       # on Windows, where a test can't give loom a terminal
     loom.spool.terminal = lambda: True
+if os.environ.get("TEST_PERSON"):         # the coding agent that runs these tests isn't above the command they try as the user
+    loom.hubs.harness_pid = lambda: None
 sys.exit(loom.main())

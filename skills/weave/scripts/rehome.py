@@ -18,6 +18,7 @@ import tomllib
 from pathlib import Path
 
 import areas
+import creel
 import draft
 import external
 import hubs
@@ -475,6 +476,7 @@ def build(p: Plan, answers: dict[str, str], api) -> list[Path]:
     for name, files in guides.items():
         for k in files:
             (new / "unravel" / k).unlink(missing_ok=True)
+    creel.rehome(new / creel.FOLDER, p.home)
     T.write(new / "config.toml", hub_config(T.read(src / "config.toml"), p.kids, answers))
     (new / "tasks").mkdir(exist_ok=True)
     for t in p.tasks.values():
