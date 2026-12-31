@@ -22,6 +22,7 @@ A Move is made for going on elsewhere: it copies everything and locks the copy i
 - **One way to join.** A switch, `--bring` and the old Rejoin use the same code. A switch builds the joined copy beside the project, delivers it as a Test copy, and only then changes the kinds: first the old Live copy, then the new one. A break before that leaves the old one live.
 - **The Split record is the base for everything:** what changed in a Test copy, and what a joining compares with. Each copy, refresh and switch writes a new one.
 - **A lent Change comes back by itself, not by a joining of the whole copies,** so the Live copy needn't pause. Its branch, Tickets and history are fetched and tried in a worktree together with the work here, and only then taken over. Only the Live copy reaches out.
+- **Every computer has a Session limit** (`loom limits`), set from its processors and memory, since lending puts several builds beside each other. It counts all projects there and a Helper's jobs, and full test runs take turns.
 - **The push block is an address git can't use.** It stops `git push` to the remote's name from a terminal and from apps that use git. It doesn't stop a push to an address typed by hand, or `gh pr merge`.
 
 ## Considered options

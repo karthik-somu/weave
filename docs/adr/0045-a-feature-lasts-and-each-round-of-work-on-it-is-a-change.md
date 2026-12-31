@@ -1,6 +1,6 @@
 # A Feature lasts, and each round of work on it is a Change
 
-**Status:** accepted, built in v0.32 (decided in a grilling session on 2026-12-31). Details are in `docs/proposals/v0-32.md`. This amends ADR-0015, which called Features temporary, and ADR-0038, which let a second build start in a repo when its files don't overlap.
+**Status:** accepted, built in v0.32 (decided in a grilling session on 2026-12-31). Details are in `docs/proposals/v0-32.md`. This amends ADR-0015, which called Features temporary, and ADR-0038, which let a second build start in a repo when its files don't overlap. ADR-0047 adds an exception for v0.33: a Change can be lent to a Test copy and built there meanwhile, when the two share no file.
 
 Until now a Feature was one round of planned work. Adding to something already built made a new Feature that had nothing to do with the first, so nothing said what the product does now or how it came to be.
 

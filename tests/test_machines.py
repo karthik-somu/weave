@@ -457,6 +457,7 @@ class CapTests(Case):
     def test_caps_then_fallback_then_waiting(self):
         self.set_config("concurrency = 3", "concurrency = 9")
         self.set_config("cap = 3", "cap = 1")
+        self.loom("limits", "--sessions", "2")
         self.plan(4)
         self.loom("thread", "auth", "--approve")
         out = self.loom("shuttle", "--frontier")
@@ -812,7 +813,8 @@ class SameAsV020Tests(LoomTestCase):
             seen.append(re.sub(r"loom 0\.2\d\.\d", "loom X", re.sub(r"\b\d+[smh] ago|just now", "AGO", text)).splitlines())
         self.maxDiff = None
         self.assertGreater(len(seen[0]), 200)
-        moved = {"move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json"}   # ignored since v0.25
+        moved = {"move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json",   # ignored since v0.25
+                 "copy.json", "copies.json", "COPY.md"}   # and since v0.33
         self.assertLessEqual(moved, set(seen[1]))
         at = seen[1].index("## Task list")                      # the Task list, since v0.32
         added = ["## Task list", "", "| Whose | What | Now | How |", "|---|---|---|---|", "| Agents | auth/02: Cookie | in progress | – |", ""]

@@ -1,0 +1,21 @@
+# What v0.33 was tested on
+
+Tried on 2026-12-31 on small throwaway projects: a Mac, a Windows 11 PC, and Ubuntu in WSL 2 on that PC, reached over ssh. Secrets were always made up. The automatic tests use stand-ins; this page is about what only real computers show.
+
+## Copies and switches
+
+| Tried | Result |
+|---|---|
+| A Test copy from the Mac on Ubuntu and on Windows, with work in the Mac's copy going on | works |
+| Refresh, with and without edits in the Test copy | works; the edits are shown first and nothing is replaced without a yes |
+| Switch Mac → Ubuntu → Mac → Windows → Mac, with new work on both sides each time | works; the work of both was joined every time, in 6 to 10 seconds |
+| Secrets: kept back, approved one by one, and removed from the old copy after a switch | works; only names were shown |
+| `git push` in a Test copy | blocked |
+| The Live copy lost, a Test copy made live, and the lost one coming back | works; it became a Test copy, and its own work could be brought in |
+| The hidden mark in a private GitHub repo | works, also for a copy that was away and found out before its push |
+
+## Lending
+
+- A planned Change was built on Ubuntu, an idea was planned and built on Windows, and a third Change was built on the Mac at the same time. Both came back up to date and tested.
+- Each Test copy refused everything that wasn't lent to it.
+- A Change was taken back early. What was committed there afterwards arrived on a branch of its own.

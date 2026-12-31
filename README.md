@@ -32,7 +32,7 @@ How you type them depends on the Harness: `/weave` in Claude Code, Hermes, Antig
 
 **Features and Changes (v0.32, ADR-0045).** A Feature is something your product does, and it lasts. Each addition or edit is a **Change**, with its own Tickets, branch and pull request.
 - **Its page:** `loom motif` lists what your product does. `loom motif <feature>` shows one page: what it does now, its Changes and pull requests, and ideas for later. Ask `/weave` for something in an existing Feature and it plans a Change there. Work that belongs to no Feature goes in **Upkeep**. weave suggests which older Features belong together, and joins them only on your yes.
-- **One Change at a time:** a repo builds one Change at a time, and its Tickets can still run side by side. Different repos go on side by side. If you reject a Change, those that rest on it stop and weave asks you.
+- **One Change at a time:** a repo builds one Change at a time, and its Tickets can still run side by side. Others can be built in Test copies meanwhile (see [Moving](#moving)). Different repos go on side by side. If you reject a Change, those that rest on it stop and weave asks you.
 - **Add to a run:** `loom treadle --add <feature or Ticket>` shows what would join; `--yes` adds it.
 
 **One task list (v0.32, ADR-0046).** `loom creel` shows everything still to do and whose it is: yours, an agent's or both. Tickets, reviews, Decisions, questions and finished Features are on it by themselves. Tell the agent to note anything else, or run `loom creel --add "Renew the domain"`. Only you close your own. `/weave tasks` goes through yours and the shared ones, and turns what an agent can do into Tickets. The tasks you add stay out of git unless you choose otherwise, and a Move takes them along.
@@ -104,14 +104,14 @@ Requires git and Python 3.11+.
 - **Windows means Windows itself.** WSL counts as Linux, and it can stop when no terminal is open, which also stops an Unattended run.
 - **Timers run only while you are signed in.** A locked screen is fine. The computer must stay awake.
 - **Your project's commands run in `sh` on every system,** on Windows the one in Git for Windows, so a Verify command means the same everywhere.
-- **Tried how far:** real agents on a Mac, on one Windows 11 PC and on Ubuntu inside WSL on that PC. The public install command was tried on Windows 11 and Ubuntu (WSL) in an empty home folder, without a GitHub sign-in. What was tried, and what wasn't: [v0.32](docs/proposals/v0-32-tested.md) and [v0.31](docs/proposals/v0-31-tested.md).
+- **Tried how far:** real agents on a Mac, on one Windows 11 PC and on Ubuntu inside WSL on that PC. The public install command was tried on Windows 11 and Ubuntu (WSL) in an empty home folder, without a GitHub sign-in. What was tried, and what wasn't: [v0.33](docs/proposals/v0-33-tested.md), [v0.32](docs/proposals/v0-32-tested.md) and [v0.31](docs/proposals/v0-31-tested.md).
 - **One project folder belongs to one system.** `.orchestrator/` keeps full paths, so don't open a synced folder on another one; use `/weave-move`.
 
 ### Working on several computers
 
 One computer is the **main** one: it holds the plan and the record, checks every result again and merges, one Ticket at a time. Any Mac, Windows PC or Linux machine can be the main computer, and any can work for it. There are two ways to reach another computer.
 
-**1. With weave on it too: a Helper (v0.31, ADR-0043).** The other computer's own timer starts weave there every minute. It takes one job at a time from your main computer, starts the Session in **T3 Code, Orca or herdr**, brings in the newest work, runs the checks itself and sends the result back. No model decides any of that.
+**1. With weave on it too: a Helper (v0.31, ADR-0043).** The other computer's own timer starts weave there every minute. It takes jobs from your main computer, as many at once as that computer's limit allows, starts each Session in **T3 Code, Orca or herdr**, brings in the newest work, runs the checks itself and sends the result back. No model decides any of that.
 
 1. On both computers: install weave, git and a Harness such as Claude Code, and sign in to it.
 2. On the main computer, in the project, in a terminal of your own: `loom frame pc --pair --through folder:/path/to/shared/folder`. `pc` is any name you like. It prints a pairing code once.
@@ -136,6 +136,8 @@ From then on `/weave-run` sends Tickets there by itself. (`loom` here is the com
 - **Turn it off** on either computer: `loom heddle --off` there, or `loom frame pc --off` here. It starts nothing more and ends an unattended Session; one that is open in an app goes on there. Only that computer can turn it on again. `loom heddle --leave` ends the pairing.
 - **Keep it awake and signed in,** with the app open. T3 Code and Orca can also be linked to each other in their own settings, if you want to watch from the main computer; weave doesn't need it.
 - **It adds no usage:** two computers on one subscription finish sooner, but share its limits.
+
+**How much runs at once on a computer (v0.33).** Every computer has a limit for Sessions, set from its processors and memory: one for every two processors and every 4 GB, six at most. `loom limits` shows it, and `loom limits --sessions 3` changes it on that computer. It counts all your projects there and what a Helper does, reviewers included. `run.concurrency` is still each project's own limit, and the lower one wins. Full test runs (`[verify] suite`) take turns on a computer, also between projects, so that one doesn't slow another until it fails.
 
 **2. Without weave on it: through herdr alone (v0.21, ADR-0023).** Add the computer with `hc machine add <ssh target>`, then `loom frame <name>`. loom pushes the Ticket's branch to a bare clone there (`~/.weave/clones/`), starts the Harness in an `hc` terminal, and fetches the commits back. This is as before v0.31, and isn't used in an Unattended run.
 - **What goes there:** the Ticket's, Feature's and base branches, and redacted copies of the weave files its brief names. No untracked project file goes unless you list it in that Machine's `copy`.
@@ -394,8 +396,8 @@ Weave tries to keep model context small. Recurring work is done by `loom`, which
 | `lenses.nodes_pass` | *mode*: `"offer"` / `"run"` | The same for the Terraform/Helm/Kubernetes pass, when the objective is about where things run |
 | `proof.propose` | *mode*: `"offer"` / `"size-m"` | `"size-m"` proposes a Proof on every Size M Ticket while planning; you can drop any |
 | `machines.screenshots` | *mode*: `3` / `10` | The most evidence screenshots a computer-use Ticket brings back |
-| `machine.main.cap` · `labels` | `2` · `[]` | Sessions at once on this computer, once any `[machine.*]` table exists. Label it `computer-use` only if GUI work may take over this screen |
-| `machine.<name>.hc` · `cap` · `harnesses` | written by `loom frame` | Its name in `hc machine ls`, Sessions at once there, and the Harnesses found. A line you write yourself wins. A Helper always takes one Session at a time |
+| `machine.main.cap` · `labels` | the computer's limit · `[]` | This project's Sessions at once on this computer, once any `[machine.*]` table exists. It can only lower that limit (`loom limits`). Label it `computer-use` only if GUI work may take over this screen |
+| `machine.<name>.hc` · `cap` · `harnesses` | written by `loom frame` | Its name in `hc machine ls`, Sessions at once there, and the Harnesses found. A line you write yourself wins. A Helper takes as many as its own computer's limit; `cap` can lower that |
 | `machine.<name>.helper` | written by `loom frame --pair` | `true`: weave runs there too and does the work (v0.31). The pairing code is never in this file |
 | `machine.<name>.labels` · `harness.<h>.computer_use` | unset | Yours; loom never sets them. `["computer-use"]` and `true` let GUI work go there |
 | `machine.<name>.os` · `sh` | written by `loom frame` | Only for a Windows PC: `"windows"`, and where Git's `sh.exe` is |
@@ -484,6 +486,7 @@ In a hub, those steps apply to the hub alone. The child repos hold nothing of we
 ## Docs
 
 - [docs/DESIGN.md](docs/DESIGN.md): design
+- [docs/proposals/v0-33-tested.md](docs/proposals/v0-33-tested.md): what v0.33 was tested on, and what not
 - [docs/proposals/v0-32-tested.md](docs/proposals/v0-32-tested.md): what v0.32 was tested on, and what not
 - [GLOSSARY.md](GLOSSARY.md): vocabulary
 - [docs/adr/](docs/adr/): records of the decisions that are hard to reverse

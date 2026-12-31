@@ -53,8 +53,12 @@ A computer weave can run Sessions on: the main machine, where `/weave-run` runs 
 _Avoid_: node (that is where the product runs), host, server, remote
 
 **Helper**:
-weave running on another computer without a model. It does the jobs its one paired main computer gives it, and never chooses Tickets or merges.
+weave running on another computer without a model. It does the jobs its one paired main computer gives it, up to that computer's Session limit at once, and never chooses Tickets or merges.
 _Avoid_: agent, worker script, daemon
+
+**Session limit**:
+How many Sessions run at once on one computer, all projects and a Helper's jobs together. weave sets it from the processors and memory, and the user can change it (`loom limits`, v0.33).
+_Avoid_: cap (a Machine's, for one project), concurrency (a project's), Allowance (what a subscription has left)
 
 **Needs**:
 What a Ticket's work needs of the Machine it runs on: `computer-use` (a screen to control), `you-look` (the user's eyes), `windows` (it is then checked there too), or another label.
