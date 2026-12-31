@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import fnmatch
+import functools
 import hashlib
 import json
 import os
@@ -34,6 +35,7 @@ import shutil
 import stat
 import subprocess
 import time
+import unicodedata
 import uuid
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
@@ -152,6 +154,18 @@ def _place(place: Path | str) -> Path:
     if not p.is_dir():          # never made here: without its disk, the folder's name leads to this computer's own disk
         raise BackupError(f"there is no folder {_text(p)}. Is its disk connected?")
     return p
+
+
+def _by_that_name(top: Path, rel: str) -> bool:
+    """Is it on the disk with these very letters? A Mac's and Windows' disk also finds `Notes.txt` under `notes.txt`."""
+    if not os.path.lexists(top / rel):
+        return False
+    same, p = functools.partial(unicodedata.normalize, "NFC"), top
+    for part in rel.split("/"):
+        if same(part) not in map(same, os.listdir(p)):
+            return False
+        p = p / part
+    return True
 
 
 def _real_folder(p: Path) -> bool:
@@ -663,7 +677,7 @@ class _Taking:
             _, xy, _, _, mode, _, _, oid, name = x.split(" ", 8)
             if xy[0] != ".":
                 c.staged[name, 0] = (mode, "" if ZERO.fullmatch(oid) else oid)
-            if mode != "160000" and (mode != "000000" or xy[1] != "." or os.path.lexists(c.path / name)):
+            if mode != "160000" and (mode != "000000" or xy[1] != "." or _by_that_name(c.path, name)):
                 c.files[name] = True
         elif kind == "u":
             _, _, _, *modes, _, h1, h2, h3, name = x.split(" ", 10)
