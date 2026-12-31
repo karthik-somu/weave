@@ -3249,8 +3249,8 @@ def cmd_pattern(loom: Loom, a) -> None:
     if loom.home_note:
         print(loom.home_note)
     if loom.warped and (new := unprofiled(loom)):
-        how = "warp" if H.tables(loom.cfg) else "rethread"   # warp adds to profiles; only rethread makes the first ones
-        print(f"new agent installed: {', '.join(new)} (`loom {how}` adds a profile, so it can take Tickets)")
+        how = "settings project" if H.tables(loom.cfg) else "recover"   # the first adds to profiles; only `recover` makes the first ones
+        print(f"new agent installed: {', '.join(new)} (`weave {how}` adds a profile, so it can take Tickets)")
     if s.get("workspace"):
         print("workspace · this folder + " + ", ".join(f"{r['name']} ({r['prefix']}, base {r['base']})" for r in s["workspace"][1:]))
     if not s["warped"]:

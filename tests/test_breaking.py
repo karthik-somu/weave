@@ -220,7 +220,7 @@ class QueueReviewTests(RunCase):
         self.note("auth/01", "DONE\n\nok\n")
         self.loom("collect", "auth/01")
         self.loom("inspect", "auth/01")
-        for want in ("isn't accepted", "is Parked: 2 reviews tried nothing"):
+        for want in ("isn't accepted", "is waiting for your answer: 2 reviews tried nothing"):
             self.note("auth/01", "ok\n\nVERDICT: pass\n", "review.md")
             self.assertIn(want, self.loom("collect", "auth/01"))
         self.assertIn("review it yourself", self.loom("rethread"))

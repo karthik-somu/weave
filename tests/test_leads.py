@@ -75,7 +75,7 @@ class PlanTests(LeadCase):
         self.assertIn("no repo 'nope'", self.loom("lead", "nope", env=self.BOSS, ok=False))
         self.assertIn("no Area NOPE", self.loom("lead", "infra/NOPE", env=self.BOSS, ok=False))
         self.assertIn("no Lead is planned", self.loom("lead", "infra", "--start", env=self.BOSS, ok=False))
-        self.assertIn("in the Hub", self.loom("lead", "infra", "--start", cwd=self.infra, env=self.BOSS, ok=False))
+        self.assertIn("in the folder over the group", self.loom("lead", "infra", "--start", cwd=self.infra, env=self.BOSS, ok=False))
         self.assertIn("no Lead of infra is waiting", self.loom("lead", "infra", "--join", cwd=self.infra, env=self.LEAD, ok=False))
 
 

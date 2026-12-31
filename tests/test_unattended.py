@@ -110,7 +110,7 @@ class ProvisionalTests(RunCase):
     def test_an_orchestrator_does_not_start_sessions_for_queued_tickets(self):
         self.plan_three(risk="low")
         self.begin()
-        self.assertIn("in the Queue of an Unattended run", self.loom("shuttle", "auth/01", ok=False))
+        self.assertIn("in the Queue of an autorun", self.loom("shuttle", "auth/01", ok=False))
         self.lm().event("queue-end", None, reason="you stopped it")
         self.assertIn("You are the implementer", self.loom("shuttle", "auth/01"))
 

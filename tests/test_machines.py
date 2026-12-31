@@ -199,7 +199,7 @@ class Case(LoomTestCase):
 
     def config(self, text):
         p = self.repo / ".orchestrator" / "config.toml"
-        p.write_text(re.sub(r"(?ms)^# Harness profiles.*", "", p.read_text()) + textwrap.dedent('''
+        p.write_text(re.sub(r"(?ms)^# Agent profiles.*", "", p.read_text()) + textwrap.dedent('''
             [harness.claude-code]
             models = { deep = "opus", standard = "sonnet", fast = "haiku" }
             context = 1000000

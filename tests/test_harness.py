@@ -698,9 +698,10 @@ class RoutingRepoTests(LoomTestCase):
     def test_a_harness_installed_later_is_offered_and_warp_adds_its_profile(self):
         cfg = self.repo / ".orchestrator/config.toml"
         self.loom("warp")
-        self.assertNotIn("new Harness installed", self.loom("pattern"))
+        self.assertNotIn("new agent installed", self.loom("pattern"))
         fake_bin(bin_of(self.env), "pi")
         self.assertIn("new agent installed: pi", self.loom("pattern"))
+        self.assertIn("`weave settings project` adds a profile", self.loom("pattern"))
         self.assertNotIn("[harness.pi]", cfg.read_text())   # only offered: reading state changes nothing
         cfg.write_text(cfg.read_text() + "\n# my own line\n")
         self.assertIn("agent profiles added for pi", self.loom("warp"))
@@ -1047,7 +1048,7 @@ class OldHarnessLineTests(LoomTestCase):
         status = self.repo / ".orchestrator" / "STATUS.md"
         status.unlink(missing_ok=True)
         self.assertNotIn("not rebuilt", self.loom("warp"))
-        self.assertIn("`loom rethread` adds a profile", self.loom("pattern"))
+        self.assertIn("`weave recover` adds a profile", self.loom("pattern"))
         self.assertTrue(status.exists())
 
     def test_rethread_moves_the_old_line_to_run_home_once(self):
