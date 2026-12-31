@@ -90,6 +90,20 @@ def in_quiet(now, quiet: str | bool | None = DEFAULT_QUIET, tz=None) -> bool:
     return cur >= start or cur < end
 
 
+def _met_quiet(at: float, now_ts: float, quiet: str | bool | None, tz=None) -> bool:
+    """True when quiet hours held at `at`, or began between then and now."""
+    window = parse_quiet(quiet)
+    if window is None:
+        return False
+    if in_quiet(at, quiet=quiet, tz=tz):
+        return True
+    since, until = (_to_datetime(t, tz=tz).replace(tzinfo=None) for t in (at, now_ts))
+    begins = since.replace(hour=window[0] // 60, minute=window[0] % 60, second=0, microsecond=0)
+    if begins < since:
+        begins += dt.timedelta(days=1)
+    return begins <= until
+
+
 def _timestamp(value, fallback: float = 0.0, tz=None) -> float:
     if value is None or value == "":
         return fallback
@@ -322,7 +336,8 @@ def decide(
     or for what may join it, or because one message had no room for it. Go on calling until that list is empty.
 
     `project` is for events that don't name theirs. `questions` ({number: target}), `titles` ({target: title}) and `settled`
-    (targets) point at a Ticket as `(project, ticket)`. A bare Ticket id does where only one project has it."""
+    (targets) point at a Ticket as `(project, ticket)`. A bare Ticket id does where only one project has it.
+    An event with neither an `id` nor a time is told once ever: give a time to what can happen again."""
     now_ts = _timestamp(now, tz=tz)
     prev = state if isinstance(state, dict) else {}
     sent = list(prev.get("sent") or [])
@@ -365,7 +380,7 @@ def decide(
         held = pending_map.get(item["id"], {})
         if held and _recorded_at(raw) is None:
             item["at"] = held["at"]
-        item["from_quiet"] = bool(held.get("from_quiet")) or in_quiet(item["at"], quiet=quiet, tz=tz)
+        item["from_quiet"] = bool(held.get("from_quiet"))
         for name in ("title", "number"):
             item[name] = item[name] or held.get(name)
         seen[item["id"]] = item
@@ -388,12 +403,11 @@ def decide(
         # The numbers may have changed since the last call, so an old one is only kept when the caller gives none.
         if item["kind"] == "needs_you" and "number" not in item["own"] and questions is not None:
             item["number"] = _look_up(number_of, item, asking, home)
+        item["from_quiet"] = item["from_quiet"] or _met_quiet(item["at"], now_ts, quiet, tz)
 
+    waiting = sorted(pending_map.values(), key=lambda x: x["at"])
     if in_quiet(now, quiet=quiet, tz=tz):
-        for entry in pending_map.values():
-            entry["from_quiet"] = True
-        new_pending = sorted(pending_map.values(), key=lambda x: x["at"])
-        return [], {"sent": sent, "pending": new_pending}
+        return [], {"sent": sent, "pending": waiting}
 
     messages: list[str] = []
     left: list[dict] = []
@@ -405,12 +419,16 @@ def decide(
             _mark_sent(item["id"])
         left.extend(items[count:])
 
-    quiet_items = sorted((x for x in pending_map.values() if x.get("from_quiet")), key=lambda x: x["at"])
-    awake_items = sorted((x for x in pending_map.values() if not x.get("from_quiet")), key=lambda x: x["at"])
+    # One message for all that met quiet hours, with what came within five minutes after it.
+    night_end = max((item["at"] for item in waiting if item["from_quiet"]), default=None)
+    night, day = [], []
+    for item in waiting:
+        joins = item["from_quiet"] or (night_end is not None and item["at"] - night_end <= JOIN_SECONDS)
+        (night if joins else day).append(item)
 
-    if quiet_items:
-        _tell(quiet_items)
-    for group in _group_within_window(awake_items):
+    if night:
+        _tell(night)
+    for group in _group_within_window(day):
         if now_ts - group[0]["at"] >= JOIN_SECONDS:
             _tell(group)
         else:

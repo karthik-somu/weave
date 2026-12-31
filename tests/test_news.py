@@ -378,6 +378,30 @@ class NewsTests(unittest.TestCase):
         self.assertIn("Seen at night", msgs[0])
         self.assertIn("Seen at morning", msgs[0])
 
+        # Held just before the quiet hours, then a night with no call: all of it is one message, in the order it happened.
+        early = {"id": "er1", "kind": "stopped", "project": "shop", "title": "Early", "at": "2026-06-10T19:58:00Z"}    # 21:58 CEST
+        night = {"id": "er2", "kind": "finished", "project": "shop", "title": "Night", "at": "2026-06-10T23:00:00Z"}   # 01:00 CEST
+        one = ["shop: stopped — Early; finished — Night"]
+        msgs, er_state = news.decide([early], now="2026-06-10T19:59:00Z", tz=tz)
+        self.assertEqual(msgs, [])
+        msgs, _ = news.decide([early, night], now="2026-06-11T05:00:00Z", state=er_state, tz=tz)
+        self.assertEqual(msgs, one)
+        # The same when nothing looked at all before the morning.
+        msgs, _ = news.decide([early, night], now="2026-06-11T05:00:00Z", tz=tz)
+        self.assertEqual(msgs, one)
+        # News within five minutes after the night's last joins it, when both are first seen later.
+        dawn = {"id": "dw1", "kind": "stopped", "project": "shop", "title": "Dawn", "at": "2026-06-11T04:59:00Z"}      # 06:59 CEST
+        after = {"id": "dw2", "kind": "finished", "project": "shop", "title": "After", "at": "2026-06-11T05:02:00Z"}   # 07:02 CEST
+        msgs, _ = news.decide([dawn, after], now="2026-06-11T05:10:00Z", tz=tz)
+        self.assertEqual(msgs, ["shop: stopped — Dawn; finished — After"])
+        # News of the day after stays apart from the night's, and quiet hours inside one day work the same way.
+        noon = {"id": "nn1", "kind": "finished", "project": "shop", "title": "Noon", "at": "2026-06-11T10:00:00Z"}
+        msgs, _ = news.decide([night, noon], now="2026-06-11T10:10:00Z", tz=tz)
+        self.assertEqual(msgs, ["shop: finished — Night", "shop: finished — Noon"])
+        rest = [dict(noon, id="r1", title="Before", at="2026-06-11T09:58:00Z"), dict(noon, id="r2", title="During", at="2026-06-11T11:00:00Z")]
+        msgs, _ = news.decide(rest, now="2026-06-11T12:00:00Z", quiet="12:00-14:00", tz=tz)
+        self.assertEqual(msgs, ["shop: finished — Before; finished — During"])
+
         # Recorded unpark (transition with frm: BLOCKED) drops a pending question without caller passing `settled`.
         raw_park = {
             "ts": "2026-06-10T20:30:00Z",
