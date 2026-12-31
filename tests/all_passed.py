@@ -106,12 +106,18 @@ def check_pr(
     if not workflows:
         return True, "no workflows required"
 
+    started_at = now()
     pending = list(workflows)
     while pending:
         still_pending: list[str] = []
         for workflow in pending:
             run = _latest_run(_workflow_runs(repo, workflow, sha), sha)
-            if run is None or run.get("status") != "completed":
+            if run is None:
+                if now() - started_at >= start_timeout:
+                    return False, f"{workflow}: never started within {int(start_timeout)}s"
+                still_pending.append(workflow)
+                continue
+            if run.get("status") != "completed":
                 still_pending.append(workflow)
                 continue
             if run.get("conclusion") not in GOOD_CONCLUSIONS:

@@ -127,6 +127,80 @@ class AllPassedTests(unittest.TestCase):
         self.assertEqual(polls["runs"], 2)
         self.assertEqual(slept, [5.0])
 
+    def test_failed_cancelled_and_missing(self):
+        for bad in ("failure", "cancelled", "timed_out"):
+            with self.subTest(conclusion=bad):
+                def routes(url, conclusion=bad):
+                    if "/pulls/9/files" in url:
+                        return [{"filename": "loom.py"}]
+                    if "/actions/workflows/tests.yml/runs" in url:
+                        return {
+                            "workflow_runs": [
+                                {
+                                    "id": 30,
+                                    "run_number": 1,
+                                    "run_attempt": 1,
+                                    "head_sha": "sha-bad",
+                                    "event": "pull_request",
+                                    "status": "completed",
+                                    "conclusion": conclusion,
+                                }
+                            ]
+                        }
+                    if "/actions/runs/30/jobs" in url:
+                        return {
+                            "jobs": [
+                                {"name": "Python 3.11, part 1/3", "status": "completed", "conclusion": conclusion}
+                            ]
+                        }
+                    raise AssertionError(f"unexpected request: {url}")
+
+                with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
+                    ok, message = all_passed.check_pr("owner/repo", 9, "sha-bad", sleep=lambda _: None)
+
+                self.assertFalse(ok, f"expected failure for {bad}")
+                self.assertIn(bad, message)
+
+        # Missing workflow that never starts within the 10-minute (600s) limit
+        clock = {"t": 0.0}
+
+        def advance(dt):
+            clock["t"] += dt
+            if clock["t"] > 1200.0:
+                raise RuntimeError("did not time out after 10 minutes")
+
+        def missing_routes(url):
+            if "/pulls/9/files" in url:
+                return [{"filename": "loom.py"}, {"filename": "README.md"}]
+            if "/actions/workflows/docs.yml/runs" in url:
+                return {
+                    "workflow_runs": [
+                        {
+                            "id": 40,
+                            "run_number": 1,
+                            "run_attempt": 1,
+                            "head_sha": "sha-miss",
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "success",
+                        }
+                    ]
+                }
+            if "/actions/runs/40/jobs" in url:
+                return {"jobs": [{"name": "Docs check", "status": "completed", "conclusion": "success"}]}
+            if "/actions/workflows/tests.yml/runs" in url:
+                return {"workflow_runs": []}
+            raise AssertionError(f"unexpected request: {url}")
+
+        with mock.patch("urllib.request.urlopen", _fake_urlopen(missing_routes)):
+            ok, message = all_passed.check_pr(
+                "owner/repo", 9, "sha-miss", poll_interval=60.0, sleep=advance, now=lambda: clock["t"]
+            )
+
+        self.assertFalse(ok)
+        self.assertIn("tests.yml", message)
+        self.assertGreaterEqual(clock["t"], 600.0)
+
 
 if __name__ == "__main__":
     unittest.main()
