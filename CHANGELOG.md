@@ -3,6 +3,11 @@
 
 Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
+## 2027-01-01
+
+- ADR-0048 What past work shows is kept as numbers under hashes, apart from project paths · proposed
+- ADR-0049 What the cost estimate of a Ticket or Feature is, since weave records none · proposed
+
 ## 2026-12-31
 
 - ADR-0045 A Feature lasts, and each round of work on it is a Change · accepted

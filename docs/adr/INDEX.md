@@ -56,6 +56,8 @@ generated: weave
 | 0045-a-feature-lasts-and-each-round-of-work-on-it-is-a-change.md | A Feature lasts, and each round of work on it is a Change | human | accepted |
 | 0046-one-task-list-read-from-where-things-are.md | One Task list, read from where things are | human | accepted |
 | 0047-a-project-has-one-live-copy-and-the-others-are-for-testing.md | A project has one Live copy, and its other copies are for testing | human | accepted |
+| 0048-what-past-work-shows-is-kept-as-numbers-under-hashes.md | What past work shows is kept as numbers under hashes, apart from project paths | human | proposed |
+| 0049-what-the-cost-estimate-of-a-ticket-or-feature-is.md | What the cost estimate of a Ticket or Feature is, since weave records none | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -105,3 +107,7 @@ generated: weave
 - ADR-0045 A Feature lasts, and each round of work on it is a Change
 - ADR-0046 One Task list, read from where things are
 - ADR-0047 A project has one Live copy, and its other copies are for testing
+
+**Still open:**
+- ADR-0048 What past work shows is kept as numbers under hashes, apart from project paths (proposed)
+- ADR-0049 What the cost estimate of a Ticket or Feature is, since weave records none (proposed)
