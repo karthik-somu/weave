@@ -271,13 +271,8 @@ def _commit_links(repo_dir: Path, head: str) -> dict[str, tuple[str, str]]:
     return out
 
 
-def _validate_backup(src: Path) -> dict:
-    """Verify fingerprints, schema, and every path and link before anything is written."""
-    if not backup._real_folder(src) or src.name.startswith(backup.PART) or os.path.lexists(src / backup.OPEN):
-        raise RestoreError(f"{backup._text(src)} isn't a finished backup folder. Nothing was written")
-    if not backup._real_file(src / backup.LIST) or not backup._real_file(src / backup.SUMS):
-        raise RestoreError(f"{backup._text(src)} is missing its backup list or fingerprints. Nothing was written")
-
+def _read_sums(src: Path) -> dict[str, str]:
+    """The fingerprints that a backup lists: name in the backup → SHA-256."""
     try:
         sum_lines = T.read(src / backup.SUMS).splitlines()
     except T.BAD_FILE as exc:
@@ -294,10 +289,11 @@ def _validate_backup(src: Path) -> dict:
         if rel != backup.LIST and (not rel.startswith("files/") or not _is_safe_rel(rel)):
             raise RestoreError(f"this backup names an unsafe file path ({backup._text(rel)}). Nothing was written")
         sums[rel] = sha
+    return sums
 
-    if backup.LIST not in sums or backup._fingerprint(src / backup.LIST) != sums[backup.LIST]:
-        raise RestoreError("this backup's fingerprint doesn't match, so it may be damaged or changed. Nothing was written")
 
+def _read_list(src: Path) -> dict:
+    """`backup.json`, when it has the shape of one."""
     try:
         m = T.load_json(src / backup.LIST)
     except T.BAD_FILE as exc:
@@ -325,7 +321,11 @@ def _validate_backup(src: Path) -> dict:
         _when(m.get("at"))
     except ValueError:
         raise RestoreError("this backup doesn't say when it was made. Nothing was written") from None
+    return m
 
+
+def _check_stored(src: Path, sums: dict[str, str], m: dict) -> None:
+    """Every stored content is there and has its fingerprint."""
     for rel, meta in m["files"].items():
         if not isinstance(rel, str) or not rel.startswith("files/") or not _is_safe_rel(rel):
             raise RestoreError(f"this backup names an unsafe stored file ({backup._text(rel)}). Nothing was written")
@@ -341,79 +341,104 @@ def _validate_backup(src: Path) -> dict:
         if not _no_symlinks_under(src, rel) or backup._fingerprint(src / rel) != sha:
             raise RestoreError("this backup's fingerprint doesn't match, so it may be damaged or changed. Nothing was written")
 
-    repos = m["repos"]
-    for r in repos:
-        if not isinstance(r, dict) or not isinstance(r.get("name"), str):
-            raise RestoreError("this backup has an invalid repo entry. Nothing was written")
-        objects = r.get("objects")
-        if objects is not None and objects not in ("sha1", "sha256"):
-            raise RestoreError("this backup has an unsupported git object format. Nothing was written")
-        remotes = r.get("remotes")
-        if remotes is not None:
-            if not isinstance(remotes, dict):
-                raise RestoreError("this backup has an invalid remotes table. Nothing was written")
-            for name, url in remotes.items():
-                if not _is_ref_name(name):
-                    raise RestoreError(f"this backup has an unsafe remote name ({backup._text(name)}). Nothing was written")
-                if not _is_safe_remote_url(url):
-                    raise RestoreError(f"this backup has an unsafe remote address ({backup._text(url)}). Nothing was written")
-        if not _is_str_tuple_list(r.get("refs"), 3) or not _is_str_tuple_list(r.get("heads"), 2) or not _is_str_tuple_list(r.get("stashes"), 2):
-            raise RestoreError("this backup has invalid git metadata. Nothing was written")
-        if (
-            not all(_is_full_ref(n) and _is_oid(o) and (not to or _is_full_ref(to)) for n, o, to in r.get("refs") or [])
-            or not all(_is_oid(o) for _, o in r.get("heads") or [])
-            or not all(_is_oid(o) for o, _ in r.get("stashes") or [])
-        ):
-            raise RestoreError("this backup has an invalid ref or commit name. Nothing was written")
-        bsha = r.get("bundle")
-        if bsha is not None and (not isinstance(bsha, str) or backup._at(bsha) not in m["files"]):
-            raise RestoreError("this backup is missing a repo bundle. Nothing was written")
 
+def _check_repo(r, stored: dict) -> None:
+    if not isinstance(r, dict) or not isinstance(r.get("name"), str):
+        raise RestoreError("this backup has an invalid repo entry. Nothing was written")
+    objects = r.get("objects")
+    if objects is not None and objects not in ("sha1", "sha256"):
+        raise RestoreError("this backup has an unsupported git object format. Nothing was written")
+    remotes = r.get("remotes")
+    if remotes is not None:
+        if not isinstance(remotes, dict):
+            raise RestoreError("this backup has an invalid remotes table. Nothing was written")
+        for name, url in remotes.items():
+            if not _is_ref_name(name):
+                raise RestoreError(f"this backup has an unsafe remote name ({backup._text(name)}). Nothing was written")
+            if not _is_safe_remote_url(url):
+                raise RestoreError(f"this backup has an unsafe remote address ({backup._text(url)}). Nothing was written")
+    if not _is_str_tuple_list(r.get("refs"), 3) or not _is_str_tuple_list(r.get("heads"), 2) or not _is_str_tuple_list(r.get("stashes"), 2):
+        raise RestoreError("this backup has invalid git metadata. Nothing was written")
+    if (
+        not all(_is_full_ref(n) and _is_oid(o) and (not to or _is_full_ref(to)) for n, o, to in r.get("refs") or [])
+        or not all(_is_oid(o) for _, o in r.get("heads") or [])
+        or not all(_is_oid(o) for o, _ in r.get("stashes") or [])
+    ):
+        raise RestoreError("this backup has an invalid ref or commit name. Nothing was written")
+    bsha = r.get("bundle")
+    if bsha is not None and (not isinstance(bsha, str) or backup._at(bsha) not in stored):
+        raise RestoreError("this backup is missing a repo bundle. Nothing was written")
+
+
+def _check_file(entry, stored: dict) -> None:
+    if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+        raise RestoreError("this backup has an invalid file entry. Nothing was written")
+    fpath = entry["path"]
+    if not _is_safe_rel(fpath):
+        raise RestoreError(f"this backup has a file path that leads outside ({backup._text(fpath)}). Nothing was written")
+    if "link" in entry:
+        if not isinstance(entry["link"], str):
+            raise RestoreError("this backup has an invalid file entry. Nothing was written")
+    elif "sha256" in entry and (not isinstance(entry["sha256"], str) or backup._at(entry["sha256"]) not in stored):
+        raise RestoreError("this backup is missing a stored file. Nothing was written")
+    if entry.get("mtime") is not None and (type(entry["mtime"]) is not int or not -(2**63) <= entry["mtime"] < 2**63):
+        raise RestoreError("this backup has an invalid file time. Nothing was written")
+
+
+def _check_staged(entry, stored: dict) -> None:
+    if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+        raise RestoreError("this backup has an invalid staged entry. Nothing was written")
+    fpath = entry["path"]
+    if not _is_safe_rel(fpath):
+        raise RestoreError(f"this backup has a staged path that leads outside ({backup._text(fpath)}). Nothing was written")
+    if "sha256" in entry and (not isinstance(entry["sha256"], str) or backup._at(entry["sha256"]) not in stored):
+        raise RestoreError("this backup is missing a staged file. Nothing was written")
+    stage = entry.get("stage", 0)
+    if (
+        type(stage) is not int or not 0 <= stage <= 3
+        or (not entry.get("deleted") and entry.get("mode") not in MODES)
+        or (entry.get("commit") is not None and not _is_oid(entry["commit"]))
+    ):
+        raise RestoreError("this backup has an invalid staged entry. Nothing was written")
+
+
+def _check_checkout(src: Path, c, repos: list, stored: dict) -> None:
+    if not isinstance(c, dict) or not isinstance(c.get("path"), str) or not c["path"]:
+        raise RestoreError("this backup has an invalid checkout entry. Nothing was written")
+    ridx = c.get("repo")
+    if isinstance(ridx, bool) or not isinstance(ridx, int) or ridx < 0 or ridx >= len(repos):
+        raise RestoreError("this backup has an invalid checkout reference. Nothing was written")
+    if (c.get("head") is not None and not isinstance(c.get("head"), str)) or (c.get("branch") is not None and not isinstance(c.get("branch"), str)):
+        raise RestoreError("this backup has an invalid checkout head or branch. Nothing was written")
+    if (c.get("head") and not _is_oid(c["head"])) or (c.get("branch") and not _is_full_ref(c["branch"])):
+        raise RestoreError("this backup has an invalid checkout head or branch. Nothing was written")
+    c_files = c.get("files")
+    c_staged = c.get("staged")
+    if (c_files is not None and not isinstance(c_files, list)) or (c_staged is not None and not isinstance(c_staged, list)):
+        raise RestoreError("this backup has an invalid checkout file list. Nothing was written")
+    for entry in c_files or []:
+        _check_file(entry, stored)
+    for entry in c_staged or []:
+        _check_staged(entry, stored)
+    c["files"] = _behind_links(c_files or [])
+    _check_links(c["files"], c_staged or [], {}, src)
+
+
+def _validate_backup(src: Path) -> dict:
+    """Verify fingerprints, schema, and every path and link before anything is written."""
+    if not backup._real_folder(src) or src.name.startswith(backup.PART) or os.path.lexists(src / backup.OPEN):
+        raise RestoreError(f"{backup._text(src)} isn't a finished backup folder. Nothing was written")
+    if not backup._real_file(src / backup.LIST) or not backup._real_file(src / backup.SUMS):
+        raise RestoreError(f"{backup._text(src)} is missing its backup list or fingerprints. Nothing was written")
+    sums = _read_sums(src)
+    if backup.LIST not in sums or backup._fingerprint(src / backup.LIST) != sums[backup.LIST]:
+        raise RestoreError("this backup's fingerprint doesn't match, so it may be damaged or changed. Nothing was written")
+    m = _read_list(src)
+    _check_stored(src, sums, m)
+    for r in m["repos"]:
+        _check_repo(r, m["files"])
     for c in m["checkouts"]:
-        if not isinstance(c, dict) or not isinstance(c.get("path"), str) or not c["path"]:
-            raise RestoreError("this backup has an invalid checkout entry. Nothing was written")
-        ridx = c.get("repo")
-        if isinstance(ridx, bool) or not isinstance(ridx, int) or ridx < 0 or ridx >= len(repos):
-            raise RestoreError("this backup has an invalid checkout reference. Nothing was written")
-        if (c.get("head") is not None and not isinstance(c.get("head"), str)) or (c.get("branch") is not None and not isinstance(c.get("branch"), str)):
-            raise RestoreError("this backup has an invalid checkout head or branch. Nothing was written")
-        if (c.get("head") and not _is_oid(c["head"])) or (c.get("branch") and not _is_full_ref(c["branch"])):
-            raise RestoreError("this backup has an invalid checkout head or branch. Nothing was written")
-        c_files = c.get("files")
-        c_staged = c.get("staged")
-        if (c_files is not None and not isinstance(c_files, list)) or (c_staged is not None and not isinstance(c_staged, list)):
-            raise RestoreError("this backup has an invalid checkout file list. Nothing was written")
-        for entry in c_files or []:
-            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                raise RestoreError("this backup has an invalid file entry. Nothing was written")
-            fpath = entry["path"]
-            if not _is_safe_rel(fpath):
-                raise RestoreError(f"this backup has a file path that leads outside ({backup._text(fpath)}). Nothing was written")
-            if "link" in entry:
-                if not isinstance(entry["link"], str):
-                    raise RestoreError("this backup has an invalid file entry. Nothing was written")
-            elif "sha256" in entry and (not isinstance(entry["sha256"], str) or backup._at(entry["sha256"]) not in m["files"]):
-                raise RestoreError("this backup is missing a stored file. Nothing was written")
-            if entry.get("mtime") is not None and (type(entry["mtime"]) is not int or not -(2**63) <= entry["mtime"] < 2**63):
-                raise RestoreError("this backup has an invalid file time. Nothing was written")
-        for entry in c_staged or []:
-            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-                raise RestoreError("this backup has an invalid staged entry. Nothing was written")
-            fpath = entry["path"]
-            if not _is_safe_rel(fpath):
-                raise RestoreError(f"this backup has a staged path that leads outside ({backup._text(fpath)}). Nothing was written")
-            if "sha256" in entry and (not isinstance(entry["sha256"], str) or backup._at(entry["sha256"]) not in m["files"]):
-                raise RestoreError("this backup is missing a staged file. Nothing was written")
-            stage = entry.get("stage", 0)
-            if (
-                type(stage) is not int or not 0 <= stage <= 3
-                or (not entry.get("deleted") and entry.get("mode") not in MODES)
-                or (entry.get("commit") is not None and not _is_oid(entry["commit"]))
-            ):
-                raise RestoreError("this backup has an invalid staged entry. Nothing was written")
-        c["files"] = _behind_links(c_files or [])
-        _check_links(c["files"], c_staged or [], {}, src)
-
+        _check_checkout(src, c, m["repos"], m["files"])
     return m
 
 
