@@ -8,4 +8,6 @@
 
 **Evidence:** `skills/weave/scripts/backup_when.py`
 
+**Superseded by:** ADR-0054
+
 Schedule state and lock files stay outside the project so they never perturb project change detection; renewed check dates are written to checked.txt beside backup.json so fingerprints.txt stays valid for backup.listed and backup.drop.
