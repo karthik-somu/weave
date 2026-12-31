@@ -1,6 +1,7 @@
 """The dashboard's Settings tab (settings_page.py). Run: python3 -m unittest discover -s tests -p "test_settings_page.py" """
 from __future__ import annotations
 
+import re
 import unittest
 from html.parser import HTMLParser
 
@@ -93,8 +94,10 @@ class SettingsPageTests(PageCase):
     def test_no_secret_values(self):
         in_file, in_env = "Zq7-made-up-9Xv2Lm4Pc", "Hk3-made-up-5Tn8Rw1Ys"
         (self.repo / ".env").write_text(f"SERVICE_TOKEN={in_file}\n", encoding="utf-8")
-        with self.cfg.open("a", encoding="utf-8") as fh:        # a secret that stands in a setting by mistake
-            fh.write(f'\n[verify]\nsuite = ["check --key {in_file}", "check {in_env}"]\n')
+        suite = f'suite = ["check --key {in_file}", "check {in_env}"]'       # a secret that stands in a setting by mistake
+        text, found = re.subn(r"(?m)^suite *=.*$", lambda m: suite, self.cfg.read_text(encoding="utf-8"))
+        self.assertEqual(found, 1)
+        self.cfg.write_text(text, encoding="utf-8")
         html, state = self.written(SERVICE_API_KEY=in_env)
         for name, text in (("dashboard.html", html), ("state.js", state)):
             for value in (in_file, in_env):
