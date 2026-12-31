@@ -56,6 +56,7 @@ def plain(text: str) -> str:
 class Asked:
     """`top` holds all that a command here may change: the project, the home folder, the other computer."""
     COVERS: tuple[str, ...] = ()
+    ODD: tuple[str, ...] = ()            # more answers that aren't a clear yes
     script = RUN_LOOM
 
     @property
@@ -69,13 +70,16 @@ class Asked:
     def ready(self, words: str) -> None:
         """What this one command needs before it has something to do."""
 
-    def run_(self, *args, answer=None, **env) -> subprocess.CompletedProcess:
+    def typed(self, words: str) -> list[str]:
+        return [*words.split(), *SECOND_RUNS[words][0]]
+
+    def loom_(self, *args, answer=None, **env) -> subprocess.CompletedProcess:
         e = {k: v for k, v in self.env.items() if k not in (*hubs.SESSION_VARS, "CLAUDE_PID", "WEAVE_SESSION")}
         return subprocess.run([sys.executable, str(self.script), *args], cwd=self.place, env={**e, **env}, input=answer or "", stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               encoding="utf-8", timeout=180)
 
     def person(self, *args, answer="", **env) -> subprocess.CompletedProcess:
-        return self.run_(*args, answer=answer, TEST_TERMINAL="1", TEST_PERSON="1", **env)
+        return self.loom_(*args, answer=answer, TEST_TERMINAL="1", TEST_PERSON="1", **env)
 
     def state(self) -> dict:
         """Every file as it is now, but for git's own ones and compiled Python. Branches are listed apart."""
@@ -98,36 +102,144 @@ class Asked:
             p.unlink() if p.is_symlink() or p.is_file() else system.rmtree(p)
         shutil.copytree(kept, self.top, symlinks=True, dirs_exist_ok=True)
 
-    def test_a_yes_does_the_second_run(self):
-        first = self.keep()
+    def each(self):
+        """Every command of this class, each in a place where it has something to do."""
+        first = self.keep() if len(self.COVERS) > 1 else None
         for words in self.COVERS:
-            more, flag, _ = SECOND_RUNS[words]
-            with self.subTest(words):
+            if words != self.COVERS[0]:
                 self.back(first)
-                self.ready(words)
-                was, kept = self.state(), self.keep()
-                r = self.person(*words.split(), *more, flag, answer="\n" * 9)
-                done = self.state()
-                self.assertEqual(r.returncode, 0, r.stdout)
+            self.ready(words)
+            yield words
+
+    def test_a_yes_does_the_second_run(self):
+        for words in self.each():
+            was, kept = self.state(), self.keep()
+            r = self.person(*self.typed(words), SECOND_RUNS[words][1], answer="\n" * 9)
+            done = self.state()
+            self.assertEqual(r.returncode, 0, r.stdout)
+            if words != "settings secrets try":             # the stand-in can't be tried, and only the output says so
                 self.assertNotEqual(done, was, r.stdout)
-                self.back(kept)
-                r = self.person(*words.split(), *more, answer="y\n" + "\n" * 9)
+            second = r.stdout
+            self.back(kept)
+            r = self.person(*self.typed(words), answer="y\n" + "\n" * 9)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn(ASKED, r.stdout)
+            self.assertEqual(self.state(), done, r.stdout)
+            self.assertTrue(plain(r.stdout).endswith(plain(second)), f"{r.stdout}\n--- and with {SECOND_RUNS[words][1]}:\n{second}")
+
+    def test_no_or_nothing_changes_nothing(self):
+        for words in self.each():
+            self.loom_(*self.typed(words))                  # showing it may write down what was looked up, as in v0.33
+            was = self.state()
+            for answer in ("n\n", "\n", "", *self.ODD):
+                r = self.person(*self.typed(words), answer=answer)
                 self.assertEqual(r.returncode, 0, r.stdout)
-                self.assertIn(ASKED, r.stdout)
-                self.assertEqual(self.state(), done, r.stdout)
+                self.assertEqual(r.stdout.count(ASKED), 1, r.stdout)
+                self.assertTrue(r.stdout.endswith("Nothing was changed.\n"), r.stdout)
+                self.assertNotRegex(r.stdout, r"Nothing has|--(yes|go)\b")      # the second run isn't offered beside the question
+                self.assertEqual(self.state(), was, answer)
+
+    def test_no_person_no_question(self):
+        agent = {"TEST_TERMINAL": "1", "TEST_PERSON": "1", "CLAUDE_CODE_SESSION_ID": "s1"}
+        for words in self.each():
+            self.loom_(*self.typed(words))
+            was = self.state()
+            for env in ({}, agent):                         # a pipe; an agent that has a terminal
+                r = self.loom_(*self.typed(words), answer="y\n", **env)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertNotIn(ASKED, r.stdout)
+                self.assertTrue(r.stdout.rstrip().endswith(SECOND_RUNS[words][2]), r.stdout)
+                self.assertNotIn("each app is tried", r.stdout)
+                self.assertEqual(self.state(), was)
+
+    def test_an_agent_cannot_answer_for_the_user(self):
+        for words in self.each():
+            row = next(r for r in N.TABLE if r.words == words)
+            only_user = row.user or any(r.user for r in N.TABLE if r.words == f"{words} {SECOND_RUNS[words][1]}")
+            if not only_user:
+                continue
+            self.loom_(*self.typed(words))
+            was = self.state()
+            for more in ([], [SECOND_RUNS[words][1]]):
+                r = self.person(*self.typed(words), *more, answer="y\n" * 9, CLAUDE_CODE_SESSION_ID="s1")
+                self.assertNotIn(ASKED, r.stdout)
+                self.assertEqual(self.state(), was, r.stdout)
+            self.assertEqual(r.returncode, 2, r.stdout)
+            self.assertRegex(r.stdout, "(?i)only the user|for you to run in your own terminal")
 
 
 class ComputerTests(Asked, LoomTestCase):
-    COVERS = ("settings spending on", "settings spending off", "settings spending allow")
+    COVERS = tuple(x for x in SECOND_RUNS if x.startswith("settings "))
+    ODD = ("yeah sure\n", "yy\n")
 
     def setUp(self):
         super().setUp()
         (self.base / "ctl").mkdir()
         fake_scheduler(quick.bin_of(self.env), self.base / "ctl")
+        quick.fake_bin(quick.bin_of(self.env), "codex", 'echo "9.9.9"')         # it tells nothing of a plan, so its trial ends before a Session
+        (self.repo / ".env").write_text("TOKEN=made-up\n")
+        (self.repo / ".gitignore").write_text(".env\n")
 
     def ready(self, words):
         if words == "settings spending off":
-            self.run_("guard", "--on", "--yes")
+            self.loom_("guard", "--on", "--yes")
+        if words in ("settings secrets off", "settings secrets tests"):
+            self.person("selvage", "--on", "--yes")
+
+
+class RunTests(Asked, QueueCase):
+    COVERS = ("autorun now", "autorun week", "autorun add", "autorun rule")
+
+    def setUp(self):
+        super().setUp()
+        self.plan("Login form")
+        self.usage()
+
+    def ready(self, words):
+        if words == "autorun add":
+            self.start()
+            self.plan("Cart page", feature="shop")
+
+
+class CopyTests(Asked, LendCase):
+    COVERS = ("copies test", "copies lend --suggest")
+
+    def setUp(self):
+        super().setUp()
+        self.make()
+
+
+class MoveTests(Asked, SpoolCase):
+    COVERS = ("copies move",)
+
+
+class JoinTests(Asked, RejoinCase):
+    COVERS = ("copies join",)
+
+    def setUp(self):
+        super().setUp()
+        self.do(self.repo, "auth/01", {"src/login_form.py": "here\n"})
+        self.do(self.there, "auth/03", {"src/log_out.py": "there\n"})
+        self.pause()
+
+
+class RemoveTests(Asked, InstallCase):
+    COVERS = ("update --remove",)
+    top = place = None
+
+    def setUp(self):
+        super().setUp()
+        self.install()
+        self.script = self.app / "tests" / "run_loom.py"           # it takes the loom that lies beside it
+        self.script.parent.mkdir()
+        shutil.copy(RUN_LOOM, self.script)
+        self.place = self.top
+
+
+class MarkTests(unittest.TestCase):
+    def test_every_second_run_of_v033_has_a_question(self):
+        self.assertEqual({r.words for r in N.TABLE if r.question}, {*SECOND_RUNS})
+        self.assertEqual(sorted(w for c in Asked.__subclasses__() for w in c.COVERS), sorted(SECOND_RUNS))
 
 
 if __name__ == "__main__":
