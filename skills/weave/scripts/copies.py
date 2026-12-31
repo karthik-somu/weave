@@ -13,6 +13,7 @@ import platform
 import uuid
 from pathlib import Path
 
+import names
 import spool_far as F
 import workspace
 import wtsetup
@@ -86,17 +87,22 @@ def only_shows(a) -> bool:
     return a.cmd in SHOWS or (a.cmd == "unravel" and a.action in SHOWS_UNRAVEL)
 
 
+def name_of(cmd: str) -> str:
+    """The words a person reads for a command that loom knows by its old name."""
+    return names.new_name([cmd]) or {"workspace": "settings repos"}.get(cmd, cmd)
+
+
 def why_not(loom, a) -> str:
     """Why this command doesn't run in this copy, or ''."""
     if only_shows(a):
         return ""
     if unsure(loom):
         return ("this project has two copies that both accepted work, and weave doesn't know which one is the Live copy. The user says it "
-                "once, in their own terminal: loom spool --live")
+                "once, in their own terminal: weave copies live")
     c = test_copy(loom)
     if not c or a.cmd == "limits":
         return ""
     if c.get("loan"):
         return ""               # lend.py says what it may do
-    return (f"this is a Test copy, and `loom {a.cmd}` works only in the Live copy, on {where(c)}. To go on here instead, the user "
-            "makes this the Live copy, in their own terminal: loom spool --live")
+    return (f"this is a Test copy, and `weave {name_of(a.cmd)}` works only in the Live copy, on {where(c)}. To go on here instead, the user "
+            "makes this the Live copy, in their own terminal: weave copies live")

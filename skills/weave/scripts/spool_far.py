@@ -550,18 +550,18 @@ def copy_file(folder):
 
 def note_of(c):
     """COPY.md: what a Session has to know of the copy it is in."""
-    live, out = c.get("live") or {}, ["<!-- Written by weave. Don't edit it: `loom` writes it again. -->", ""]
+    live, out = c.get("live") or {}, ["<!-- Written by weave. Don't edit it: weave writes it again. -->", ""]
     if c["kind"] == "live":
         return "\n".join([*out, "# This is the Live copy", "",
                           "It holds this project's newest work. Only here are plans approved, Tickets queued and merged, and branches pushed.",
-                          "Copies of it are for testing: `loom spool --copies` lists them.", ""])
+                          "Copies of it are for testing: `weave copies` lists them.", ""])
     out += ["# This is a Test copy", "",
             f"- **The Live copy** is on {live.get('name') or 'another computer'}, in `{live.get('folder', '?')}`. Work goes on there.",
             f"- **Last refreshed:** {c.get('refreshed') or c.get('at', '?')}. It may be behind.",
             f"- **Secrets:** {'it holds some, or may' if c.get('secrets', True) else 'none'}.", "", "What a Session may do here:", ""]
     if c.get("secrets", True):
         out += ["- **No agent works in this copy**, since it holds secrets. Stop here and tell the user.",
-                "- From the Live copy, weave runs the approved test commands here: `loom spool --run COPY`."]
+                "- From the Live copy, weave runs the approved test commands here: `weave copies run COPY`."]
     else:
         out += ["- Try things and run tests. An edit made here stays here, unless the user has it brought into the Live copy.",
                 "- Once, before the work starts, tell the user: the Live copy belongs on the computer they mainly use, so that it is never out of reach."]
@@ -572,7 +572,7 @@ def note_of(c):
                 f"  It may touch only: {', '.join(f'`{x}`' for x in n['areas'])}. A Ticket that needs another file waits.", "- Work on no other Change, and push nothing."]
         return "\n".join([*out, ""])
     return "\n".join([*out, "- Approve, queue, merge and push nothing: weave refuses, and git's own push is blocked.",
-                      "- The user can make this the Live copy: `loom spool --live`, in their own terminal.", ""])
+                      "- The user can make this the Live copy: `weave copies live`, in their own terminal.", ""])
 
 
 def set_copy(folder, repos, c):

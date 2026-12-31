@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import test_loom  # noqa: F401  (puts the scripts folder on sys.path)
 import loom as L
 import spool_far as F
 from test_hubs import HubCase
@@ -94,7 +95,7 @@ class SuggestTests(LendCase):
         out = self.loom("lend", "--suggest").strip()
         self.assertEqual(len(out.splitlines()), 1, out)
         self.assertIn("Test cop", out)
-        self.assertIn("spool", out)
+        self.assertIn("copies test", out)
 
     def test_only_one_change_says_so_in_one_line(self):
         self.loom("cut", "shop/01", "--reason", "not needed")

@@ -4,6 +4,7 @@ import io
 import unittest
 from unittest import mock
 
+import test_loom  # noqa: F401  (puts the scripts folder on sys.path)
 import loom as L
 import spool_far as F
 import treadle as Q

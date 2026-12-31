@@ -416,7 +416,7 @@ def recognise(m: Machine) -> tuple[str, str]:
             if exc.lost:
                 raise
     raise MachineError(f"{m.name} runs Windows and has no Git for Windows, which weave needs there for git and its Unix tools. "
-                       f"Install it there yourself ({GET_GIT}), then run `loom frame {m.name}` again")
+                       f"Install it there yourself ({GET_GIT}), then run `weave computers {m.name}` again")
 
 
 def home_of(m: Machine) -> str:
@@ -638,12 +638,12 @@ def rule_for(rules: dict, role: str, needs: list[str]) -> tuple[str, str]:
 def no_harness(m: Machine, why: list[str], screen: bool) -> str:
     """Why no Harness there fits, without the ones that were never in question."""
     if not m.main and not m.harnesses:
-        return f"no Harness found there yet (`loom frame {m.name}`)"
+        return f"no agent (the AI that does the work, such as Claude Code, Codex or Antigravity) found there yet (`weave computers {m.name}`)"
     if screen:
         why = [w for w in why if not w.endswith(H.NO_SCREEN)]
         if not why:
-            return "no Harness there has `computer_use = true`, which only you set"
-    return f"no Harness fits ({'; '.join(why)})" if why else "no Harness fits"
+            return "no agent there has `computer_use = true`, which only you set"
+    return f"no agent fits ({'; '.join(why)})" if why else "no agent fits"
 
 
 def place(ms: dict[str, Machine], rules: dict, role: str, needs: list[str], pin: str, free: Callable[[Machine, bool], str],
@@ -686,7 +686,7 @@ def place(ms: dict[str, Machine], rules: dict, role: str, needs: list[str], pin:
     cands = sorted(cands, key=lambda m: (m.name != last, m.main, load(m), order.index(m)))
     for m in cands:
         if screen and (m.windows or (m.main and system.NAME != "mac")):
-            skipped.append(f"{m.name} runs {'Windows' if m.windows else system.TITLE}, where no Harness has computer use that weave can start")
+            skipped.append(f"{m.name} runs {'Windows' if m.windows else system.TITLE}, where no agent has computer use that weave can start")
             continue
         if screen and m.helper:
             skipped.append(f"{m.name} works through a Helper, which starts no Session that controls a screen")

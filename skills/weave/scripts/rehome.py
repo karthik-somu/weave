@@ -44,8 +44,8 @@ def refuse_if_moving(loom, a) -> None:
     if a.cmd in ("help", "welcome") or (a.cmd == "workspace" and getattr(a, "action", "") == "records"):
         return
     if root := moving(loom.root):
-        raise Problem(f"this Hub's records are part-way through moving into its repos. Finish it first: in {root}, "
-                      "`loom workspace records --apply`")
+        raise Problem(f"this group's records are part-way through moving into its repos. Finish it first: in {root}, "
+                      "`weave settings repos records --apply`")
 
 
 def moving(at: Path) -> Path | None:
@@ -109,7 +109,7 @@ class Plan:
                 if j and not j["home"]:
                     self.tasks[f].about = (f"Its journey ran {'in ' + j['named'] if j['named'] else 'in no named repo'}, which has no Ticket of this Feature, "
                                            "so no repo keeps it: " + ", ".join(f"`{c}`" for c in j["cmds"])
-                                           + f". `loom braid {f} --check \"…\"` makes a command that passes in the Hub a check of this task.")
+                                           + f". `weave across-repos {f} --check \"…\"` makes a command that passes in the group of repos a check of this task.")
         for (r, f), waits in sorted(after.items()):
             for b, g in sorted(waits):
                 if g != f:
@@ -135,13 +135,13 @@ def look(loom, a, api) -> tuple[Plan, dict[str, str], list[str]]:
     """(plan, answers about public repos, questions still open)."""
     p = Plan(loom)
     if busy := api.open_sessions(loom):
-        p.stops.append("a Session still works from this record. Wait for it, or close it and run `loom rethread`: "
+        p.stops.append("a Session still works from this record. Wait for it, or close it and run `weave recover`: "
                        + "; ".join(api.session_text(x) for x in busy))
     elif held := [i for i in p.tix if loom.claim(i)]:
-        p.stops.append(f"Tickets still have a Claim: {', '.join(held)}. `loom rethread` clears a dead one")
+        p.stops.append(f"Tickets still have a Claim: {', '.join(held)}. `weave recover` clears a dead one")
     if n := len(spool.carried_waiting(loom)):
         p.stops.append(f"{hubs.many(n, 'secret file')} came along with a Move and must be put back, or declined, before the records move. "
-                       f"The user runs this in their own terminal: {spool.loom_cmd(loom, 'spool', '--unpack')}")
+                       f"The user runs this in their own terminal: {spool.loom_cmd(loom, 'copies', 'unpack')}")
     answers, asks = api.record_answers(loom, a.records), []
     for r in p.kids:
         orch = r.path / ".orchestrator"
@@ -154,13 +154,13 @@ def look(loom, a, api) -> tuple[Plan, dict[str, str], list[str]]:
             p.stops.append(f"{r.name}'s record is in its git history already, so it can't be kept out. The user runs "
                            f"`git rm -r --cached .orchestrator` there and commits; what was pushed stays readable")
         if r.name not in answers and (why := hubs.exposure(r)):
-            asks.append(api.record_question(loom, r, why, "loom workspace records --apply"))
+            asks.append(api.record_question(loom, r, why, "weave settings repos records --apply"))
     return p, answers, asks
 
 
 def lines(p: Plan, answers: dict[str, str]) -> list[str]:
     loom = p.loom
-    out = [f"Plan for {loom.root.name}: each repo gets its own record, and the Hub keeps its own work and the order between repos."]
+    out = [f"Plan for {loom.root.name}: each repo gets its own record, and the group of repos (one folder over several git repos that belong together) keeps its own work and the order between repos."]
     for r in p.kids:
         fs = p.going(r.name)
         n = sum(h == r.name for h in p.home.values())
@@ -169,17 +169,17 @@ def lines(p: Plan, answers: dict[str, str]) -> list[str]:
                    + (" · kept out of git" if answers.get(r.name) == "private" else "")
                    + (" · joins the record it already has" if (r.path / ".orchestrator").exists() else ""))
     mine = p.going(workspace.HUB)
-    out.append(f"  the Hub keeps {hubs.many(len(mine), 'Feature')} of its own" + (f" ({', '.join(mine)})" if mine else "")
+    out.append(f"  the group keeps {hubs.many(len(mine), 'Feature')} of its own" + (f" ({', '.join(mine)})" if mine else "")
                + ", every line of its history, SHARED.md and the settings its repos share")
     for t in p.tasks.values():
-        out.append(f"  Hub task {t.slug}: " + ", ".join(f"{x.repo} ({x.feature}" + (f", after {', '.join(x.after)}" if x.after else "") + ")" for x in t.parts))
+        out.append(f"  group task {t.slug}: " + ", ".join(f"{x.repo} ({x.feature}" + (f", after {', '.join(x.after)}" if x.after else "") + ")" for x in t.parts))
     for f, j in p.journeys.items():
         if not j["home"]:
             out.append(f"  {f}'s journey goes to no repo, since {'its spec names ' + j['named'] + ', which has' if j['named'] else 'its spec names none, and several have'} "
-                       f"{'no Ticket' if j['named'] else 'Tickets'} of it. Its commands are noted in the Hub task {f}")
+                       f"{'no Ticket' if j['named'] else 'Tickets'} of it. Its commands are noted in the group task {f}")
         elif len(p.features[f]) > 1:
-            out.append(f"  {f}'s journey goes to {j['home']} only. If it needs the other repos too, make it a check of the Hub task: loom braid {f} --check \"{j['cmds'][0]}\"")
-    out.append("  the Weave map, progress digest and guides are split by folder; the Hub's map becomes an overview, one box per repo")
+            out.append(f"  {f}'s journey goes to {j['home']} only. If it needs the other repos too, make it a check of the group task: weave across-repos {f} --check \"{j['cmds'][0]}\"")
+    out.append("  the Weave map, progress digest and guides are split by folder; the group's map becomes an overview, one box per repo")
     out.append(f"  the records as they are now stay in .orchestrator/{KEPT}/, which git ignores. Nothing is committed for you")
     return out
 
@@ -553,20 +553,20 @@ def run(loom, a, api) -> None:
     stage = root / STAGE
     if stage.exists():
         if not a.apply:
-            return print("a move of this Hub's records broke off part-way. `loom workspace records --apply` finishes it")
+            return print("a move of this group's records broke off part-way. `weave settings repos records --apply` finishes it")
         return switch(root, T.load_json(stage), api)
     loom.require_warped()
     if loom.hub:
-        raise Problem(f"run this in the Hub: {loom.hub.root}")
+        raise Problem(f"run this in the group of repos: {loom.hub.root}")
     if not loom.ws:
         raise Problem("this repo has no Child repos, so there is nothing to move")
     if loom.split:
-        return print("each repo of this Hub already keeps its own record")
+        return print("each repo of this group already keeps its own record")
     if not a.apply:
         p, answers, asks = look(loom, a, api)
         print("\n".join([*lines(p, answers), *asks, *(f"first: {x}" for x in p.stops)]))
         given = "".join(f" --records {x}" for x in a.records or [])
-        return print("Show this to the user. On a yes: loom workspace records --apply" + given)
+        return print("Show this to the user. On a yes: weave settings repos records --apply" + given)
     with loom.lock():
         p, answers, asks = look(loom, a, api)
         if p.stops or asks:
@@ -588,5 +588,5 @@ def switch(root: Path, st: dict, api) -> None:
     (root / STAGE).unlink()
     print("each repo now keeps its own record:")
     print("\n".join(f"  {x}" for x in said))
-    print(f"The Hub's own changes aren't committed either. What was there before is in .orchestrator/{KEPT}/; delete it once you're satisfied.")
-    print("Maps, digests and guides were split by code: run `loom draft` in a repo to check its map.")
+    print(f"The group's own changes aren't committed either. What was there before is in .orchestrator/{KEPT}/; delete it once you're satisfied.")
+    print("Maps, digests and guides were split by code: run `weave map draw` in a repo to check its map.")

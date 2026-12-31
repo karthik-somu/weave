@@ -103,7 +103,7 @@ def refuse(loom, a) -> None:
     if n and a.cmd == "creel":
         raise SpoolError("the Task list is changed in the Live copy only, or the two would drift apart")
     if n and a.cmd not in WORK:
-        raise SpoolError(f"this Test copy only builds '{n['mark']}', which was lent to it; `loom {a.cmd}` works only in the Live copy")
+        raise SpoolError(f"this Test copy only builds '{n['mark']}', which was lent to it; `weave {C.name_of(a.cmd)}` works only in the Live copy")
     features = {CH.feature_of(k): c for k, c in lent.items()}
     for key, v in vars(a).items():
         for x in v if isinstance(v, list) else [v]:
@@ -111,8 +111,8 @@ def refuse(loom, a) -> None:
             if not m:
                 continue
             if not m[1] and m[2] in features:
-                raise SpoolError(f"'{m[2]}' is lent to {features[m[2]]['name']}, and this copy leaves it alone. `loom lend` shows how far it is; "
-                                 f"`loom lend --back {features[m[2]]['name']}` brings it back")
+                raise SpoolError(f"'{m[2]}' is lent to {features[m[2]]['name']}, and this copy leaves it alone. `weave copies lend` shows how far it is; "
+                                 f"`weave copies lend --back {features[m[2]]['name']}` brings it back")
             if n and (m[2] != n["feature"] or (m[1] or loom.name) != n["record"]) and (m[2] in loom.features() or a.cmd == "thread"):
                 raise SpoolError(f"'{m[2]}' wasn't lent to this copy. Only '{n['mark']}' was")
 
@@ -137,7 +137,7 @@ def clash(rec, k: str, areas: list[str]) -> list[str]:
 def next_change(rec, feature: str) -> str:
     g = CH.groups(rec.tickets(feature))
     if left := [k for k, ts in g.items() if not CH.over(ts)]:
-        raise SpoolError(f"'{left[0]}' has open Tickets. Lend that one: loom lend {left[0]} --to COPY")
+        raise SpoolError(f"'{left[0]}' has open Tickets. Lend that one: weave copies lend {left[0]} --to COPY")
     return CH.key(feature, max(map(CH.number, g), default=0) + 1)
 
 
@@ -146,7 +146,7 @@ def planned(rec, k: str) -> list[str]:
     tix = rec.tickets()
     ts = CH.groups(tix).get(k, [])
     if not ts or CH.over(ts):
-        raise SpoolError(f"there is no open Change '{k}' here. For one that isn't planned yet: loom lend --idea NAME --areas COMPONENT,… --to COPY")
+        raise SpoolError(f"there is no open Change '{k}' here. For one that isn't planned yet: weave copies lend --idea NAME --areas COMPONENT,… --to COPY")
     if busy := [t.id for t in ts if t.state not in NOT_BEGUN or rec.claim_live(rec.claim(t.id))]:
         raise SpoolError(f"{names(busy)}: a Session works on it, or its work isn't merged yet. Finish or cancel that first")
     if waits := sorted({d for t in ts for d in t.deps if d in tix and tix[d].change != k and tix[d].state not in CH.FINAL}):
@@ -176,9 +176,9 @@ def give(rec, a, api) -> None:
     if e.get("loan"):
         raise SpoolError(f"{e['name']} has '{e['loan']['mark']}' already, and a Test copy is lent one Change at a time")
     if e.get("lost"):
-        raise SpoolError(f"{e['name']} was the Live copy and hasn't been seen since. First: loom spool --bring {e['name']}")
+        raise SpoolError(f"{e['name']} was the Live copy and hasn't been seen since. First: weave copies bring {e['name']}")
     if e.get("secrets") or e.get("history"):
-        raise SpoolError(f"{e['name']} holds secrets, and a Change is lent only to a copy without. Make another: loom spool --to COMPUTER:FOLDER --test --name NAME --go")
+        raise SpoolError(f"{e['name']} holds secrets, and a Change is lent only to a copy without. Make another: weave copies test --to COMPUTER:FOLDER --name NAME --go")
     if a.idea:
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", a.idea):
             raise SpoolError("give the idea a short name of small letters, digits and -, as a Feature has")
@@ -294,7 +294,7 @@ def look(top, ssh, e: dict) -> dict:
     if not mine:
         return e
     if not p:
-        say(f"{e['name']} doesn't have the loan of '{mine['mark']}' any more. What was received last is stored here: loom lend --take {e['name']}")
+        say(f"{e['name']} doesn't have the loan of '{mine['mark']}' any more. What was received last is stored here: weave copies lend --take {e['name']}")
         return e
     rec = record(top, mine)
     ts = [t for t in tickets_in(rec, mine, box(top, mine)) if t.state != "CANCELLED"]
@@ -376,8 +376,8 @@ def lines(top) -> list[str]:
         if n := c.get("loan"):
             g = n.get("got") or {}
             out.append(f"'{n['mark']}' is lent to {c['name']} since {n['since']}: " + (f"{g['done']} of {g['all']} Tickets are merged there, as of {g['at']}" if g.get("at") else "nothing heard yet")
-                       + (f". Finished: loom lend --back {c['name']}" if g.get("all") and all(s in CH.FINAL for s in g["states"].values()) else "")
-                       + (f". It waits for {names(g['wants'])}, which isn't free here. The user decides: loom lend --widen {c['name']} --areas …" if g.get("wants") else ""))
+                       + (f". Finished: weave copies lend --back {c['name']}" if g.get("all") and all(s in CH.FINAL for s in g["states"].values()) else "")
+                       + (f". It waits for {names(g['wants'])}, which isn't free here. The user decides: weave copies lend --widen {c['name']} --areas …" if g.get("wants") else ""))
     return out
 
 
@@ -503,7 +503,7 @@ def over(top, e: dict, ssh, back: bool) -> None:
         rec.rebuild(promote=False)
     forget(top, e, loan)
     if also:
-        say(f"  not brought along, since it is outside the Change: {names(also)}. `loom spool --bring {e['name']}` joins the whole copy")
+        say(f"  not brought along, since it is outside the Change: {names(also)}. `weave copies bring {e['name']}` joins the whole copy")
 
 
 def back(top, a) -> None:
@@ -518,7 +518,7 @@ def back(top, a) -> None:
                 e = look(top, ssh, e)
             left = [i for i, s in e["loan"]["got"]["states"].items() if s not in CH.FINAL]
             if left or not e["loan"]["got"]["all"]:
-                raise SpoolError(f"'{e['loan']['mark']}' isn't finished in {e['name']}" + (f": {names(left)}" if left else "") + f". To go on with it here: loom lend --take {e['name']}")
+                raise SpoolError(f"'{e['loan']['mark']}' isn't finished in {e['name']}" + (f": {names(left)}" if left else "") + f". To go on with it here: weave copies lend --take {e['name']}")
             ended = [json.loads(x).get("ts", "") for x in T.read(box(top, e["loan"]) / "events.jsonl").splitlines() if '"INTEGRATED"' in x]
             ready.append((max(ended, default=""), e["name"]))
         except (SpoolError, F.Far, OSError) as exc:
@@ -644,4 +644,4 @@ def command(loom, a, api) -> None:
                     setattr(a, k, rest)
             return give(rec, a, api)
         look_at_all(top)
-    say("\n".join(lines(top)) or "nothing is lent. `loom lend CHANGE --to COPY` lets a Test copy build one Change")
+    say("\n".join(lines(top)) or "nothing is lent. `weave copies lend CHANGE --to COPY` lets a Test copy build one Change")
