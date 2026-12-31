@@ -16,7 +16,7 @@ import passed
 
 DOCS_WORKFLOW = "docs.yml"
 TESTS_WORKFLOW = "tests.yml"
-GOOD_CONCLUSIONS = {"success"}
+GOOD_CONCLUSIONS = {"success", "skipped"}
 
 
 def _api_get(path: str) -> object:
@@ -80,6 +80,17 @@ def _run_jobs(repo: str, run_id: int) -> list[dict]:
     return jobs
 
 
+def _latest_run(runs: list[dict], sha: str) -> dict | None:
+    """Return the newest pull_request run matching `sha`, ignoring older commits."""
+    matching = [
+        r for r in runs
+        if r.get("head_sha") == sha and r.get("event", "pull_request") == "pull_request"
+    ]
+    if not matching:
+        return None
+    return max(matching, key=lambda r: (r.get("run_number", 0), r.get("run_attempt", 0), r.get("id", 0)))
+
+
 def check_pr(
     repo: str,
     pr: int,
@@ -95,12 +106,25 @@ def check_pr(
     if not workflows:
         return True, "no workflows required"
 
-    for workflow in workflows:
-        runs = _workflow_runs(repo, workflow, sha)
-        run = runs[-1]
-        jobs = _run_jobs(repo, run["id"])
-        for job in jobs:
-            if job.get("conclusion") not in GOOD_CONCLUSIONS:
-                return False, f"{workflow}: job {job.get('name')} ended {job.get('conclusion')}"
+    pending = list(workflows)
+    while pending:
+        still_pending: list[str] = []
+        for workflow in pending:
+            run = _latest_run(_workflow_runs(repo, workflow, sha), sha)
+            if run is None or run.get("status") != "completed":
+                still_pending.append(workflow)
+                continue
+            if run.get("conclusion") not in GOOD_CONCLUSIONS:
+                return False, f"{workflow}: run {run.get('id')} ended {run.get('conclusion')}"
+            jobs = _run_jobs(repo, run["id"])
+            if any(j.get("status") != "completed" for j in jobs):
+                still_pending.append(workflow)
+                continue
+            for job in jobs:
+                if job.get("conclusion") not in GOOD_CONCLUSIONS:
+                    return False, f"{workflow}: job {job.get('name')} ended {job.get('conclusion')}"
+        pending = still_pending
+        if pending:
+            sleep(poll_interval)
 
     return True, f"passed: {', '.join(workflows)}"

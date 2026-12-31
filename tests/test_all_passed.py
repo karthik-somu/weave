@@ -70,6 +70,63 @@ class AllPassedTests(unittest.TestCase):
         self.assertTrue(ok, message)
         self.assertFalse(any("tests.yml" in u for u in seen_urls), seen_urls)
 
+    def test_waits_for_the_newest_commit(self):
+        polls = {"runs": 0}
+        slept = []
+
+        def routes(url):
+            if "/pulls/7/files" in url:
+                return [{"filename": "loom.py"}]
+            if "/actions/workflows/tests.yml/runs" in url:
+                polls["runs"] += 1
+                old_failed = {
+                    "id": 10,
+                    "run_number": 1,
+                    "run_attempt": 1,
+                    "head_sha": "sha-old",
+                    "event": "pull_request",
+                    "status": "completed",
+                    "conclusion": "failure",
+                }
+                if polls["runs"] == 1:
+                    newest = {
+                        "id": 20,
+                        "run_number": 2,
+                        "run_attempt": 1,
+                        "head_sha": "sha-new",
+                        "event": "pull_request",
+                        "status": "in_progress",
+                        "conclusion": None,
+                    }
+                else:
+                    newest = {
+                        "id": 20,
+                        "run_number": 2,
+                        "run_attempt": 1,
+                        "head_sha": "sha-new",
+                        "event": "pull_request",
+                        "status": "completed",
+                        "conclusion": "success",
+                    }
+                return {"workflow_runs": [newest, old_failed]}
+            if "/actions/runs/20/jobs" in url:
+                return {
+                    "jobs": [
+                        {"name": "What has to run", "status": "completed", "conclusion": "success"},
+                        {"name": "Python 3.11, part 1/3", "status": "completed", "conclusion": "skipped"},
+                    ]
+                }
+            raise AssertionError(f"unexpected request: {url}")
+
+        with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
+            ok, message = all_passed.check_pr(
+                "owner/repo", 7, "sha-new", poll_interval=5.0, sleep=slept.append
+            )
+
+        self.assertTrue(ok, message)
+        self.assertEqual(polls["runs"], 2)
+        self.assertEqual(slept, [5.0])
+
 
 if __name__ == "__main__":
     unittest.main()
