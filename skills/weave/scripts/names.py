@@ -653,7 +653,7 @@ class Offer:
     def question(self) -> str:
         """Of the row that fits the second run best."""
         have = {*re.findall(r"[\w-]+", self._second()[1])}
-        return max((r for r in TABLE if r.question and {*r.old.split()} <= have), key=lambda r: len(r.old.split()), default=Row("", "", "", "")).question
+        return max((r for r in TABLE if r.question and ({*r.old.split()} <= have or r.words and {*r.words.split()} <= have)), key=lambda r: len(r.old.split()), default=Row("", "", "", "")).question
 
     def finish(self) -> str:
         """Print what was kept back, and return the question to ask, or "". With a question, the second run isn't named."""

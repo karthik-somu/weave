@@ -146,7 +146,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(A.share_of("claude-code"), (14.0, True))
 
     def test_spent_reserve_and_a_passed_reset(self):
-        self.assertIn("5-hour Allowance is at 96%", A.spent(self.reading(96, 10), NOW)[0])
+        self.assertIn("5-hour plan limit is at 96%", A.spent(self.reading(96, 10), NOW)[0])
         self.assertEqual(A.spent(self.reading(100, 10, reset=NOW - 1), NOW), ("", 0))
         self.assertIn("20% is kept for you", A.spent(self.reading(10, 80), NOW, reserve=20)[0])
         self.assertEqual(A.spent(self.reading(10, 79), NOW, reserve=20), ("", 0))
@@ -174,7 +174,7 @@ class SkeinTests(LoomTestCase):
         out = self.loom("skein")
         self.assertIn("claude-code: 5-hour 53% used", out)
         self.assertIn("claude-code: weekly 7% used", out)
-        self.assertRegex(out, r"grok: not known: .*isn.t used unattended")
+        self.assertRegex(out, r"grok: not known: .*isn.t used with nobody there")
 
 
 if __name__ == "__main__":

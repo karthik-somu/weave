@@ -64,7 +64,7 @@ def build(state: dict, facts: dict) -> str:
     mine, who = state.get("tasks") or [], {"you": "You", "both": "You and an agent", "agent": "Agents"}
     out += ["## Task list", ""]
     out += _table(["Whose", "What", "Now", "How"], [[who[r["owner"]], f"{r['id']}: {r['text']}", " · ".join(filter(None, [
-        r["now"], "added by an agent" if r.get("by") == "agent" else ""])), f"`{r['do']}`" if r["do"].startswith("loom ") else r["do"]] for r in mine]) if mine else ["Nothing to do."]
+        r["now"], "added by an agent" if r.get("by") == "agent" else ""])), f"`{r['do']}`" if r["do"].startswith(("loom ", "weave ")) else r["do"]] for r in mine]) if mine else ["Nothing to do."]
     if state.get("workspace") and "repo_tasks" in state:
         out += ["", "Each repo of this group of repos has its own list; `weave tasks` here shows them together."]
     out.append("")

@@ -268,7 +268,7 @@ def untrusted(name: str, exe: str = "", variables: bool = False) -> str:
     """Why an app isn't trusted here with a project whose switch is on, or ''. `variables`: some are on its list."""
     if why := cannot(name):
         return why
-    t, again = trials().get(name), "→ loom selvage --try"
+    t, again = trials().get(name), "→ weave settings secrets try"
     if not t or t.get("system") != system.NAME:
         return f"{title(name)} wasn't tried with a made-up secret on this computer yet {again}"
     if not t.get("ok"):
@@ -296,12 +296,12 @@ def why_not(name: str, folders: list[Path], exe: str = "", how: str = "") -> str
         d = of(f)
         if not d or not d.get("on"):
             if readable(f):
-                return "this project has secret files that agents can read → loom selvage --on, in your own terminal"
+                return "this project has secret files that agents can read → weave settings secrets on, in your own terminal"
             continue
         if not d["files"] and not d.get("vars"):
             continue
         if new := missing(d):
-            return f"{', '.join(new[:3])} looks secret and isn't on the project's list → loom selvage --on, in your own terminal"
+            return f"{', '.join(new[:3])} looks secret and isn't on the project's list → weave settings secrets on, in your own terminal"
         if why := untrusted(name, exe, bool(d.get("vars"))) or how:
             return f"this project has secrets, and {why}"
         # what an app reads in the main checkout counts in a worktree too
@@ -318,7 +318,7 @@ def kept(folder: Path) -> str:
 def loose(name: str, exe: str = "") -> str:
     """Why a Session that the user opens, or watches in another app, isn't held as one that weave starts in the background, or ''."""
     if name == "codex":
-        return "Codex holds only the Sessions that weave starts in the background, unless you add weave's profile to it (`loom selvage --print codex`)"
+        return "Codex holds only the Sessions that weave starts in the background, unless you add weave's profile to it (`weave settings secrets print codex`)"
     if name == "antigravity":
         return "Antigravity's Auto mode can run a command outside its sandbox, and its desktop app has rules of its own"
     own = (trials().get(name) or {}).get("own")
@@ -332,5 +332,5 @@ def warning(name: str, folders: list[Path], exe: str = "") -> str:
     held = [d for f in folders if (d := on(f)) and d["files"] + d.get("vars", [])]
     why = why_not(name, folders, exe) or (loose(name, exe) if held else "")
     if not why and any(blocks.state(d).get(name, "part") != "on" for d in held):
-        why = f"weave's settings for {title(name)} are missing here, or part of them → loom selvage --on"
+        why = f"weave's settings for {title(name)} are missing here, or part of them → weave settings secrets on"
     return f"agents may read this project's secrets: {why}" if why else ""

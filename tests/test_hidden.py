@@ -106,7 +106,7 @@ class WhyNotTests(Case):
 
     def test_a_project_with_secrets_waits_for_the_switch(self):
         self.put(".env")
-        self.assertIn("loom selvage --on", HI.why_not("claude-code", [self.root]))
+        self.assertIn("weave settings secrets on", HI.why_not("claude-code", [self.root]))
         with mock.patch.object(HI, "BEFORE_ON", False):
             HI.forget()
             self.assertEqual(HI.why_not("claude-code", [self.root]), "")
@@ -114,7 +114,7 @@ class WhyNotTests(Case):
     def test_an_app_counts_only_after_its_trial_here_and_on_this_version(self):
         self.put(".env")
         self.approve()
-        self.assertIn("loom selvage --try", HI.why_not("claude-code", [self.root]))
+        self.assertIn("weave settings secrets try", HI.why_not("claude-code", [self.root]))
         self.passed()
         self.assertEqual(HI.why_not("claude-code", [self.root]), "")
         with mock.patch.object(HI, "version_of", lambda n, exe="": "1.1"):

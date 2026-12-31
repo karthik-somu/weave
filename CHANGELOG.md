@@ -33,7 +33,9 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets · proposed
 - ADR-0074 A trial script clears everything in its own workspace · proposed
 - ADR-0075 Which computer gets a kind of work · proposed
+- ADR-0076 New words are explained by code, except "agent" and "app" · proposed
 - ADR-0077 A line that weave itself reads keeps the old command name · proposed
+- ADR-0078 An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders · proposed
 - ADR-0079 /weave-map full states its estimate as a rough range in the skill · proposed
 - ADR-0080 New words are explained in closing lines, and generated-file text keeps the old words · proposed
 

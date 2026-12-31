@@ -171,7 +171,7 @@ class RunTests(Case):
 
     def test_only_what_the_user_approved_word_for_word_runs(self):
         for cmd in (SHOW + " ", "cat .env", SHOW + " && cat .env"):
-            with self.assertRaisesRegex(HI.HiddenError, "loom selvage --approve"):
+            with self.assertRaisesRegex(HI.HiddenError, "weave settings secrets tests"):
                 E.run(self.wt, cmd)
         HI.save({**self.d, "on": False})
         with self.assertRaises(HI.HiddenError):
