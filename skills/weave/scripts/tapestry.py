@@ -11,6 +11,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import features_view
 import textio as T
 
 PAGE = r"""<!doctype html>
@@ -181,7 +182,11 @@ const TABS = {
   start() { return S.welcome ? `<div class="card welcome">${S.welcome}</div>` : `<div class="card">Run <code>loom welcome</code> to build the Start here page.</div>`; },
   tasks() { return taskCard(S.tasks || [], (S.repo_tasks || []).length ? "The Hub's own" : "Task list") + (S.repo_tasks || []).map(r => taskCard(r.tasks, r.name)).join("")
     + `<p class="muted">Only you close a task of yours, in a terminal of your own. An agent's closes when its Ticket is merged. <code>/weave tasks</code> goes through yours and the shared ones to see what an agent could do.</p>`; },
-  map() { return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : ""); },
+  map() {
+    const fv = S.features_view;
+    if (LENS === "features" && fv && fv.has_features) return featuresView();
+    return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : "");
+  },
   deploy() { return deployView(); },
   flows() { return flowsView(); },
   roadmap() {
@@ -437,9 +442,14 @@ function show() {
     + (S.warped ? ` · Token mode: ${S.token_mode || "low"}` : "");
   document.getElementById('tabs').innerHTML = Object.keys(TABS).filter(TAB_ON).map(k =>
     `<a href="#${k}" class="${k===TAB?"on":""}">${k === "map" ? "Weave map" : k === "deploy" ? "Deployment" : k === "start" ? "Start here" : k[0].toUpperCase()+k.slice(1)}</a>`).join("");
+  if (LENS === null) LENS = (S.features_view && S.features_view.has_features) ? "features" : "deps";
   const y = window.scrollY;
   document.getElementById('view').innerHTML = pausedBanner() + TABS[TAB]() + (TAB === "roadmap" ? runtimePanel() : "");
-  if (TAB === "map") { if (S.map && S.lenses && VIZ_OK) drawLens(); else wireMap(); }
+  if (TAB === "map") {
+    if (LENS === "features" && S.features_view && S.features_view.has_features) drawFeatures();
+    else if (S.map && S.lenses && VIZ_OK) drawLens();
+    else wireMap();
+  }
   if (TAB === "map" && SEL) drawInside();
   if (TAB === "deploy") drawDeploy();
   const el = TAB === "start" && SEC ? document.getElementById(SEC) : null;
@@ -449,7 +459,7 @@ window.addEventListener('hashchange', () => { const [h, sec] = location.hash.sli
   if (h in TABS) { TAB = h; SEC = h === "start" ? (sec || "") : ""; show(); } });
 
 /* ---------- Lenses: one map, drawn by the vendored Graphviz (ADR-0012) ---------- */
-let VIZ = null, VIZ_OK = typeof Viz !== "undefined", LENS = "deps";
+let VIZ = null, VIZ_OK = typeof Viz !== "undefined", LENS = null;
 const SVG_CACHE = {};
 async function vizSVG(dot) {
   if (SVG_CACHE[dot]) return SVG_CACHE[dot].cloneNode(true);
@@ -465,11 +475,11 @@ function workNote() {
     <b style="color:var(--s-rework)">Thick red</b> is the critical path, the longest chain of unfinished work (${w.critical.length ? w.critical.map(esc).join(" → ") : "none"}).
     Dashed lines are still waiting; dotted lines are done. ${w.ready.length ? `Can start now: ${w.ready.map(esc).join(", ")}.` : ""}`;
 }
-const LENSES = {deps: ["Dependencies", "What uses what: Components, the Outside services they talk to, and how they connect."],
+const LENSES = {features: ["Features", "How the Features relate: what builds on what, and what shares code. Click a Feature to open its page and mark its parts of the code."],
+  deps: ["Dependencies", "What uses what: Components, the Outside services they talk to, and how they connect."],
   together: ["Changes together", "Files that usually change in the same commit, from git history. These links can exist even when no code imports the other."],
   impact: ["Impact", "Click a Component to see everything a change to it can reach, and why each one is listed."],
-  runs: ["Runs on", "Where each Component runs: the tags under it name its Nodes, from the Deployment and Runs on tables. Pick an environment to dim the Components not deployed there; click a tag to select its Node."],
-  features: ["Features", "Pick a Feature: the Components it uses light up, and its page opens."]};
+  runs: ["Runs on", "Where each Component runs: the tags under it name its Nodes, from the Deployment and Runs on tables. Pick an environment to dim the Components not deployed there; click a tag to select its Node."]};
 const shapeKey = (d, w = 26, h = 16) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${d}</svg>`;
 /* Shape shows Type (ADR-0020); colour still means state. Used by every legend and by the Graph's Tickets. */
 const TYPE_WORD = {code: "code", infra: "infra: deploys or runs things", data: "data: schema and migrations", doc: "doc: documents", area: "area: Decisions and their output"};
@@ -527,6 +537,18 @@ const FEATS = () => { const fs = S.features.filter(f => f.page && !f.page.joined
   return fs.filter(f => f.slug !== "upkeep").concat(fs.find(f => f.slug === "upkeep") || {slug: "upkeep", page: {title: "Upkeep: work that belongs to no other Feature, such as updates and clean-up", components: [], confirmed: true, now: "", ideas: [], changes: []}}); };
 const featureNow = () => FEATS().find(f => f.slug === FEAT);
 const wlink = u => /^https:\/\//.test(u || "") ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\/[^/]+\//, ""))}</a>` : "";
+function featuresView() {
+  const fv = S.features_view || {features: [], edges: [], dot: ""};
+  const switcher = `<div class="lenses"><button data-lens="features" class="on">Features</button>${S.map ? `<button data-lens="deps">Parts of the code</button>` : ""}</div>`;
+  return `<div class="card">${switcher}<p class="muted" style="margin:4px 0 8px">${LENSES.features[1]}</p>
+    <div class="mapwrap vizwrap featwrap" id="featwrap"><p class="muted">Drawing…</p></div></div>${featurePage()}`;
+}
+async function drawFeatures() {
+  document.querySelectorAll('.lenses button[data-lens]').forEach(b => b.onclick = () => { LENS = b.dataset.lens; show(); });
+  const wrap = document.getElementById('featwrap'), fv = S.features_view;
+  if (!wrap || !fv || !fv.dot || !VIZ_OK) return;
+  try { const svg = await vizSVG(fv.dot); if (document.body.contains(wrap)) wrap.replaceChildren(svg); } catch (e) {}
+}
 function featureHead() {
   return `<div class="lenses feats">${FEATS().map(f => `<button data-feat="${esc(f.slug)}" title="${esc(f.page.title)}" class="${f.slug === FEAT ? "on" : ""}">${esc(f.slug)}</button>`).join("")}</div>`;
 }
@@ -1089,9 +1111,10 @@ def render_shell(viz: bool = True) -> str:
 
 def render_state(state: dict) -> str:
     """state.js: one call to weaveState(...). `version` ignores the timestamp, so idle rebuilds announce nothing."""
-    body = {k: v for k, v in state.items() if k not in ("generated", "dashboard")}
+    full = dict(state, features_view=features_view.build(state))
+    body = {k: v for k, v in full.items() if k not in ("generated", "dashboard")}
     version = hashlib.sha1(json.dumps(body, sort_keys=True).encode()).hexdigest()[:12]
-    data = json.dumps(dict(state, version=version)).replace("</", "<\\/")
+    data = json.dumps(dict(full, version=version)).replace("</", "<\\/")
     return f"weaveState({data});\n"
 
 
