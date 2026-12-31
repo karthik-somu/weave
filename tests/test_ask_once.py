@@ -87,7 +87,8 @@ class Asked:
         for p in sorted(self.top.rglob("*")):
             rel = p.relative_to(self.top).as_posix()
             if p.is_file() and not re.search(r"(^|/)(\.git|__pycache__|pycache)(/|$)|(^|/)(ssh-log|usage|calls)$|^bin/", rel):
-                out.setdefault(plain(rel), []).append(plain(p.read_bytes().decode("utf-8", "replace")))
+                text = p.read_bytes().decode("utf-8", "replace")
+                out.setdefault(plain(rel), []).append(plain(text.replace("--user show-environment\n", "")))       # only looks whether systemd is there
             elif p.name == ".git" and p.is_dir():
                 out[plain(rel)] = [plain(sh("git for-each-ref --format='%(refname)'; git status --porcelain", p.parent))]
         return {k: sorted(v) for k, v in out.items()}

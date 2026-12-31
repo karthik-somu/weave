@@ -60,6 +60,30 @@ generated: weave
 | 0049-what-the-cost-estimate-of-a-ticket-or-feature-is.md | What the cost estimate of a Ticket or Feature is, since weave records none | human | proposed |
 | 0050-a-command-has-one-plain-name-turned-into-its-old.md | A command has one plain name, turned into its old one before any guard looks | human | proposed |
 | 0051-one-question-at-a-terminal-stands-for-the-second-run.md | One question at a terminal stands for the second run | human | proposed |
+| 0052-what-weave-made-for-a-test-is-listed-before-it.md | What weave made for a test is listed before it is made, and only the list decides what goes | human | proposed |
+| 0053-weave-settings-changes-a-guarded-switch-only-through-its-own.md | `weave settings` changes a guarded switch only through its own command | human | proposed |
+| 0054-weave-settings-changes-a-guarded-switch-behind-the-same-guard.md | `weave settings` changes a guarded switch behind the same guard as before | human | proposed |
+| 0055-a-telegram-message-carries-the-ticket-s-title-as-approved.md | A Telegram message carries the Ticket's title as approved, and no other project text | human | proposed |
+| 0056-a-backup-is-a-folder-of-contents-under-their-fingerprints.md | A backup is a folder of contents under their fingerprints, and gets its name only when it is whole | human | proposed |
+| 0057-a-backup-on-another-computer-is-made-here-first-and.md | A backup on another computer is made here first, and checked there by backup.py's own code | human | proposed |
+| 0058-backup-schedule-state-lives-under-weave-backup-and-renewed-check.md | Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar | human | proposed |
+| 0059-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, not their dates | human | proposed |
+| 0060-a-restored-copy-keeps-its-worktrees-inside-its-own-folder.md | A restored copy keeps its worktrees inside its own folder | human | proposed |
+| 0061-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, also for ones made by hand | human | proposed |
+| 0062-backup-schedule-state-lives-under-weave-backup-with-sidecar-files.md | Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup | human | proposed |
+| 0063-backup-schedule-state-lives-under-weave-backup-and-a-backup.md | Backup schedule state lives under ~/.weave/backup, and a backup's sidecar files stand in when it can't be saved | human | proposed |
+| 0064-a-restore-runs-no-git-hooks-and-refuses-a-link.md | A restore runs no git hooks and refuses a link that leads into .git | human | proposed |
+| 0065-every-repo-of-a-restored-copy-keeps-its-worktrees-inside.md | Every repo of a restored copy keeps its worktrees inside the copy | human | proposed |
+| 0066-a-restore-writes-links-last-and-checks-them-on-the.md | A restore writes links last and checks them on the disk | human | proposed |
+| 0067-a-model-suggestion-is-carried-out-with-weave-settings-model.md | A model suggestion is carried out with `weave settings model AGENT OLD NEW` | human | proposed |
+| 0068-weave-suggests-only-a-model-of-the-same-agent.md | weave suggests only a model of the same agent | human | proposed |
+| 0069-a-feature-s-cost-or-estimate-is-unknown-when-any.md | A Feature's cost or estimate is unknown when any of its finished Tickets lacks it | human | proposed |
+| 0070-the-installer-puts-weave-and-loom-in-local-bin-and.md | The installer puts `weave` and `loom` in ~/.local/bin, and only takes away programs that carry its own mark | human | proposed |
+| 0071-the-telegram-token-goes-to-the-system-s-password-store.md | The Telegram token goes to the system's password store or a private file, and only straight to Telegram | human | proposed |
+| 0072-an-install-still-succeeds-when-weave-and-loom-can-t.md | An install still succeeds when `weave` and `loom` can't be written | human | proposed |
+| 0073-the-dashboard-s-settings-tab-is-built-by-python-into.md | The dashboard's Settings tab is built by Python into state.js and cleaned of secrets | human | proposed |
+| 0074-a-trial-script-clears-everything-in-its-own-workspace.md | A trial script clears everything in its own workspace | human | proposed |
+| 0075-which-computer-gets-a-kind-of-work.md | Which computer gets a kind of work | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -115,3 +139,27 @@ generated: weave
 - ADR-0049 What the cost estimate of a Ticket or Feature is, since weave records none (proposed)
 - ADR-0050 A command has one plain name, turned into its old one before any guard looks (proposed)
 - ADR-0051 One question at a terminal stands for the second run (proposed)
+- ADR-0052 What weave made for a test is listed before it is made, and only the list decides what goes (proposed)
+- ADR-0053 `weave settings` changes a guarded switch only through its own command (proposed)
+- ADR-0054 `weave settings` changes a guarded switch behind the same guard as before (proposed)
+- ADR-0055 A Telegram message carries the Ticket's title as approved, and no other project text (proposed)
+- ADR-0056 A backup is a folder of contents under their fingerprints, and gets its name only when it is whole (proposed)
+- ADR-0057 A backup on another computer is made here first, and checked there by backup.py's own code (proposed)
+- ADR-0058 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar (proposed)
+- ADR-0059 Which backups are the newest seven follows the order they were made, not their dates (proposed)
+- ADR-0060 A restored copy keeps its worktrees inside its own folder (proposed)
+- ADR-0061 Which backups are the newest seven follows the order they were made, also for ones made by hand (proposed)
+- ADR-0062 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup (proposed)
+- ADR-0063 Backup schedule state lives under ~/.weave/backup, and a backup's sidecar files stand in when it can't be saved (proposed)
+- ADR-0064 A restore runs no git hooks and refuses a link that leads into .git (proposed)
+- ADR-0065 Every repo of a restored copy keeps its worktrees inside the copy (proposed)
+- ADR-0066 A restore writes links last and checks them on the disk (proposed)
+- ADR-0067 A model suggestion is carried out with `weave settings model AGENT OLD NEW` (proposed)
+- ADR-0068 weave suggests only a model of the same agent (proposed)
+- ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it (proposed)
+- ADR-0070 The installer puts `weave` and `loom` in ~/.local/bin, and only takes away programs that carry its own mark (proposed)
+- ADR-0071 The Telegram token goes to the system's password store or a private file, and only straight to Telegram (proposed)
+- ADR-0072 An install still succeeds when `weave` and `loom` can't be written (proposed)
+- ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets (proposed)
+- ADR-0074 A trial script clears everything in its own workspace (proposed)
+- ADR-0075 Which computer gets a kind of work (proposed)
