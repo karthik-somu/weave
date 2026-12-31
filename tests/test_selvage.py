@@ -15,6 +15,7 @@ from unittest import mock
 from quick import isolated_path, fake_bin, sh, system
 from test_hidden import FAKE, Case as Base
 
+import allowance as AL  # noqa: E402
 import blocks as BL  # noqa: E402
 import creel  # noqa: E402
 import errand as E  # noqa: E402
@@ -232,11 +233,14 @@ class SwitchTests(Case):
         self.assertEqual(HI.of(self.root)["commands"], [SUITE])
 
     def test_the_state_names_what_is_not_held(self):
-        self.assertIn("agents can read them", self.selvage())
+        out = self.selvage()
+        self.assertIn(f"agents ({AL.PLAIN['agent']}) can read them", out)
+        self.assertEqual([out.count(AL.PLAIN[w]) for w in ("agent", "app")], [1, 1], out)
         self.selvage("--on", "--yes")
         self.tried()
         self.tried("codex", ok=False, what={"shell": "read"})
         out = self.selvage()
+        self.assertEqual([out.count(AL.PLAIN[w]) for w in ("agent", "app")], [1, 1], out)
         self.assertIn("Claude Code can't" if system.WINDOWS else "Claude Code: its agent couldn't read a made-up secret here, with version 9.9.9", out)
         self.assertIn("an agent in Codex read a made-up secret", out)
         self.assertIn("Antigravity wasn't tried", out)
@@ -274,7 +278,7 @@ class LoomTests(Case):
         with mock.patch.multiple(E.hubs, session_var=lambda: None, harness_pid=lambda: None):
             rc, out, _ = self.loom.sh("echo hi > ran.txt", self.wt)
             self.assertEqual(rc, E.FAILED)
-            self.assertIn("loom selvage --approve", out)
+            self.assertIn("weave settings secrets tests", out)
             self.assertFalse((self.wt / "ran.txt").exists())
             self.assertEqual(self.loom.sh("echo ok > made.txt", self.wt, setup=True)[0], 0)      # setup is approved with the switch
             HI.save({**HI.of(self.root), "on": False})

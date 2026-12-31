@@ -82,9 +82,9 @@ def allowed(repo) -> bool:
 def switch(loom, api, on: bool) -> None:
     """Only the user, in their own terminal. A yes that came through a Session doesn't count (ADR-0040)."""
     if on:
-        spool.need_terminal("loom bind --base-merge on")
+        spool.need_terminal("weave settings merging on")
         if hubs.session_var():
-            raise api.LoomError("`loom bind --base-merge on` is for you to run in your own terminal, not for an agent. Nothing was done")
+            raise api.LoomError("`weave settings merging on` is for you to run in your own terminal, not for an agent. Nothing was done")
     d = switched()
     for r in loom.repos() if loom.ws and not loom.split else [workspace.hub(loom.root)]:
         base, key = loom.base_of(r), str(r.path.resolve())

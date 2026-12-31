@@ -84,6 +84,7 @@ generated: weave
 | 0073-the-dashboard-s-settings-tab-is-built-by-python-into.md | The dashboard's Settings tab is built by Python into state.js and cleaned of secrets | human | proposed |
 | 0074-a-trial-script-clears-everything-in-its-own-workspace.md | A trial script clears everything in its own workspace | human | proposed |
 | 0075-which-computer-gets-a-kind-of-work.md | Which computer gets a kind of work | human | proposed |
+| 0076-new-words-are-explained-by-code-except-agent-and-app.md | New words are explained by code, except "agent" and "app" | human | proposed |
 | 0077-a-line-that-weave-itself-reads-keeps-the-old-command.md | A line that weave itself reads keeps the old command name | human | proposed |
 | 0079-weave-map-full-states-its-estimate-as-a-rough-range.md | /weave-map full states its estimate as a rough range in the skill | human | proposed |
 
@@ -165,5 +166,6 @@ generated: weave
 - ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets (proposed)
 - ADR-0074 A trial script clears everything in its own workspace (proposed)
 - ADR-0075 Which computer gets a kind of work (proposed)
+- ADR-0076 New words are explained by code, except "agent" and "app" (proposed)
 - ADR-0077 A line that weave itself reads keeps the old command name (proposed)
 - ADR-0079 /weave-map full states its estimate as a rough range in the skill (proposed)

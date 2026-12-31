@@ -17,6 +17,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -26,6 +27,16 @@ import system
 import textio as T
 import workspace
 
+# the new words of v0.34 (section 5 of its proposal), each with what stands beside it where it comes up first
+PLAIN = {
+    "autorun": "weave works through approved work with nobody there",
+    "plan limit": "what is left of your subscription until it resets",
+    "agent": "the AI that does the work, such as Claude Code, Codex or Antigravity",
+    "app": "the window you see agents work in, such as T3 Code, Orca or herdr",
+    "group of repos": "one folder over several git repos that belong together",
+    "waiting for your review": "merged into the Feature branch already, and you can still reject it",
+    "waiting for your answer": "stopped at a question only you can answer; the rest goes on",
+}
 HOUR = 3600
 READ_TIMEOUT = 60
 SHORT = 24 * 60          # minutes: a window up to a day long caps how fast the long one can be used
@@ -295,7 +306,7 @@ def spent(r: Reading, now: float, model: str = "", reserve: float = 0) -> tuple[
         if w.resets and w.resets <= now:
             continue
         if w.used >= 100 - max(reserve, ROOM if w.short else 1):
-            return f"its {w.name} Allowance is at {w.used:g}%" + (f", and {reserve:g}% is kept for you" if reserve else ""), w.resets
+            return f"its {w.name} plan limit is at {w.used:g}%" + (f", and {reserve:g}% is kept for you" if reserve else ""), w.resets
     return ("it says its limit is reached", 0) if r.refused else ("", 0)
 
 
@@ -322,6 +333,51 @@ def latest_start(r: Reading, share: float | None, now: float, margin: float = 3,
     else:                      # nothing caps how fast it can be used: its last day is enough
         hours = 24
     return long.resets - (hours + margin) * HOUR
+
+
+# ---------------------------------------------------------------- the words of an answer
+
+def explain(text: str, said: set[str]) -> str:
+    """`text` with the explanation beside each word of `PLAIN` that no earlier part of the answer had, which `said` collects,
+    and without an explanation that an earlier part had.
+    A word in a command, such as `weave autorun`, is left as it is. So are "agent" and "app": a Ticket's title may mean
+    something else by them, so weave's own texts write their explanations out."""
+    for word, why in PLAIN.items():
+        if word in said:
+            text = text.replace(f" ({why})", "")
+        elif why in text:
+            said.add(word)
+        if word in said or word in ("agent", "app"):
+            continue
+        for m in re.finditer(rf"(?<!weave )(?<![\w/-]){word}s?\b(?![\w/-])", text):
+            if text.count("`", 0, m.start()) % 2 == 0:
+                said.add(word)
+                text = f"{text[:m.end()]} ({why}){text[m.end():]}"
+                break
+    return text
+
+
+def explained(lines: list[str]) -> list[str]:
+    """The lines of one answer, each new word explained where it comes up first."""
+    said: set[str] = set()
+    return [explain(x, said) for x in lines]
+
+
+@contextlib.contextmanager
+def explaining():
+    """The same for an answer that is printed bit by bit."""
+    out, said = sys.stdout, set()
+
+    class Out:
+        def __getattr__(self, name: str):
+            return getattr(out, name)
+
+        def write(self, text: str) -> int:
+            out.write(explain(text, said))
+            return len(text)
+
+    with contextlib.redirect_stdout(Out()):
+        yield
 
 
 # ---------------------------------------------------------------- how much of the week one short window uses, measured
@@ -406,7 +462,7 @@ def clock(at: float) -> str:
 
 def describe(r: Reading, now: float) -> list[str]:
     if r.error:
-        return [f"{r.harness}: not known: {r.error}. So it isn't used unattended"]
+        return [f"{r.harness}: not known: {r.error}. So it isn't used with nobody there"]
     out = [f"{r.harness}: {w.name} {w.used:g}% used" + (f", resets {clock(w.resets)}" if w.resets else "") for w in sorted(r.windows, key=lambda w: w.minutes)]
     share, measured = share_of(r.harness)
     if share and r.quick() and r.long():

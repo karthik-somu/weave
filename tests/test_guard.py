@@ -13,7 +13,8 @@ from unittest import mock
 
 from quick import RUN_LOOM, home
 
-import guard as G  # noqa: E402  (quick put the scripts folder on sys.path)
+import allowance as AL  # noqa: E402  (quick put the scripts folder on sys.path)
+import guard as G  # noqa: E402
 
 FAKE = "sk-made-up-0000"
 
@@ -153,7 +154,7 @@ class FoundTests(Case):
     def test_a_stray_key_counts_only_without_the_lock(self):
         env = {"ANTHROPIC_API_KEY": FAKE}
         self.assertEqual(G.found("claude-code", (), env), ["ANTHROPIC_API_KEY in the environment"])
-        self.assertIn("loom guard --on", G.why_not("claude-code", (), env))
+        self.assertIn("weave settings spending on", G.why_not("claude-code", (), env))
         self.assertNotIn(FAKE, G.why_not("claude-code", (), env))
         self.assertEqual(G.why_not("claude-code", (), {}), "")
         G.lock(True)
@@ -218,7 +219,7 @@ class RouteTests(Case):
             d = G.summary(["claude-code", "opencode"])
         self.assertNotIn("/home", json.dumps(d))
         line = G.there("box", d)
-        for x in ("the lock is off", "paid use off", "found for claude-code", "can't check opencode", "on box: loom guard --on"):
+        for x in ("the lock is off", "paid use off", "found for claude-code", "can't check opencode", "on box: weave settings spending on"):
             self.assertIn(x, line)
 
 
@@ -258,12 +259,19 @@ class CommandTests(Case):
     def loom(self, *args, env=None, cwd=None):
         return subprocess.run([sys.executable, str(RUN_LOOM), "guard", *args], cwd=cwd or self.tmp, env={**os.environ, **(env or {})}, capture_output=True, encoding="utf-8")
 
+    def test_the_state_of_the_lock_explains_what_an_app_is(self):
+        for state in (None, "on"):
+            if state:
+                G.lock(True)
+            out = "\n".join(G.lines(["claude-code"], {}))
+            self.assertEqual(out.count(AL.PLAIN["app"]), 1, out)
+
     def test_nothing_changes_before_a_yes(self):
         text = self.write({"theme": "dark"})
         r = self.loom("--on")
         self.assertEqual((r.returncode, self.file.read_text()), (0, text), r.stderr)
         self.assertIn("env.ANTHROPIC_API_KEY: not there", r.stdout)
-        self.assertIn("--on --yes", r.stdout)
+        self.assertIn("spending on --yes", r.stdout)
         self.assertIn("The lock is on", self.loom("--on", "--yes").stdout)
         self.assertIn("nothing to change", self.loom("--on").stdout)
         self.loom("--off", "--yes")

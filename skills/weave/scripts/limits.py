@@ -148,7 +148,7 @@ def full(who: str, here: int) -> str:
     if here + others < cap:
         return ""
     return (f"this computer's limit ({cap} Session{'' if cap == 1 else 's'} at once"
-            + (f", {others} of them in other projects" if others else "") + "; `loom limits`)")
+            + (f", {others} of them in other projects" if others else "") + "; `weave settings limits`)")
 
 
 def _holder_path() -> Path:
@@ -240,6 +240,6 @@ def command(a) -> None:
         elif re.fullmatch(r"\d+", raw) and int(raw) >= 1:
             set_sessions(int(raw))
         else:
-            raise LimitsError(f"--sessions takes a whole number (1 or more) or auto, not {a.sessions!r}")
+            raise LimitsError(f"`weave settings limits sessions` takes a whole number (1 or more) or auto, not {a.sessions!r}")
     for line in describe():
         print(line)
