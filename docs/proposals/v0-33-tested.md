@@ -24,6 +24,18 @@ Tried on 2026-12-31 on small throwaway projects: a Mac, a Windows 11 PC, and Ubu
 - `loom lend --suggest` left the Change under way on the Mac, gave a free one to Windows by its processors, memory and free Sessions, and left out the copy that was already building.
 - A Change was taken back early. What was committed there afterwards arrived on a branch of its own.
 
+## Copies of a project whose secrets are hidden
+
+The settings that `loom selvage --on` puts into Claude Code were in place on the Mac, with a made-up `.env`.
+
+| Tried | Result |
+|---|---|
+| Making and refreshing a Test copy on Ubuntu and on Windows, with a `.env` that can't be read | works; `.env` stays behind, and both now say so |
+| Switch Mac → Windows | the settings stay behind and the user's own rule goes along; a Claude Code Session starts there. With the Mac's settings it refuses to start |
+| Switch back to the Mac, with settings of their own on both | each computer keeps its own; on the Mac they are as before |
+| Lending to a Test copy in which a `.env` was put by hand | refused, with the reason |
+| An Unattended run there, with a lent Change | doesn't start, and says that agents could read `.env` |
+
 ## Limits
 
 The whole automatic test suite ran on Ubuntu, and once more with weave believing that the computer suits only one Session, as on a very small one.
@@ -33,5 +45,5 @@ The whole automatic test suite ran on Ubuntu, and once more with weave believing
 - A switch straight between Windows and Ubuntu, and one started from a Test copy on the PC. The Mac was one side each time.
 - A project with Docker volumes. A switch leaves them and names them as missing.
 - An Unattended run in a copy that holds a lent Change, and `--auto on` over a night. Both have automatic tests only.
-- A Move or a switch of a project whose secrets are hidden with `loom selvage --on`. That the settings stay behind, and that an agent which can't read a secret can still copy and lend, has automatic tests only.
+- `loom selvage --on` itself, and its timer, around a switch: the trial above put the same settings in directly. A Move of such a project to another computer has automatic tests only.
 - A Hub on three computers. Hubs have automatic tests, with a Change of one repo lent and brought back.
