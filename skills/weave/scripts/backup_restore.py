@@ -518,31 +518,20 @@ def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
     repo_dir.parent.mkdir(parents=True, exist_ok=True)
     existed = repo_dir.exists()
 
+    primary = "origin" if "origin" in remotes else next(iter(remotes), "")
     cloned = False
     if fetch and remotes:
-        primary = "origin" if "origin" in remotes else next(iter(remotes))
-        res = _run_git(repo_dir.parent, "clone", "--quiet", "--no-checkout", "-o", primary, "--", remotes[primary], str(repo_dir))
-        if res.returncode == 0:
-            cloned = True
-            for name, url in remotes.items():
-                if name != primary:
-                    _run_git(repo_dir, "remote", "add", "--", name, url)
-                    if _run_git(repo_dir, "fetch", "--quiet", "--", name).returncode != 0:
-                        missing.append(f"commits only on remote '{name}' ({url})")
-            F.pushing(str(repo_dir), False)
+        cloned = _run_git(repo_dir.parent, "clone", "--quiet", "--no-checkout", "-o", primary, "--", remotes[primary], str(repo_dir)).returncode == 0
+        if cloned:
             backed_up = {name for name, _, _ in r.get("refs") or []}
             for name in _git(repo_dir, "for-each-ref", "--format=%(refname)", "refs/heads/").splitlines():
                 if name not in backed_up:       # the clone's own branch for the remote's default
                     _git(repo_dir, "update-ref", "--no-deref", "-d", name)
-        else:
-            if existed:
-                for child in list(repo_dir.iterdir()):
-                    if child.is_dir() and not child.is_symlink():
-                        system.rmtree(child)
-                    else:
-                        child.unlink(missing_ok=True)
-            elif repo_dir.exists():
-                system.rmtree(repo_dir)
+        elif existed:
+            for child in list(repo_dir.iterdir()):
+                _clear(child)
+        elif repo_dir.exists():
+            system.rmtree(repo_dir)
 
     if not cloned:
         repo_dir.mkdir(parents=True, exist_ok=True)
@@ -550,15 +539,18 @@ def _restore_repo(src: Path, repo_dir: Path, r: dict, fetch: bool) -> list[str]:
         if objects != "sha1":
             init_args.append(f"--object-format={objects}")
         _git(repo_dir, *init_args)
-        for name, url in remotes.items():
-            _run_git(repo_dir, "remote", "add", "--", name, url)
-        F.pushing(str(repo_dir), False)
-        if remotes:
-            names_str = ", ".join(f"'{n}' ({u})" for n, u in remotes.items())
-            missing.append(
-                f"remote {names_str} couldn't be reached. Once it can, restore this backup again into a new folder: "
-                "this one can't be completed later"
-            )
+    others = [name for name in remotes if not cloned or name != primary]
+    for name in others:
+        _run_git(repo_dir, "remote", "add", "--", name, remotes[name])
+    F.pushing(str(repo_dir), False)
+    # one remote can have what another one can't give any more
+    lost = [n for n in others if not fetch or n == primary or _run_git(repo_dir, "fetch", "--quiet", "--", n).returncode]
+    if lost:
+        names_str = ", ".join(f"'{n}' ({remotes[n]})" for n in lost)
+        missing.append(
+            f"remote {names_str} couldn't be reached. Once it can, restore this backup again into a new folder: "
+            "this one can't be completed later"
+        )
 
     bundle_sha = r.get("bundle")
     if bundle_sha:

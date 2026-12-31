@@ -804,6 +804,25 @@ class BackupRestoreTests(LoomTestCase):
             self.assertNotIn("edited.bin", named[0])        # the main folder has its real content, from the backup
             self.assertIn("edited.bin", named[1])           # the worktree doesn't
 
+    def test_another_remote_when_the_first_is_gone(self):
+        self.pushed()
+        mirror = self.base / "mirror.git"
+        sh(f"git clone -q --bare {system.quote(self.origin)} {system.quote(mirror)} && git remote add mirror {system.quote(mirror)}"
+           f" && git fetch -q mirror && git remote add third {system.quote(self.base / 'never.git')}", self.repo)
+        self.commit("local.txt", "only-local\n")
+        bk = self.make_backup()
+        self.origin.rename(self.base / "gone.git")
+        res = self.restore_mod.restore(bk, self.base / "restored")
+        self.assertEqual(sh("git rev-parse main", res.folder), sh("git rev-parse main", self.repo))
+        self.assertEqual((res.folder / "local.txt").read_text(encoding="utf-8"), "only-local\n")
+        missing = "\n".join(res.missing)
+        self.assertIn("'origin'", missing)
+        self.assertIn("'third'", missing)
+        self.assertNotIn("'mirror'", missing)
+        self.assertNotIn("commit", missing)
+        for name in ("origin", "mirror", "third"):
+            self.assertEqual(sh(f"git config --get-all remote.{name}.pushurl", res.folder).strip(), F.NO_PUSH)
+
     def test_from_another_system(self):
         self.pushed()
         pushed_sha = sh("git rev-parse HEAD", self.repo).strip()
