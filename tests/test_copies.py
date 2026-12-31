@@ -106,5 +106,150 @@ class OldCopyTests(CopyCase):
         self.assertEqual(self.kind(self.repo), "")
 
 
+class TestCopyCase(CopyCase):
+    def setUp(self):
+        super().setUp()
+        sh("printf '.env\\nout/\\n' > .gitignore && git add . && git commit -qm i", self.repo)
+        (self.repo / ".env").write_text(f"API_KEY={SECRET}\n")
+        (self.repo / "out").mkdir()
+        (self.repo / "out/log.txt").write_text("built\n")
+        sh("echo edited >> README.md && echo new > new.txt", self.repo)
+        self.loom("spool", "--folder", "mini:~/tests")
+
+    @property
+    def test(self) -> Path:
+        return self.far / "tests/proj"
+
+    def make(self, *args, **kw):
+        return self.loom("spool", "--to", "mini", "--test", *args, "--go", **kw)
+
+    def copies(self) -> list[dict]:
+        return F.load(str(self.repo / ".orchestrator/copies.json")).get("copies", [])
+
+
+class MakeTests(TestCopyCase):
+    def test_an_agent_makes_one_without_secrets_and_work_here_goes_on(self):
+        plan = self.loom("spool", "--to", "mini", "--test")
+        self.assertIn("stays behind: .env", plan)
+        self.assertFalse(self.test.exists())
+        out = self.make()
+        self.assertIn("Test copy", out)
+        self.assertEqual((self.kind(self.repo), self.kind(self.test)), ("live", "test"))
+        # what git tracks, with uncommitted edits; ignored files stay behind
+        self.assertIn("edited", (self.test / "README.md").read_text())
+        self.assertTrue((self.test / "new.txt").exists())
+        self.assertFalse((self.test / ".env").exists())
+        self.assertFalse((self.test / "out").exists())
+        self.assertIn("**Secrets:** none", self.note(self.test))
+        # the Live copy goes on at once
+        self.assertTrue(self.pushes(self.repo))
+        self.loom("tie", "--reason", "x")
+        self.assertFalse(self.pushes(self.test))
+        self.assertIn("only in the Live copy", self.far_loom("tie", cwd=self.test, ok=False))
+        self.assertIn("mini", self.loom("spool", "--copies"))
+
+    def test_it_needs_a_folder_the_user_named(self):
+        self.assertIn("--folder", self.loom("spool", "--to", "other", "--test", ok=False))
+
+    def test_a_folder_that_is_there_is_never_touched(self):
+        self.test.mkdir(parents=True)
+        (self.test / "mine.txt").write_text("x")
+        self.assertIn("already", self.make(ok=False))
+        self.assertEqual([p.name for p in self.test.iterdir()], ["mine.txt"])
+
+    def test_several_on_one_computer_also_beside_the_live_one(self):
+        self.make()
+        self.assertIn("already", self.make(ok=False))
+        self.loom("spool", "--to", "mini:~/tests/second", "--test", "--name", "second", "--go")
+        self.loom("spool", "--to", f"here:{self.base / 'beside'}", "--test", "--name", "beside", "--go")
+        self.assertEqual([c["name"] for c in self.copies()], ["mini", "second", "beside"])
+        self.assertEqual(self.kind(self.base / "beside"), "test")
+        self.assertTrue(self.pushes(self.repo))
+
+    def test_a_secret_goes_only_when_the_user_chose_it_by_name(self):
+        self.assertIn("in your own terminal", self.make("--secrets", ok=False))
+        out = self.tty("spool", "--to", "mini", "--test", "--secrets", "--go", answers="y\n")
+        self.assertIn(".env", out)
+        self.assertIn(SECRET, (self.test / ".env").read_text())
+        self.assertIn("No agent works in this copy", self.note(self.test))
+        self.assertFalse((self.test / "out").exists())
+
+    def test_a_secret_that_git_tracks_isnt_no_secret(self):
+        (self.repo / "prod.pem").write_text("x")
+        sh("git add prod.pem && git commit -qm key && git rm -q prod.pem && git commit -qm gone", self.repo)
+        self.assertIn("prod.pem", self.make(ok=False))
+        self.assertFalse(self.test.exists())
+
+    def test_a_secret_git_has_not_seen_yet_stays_here_too(self):
+        (self.repo / "app").mkdir()
+        (self.repo / "app/server.key").write_text(SECRET)
+        self.make()
+        self.assertFalse((self.test / "app/server.key").exists())
+        sh("git add app/server.key", self.repo)                         # git holds it from here on
+        self.assertIn("server.key", self.loom("spool", "--refresh", "mini", ok=False))
+
+    def test_a_password_in_a_remotes_address_stays_here(self):
+        sh(f"git remote add other https://user:{SECRET}@example.invalid/x.git", self.repo)
+        self.assertIn("other", self.make(ok=False))
+        self.assertFalse(self.test.exists())
+
+
+class RefreshTests(TestCopyCase):
+    def test_a_refresh_brings_the_newest_work(self):
+        self.make()
+        sh("git add -A && git commit -qm more && echo later > later.txt", self.repo)
+        (self.test / "out").mkdir()
+        (self.test / "out/run.txt").write_text("test output\n")
+        self.assertIn("nothing was changed there", self.loom("spool", "--refresh", "mini"))
+        self.assertTrue((self.test / "later.txt").exists())
+        self.assertEqual(sh("git rev-parse HEAD", self.test), sh("git rev-parse HEAD", self.repo))
+        self.assertTrue((self.test / "out/run.txt").exists())          # what git ignores there stays there
+        self.assertFalse(self.pushes(self.test))
+        self.assertEqual(len(list((self.repo / ".orchestrator/moves").glob("*.json"))), 1)
+
+    def test_it_shows_what_was_changed_there_and_only_the_user_replaces_it(self):
+        self.make()
+        (self.test / "README.md").write_text("tried this\n")
+        self.assertIn("README.md", self.loom("spool", "--refresh", "mini", ok=False))
+        self.assertEqual((self.test / "README.md").read_text(), "tried this\n")
+        self.assertIn("README.md", self.tty("spool", "--refresh", "mini", answers="y\n"))
+        self.assertIn("edited", (self.test / "README.md").read_text())
+        kept = next(p for p in self.test.parent.iterdir() if ".before-" in p.name)
+        self.assertEqual((kept / "README.md").read_text(), "tried this\n")
+
+    def test_approved_secrets_stay_and_a_new_one_asks_again(self):
+        self.tty("spool", "--to", "mini", "--test", "--secrets", "--go", answers="y\n")
+        self.loom("spool", "--refresh", "mini")
+        self.assertIn(SECRET, (self.test / ".env").read_text())
+        self.assertIn("**Secrets:** it holds some", self.note(self.test))
+
+
+class RemoveTests(TestCopyCase):
+    def test_only_what_weave_made_goes(self):
+        self.make()
+        (self.test.parent / "other project").mkdir()
+        self.loom("spool", "--remove", "mini")
+        self.assertEqual([p.name for p in self.test.parent.iterdir()], ["other project"])
+        self.assertEqual(self.copies(), [])
+
+    def test_a_changed_one_asks_first(self):
+        self.make()
+        (self.test / "found.txt").write_text("a bug\n")
+        self.assertIn("found.txt", self.loom("spool", "--remove", "mini", ok=False))
+        self.assertTrue(self.test.exists())
+        self.tty("spool", "--remove", "mini", answers="n\n", ok=False)
+        self.assertTrue(self.test.exists())
+        self.tty("spool", "--remove", "mini", answers="y\n")
+        self.assertFalse(self.test.exists())
+
+    def test_a_folder_that_isnt_this_copy_stays(self):
+        self.make()
+        system.rmtree(self.test)
+        self.test.mkdir()
+        (self.test / "mine.txt").write_text("x")
+        self.tty("spool", "--remove", "mini", answers="y\n", ok=False)
+        self.assertTrue((self.test / "mine.txt").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

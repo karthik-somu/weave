@@ -39,6 +39,7 @@ NOTE_LINES = 40
 NOTE_HEADS = ("Open questions", "Choices not recorded yet", "Next step")
 BIG = 100 * 1024 * 1024           # a new file larger than this stays out of the Split snapshot
 MAX_ALSO = 2000                   # files one `--also` may bring
+HERE = "here"                     # `--to here:FOLDER`: a copy on this computer
 ROUNDS = 3                        # one copy, then two more for what changed meanwhile
 FAR_SOURCE = Path(F.__file__)
 BOOT = ('import sys;b=sys.stdin.buffer;n=int(b.readline());'
@@ -260,10 +261,14 @@ class Ssh:
                 return text
         return f"the connection to {self.target} was lost"
 
+    def argv(self, command: str) -> list[str]:
+        """What runs here to run `command` there."""
+        return ["ssh", *self.opts, self.target, command]
+
     def _run(self, what: str, command: str, feed=None) -> tuple[int, str]:
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errs:
             try:
-                p = subprocess.Popen(["ssh", *self.opts, self.target, command], stdin=subprocess.PIPE if feed else subprocess.DEVNULL,
+                p = subprocess.Popen(self.argv(command), stdin=subprocess.PIPE if feed else subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=errs)
             except FileNotFoundError:
                 raise SpoolError("ssh isn't installed on this computer") from None
@@ -346,7 +351,7 @@ class Ssh:
                 w.write(b'{"end": true}\n')
                 w.close()
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errs:
-            p = subprocess.Popen(["ssh", *self.opts, self.target, self.far("give")], stdin=subprocess.PIPE,
+            p = subprocess.Popen(self.argv(self.far("give")), stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=errs)
             try:
                 feed(p.stdin)
@@ -382,6 +387,24 @@ class Ssh:
         return end["ok"]["gone"]
 
 
+class SameComputer(Ssh):
+    """Another folder of this computer, worked the same way with no ssh in between."""
+
+    def __init__(self, target: str, batch: bool, log: Path | None = None):
+        self.target, self.log, self.dir = HERE, log, ""
+        self.system, self.python = F.platform.system(), sys.executable
+
+    def far(self, op: str) -> str:
+        return op
+
+    def argv(self, command: str) -> list[str]:
+        return [sys.executable, "-c", BOOT, command]
+
+
+def connect(target: str, batch: bool, log: Path | None = None) -> Ssh:
+    return (SameComputer if target == HERE else Ssh)(target, batch, log)
+
+
 # ---------------------------------------------------------------- what is here
 
 class Here:
@@ -405,6 +428,8 @@ class Here:
             self.tops.append(str(wt))
             self.specs.append("../{name}.weave" if default else F.under(wt, self.root))
         self._hash: dict[str, tuple] = {}
+        self.leave: set[str] = set()                            # files that stay behind, for a Test copy (switch.py)
+        self.stay = None                                        # what says so, asked again for every listing
         self.system, self.far = F.platform.system(), ""         # `far`: the system of the computer it goes to, once known
 
     def look(self) -> None:
@@ -439,6 +464,9 @@ class Here:
                 if os.path.isdir(p) and rel.split("/")[0] != "..":
                     return f"{i}/{rel}"
         return None
+
+    def submodules(self) -> list[str]:
+        return [k for i, w in enumerate(self.walks) for r in (w or {}).get("linked", []) if self._submodule(k := f"{i}/{r}")]
 
     def _submodule(self, key: str) -> bool:
         with contextlib.suppress(OSError):
@@ -538,6 +566,8 @@ class Here:
     def listing(self) -> dict[str, dict]:
         """Every file that travels: {"<folder number>/<path>": {p, k, m, s, t, l, h}}."""
         self.look()
+        if self.stay:
+            self.leave = self.stay()
         if self.unreadable:
             raise SpoolError(f"loom can't read {names(map(far_label, self.unreadable))}")
         again = set()             # Ticket worktrees whose dependencies stay behind run their setup again (ADR-0016)
@@ -555,7 +585,7 @@ class Here:
             out[str(i)] = {"p": str(i), "k": "d", "m": 0o755 if system.WINDOWS else st.st_mode & 0o777, "s": 0, "t": st.st_mtime_ns, "l": "", "h": ""}
             for rel, v in w["files"].items():
                 p = f"{i}/{rel}"
-                if p in again:
+                if p in again or p in self.leave:
                     continue
                 try:
                     h = self.hash_of(os.path.join(self.tops[i], rel), v) if v[0] == "f" else ""
@@ -566,11 +596,14 @@ class Here:
         return out
 
     def facts(self) -> list[dict]:
+        def at(k: str) -> dict:
+            pre = k[:-1] if k.endswith("/.") else k + "/"
+            return F.checkout_facts(F.at(self.tops, k), {x[len(pre):] for x in self.leave if x.startswith(pre)})
         out = []
         for key, wts in self.repos.items():
             path = F.at(self.tops, key)
-            out.append({"at": key, "autocrlf": (F.git(path, "config", "core.autocrlf", check=False) or "").strip(), "refs": F.refs_of(path), "stashes": F.stashes(path), "main": F.checkout_facts(path),
-                        "worktrees": [{"at": k, "name": os.path.basename(F.git(F.at(self.tops, k), "rev-parse", "--absolute-git-dir").strip()), **F.checkout_facts(F.at(self.tops, k))} for k in wts]})
+            out.append({"at": key, "autocrlf": (F.git(path, "config", "core.autocrlf", check=False) or "").strip(), "refs": F.refs_of(path), "stashes": F.stashes(path), "main": at(key),
+                        "worktrees": [{"at": k, "name": os.path.basename(F.git(F.at(self.tops, k), "rev-parse", "--absolute-git-dir").strip()), **at(k)} for k in wts]})
         return out
 
 
@@ -860,7 +893,9 @@ def make_split(loom, here: Here, mid: str, ends: list[str], extras: list[dict], 
         rec["files"][p] = [e["s"], e["h"] if e["k"] == "f" else "link:" + e["l"]]
     for x in extras:
         rec["outside"][x["path"]] = [x["size"], F.digest(x["src"])]
-    rec["links_left"] = here.loose_links()
+    rec["links_left"] = [*here.loose_links(), *sorted(here.leave)]
+    if here.leave:
+        rec["tracked"] = True          # what git ignores was left behind, so it doesn't count as a change in either copy
     d = loom.orch / "moves"
     d.mkdir(mode=0o700, exist_ok=True)
     os.chmod(d, 0o700)
@@ -887,7 +922,9 @@ def far_plan(loom, here: Here, ssh: Ssh, folder: str, vols: dict | None, api) ->
         how = {"Darwin": "`xcode-select --install`", "Windows": "https://git-scm.com"}.get(here.far, "with its package manager")
         stops.append(f"install git on {ssh.target} first ({how})")
     ver = api.version
-    if not d["weave"]:
+    if ssh.target == HERE:
+        pass                       # the weave that runs this is the one that runs there
+    elif not d["weave"]:
         stops.append(f"install weave {ver} on {ssh.target} first, as weave's README says")
     elif ver not in d["weave"]:
         stops.append(f"{ssh.target} has weave {', '.join(sorted(d['weave']))} and this computer has {ver}; make them the same")
@@ -1316,14 +1353,38 @@ def send_volume(ssh: Ssh, name: str, mid: str) -> None:
 
 def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[dict], no_snap: set[str], vols: dict | None, to: str,
           pending: Path, api, behind: list[str]) -> None:
-    folder, tops = d["folder"], d["tops"]
+    """A Move: the whole project goes there, and that copy becomes the Live one."""
+    folder, weave = d["folder"], d["weave"][api.version]
+    names_ = [v["name"] for v in (vols or {}).get("take", [])]
+    if F.load(str(pending)).get("stage") != "copying":
+        raise SpoolError("another Move is under way here")
+
+    def placed(before: list[str], finish: dict) -> None:
+        F.save(str(pending), {"id": mid, "to": to, "folder": folder, "stage": "placed", "at": today(), "ends": finish["ends"], "before": before, "finish": finish,
+                              "volumes": names_, "carried": len(extras), "weave": weave, "python": ssh.python, "behind": behind})
+    copy = {"kind": copies.LIVE, "id": copies.new_id(), "name": to, "at": today()}
+    got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed)
+    # only now is this the old copy
+    lock(loom, here, mid, to, folder, names_, got["ends"])
+    pending.unlink(missing_ok=True)
+    say(f"done: {loom.root.name} is on {ssh.target}, checked, and it is the Live copy now. This one is a Test copy")
+    if got["kept"]:
+        say(f"  kept there: {many(got['kept'], 'folder')} of installed dependencies")
+    for name, keep in got["volumes"].items():
+        say(f"  Docker volume {name} was there already; what it held is now in {keep}")
+    closing(loom, here, ssh, folder, got["before"], len(extras), weave, ssh.python, behind)
+
+
+def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict, extras: list[dict] = (), no_snap: set[str] = frozenset(),
+            vols: dict | None = None, placed_=lambda before, finish: None) -> dict:
+    """Put this project's files there, checked one by one, and say in that copy what it is (`copy`). Until the last step nothing there
+    is replaced, and a break leaves both copies as they were. For a Test copy the work here goes on, so later changes are no fault."""
+    folder, tops, live = d["folder"], d["tops"], copy["kind"] == copies.LIVE
     staging = F.staging_of(folder, mid)
     ends = [f"{F.computer_id()}:{F.slash(str(loom.root))}", f"{ssh.call('id')['id']}:{F.slash(folder)}"]
     # 1. the files, then whatever changed while they were on their way
     say("listing this copy …")
     man = here.listing()
-    if F.load(str(pending)).get("stage") != "copying":
-        raise SpoolError("another Move is under way here")
     got = ssh.call("have", staging=staging, tops=tops)
     if got["files"]:
         say(f"  {many(len(got['files']), 'file')} from the last try are already there")
@@ -1345,7 +1406,7 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
             raise SpoolError(f"these files keep changing: {names(map(far_label, diff))}. Close what writes them")
     # 2. the last things written before the two copies part
     with loom.lock():
-        if not any(e.get("ev") == "move" and (e.get("data") or {}).get("id") == mid for e in loom.events()[0]):
+        if live and not any(e.get("ev") == "move" and (e.get("data") or {}).get("id") == mid for e in loom.events()[0]):
             loom.event("move", None, id=mid)
     for x in make_split(loom, here, mid, ends, extras, no_snap):
         say(f"  {x}")
@@ -1376,12 +1437,12 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
             ssh.call("volundo", names=names_, id=mid, staging=staging)
         raise
     # 5. into place, repaired and checked; anything wrong puts everything back
-    if diff := [k for k in differ(now, here.listing()) if now.get(k, {}).get("k") != "d"]:
+    if live and (diff := [k for k in differ(now, here.listing()) if now.get(k, {}).get("k") != "d"]):
         raise SpoolError(f"these files changed at the last moment: {names(map(far_label, diff))}")
     say("putting it in place …")
     volumes_done = {}
     try:
-        placed = ssh.call("place", staging=staging, tops=tops, mode=how)
+        placed = ssh.call("place", staging=staging, tops=tops, mode=how, keep_ignored=not live)
         if bad := ssh.call("gitcheck", tops=tops, repos=facts, source=here.system)["bad"]:
             raise SpoolError("the new copy isn't right, so it was taken out again:\n" + "\n".join(f"    {x}" for x in bad))
         if take:
@@ -1393,21 +1454,11 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
             raise SpoolError(f"{exc}\n    loom couldn't put {folder} there back as it was. Run the same command again: it does that first. "
                              f"Until then, don't delete {staging}") from None
         raise
-    weave = d["weave"][api.version]
     finish = {"staging": staging, "tops": tops, "id": mid, "mode": how, "date": today(), "repos": list(here.repos), "ends": ends, "from": F.platform.node(),
-              "copy": {"kind": copies.LIVE, "id": copies.new_id(), "name": to, "at": today()}}
-    F.save(str(pending), {"id": mid, "to": to, "folder": folder, "stage": "placed", "at": today(), "ends": ends, "before": placed["before"], "finish": finish,
-                          "volumes": names_, "carried": len(extras), "weave": weave, "python": ssh.python, "behind": behind})
+              "wts": here.specs, "copy": copy}
+    placed_(placed["before"], finish)
     fin = ssh.call("finish", **finish)
-    # 6. only now is this the old copy
-    lock(loom, here, mid, to, folder, names_, ends)
-    pending.unlink(missing_ok=True)
-    say(f"done: {loom.root.name} is on {ssh.target}, checked, and it is the Live copy now. This one is a Test copy")
-    if placed["kept"]:
-        say(f"  kept there: {many(placed['kept'], 'folder')} of installed dependencies")
-    for name, keep in volumes_done.items():
-        say(f"  Docker volume {name} was there already; what it held is now in {keep}")
-    closing(loom, here, ssh, folder, fin["before"], len(extras), weave, ssh.python, behind)
+    return {"ends": ends, "before": fin["before"], "kept": placed["kept"], "volumes": volumes_done}
 
 
 def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], ends: list[str]) -> None:
@@ -1612,6 +1663,8 @@ def run(loom, a, api) -> None:
 
 
 def act(loom, a, api) -> None:
+    if switch.act(loom, a, api):
+        return
     if a.unpack:
         return unpack(loom)
     if a.undo_rejoin:
@@ -1650,3 +1703,4 @@ def act(loom, a, api) -> None:
 
 
 import rejoin  # noqa: E402  (sibling module, last because it uses this one: joining two copies that both changed, ADR-0032)
+import switch  # noqa: E402  (sibling module, for the same reason: Test copies and which copy is Live, ADR-0047)

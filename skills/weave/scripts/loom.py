@@ -9367,6 +9367,10 @@ def build_parser() -> argparse.ArgumentParser:
     g = p.add_mutually_exclusive_group()
     for x in ("--go", "--unpack", "--undo-rejoin", "--set-up"):
         g.add_argument(x, action="store_true")
+    p.add_argument("--test", action="store_true", help="with --to: a Test copy, while work goes on here"); p.add_argument("--name", default="", help="with --test: what to call it")
+    p.add_argument("--secrets", action="store_true", help="with --test: also the secret files the user approves by name")
+    p.add_argument("--folder", metavar="COMPUTER:FOLDER", help="where Test copies go on a computer"); p.add_argument("--gone", action="store_true")
+    p.add_argument("--copies", action="store_true"); p.add_argument("--refresh", metavar="COPY"); p.add_argument("--remove", metavar="COPY")
     p.add_argument("--rejoin", action="store_true", help="join the copy there into this one, when both changed since a Move")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
     sp.add_parser("skein")

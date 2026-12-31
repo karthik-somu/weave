@@ -112,13 +112,13 @@ def refs_of(repo):
     return dict(x.split(" ", 1) for x in out.splitlines() if " " in x)
 
 
-def checkout_facts(path):
-    """HEAD and what `git status` says, without this account's global ignore file (it differs between computers)."""
+def checkout_facts(path, gone=()):
+    """HEAD and what `git status` says but for the new files `gone`, without this account's global ignore file (it differs between computers)."""
     head = (git(path, "rev-parse", "--verify", "-q", "HEAD", check=False) or "").strip()
     ref = (git(path, "symbolic-ref", "-q", "HEAD", check=False) or "").strip()
     st = git(path, "-c", "core.excludesFile=/dev/null", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z",
              "--untracked-files=all")
-    rows = sorted(x for x in st.split("\0") if x)
+    rows = sorted(x for x in st.split("\0") if x and not (x.startswith("?? ") and x[3:] in gone))
     return {"head": head, "ref": ref, "status": hashlib.sha256(encode("\0".join(rows))).hexdigest(), "dirty": len(rows)}
 
 
@@ -357,9 +357,29 @@ def weaves(rel, kids=()):
     return any(rel == f"{k}.orchestrator" or rel.startswith(f"{k}.orchestrator/") for k in ("", *kids))
 
 
-def changed_since(rec, tops):
-    """What differs from a Split record, in words: [] when this copy is as it was when the two parted."""
-    out = []
+def ignored(tops, keys):
+    """Those of these files that git ignores, each asked of the checkout it is in."""
+    by, out = {}, set()
+    for k in keys:
+        path = at(tops, k)
+        d = os.path.dirname(path)
+        while len(d) > len(tops[int(k.partition('/')[0])]) and not os.path.lexists(os.path.join(d, ".git")):
+            d = os.path.dirname(d)
+        by.setdefault(d, {})[under(path, d)] = k
+    for d, names in by.items():
+        got = git(d, "check-ignore", "-z", "--stdin", stdin=encode("\0".join(names) + "\0"), check=False) or ""
+        out |= {names[x] for x in got.split("\0") if x in names}
+    return out
+
+
+def tracked(tops, key):
+    path = at(tops, key)
+    return bool(git(os.path.dirname(path), "ls-files", "-z", "--", os.path.basename(path), check=False))
+
+
+def changed_since(rec, tops, seen=None):
+    """What differs from a Split record, in words: [] when this copy is as it was when the two parted. `seen` gets the files' names."""
+    out, new = [], []
     for key, r in rec["repos"].items():
         path = at(tops, key)
         now = {k: v for k, v in (refs_of(path) if os.path.isdir(path) else {}).items() if k.startswith("refs/heads/")}
@@ -375,9 +395,16 @@ def changed_since(rec, tops):
             if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)) or f"{i}/{rel}" in stays:
                 continue
             was = left.pop(f"{i}/{rel}", None)
-            if was is None or was[0] != v[2] or was[1] != (digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]):
+            if was is None and rec.get("tracked"):
+                new.append(f"{i}/{rel}")
+            elif was is None or was[0] != v[2] or was[1] != (digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]):
                 n += 1
-    n += sum(1 for k in left if not weaves(k.split("/", 1)[1], kids) or not k.startswith("0/"))
+                seen is not None and seen.append(f"{i}/{rel}")
+    new = sorted(set(new) - ignored(tops, new))
+    gone = [k for k in left if not weaves(k.split("/", 1)[1], kids) or not k.startswith("0/")]
+    n += len(new) + len(gone)
+    if seen is not None:
+        seen += new + gone
     if n:
         out.append(f"{n} file{'s' if n != 1 else ''}")
     return out
@@ -868,12 +895,23 @@ def free_name(path):
     return name
 
 
+def ignored_files(tops):
+    """Every file git ignores in a copy's checkouts, but for what `walk` leaves out as rebuildable."""
+    out = []
+    for i, top in enumerate(tops):
+        if os.path.isdir(top):
+            out += [f"{i}/{rel}" for rel, v in walk(top, i == 0)["files"].items() if v[0] != "d" and not in_git(rel)]
+    return sorted(ignored(tops, out))
+
+
 def op_place(q, _):
     """Put the incoming folders into position. A journal lets `undo` put everything back, also after a break."""
     st, tops, mode = q["staging"], q["tops"], q["mode"]
     j = {"tops": tops, "moved": [], "placed": [], "kept": []}
     journal = os.path.join(st, "journal.json")
-    keep = []
+    keep, files = [], []
+    if mode == "in-place" and q.get("keep_ignored"):       # a Test copy's own test output, installed packages and secret files stay in it
+        files = [k for k in ignored_files(tops) if not weaves(k.partition("/")[2])]
     if mode == "in-place":
         for i, top in enumerate(tops):
             if os.path.isdir(top) and not os.path.islink(top):
@@ -902,7 +940,18 @@ def op_place(q, _):
             j["kept"].append([old, new])
             save(journal, j)
             os.rename(old, new)
-    return {"before": [slash(b) for _, b in j["moved"]], "kept": len(j["kept"])}
+    folders = len(j["kept"])
+    for key in files:
+        i, _, rel = key.partition("/")
+        if tops[int(i)] not in before:
+            continue
+        old, new = os.path.join(before[tops[int(i)]], rel), os.path.join(tops[int(i)], rel)
+        if os.path.lexists(old) and not os.path.lexists(new):
+            j["kept"].append([old, new])
+            save(journal, j)
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            os.rename(old, new)
+    return {"before": [slash(b) for _, b in j["moved"]], "kept": folders}
 
 
 def put_back(q):
@@ -911,7 +960,7 @@ def put_back(q):
     journal = os.path.join(st, "journal.json")
     j = load(journal)
     for old, new in reversed(j.get("kept", [])):
-        if os.path.isdir(new) and not os.path.lexists(old):
+        if os.path.lexists(new) and not os.path.lexists(old):
             os.rename(new, old)
     for i, top in reversed(j.get("placed", [])):
         back = os.path.join(st, str(i))
@@ -1059,7 +1108,12 @@ def op_finish(q, _):
     tops, st = q["tops"], q["staging"]
     orch = os.path.join(tops[0], ".orchestrator")
     j = load(os.path.join(st, "journal.json"))
-    save(os.path.join(orch, "move.json"), {"id": q["id"], "role": "new", "at": q["date"], "checked": True, "from": q["from"]})
+    if q.get("copy", {}).get("kind") == "test":       # an older weave sees a Locked copy, and accepts no work here
+        live = q["copy"]["live"]
+        save(os.path.join(orch, "move.json"), {"id": q["id"], "role": "old", "locked": True, "checked": True, "at": q["date"], "to": live["name"], "folder": live["folder"],
+                                               "wts": q["wts"], "volumes": []})
+    else:
+        save(os.path.join(orch, "move.json"), {"id": q["id"], "role": "new", "at": q["date"], "checked": True, "from": q["from"]})
     if q.get("copy"):
         set_copy(tops[0], [at(tops, r) for r in q["repos"]], q["copy"])
     if q["mode"] == "in-place":
@@ -1089,12 +1143,31 @@ def op_state(q, _):
     """For a second run, and for unlocking: which Move this copy came from, and what has changed since."""
     folder = the_folder(q["folder"])
     m = load(os.path.join(folder, ".orchestrator", "move.json"))
-    out = {"id": m.get("id"), "role": m.get("role"), "checked": bool(m.get("checked")), "locked": bool(m.get("locked")), "changed": None,
+    out = {"id": m.get("id"), "role": m.get("role"), "checked": bool(m.get("checked")), "locked": bool(m.get("locked")), "changed": None, "files": [],
+           "copy": load(copy_file(folder)),
            "swapped": bool(load(os.path.join(staging_of(folder, q["id"]), "journal.json")).get("placed"))}
     if m.get("id") == q["id"] and (rec := record_of(folder, q["id"])):
         with contextlib.suppress(Far, KeyError):
-            out["changed"] = changed_since(rec, the_tops(folder, q["wts"]))
+            out["changed"] = changed_since(rec, the_tops(folder, q["wts"]), out["files"])
     return out
+
+
+def op_remove(q, _):
+    """Delete a Test copy that weave made here: its project folder, and its worktrees one by one. Nothing else beside them."""
+    folder = the_folder(q["folder"])
+    c = load(copy_file(folder))
+    if c.get("id") != q["copy"] or c.get("kind") != "test":
+        raise Far("the folder there isn't the Test copy weave made, so nothing was deleted")
+    tops, trees = the_tops(folder, q["wts"]), []
+    for r in survey(tops, hashes=False)["repos"]:
+        trees += [at(tops, w["at"]) for w in r["worktrees"] if not w["at"].startswith("0/")]
+    for t in trees:
+        drop_tree(t)
+    for t in tops[1:]:
+        with contextlib.suppress(OSError):
+            os.rmdir(t)                 # only when nothing else is in it
+    drop_tree(folder)
+    return {"left": [slash(t) for t in tops if os.path.lexists(t)]}
 
 
 def op_id(q, _):

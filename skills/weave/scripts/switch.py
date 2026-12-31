@@ -1,0 +1,319 @@
+"""switch: make, refresh and remove Test copies, and choose which copy is the Live one (v0.33, ADR-0047). Standard library only.
+
+Everything goes the way of a Move (spool.py): one checked delivery, over the user's ssh or beside this folder. The Live copy keeps the
+list of its Test copies in `.orchestrator/copies.json`; what the user chose for this computer is in `~/.weave/copies.json`.
+Printed are file names, counts and fixed text, never what is in a file.
+
+  .orchestrator/copies.json   {copies: [{name, id, to, folder, wts, base, at, refreshed, secrets, history}]}
+                              `secrets`: the files the user approved by name; `history`: what git holds that they called safe
+  ~/.weave/copies.json        {folders: {computer: parent folder}}
+"""
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import uuid
+from pathlib import Path
+
+import copies as C
+import helper
+import spool as S
+import spool_far as F
+import textio as T
+import wtsetup
+from spool import SpoolError, ask, many, names, say, today
+
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,30}")
+IN_CONFIG = r"^(remote\..*\.(push)?url|url\..*|http\..*extraheader|http\.extraheader)$"
+
+
+# ---------------------------------------------------------------- what is kept
+
+def list_file(loom) -> str:
+    return str(loom.orch / "copies.json")
+
+
+def listed(loom) -> list[dict]:
+    return F.load(list_file(loom)).get("copies", [])
+
+
+def entry(loom, name: str) -> dict:
+    if got := next((c for c in listed(loom) if c["name"] == name), None):
+        return got
+    have = names(c["name"] for c in listed(loom))
+    raise SpoolError(f"there is no Test copy called {name}" + (f"; there are {have}" if have else "") + ". `loom spool --copies` lists them")
+
+
+def keep(loom, e: dict | None, gone: str = "") -> None:
+    """Write one Test copy into the list, or take the one called `gone` out."""
+    d = F.load(list_file(loom))
+    rows = [c for c in d.get("copies", []) if c["name"] != gone]
+    if e:
+        at = next((i for i, c in enumerate(rows) if c["name"] == e["name"]), len(rows))
+        rows[at:at + 1] = [e]
+    F.save(list_file(loom), {**d, "copies": rows})
+
+
+def mine_file() -> Path:
+    return Path.home() / ".weave" / "copies.json"
+
+
+def mine() -> dict:
+    return F.load(str(mine_file()))
+
+
+def set_mine(**new) -> None:
+    mine_file().parent.mkdir(parents=True, exist_ok=True)
+    F.save(str(mine_file()), {**mine(), **new})
+
+
+def set_folder(text: str) -> None:
+    """`--folder COMPUTER:PARENT`: where Test copies go on that computer."""
+    target, parent = S.split_target(text)
+    if not parent:
+        raise SpoolError("`--folder` takes COMPUTER:FOLDER, the folder that Test copies go into there")
+    set_mine(folders={**mine().get("folders", {}), target: parent.rstrip("/\\")})
+    say(f"Test copies on {'this computer' if target == S.HERE else target} go into {parent}")
+
+
+# ---------------------------------------------------------------- what goes over, and what stays
+
+def secret_names(rels) -> list[str]:
+    """Names that say a file holds secrets. Example files are made to be shared."""
+    return helper.secret_looking(wtsetup.secret_names(list(rels)))
+
+
+def split_files(loom, here) -> tuple[set[str], list[str]]:
+    """(what stays here: all that git ignores but for weave's record, and secret files git doesn't track; which of those are secret files)."""
+    kinds = {f"{i}/{r}": v[0] for i, w in enumerate(here.walks) if w for r, v in w["files"].items() if not F.in_git(r)}
+    kids = [r.root.relative_to(loom.root).as_posix() + "/" for r in loom.every_record()[1:]]
+    private = re.compile(r"(^|/)\.orchestrator/(carried(/|\.json$|$)|moves/|move-note)")
+    rel = lambda k: k.partition("/")[2]  # noqa: E731
+    ours = {k for k in kinds if F.weaves(rel(k), kids)}
+    out = F.ignored(here.tops, [k for k in kinds if k not in ours])
+    held = secret_names([k for k in kinds if kinds[k] != "d" and k not in ours])
+    held = [k for k in held if k in out or not F.tracked(here.tops, k)]
+    return out | set(held) | {k for k in ours if private.search(rel(k))}, sorted(held)
+
+
+def above(keys) -> set[str]:
+    """The folders these files are in."""
+    return {k[:i] for k in keys for i in range(len(k)) if k[i] == "/"}
+
+
+def in_history(here) -> list[str]:
+    """Secrets that would go over inside a repo: files git tracks or once did, and passwords in a remote's address."""
+    out = []
+    for key in [*here.repos, *here.submodules()]:
+        path = Path(F.at(here.tops, key))
+        at = "" if key == "0/." else S.far_label(key) + ": "
+        now = [x for k in (key, *here.repos.get(key, [])) for x in (F.git(F.at(here.tops, k), "ls-files", "-z", check=False) or "").split("\0")]
+        found = {*secret_names(now), *helper.secrets_in(path, ["--all", "--reflog"], [])}
+        out += [f"{at}{n} (in git)" for n in sorted(found)]
+        for line in (F.git(path, "config", "--local", "--get-regexp", IN_CONFIG, check=False) or "").splitlines():
+            name, _, value = line.partition(" ")
+            if "extraheader" in name.lower() or re.search(r"://[^/@\s]*:[^/@\s]+@", name + " " + value):
+                out.append(f"{at}a password in the git setting {re.sub(r'://.*@', '://…@', name)}")
+    return out
+
+
+def for_the_user(why: str) -> None:
+    """Stop here when an agent runs this: `why` says what only the user may settle."""
+    if not S.terminal():
+        raise SpoolError(f"{why}. Only the user settles that: run the same command yourself, in your own terminal. Nothing was changed")
+
+
+def choose(loom, here, e: dict, ask_more: bool) -> list[str]:
+    """Set what stays behind, and return the secret files that go: those the user approved by name for this copy."""
+    held, fine = split_files(loom, here)[1], set(e.get("secrets", []))
+    if ask_more and (new := [k for k in held if k not in fine]):
+        for_the_user(f"these secret files go only if approved by name: {names(map(S.far_label, new))}")
+        fine |= {k for k in new if ask(f"Copy {S.far_label(k)} to {place(e)}?")}
+    go = [k for k in held if k in fine]
+    here.stay = lambda: split_files(loom, here)[0] - set(go) - above(go)      # looked at again for every listing: a new `.env` stays too
+    here.leave = here.stay()
+    return go
+
+
+def place(e: dict) -> str:
+    return "this computer" if e["to"] == S.HERE else e["to"]
+
+
+def staying(here, go: list[str]) -> list[str]:
+    """What stays behind, for the plan: secret files by name, the rest by how many."""
+    left = sorted(k for k in here.leave if "/.orchestrator/" not in k and not os.path.isdir(F.at(here.tops, k)))
+    held = [k for k in left if secret_names([k])]
+    out = [f"stays behind: {names(map(S.far_label, held))}. A test that needs one: add `--secrets`, and the user approves each file"] if held else []
+    if rest := len(left) - len(held):
+        out.append(f"stays behind: {many(rest, 'other file')} that git ignores")
+    return out
+
+
+# ---------------------------------------------------------------- make one
+
+def make(loom, a, api) -> None:
+    target, folder = S.split_target(a.to)
+    name = a.name or ("beside" if target == S.HERE else re.sub(r"[^a-z0-9-]+", "-", target.split("@")[-1].lower()).strip("-"))
+    if not NAME.fullmatch(name):
+        raise SpoolError("a copy's name has small letters, digits and `-` only")
+    if any(c["name"] == name for c in listed(loom)):
+        raise SpoolError(f"there is already a Test copy called {name}. Bring it up to date with `loom spool --refresh {name}`, or give this one a `--name`")
+    if not folder:
+        parent = mine().get("folders", {}).get(target)
+        if not parent:
+            raise SpoolError(f"weave doesn't know where Test copies go on {target}. Ask the user for a folder, then: loom spool --folder {target}:FOLDER")
+        folder = f"{parent}/{loom.root.name}"
+    e = {"name": name, "id": C.new_id(), "to": target, "folder": folder, "at": today()}
+    here, go = prepared(loom, e, a.secrets)
+    with contextlib.closing(S.connect(target, batch=not S.terminal())) as ssh:
+        d, stops, lines = S.far_plan(loom, here, ssh, folder, None, api)
+        if d["there"] is not None:
+            stops, lines = [x for x in stops if "another project" not in x], []
+            stops.append(f"{d['folder']} is already there, and weave touches no folder it didn't make. Name another: `--to {target}:FOLDER`")
+        if not a.go:
+            say(f"Plan for a Test copy called {name} on {target}, in {d['folder']} (nothing has changed yet):")
+            n = len(here.listing())
+            for x in [f"copies: {many(n, 'file')} that git tracks, with uncommitted edits", *(f"copies, as you approved: {S.far_label(k)}" for k in go), *staying(here, go), *lines]:
+                say(f"  {x}")
+        if stops:
+            raise SpoolError("before it can be made:\n" + "\n".join(f"  - {x}" for x in stops))
+        if not a.go:
+            say("Work here goes on meanwhile. To make it:")
+            return say("  " + S.loom_cmd(loom, "spool", "--to", a.to, "--test", *(["--name", a.name] if a.name else []), *(["--secrets"] if a.secrets else []), "--go"))
+        put(loom, here, ssh, d, e, "", go)
+    say(f"done: the Test copy {name} is on {target}, in {d['folder']}, checked. Work goes on here, in the Live copy")
+    if here.other or here.skipped:
+        say(f"Install its packages there before you test: `loom spool --set-up` in {d['folder']}")
+
+
+def prepared(loom, e: dict, ask_more: bool):
+    """This copy, looked at, with what stays behind settled. Refuses a copy that would take secrets along unseen."""
+    loom.ensure_gitignore()
+    (loom.orch / "moves").mkdir(mode=0o700, exist_ok=True)
+    here = S.Here(loom)
+    here.look()
+    if stops := here.stops():
+        raise SpoolError("not yet:\n" + "\n".join(f"  - {x}" for x in stops))
+    go = choose(loom, here, e, ask_more)
+    if new := [x for x in in_history(here) if x not in e.get("history", [])]:
+        for_the_user(f"git itself holds what looks like secrets, and a copy takes it along: {names(new, 20)}")
+        say("git takes this along: " + names(new, 20))
+        if not ask("Are these safe to copy (test keys, no real ones)?"):
+            raise SpoolError("nothing was copied")
+        e["history"] = [*e.get("history", []), *new]
+    return here, go
+
+
+def put(loom, here, ssh, d: dict, e: dict, how: str, go: list[str]) -> dict:
+    """Deliver this copy's work to a Test copy, and write down where the two part."""
+    mid = e.get("making") or uuid.uuid4().hex[:12]
+    e.update(folder=d["folder"], wts=here.specs, secrets=go, making=mid)
+    state = {"kind": C.TEST, "id": e["id"], "name": e["name"], "at": e["at"], "refreshed": now(), "secrets": bool(go), "base": mid,
+             "live": {"name": F.platform.node(), "to": "", "folder": F.slash(str(loom.root))}, "beside": e["to"] == S.HERE}
+    base, own = here.stay, {f"0/.orchestrator/moves/{mid}.json", "0/.orchestrator/moves"}
+    here.stay = lambda: base() - own               # of weave's records of copies, only the one of this copy goes along
+    try:
+        got = S.deliver(loom, here, ssh, d, mid, how, state)
+    except BaseException:
+        S.forget(loom, here, mid)
+        raise
+    F.drop_records(str(loom.root), here.tops, list(here.repos), mid, got["ends"])
+    e.pop("making")
+    keep(loom, {**e, "base": mid, "refreshed": state["refreshed"], "system": here.far})
+    if not C.state(loom):
+        F.set_copy(str(loom.root), [], {"kind": C.LIVE, "id": C.new_id(), "name": F.platform.node(), "at": today()})
+    return got
+
+
+def now() -> str:
+    return F.time.strftime("%Y-%m-%d %H:%M")
+
+
+# ---------------------------------------------------------------- refresh and remove
+
+def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
+    """(the copy's own state, the files changed there since the last refresh). Refuses a folder that isn't that copy."""
+    ssh.find()
+    st = ssh.call("state", id=e["base"], folder=e["folder"], wts=e["wts"])
+    if st["copy"].get("id") != e["id"]:
+        raise SpoolError(f"{e['folder']} on {e['to']} isn't the Test copy {e['name']} any more, so weave leaves it alone. "
+                         f"To take it off the list: loom spool --remove {e['name']} --gone")
+    if st["changed"] is None:
+        return st, ["weave can't tell what was changed there"]
+    files = [S.far_label(k) for k in st["files"]]
+    return st, files + [x for x in st["changed"] if not re.fullmatch(r"\d+ files?", x)]
+
+
+def refresh(loom, a, api) -> None:
+    e = entry(loom, a.refresh)
+    here, go = prepared(loom, e, a.secrets)
+    with contextlib.closing(S.connect(e["to"], batch=not S.terminal())) as ssh:
+        _, changed = looked_at(ssh, e)
+        if changed:
+            say(f"changed in {e['name']} since {e['refreshed']}: {names(changed, 40)}")
+            for_the_user("a refresh replaces what was changed there")
+            if not ask(f"Replace it? What was there is kept beside {e['folder']}, under a dated name."):
+                raise SpoolError("nothing was changed there")
+        d, stops, lines = S.far_plan(loom, here, ssh, e["folder"], None, api)
+        if stops:
+            raise SpoolError("nothing was changed. First:\n" + "\n".join(f"  - {x}" for x in stops))
+        got = put(loom, here, ssh, d, e, "in-place", go)
+    for x in staying(here, go):
+        say(x)
+    say(f"done: {e['name']} is as this copy is now" + ("" if changed else "; nothing was changed there"))
+    for b in got["before"]:
+        say(f"  what was replaced is in {b}")
+
+
+def remove(loom, a, api) -> None:
+    e = entry(loom, a.remove)
+    if a.gone:
+        for_the_user("this only forgets the copy")
+        forget(loom, e)
+        return say(f"{e['name']} is off the list. Nothing was deleted")
+    with contextlib.closing(S.connect(e["to"], batch=not S.terminal())) as ssh:
+        _, changed = looked_at(ssh, e)
+        if changed:
+            say(f"changed in {e['name']} since {e['refreshed']}, and only there: {names(changed, 40)}")
+            for_the_user("that would be lost")
+            if not ask(f"Delete {e['folder']} on {e['to']} for good?"):
+                raise SpoolError("nothing was deleted")
+        got = ssh.call("remove", folder=e["folder"], wts=e["wts"], copy=e["id"])
+    forget(loom, e)
+    say(f"done: the Test copy {e['name']} is deleted" + (f". Left, since weave didn't make what is in it: {names(got['left'])}" if got["left"] else ""))
+
+
+def forget(loom, e: dict) -> None:
+    F.drop_snapshots([str(r.path) for r in loom.repos()], e.get("base", "-"))
+    if e.get("base"):
+        (loom.orch / "moves" / f"{e['base']}.json").unlink(missing_ok=True)
+    keep(loom, None, gone=e["name"])
+
+
+def show(loom) -> None:
+    rows = listed(loom)
+    say("This is the Live copy." if rows else "This project has no Test copies. `loom spool --to COMPUTER --test` plans one")
+    for c in rows:
+        say(f"  {c['name']}: on {place(c)}, in {c['folder']}, refreshed {c['refreshed']}"
+            + (f", holds {many(len(c['secrets']), 'secret file')}: no agent works there" if c.get("secrets") else ""))
+
+
+# ---------------------------------------------------------------- the command
+
+def act(loom, a, api) -> bool:
+    """The parts of `loom spool` that are about copies. False when it is something else."""
+    if a.folder:
+        set_folder(a.folder)
+    elif C.test_copy(loom):
+        return False
+    elif a.copies:
+        show(loom)
+    elif a.refresh or a.remove or a.test:
+        if a.test and not a.to:
+            raise SpoolError("`--test` needs `--to COMPUTER[:FOLDER]`")
+        with S.only_one(loom):
+            (refresh if a.refresh else remove if a.remove else make)(loom, a, api)
+    else:
+        return False
+    return True
