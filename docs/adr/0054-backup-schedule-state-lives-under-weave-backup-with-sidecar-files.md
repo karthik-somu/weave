@@ -10,4 +10,6 @@
 
 **Supersedes:** ADR-0050
 
+**Superseded by:** ADR-0055
+
 Schedule state and lock files stay outside the project so they never disturb change detection. Renewed check dates are written to checked.txt beside backup.json, so fingerprints.txt stays valid. Only when the schedule state can't be saved, the project fingerprint is written to unsaved.txt beside the backup, so an unchanged project isn't backed up again.
