@@ -336,6 +336,63 @@ class BackupRestoreTests(LoomTestCase):
             self.restore_mod.restore(bad_abs, dest4)
         self.assertFalse(dest4.exists())
 
+    def test_from_another_system(self):
+        self.pushed()
+        pushed_sha = sh("git rev-parse HEAD", self.repo).strip()
+        self.commit("local.txt", "local-commit\n")
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        self.put("wt-note.txt", "from-mac-worktree\n", self.wt1)
+        self.put("nested/note.txt", "from-other-os\n")
+        self.put(".orchestrator/todo/T1.md", "task-record\n")
+        bk = self.make_backup()
+
+        # Simulate a backup made on a Mac (absolute Mac worktree path) and Windows-style separator in a file path
+        mac_bk = self.base / "mac-backup"
+        shutil.copytree(bk.folder, mac_bk)
+        m = json.loads((mac_bk / backup.LIST).read_text(encoding="utf-8"))
+        for c in m["checkouts"]:
+            if c["path"] != ".":
+                c["path"] = "/Users/example/work/proj.weave/auth-01"
+            for f in c["files"]:
+                if f["path"] == "nested/note.txt":
+                    f["path"] = "nested\\note.txt"
+        m["repos"][0]["heads"] = [
+            ["/Users/example/work/proj.weave/auth-01" if p != "." else p, oid]
+            for p, oid in m["repos"][0]["heads"]
+        ]
+        self._resign(mac_bk, m)
+
+        dest_online = self.base / "restored-mac"
+        res_online = self.restore_mod.restore(mac_bk, dest_online)
+        self.assertEqual((dest_online / "nested" / "note.txt").read_text(encoding="utf-8"), "from-other-os\n")
+        self.assertEqual((dest_online / ".orchestrator" / "todo" / "T1.md").read_text(encoding="utf-8"), "task-record\n")
+        self.assertEqual(len(res_online.worktrees), 1)
+        self.assertTrue(system.inside(res_online.worktrees[0], dest_online))
+        self.assertEqual((res_online.worktrees[0] / "wt-note.txt").read_text(encoding="utf-8"), "from-mac-worktree\n")
+
+        # Without a network (unreachable remote path from the other system), restore still works and says what is missing
+        offline_bk = self.base / "mac-offline-backup"
+        shutil.copytree(mac_bk, offline_bk)
+        m_off = json.loads((offline_bk / backup.LIST).read_text(encoding="utf-8"))
+        m_off["repos"][0]["remotes"]["origin"] = "/Users/example/remotes/origin.git"
+        self._resign(offline_bk, m_off)
+
+        dest_offline = self.base / "restored-offline"
+        res_offline = self.restore_mod.restore(offline_bk, dest_offline)
+        text = self.restore_mod.report(res_offline)
+
+        # Working tree edits, worktree edits, and records are still restored as a Test copy
+        self.assertEqual((dest_offline / "nested" / "note.txt").read_text(encoding="utf-8"), "from-other-os\n")
+        self.assertEqual((dest_offline / ".orchestrator" / "todo" / "T1.md").read_text(encoding="utf-8"), "task-record\n")
+        self.assertEqual((res_offline.worktrees[0] / "wt-note.txt").read_text(encoding="utf-8"), "from-mac-worktree\n")
+        self.assertIsNotNone(copies.test_copy(L.Loom(root=dest_offline)))
+
+        # What is missing until the remote can be reached is clearly named
+        self.assertTrue(res_offline.missing)
+        self.assertIn("origin", text)
+        self.assertIn(pushed_sha[:9], text)
+        self.assertIn("refs/heads/main", text)
+
 
 if __name__ == "__main__":
     unittest.main()
