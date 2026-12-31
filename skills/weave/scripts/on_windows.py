@@ -26,7 +26,8 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 NO_WINDOW, NEW_GROUP, BREAKAWAY, SUSPENDED = 0x08000000, 0x200, 0x01000000, 0x4
-WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer"}
+WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer",
+        "secrets": "tests that need a project's secrets, outside your agents"}
 
 _k = ctypes.WinDLL("kernel32", use_last_error=True)
 _nt = ctypes.WinDLL("ntdll")

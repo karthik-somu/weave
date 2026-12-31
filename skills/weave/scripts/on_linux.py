@@ -10,7 +10,8 @@ from pathlib import Path
 
 from on_unix import alive, born, end_tree, let_go, lock, lock_file, program, python, shell, start, table, tools, zone  # noqa: F401  (system.py takes them from here)
 
-WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer"}
+WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer",
+        "secrets": "tests that need a project's secrets, outside your agents"}
 
 
 def _ctl(*args: str) -> subprocess.CompletedProcess | None:

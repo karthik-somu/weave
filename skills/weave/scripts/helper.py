@@ -31,6 +31,7 @@ from pathlib import Path
 import allowance as AL
 import guard as G
 import harness as H
+import hidden
 import limits
 import machines as MA
 import mail
@@ -499,6 +500,7 @@ class Step:
             r = last if r.error and last and time.time() - last.at < 24 * 3600 else r
             cost = [] if p.name == "claude-code" else G.found(p.name, [wt], {})       # also with paid use allowed: that is for the user's own work
             why = f"it might cost money: {'; '.join(cost[:4])}" if cost else G.why_not(p.name, [wt], {}) or r.charges or (f"what is left of its Allowance isn't known ({r.error})" if r.error else "")
+            why = why or hidden.why_not(p.name, [wt], p.bin) or hidden.kept(keep_of(j["project"]))
             if why:
                 raise HelperError(f"refused: {p.name} on this computer isn't used unattended: {why}")
         elif why := G.may_cost(p.name, p.bin, [wt]):

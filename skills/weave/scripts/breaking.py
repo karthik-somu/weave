@@ -18,8 +18,10 @@ import time
 from pathlib import Path, PurePosixPath
 
 import allowance as AL
+import blocks
 import guard as G
 import harness as H
+import hidden
 import machines as MA
 import system
 import textio as T
@@ -404,6 +406,9 @@ def argv_for(p, model: str, root: Path | str, settings: Path | None = None) -> l
     if p.name == "claude-code":
         return [p.bin, "-p", "--model", model, "--tools", "Read,Grep,Glob" if settings else "", "--settings", str(settings) if settings else G.blank(),
                 "--strict-mcp-config", "--no-session-persistence"]
+    if d := hidden.on(root):        # `--sandbox` would switch the profile off that hides the secrets
+        return [p.bin, "exec", "-m", model, "-C", str(root), "--ignore-user-config", "--ignore-rules", *(x for c in blocks.codex_args(d, read_only=True) for x in ("-c", c)),
+                "--skip-git-repo-check", "-"]
     return [p.bin, "exec", "-m", model, "-C", str(root), "--sandbox", "read-only", "--skip-git-repo-check", "-"]
 
 
@@ -430,12 +435,12 @@ def attack(loom, api, features: list[str]) -> None:
         if p.name not in ("claude-code", "codex") or not p.installed or not model:
             continue
         r = G.read(p.name, p.bin, now)
-        if x := r.charges or G.why_not(p.name, [loom.root], {}):       # nothing asks for paid use here, also when it is allowed
+        if x := r.charges or G.why_not(p.name, [loom.root], {}) or hidden.why_not(p.name, [loom.root], p.bin):       # nothing asks for paid use here, also when it is allowed
             why.append(f"{p.name}: {x}")
             continue
         with tempfile.TemporaryDirectory() as d:
             s = Path(d) / "settings.json"
-            T.write(s, json.dumps({**json.loads(G.blank()), "permissions": api.claude_settings(loom)["permissions"]}))
+            T.write(s, json.dumps({**json.loads(G.blank()), "permissions": (blocks.claude(held) if (held := hidden.on(loom.root)) else api.claude_settings(loom))["permissions"]}))
             try:
                 q = subprocess.run(system.program(argv_for(p, model, loom.root, s)), input=ASK + "\n".join(about) + "\n", cwd=loom.root, env=AL.clean_env(),
                                    capture_output=True, **T.TEXT, timeout=ATTACK_SECONDS)

@@ -29,6 +29,7 @@ import copies
 import creel
 import guard as G
 import harness as H
+import hidden
 import lend
 import hubs
 import machines as MA
@@ -168,7 +169,7 @@ class Turn:
         try:
             with contextlib.redirect_stdout(buf):
                 fn(rec, argparse.Namespace(**{**args, **kw}))
-        except (self.api.LoomError, workspace.WorkspaceError, H.HarnessError, pulls.PullError) as exc:
+        except (self.api.LoomError, workspace.WorkspaceError, H.HarnessError, pulls.PullError, hidden.HiddenError) as exc:
             what = kw.get("id") or kw.get("feature") or ""
             self.say(f"{rec.mark(what)}: {str(exc).removeprefix(what + ': ')}")
             return ""
@@ -218,7 +219,7 @@ class Turn:
         self.dry.discard(name)
         if (only := self.rules.get("only")) and name != only:
             return f"this run uses only {only}"
-        if why := unfit(name, self.run, folders):
+        if why := unfit(name, self.run, folders, self.loom.profiles[name].bin if name in self.loom.profiles else ""):
             return why
         if name in (r := self.refused()):
             self.waits[f"{name}'s limit"] = r[name][0]
@@ -658,7 +659,7 @@ class Turn:
         return [(rec, t) for rec in self.records for t in self.queued(rec).values() if t.state not in U.FINAL]
 
 
-def unfit(name: str, run: dict, folders: tuple = ()) -> str:
+def unfit(name: str, run: dict, folders: tuple = (), exe: str = "") -> str:
     """Why a Harness is never used in this run, whatever its Allowance says, or ''."""
     if name not in H.UNATTENDED:
         return f"weave can't check whether it costs money ({G.UNSURE[name]}), so it isn't used unattended" if name in G.UNSURE else \
@@ -668,7 +669,7 @@ def unfit(name: str, run: dict, folders: tuple = ()) -> str:
             return G.why_not(name, folders, {})
         if name not in G.MEASURED:
             return f"not used unattended: weave can't measure what a Session of it costs ({places[0]})"
-    return ""
+    return hidden.why_not(name, list(folders), exe or G.AL.CAN_READ.get(name, ""))
 
 
 def latest(r: AL.Reading, rules: dict, now: float, need: float | None = None) -> float | None:
@@ -992,7 +993,7 @@ def usable(loom, now: float, spend: float = 0, only: str = "") -> tuple[list[str
             continue
         if not p.installed:
             why.append(f"{name}: not installed")
-        elif x := unfit(name, {}, (loom.root,)):
+        elif x := unfit(name, {}, (loom.root,), p.bin):
             why.append(f"{name}: {x}")
         else:
             r = seen[name] = G.read(name, p.bin, now)
@@ -1025,7 +1026,7 @@ def begin(loom, api, a) -> None:
     if p := loom.paused():
         raise api.LoomError(f"{api.pause_line(p)} `/weave-run` resumes it first")
     spool.refuse_if_carried(loom)
-    tickets, out_of, feats = {}, [], []
+    tickets, out_of, feats, cmds = {}, [], [], []
     for rec in loom.every_record():
         ok, no_yes = rec.approved_features(), rec.waits_for_yes()
         tix = rec.tickets()
@@ -1035,9 +1036,20 @@ def begin(loom, api, a) -> None:
         kept |= {i: "it builds on one that is kept out" for i in U.behind(tix, set(kept)) if i in open_ and i not in kept}
         tickets |= {rec.mark(i): t.scope for i, t in open_.items() if i not in kept}
         out_of += [f"{rec.mark(i)}: {why}" for i, why in kept.items()]
+        cmds += [c for i, t in open_.items() if i not in kept for c in (*t.verify, *rec.suite_of(rec.repo_of(t)))]
         feats += sorted({rec.mark(t.feature) for i, t in open_.items() if i not in kept})
     if not tickets:
         raise api.LoomError("no approved Ticket can go into the Queue" + (":\n  " + "\n  ".join(out_of) if out_of else "; plan one with /weave"))
+    if open_to := hidden.readable(loom.root):
+        raise api.LoomError(f"nothing works here with nobody there yet: agents could read this project's secrets ({', '.join(open_to[:3])}{' and more' if len(open_to) > 3 else ''}).\n"
+                            "To hide them, in your own terminal:\n"
+                            "  loom selvage --on           shows what would change\n"
+                            "  loom selvage --on --yes     does it\n"
+                            "  loom selvage --try --yes    checks that each app keeps to it\n"
+                            "Then start again. A file that holds no secret: loom selvage --on --leave NAME --yes")
+    if (d := hidden.on(loom.root)) and (new := [c for c in dict.fromkeys(cmds) if c not in d["commands"]]):
+        raise api.LoomError("this project's secrets are hidden, so nobody runs a check outside the agents that you didn't approve. Not approved yet:\n  "
+                            + "\n  ".join(new) + "\nIn your own terminal: loom selvage --approve, then start again")
     if a.spend and copies.test_copy(loom):
         raise api.LoomError("a run in a Test copy uses no paid credits: `--spend` works only in the Live copy")
     if a.spend is not None and not (math.isfinite(a.spend) and a.spend >= LEAST):

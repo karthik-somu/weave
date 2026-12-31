@@ -72,6 +72,9 @@ import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is
 import shown  # noqa: E402  (sibling module: unattended Sessions in the app their run was started from, ADR-0044)
 import spool  # noqa: E402  (sibling module: moving work in progress to another app or computer, ADR-0031)
 import creel  # noqa: E402  (sibling module: the Task list, v0.32)
+import hidden  # noqa: E402  (sibling module: what agents may not read, ADR-0016)
+import errand  # noqa: E402  (sibling module: tests that need secrets, outside the agent, ADR-0016)
+import selvage  # noqa: E402  (sibling module: the switch that hides a project's secrets, ADR-0016)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
@@ -214,7 +217,9 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   update [--from FILE]         get the newest release for this computer, when you ask for it (update)
   uninstall [--go]             what removing weave from this computer takes away / remove it (remove)
   mend                         refresh the Weave map, progress, guides by code (refresh, free)
-  selvage [--write]            Claude Code settings that stop agents reading .env files (block secrets)
+  selvage                      which secrets agents could read here, and which apps are held (block secrets)
+  selvage --on | --off | --approve | --try [APP]   hide them / undo / which tests may use them / try each app (the user, in a terminal)
+  selvage --write | --print [APP]   only settings for Claude Code / what an app would get
   fibre <skill> [--cat]        fetch an outside skill (pstack:<name> etc.)  (fetch skill)
   fibre --pack DIR             copy every skill weave uses, for offline use (skill pack)
   unravel glance [C|all] | estimate C|all|flow [--level L] | new guide C | new flow T
@@ -261,7 +266,7 @@ def unique_path(directory: Path, stem: str, suffix: str) -> Path:
 
 
 def run(cmd: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, **T.TEXT)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, **T.TEXT, env=errand.git_env(cmd, cwd))
     if check and r.returncode != 0:
         raise LoomError(f"{' '.join(cmd)} failed in {cwd}:\n{r.stderr.strip() or r.stdout.strip()}")
     return r
@@ -958,6 +963,8 @@ class Loom:
             no[ch.profile.name] = why
         if ch.profile and ch.profile.name in G.UNSURE:
             ch.why.append(f"weave can't check whether {ch.profile.name} costs money beyond a subscription: {G.UNSURE[ch.profile.name]}")
+        if ch.profile and not worker and (said := hidden.warning(ch.profile.name, [self.repo_of(t).path, self.ticket_worktree(t)], ch.profile.bin)):
+            ch.why.append(said)          # someone is there: they decide
         return ch
 
     def may_cost(self, p: "H.Profile", t: "Ticket", worker: "MA.Machine | None") -> str:
@@ -1658,9 +1665,11 @@ class Loom:
             if not plan or wtsetup.is_ready(wt):
                 return
             files = wtsetup.included(repo.path, plan)
+            if d := hidden.on(repo.path):        # only the private copy that tests run in gets those
+                files = [f for f in files if f not in errand.hidden_in(d, errand.repo_of(d, repo.path))]
             self.warn_secret_files(repo, wtsetup.secret_names(files))
             wtsetup.apply(plan, files, repo.path, base, wt, lambda cmd: self.sh(cmd, wt, repo, setup=True)[:2], say)
-        except wtsetup.SetupError as exc:
+        except (wtsetup.SetupError, hidden.HiddenError) as exc:
             raise LoomError(self.clean(
                 f"worktree setup failed in {wt}: {exc}\nFix it and run the same loom command again "
                 f"([worktree] setup = false switches setup off).")) from None
@@ -1676,14 +1685,17 @@ class Loom:
                   "dummy values there, never production credentials.", file=sys.stderr)
 
     # -- running the project's commands; keeping secrets out of records (ADR-0016)
+    def env_names(self, repo: Repo | None = None) -> list[str] | None:
+        """The variables that this project's commands get, or None for all of them."""
+        return BASIC_ENV + self.rset(repo, "run", "env_allow", []) if self.rset(repo, "run", "env", "inherit") == "minimal" else None
+
     def cmd_env(self, repo: Repo | None = None, cwd: Path | None = None) -> dict[str, str]:
         mode, allow = self.rset(repo, "run", "env", "inherit"), self.rset(repo, "run", "env_allow", [])
         if mode not in ("inherit", "minimal"):
             raise LoomError(f"run.env must be \"inherit\" or \"minimal\", not {mode!r}")
         if not isinstance(allow, list):
             raise LoomError("run.env_allow must be a list of variable names")
-        env = {k: v for k, v in os.environ.items()
-               if mode == "inherit" or any(fnmatch.fnmatchcase(k, p) for p in BASIC_ENV + allow)}
+        env = {k: v for k, v in os.environ.items() if mode == "inherit" or any(fnmatch.fnmatchcase(k, p) for p in BASIC_ENV + allow)}
         return dict(system.tools(env), WEAVE_LOOM=str(LOOM_PATH), **(self.stack_env(cwd, repo) if cwd else {}))
 
     # -- runtime isolation (v0.20, ADR-0025)
@@ -1815,6 +1827,16 @@ class Loom:
         """Run one of the project's commands: exit code (-1: timed out), redacted output, what was redacted."""
         timeout = self.c("run", "command_timeout", 900)
         env = self.cmd_env(repo, cwd)
+        if d := hidden.on(cwd):          # agents may not read its secrets, so neither may what they start (ADR-0016)
+            if not setup and errand.covers(d, cmd):
+                try:
+                    r = errand.run(cwd, cmd, self.stack_env(cwd, repo), timeout)
+                except hidden.HiddenError as exc:
+                    return errand.FAILED, self.clean(str(exc)), []
+                return r.rc, tail(r.out), r.names
+            if why := errand.refused(d, cmd):
+                return errand.FAILED, why, []
+            env = {k: v for k, v in env.items() if k not in d.get("vars", [])}
         try:
             r = run_group(cmd, cwd, env, timeout) if setup or system.WINDOWS else \
                 subprocess.run(system.shell(cmd), cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
@@ -5144,7 +5166,7 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path, d: Dispatch | 
         *skill_lines(loom, t, role, ROLE_SKILLS[role]),
         *stack_line(loom, wt, loom.repo_of(t), d.machine if d else None),
         *(evidence_lines(loom, t) if role == "implementer" else []),
-        *picture_lines(loom, t, wt), *U.brief_lines(loom, t, REFERENCE),
+        *picture_lines(loom, t, wt), *U.brief_lines(loom, t, REFERENCE), *errand.brief_lines(wt),
         *(area_lines(loom, t) if role == "implementer" else []), *migrate_lines(t, role),
         report_line(wt, role),
         "",
@@ -6038,7 +6060,7 @@ def cmd_inspect(loom: Loom, a) -> None:
               if not B.applies(loom, t) or MA.SCREEN in t.needs else []),     # a breaking review judges the work, not its reasons
             *([d.line().split(", and also")[0].replace("checkpoint near", "plan to finish within")] if d.harness else []),
             *skill_lines(loom, t, "reviewer", ROLE_SKILLS["reviewer"]),
-            *reviewer_extras(loom, t), *B.brief_lines(loom, t, REFERENCE), *picture_lines(loom, t, wt),
+            *reviewer_extras(loom, t), *B.brief_lines(loom, t, REFERENCE), *picture_lines(loom, t, wt), *errand.brief_lines(wt),
             *([f"- Proof: passed (see `proof` in the machine-check record). Also check the Proof tests drive the "
                f"real surface the Ticket names (a command, an endpoint, the UI), not internals."]
               if loom.proofs_on(t) and rnd.get("proof") else []),
@@ -8472,6 +8494,8 @@ def claude_settings(loom: Loom) -> dict:
 
 def cmd_selvage(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
+    if not a.write and (a.print != "claude-code" or hidden.on(loom.root)):
+        return selvage.command(loom, a)
     text = json.dumps(claude_settings(loom), indent=2)
     if not a.write:
         print(text)
@@ -9538,7 +9562,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--app", choices=helper.APPS)
     p = sp.add_parser("wait"); p.add_argument("ids", nargs="+"); p.add_argument("--timeout", type=float, default=4 * 3600)
     sp.add_parser("mend")
-    p = sp.add_parser("selvage"); p.add_argument("--write", action="store_true")
+    selvage.options(sp.add_parser("selvage"))
     p = sp.add_parser("checklist"); p.add_argument("feature"); p.add_argument("--base"); p.add_argument("--head")
     p = sp.add_parser("pipeline"); p.add_argument("--decide", choices=["planned", "later", "declined"])
     p.add_argument("--template", action="store_true")
@@ -9617,7 +9641,7 @@ def main(argv: list[str] | None = None) -> int:
             if loom.warped:
                 loom.note_sessions()
     except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
-            mail.MailError, H.HarnessError, G.GuardError, limits.LimitsError, *T.BAD_FILE) as exc:
+            mail.MailError, H.HarnessError, G.GuardError, hidden.HiddenError, limits.LimitsError, *T.BAD_FILE) as exc:
         if isinstance(exc, BrokenPipeError):     # `loom pattern | head`: nobody reads any more
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
             return 1

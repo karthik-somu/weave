@@ -326,7 +326,7 @@ class MoveTests(SpoolCase):
         self.assertIn("This is a Test copy", self.loom("pattern"))
         self.assertIn("Remove-Item -Recurse" if system.WINDOWS else "rm -rf", self.loom("spool"))
         self.loom("tapestry")
-        self.loom("selvage")
+        self.loom("selvage", "--print")
         self.assertIn("This is a Test copy", (self.repo / ".orchestrator/STATUS.md").read_text())
         self.assertIn("moving from here would replace", self.loom("spool", "--to", "other", "--go", ok=False))
         self.assertEqual((self.repo / ".orchestrator/events.jsonl").read_bytes(), before)
@@ -585,7 +585,7 @@ class RecordTests(SpoolCase):
         self.assertTrue([r for r in F.refs_of(self.repo) if first[:-5] in r])
 
     def test_selvage_covers_carried_and_moves(self):
-        out = self.loom("selvage")
+        out = self.loom("selvage", "--print")
         self.assertIn(".orchestrator/carried/**", out)
         self.assertIn(".orchestrator/moves/**", out)
 

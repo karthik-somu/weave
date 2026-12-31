@@ -12,11 +12,14 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import quick
-from quick import SYSTEM_DIRS, fake_bin, folder_link, home, path_of, scratch, system
+from quick import SYSTEM_DIRS, fake_bin, folder_link, home, path_of, scratch, sh, system
 from test_treadle import QueueCase
 
+import blocks  # noqa: E402
+import hidden  # noqa: E402
 import install as I  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -267,6 +270,20 @@ cp '{quick.slash(self.version(v))}' "$8/$6\"""")
         self.assertEqual(left, {self.home / ".agents/skills/mine"})
         self.assertFalse((self.home / ".weave").exists())
         self.assertEqual(list((self.top / "elsewhere").iterdir()), [])
+
+    def test_removing_it_takes_its_settings_out_of_the_projects_whose_secrets_it_hid(self):
+        self.install()
+        shop = self.top / "shop"
+        shop.mkdir()
+        sh("git init -q", shop)
+        with mock.patch.dict(os.environ, self.env):
+            hidden.forget()
+            blocks.put({"root": str(shop), "repos": {"shop": {"path": str(shop), "trees": str(self.top / "t")}}, "files": [".env"], "vars": [], "commands": [], "on": True})
+        self.assertTrue((shop / ".claude/settings.local.json").exists())
+        self.assertIn("so agents can read its secrets again", self.loom("uninstall"))
+        self.loom("uninstall", "--go")
+        self.assertFalse((shop / ".claude").exists())
+        self.assertFalse((self.home / ".weave").exists())
 
     def test_work_from_another_computer_stays(self):
         self.install()

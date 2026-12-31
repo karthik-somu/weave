@@ -324,7 +324,7 @@ class DashboardTests(HubCase):
                 self.assertNotIn("Tickets integrated", (d / ".orchestrator" / f).read_text(), (d, f))
 
     def test_agents_are_kept_from_the_hubs_carried_secrets(self):
-        self.assertIn(f"{shell_path(self.hub)}/.orchestrator/carried/**", json.loads('"' + self.loom("selvage", cwd=self.infra).replace('"', "").replace("\n", "") + '"'))
+        self.assertIn(f"{shell_path(self.hub)}/.orchestrator/carried/**", json.loads('"' + self.loom("selvage", "--print", cwd=self.infra).replace('"', "").replace("\n", "") + '"'))
 
 
 class MigrateTests(HubCase):
