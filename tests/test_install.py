@@ -282,6 +282,51 @@ cp '{quick.slash(self.version(v))}' "$8/$6\"""")
             (self.bin / "python3").unlink()
         self.assertIn("no file", self.starter("--from", self.top / "nothing.zip", code=1))
 
+    def without(self, *names):
+        """A PATH with this Python on it, the system's own programs, and none of `names`."""
+        d = self.top / "less"
+        d.mkdir()
+        if system.WINDOWS:
+            quick.launcher(d / "python.exe", [sys.executable])
+            dirs = [d, *SYSTEM_DIRS, Path(SHELL).parent]
+        else:
+            for x in {p.name: p for s in SYSTEM_DIRS for p in Path(s).iterdir()}.values():
+                if not x.name.startswith(names):
+                    (d / x.name).symlink_to(x)
+            if "python" not in names:
+                (d / "python3").unlink(missing_ok=True)
+                (d / "python3").symlink_to(sys.executable)
+            dirs = [d]
+        return path_of(self.bin, *dirs)
+
+    def test_a_missing_git_is_named_with_how_to_get_it(self):
+        path = self.env["PATH"]
+        self.env["PATH"] = self.without("git")
+        out = self.install()
+        said = out.strip().splitlines()[-1]
+        self.assertIn("Git is missing", said)                              # the last thing on the screen
+        self.assertIn({"mac": "xcode-select --install", "linux": "sudo apt install git", "windows": "https://git-scm.com/download/win"}[system.NAME], said)
+        self.assertEqual(set(self.skills()), set(I.SKILLS))               # whole, so it works as soon as Git is there
+        self.env["PATH"] = path
+        self.assertNotIn("missing", self.install())
+
+    @unittest.skipIf(system.WINDOWS, "Windows' test is by hand: its Python can't be hidden from a launcher made of it")
+    def test_a_python_that_is_missing_or_too_old_is_named_with_how_to_get_it(self):
+        self.env["PATH"] = self.without("python")
+        out = self.starter("--from", self.zip, code=1)
+        self.assertIn("there is no python3 here", out)
+        self.assertIn("https://www.python.org/downloads/", out)
+        fake_bin(self.bin, "python3", 'case "$*" in *join*) echo 3.10.12;; *) exit 1;; esac')
+        self.assertIn("python3 here is 3.10.12", self.starter("--from", self.zip, code=1))
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    @unittest.skipIf(system.WINDOWS, "PowerShell takes no proxy from the environment, so it would reach the real releases")
+    def test_github_without_a_sign_in_says_nothing_confusing(self):
+        out = self.starter(code=1)
+        self.assertIn("can't be downloaded", out)
+        self.assertNotIn("no network in tests", out)                      # what `gh` said
+        self.assertFalse(self.app.exists())
+
     @unittest.skipIf(system.WINDOWS, "install.sh is for a Mac and Linux")
     def test_the_starter_works_through_a_pipe(self):
         fake_bin(self.bin, "gh", f"""cp '{self.zip}' "$8\"""" )

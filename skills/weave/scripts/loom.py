@@ -160,6 +160,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
                                Queue and a timer keeps it going; week: at the latest useful start of each subscription
   treadle --rule KEY=VALUE     the exact change to a rule, or with --yes make it
   treadle --stop               end the run and remove its timer · --step: one start of the script (its timer runs this)
+  treadle --timer              start the timer of a run that goes on again, when the system dropped it
   bind --base-merge on|off     the user only, in their own terminal: may loom merge finished Features into the base branch?
   watch [TICKET]               an Unattended run's Session live, from its log (on another computer: heddle --watch)
   skein                        what each subscription has left, and when it resets; no tokens (Allowances, ADR-0039)
@@ -9259,6 +9260,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("treadle"); p.add_argument("features", nargs="*")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--start", choices=("now", "week")); g.add_argument("--stop", action="store_true")
+    g.add_argument("--timer", action="store_true", help="start the run's timer again, when the system dropped it")
     g.add_argument("--attack", action="store_true", help="one Session looks for what would make the run fail")
     g.add_argument("--rule", metavar="KEY=VALUE"); g.add_argument("--step", action="store_true")
     p.add_argument("--root", metavar="DIR", help="with --step, which the timer runs: the project")

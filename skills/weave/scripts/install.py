@@ -191,15 +191,19 @@ def refuse_if_busy(what: str) -> None:
 
 
 def missing() -> list[str]:
-    out = []
+    """What weave needs and doesn't find, each with how to get it."""
     try:
-        system.shell("true")
+        system.shell("true")          # on Windows, Git's own sh
     except FileNotFoundError:
-        out.append("Git for Windows (https://git-scm.com/download/win), whose sh runs your project's commands")
+        found = False
     else:
-        if not system.WINDOWS and not shutil.which("git"):
-            out.append("git")
-    return out
+        found = bool(shutil.which("git"))
+    if found:
+        return []
+    return ["Git is missing. " + {
+        "windows": "Get Git for Windows (https://git-scm.com/download/win) and open a new terminal afterwards. If it is installed already, its folder isn't on your PATH",
+        "mac": "Get it with: xcode-select --install",
+        "linux": "Get it with your system's package manager, on Ubuntu or Debian: sudo apt install git"}[system.NAME]]
 
 
 def loom_line(*args: str) -> str:
@@ -269,7 +273,7 @@ def asset() -> str:
 
 
 def download(to: Path) -> Path:
-    """The newest release for this system, with the user's own GitHub sign-in, or without one once the repo is public."""
+    """The newest release for this system, with the user's own GitHub sign-in, or without one."""
     out, why = to / asset(), ""
     if gh := shutil.which("gh"):
         r = subprocess.run([gh, "release", "download", "--repo", REPO, "--pattern", asset(), "--dir", str(to)], capture_output=True, **T.TEXT,
@@ -283,8 +287,7 @@ def download(to: Path) -> Path:
             out.write_bytes(r.read())
         return out
     except (OSError, urllib.error.URLError) as exc:
-        raise InstallError("the newest release can't be downloaded: " + (why or f"{exc}. While weave's repo is private this needs GitHub's CLI, "
-                           "signed in with `gh auth login` (https://cli.github.com)")) from exc
+        raise InstallError("the newest release can't be downloaded: " + (why or f"{exc}. Look at your internet connection, then try again")) from exc
 
 
 def unpack(file: Path, to: Path) -> Path:
@@ -371,12 +374,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"install: {T.explain(exc) if isinstance(exc, T.BAD_FILE) else exc}", file=sys.stderr)
         return 1
     print("\n".join(said))
-    for x in missing():
-        print(f"missing: {x}. weave needs it and doesn't install it")
     if not a.again:
         print(f"\n{CALLS}")
         if not a.clone:
             print(f"\nTo update:  {loom_line('update')}\nTo remove:  {loom_line('uninstall')}")
+    for x in missing():               # last, where it is seen
+        print(f"\n{x}. weave is in place, but needs Git to work, and doesn't install it")
     return 0
 
 

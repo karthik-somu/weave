@@ -128,6 +128,17 @@ def timer_runs() -> tuple[list[str], dict]:
     return said["ExecStart"][0], dict(x[0].split("=", 1) for x in said["Environment"])
 
 
+def fake_scheduler(where: Path, ctl: Path) -> None:
+    """launchctl, systemctl and schtasks that remember in `ctl/loaded` whether the timer runs. `ctl/off`: it is there, but disabled."""
+    d = str(ctl).replace("\\", "/")
+    fake_bin(where, "launchctl", f"""case "$1" in bootstrap) touch '{d}/loaded';; bootout) rm -f '{d}/loaded';; print) [ -e '{d}/loaded' ] || exit 113;; esac""")
+    fake_bin(where, "systemctl", f"""case "$*" in *" restart "*) touch '{d}/loaded';; *" disable "*) rm -f '{d}/loaded';;
+*" show "*) if [ -e '{d}/off' ]; then echo ActiveState=active; echo SubState=elapsed; elif [ -e '{d}/loaded' ]; then echo ActiveState=active; echo SubState=waiting
+  else echo ActiveState=inactive; echo SubState=dead; fi;; esac""")
+    fake_bin(where, "schtasks", f"""case "$*" in *Create*) touch '{d}/loaded';; *Delete*) rm -f '{d}/loaded';;
+*Query*) [ -e '{d}/loaded' ] || exit 1; [ -e '{d}/off' ] && echo '<Settings><Enabled>false</Enabled></Settings>' || echo '<Settings></Settings>';; esac""")
+
+
 class Fakes:
     """The programs a run needs, and one step at a time in place of the timer. `root` is the project or Hub."""
 
@@ -290,6 +301,37 @@ class RunTests(QueueCase):
         self.assertIn("the run is over", self.steps())
         self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
 
+    def limited(self):
+        """A run whose only Session was cut off by a limit, with no other subscription to go on with."""
+        self.plan("Login form")
+        self.loom("treadle", "--rule", "prefer.code=claude-code", "--yes")
+        self.does(claude=["limit"], codex=["limit"])
+        self.start()
+        for _ in range(3):
+            out = self.step()
+        self.assertRegex(out, "waiting for claude-code's limit until")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_a_limit_that_lifts_early_is_noticed_at_the_next_start(self):
+        self.limited()
+        self.assertNotIn("lifted", self.step())                  # the Allowance is still used up
+        self.assertEqual(len(self.calls()), 2)
+        self.usage(short=0)                                      # an upgrade, or a reset by the provider
+        out = self.step()
+        self.assertIn("claude-code's limit has lifted early", out)
+        self.assertNotIn("codex's limit has lifted", out)        # that one can't be read, so it waits as before
+        self.assertEqual([c["name"] for c in self.calls()[2:]], ["claude"])
+        (self.ctl / "usage").write_text("no answer")             # a later start that can't read it doesn't wait again
+        (self.home / ".weave/allowances.json").unlink()
+        self.assertIn("the run is over", self.steps())
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+
+    def test_a_limit_waits_as_before_when_the_allowance_cant_be_read(self):
+        self.limited()
+        (self.ctl / "usage").write_text("no answer")
+        self.assertIn("waiting for claude-code's limit until", self.step())
+        self.assertEqual(len(self.calls()), 2)
+
     def test_a_spent_allowance_is_not_used(self):
         self.usage(short=97)
         self.plan("Login form")
@@ -334,6 +376,25 @@ class RunTests(QueueCase):
         self.does()
         self.assertIn("the run is over", self.steps())
 
+    def test_when_only_answers_are_left_the_user_is_told_once(self):
+        self.plan("Login form", "Session cookie", "Footer", blocked={2: "01"})
+        self.does(**{"auth/01 implementer": ["denied"]})
+        self.start()
+        out = self.steps()
+        self.assertIn("only your answers are left: auth/01\n", out)         # auth/02 waits behind it
+        self.assertEqual(self.state("auth/03")["state"], "INTEGRATED")
+        self.told("only your answers are left: auth/01")
+        for _ in range(2):
+            self.assertIn("only your answers are left: auth/01", self.step())
+        if system.NAME != "linux":
+            self.assertEqual((self.ctl / "said").read_text().count("\n"), 1)
+        self.assertIn("only your answers are left: auth/01", self.loom("treadle"))
+        self.loom("snag", "auth/01", "--answer", "-", stdin="leave it out")
+        self.does()
+        out = self.steps()
+        self.assertNotIn("only your answers", out)
+        self.assertIn("the run is over", out)
+
     def test_work_a_failed_merge_sent_back_is_reviewed_again_and_parked_the_third_time(self):
         self.plan("Login form")
         p = self.repo / ".orchestrator/config.toml"
@@ -354,6 +415,20 @@ class RunTests(QueueCase):
 
 
 class GuardTests(QueueCase):
+    def test_a_timer_the_system_dropped_is_shown_and_started_again(self):
+        self.plan("Login form")
+        self.assertIn("no Unattended run", self.loom("treadle", "--timer", ok=False))
+        fake_scheduler(self.bin, self.ctl)
+        self.start()
+        self.assertIn("timer: running, every 10 minutes", self.loom("treadle"))
+        self.assertIn("runs already", self.loom("treadle", "--timer"))
+        (self.ctl / "loaded").unlink()
+        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: loom treadle --timer", self.loom("treadle"))
+        self.assertIn("The run's timer runs again", self.loom("treadle", "--timer"))
+        self.assertIn("timer: running", self.loom("treadle"))
+        self.assertIn("its timer is gone", self.loom("treadle", "--stop"))
+        self.assertFalse(self.timer())
+
     def test_one_project_at_a_time(self):
         self.plan("Login form")
         self.start()

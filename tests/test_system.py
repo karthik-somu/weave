@@ -21,7 +21,7 @@ from unittest import mock
 import quick
 from quick import SYSTEM_DIRS, fake_bin, home, path_of, system
 from test_harness import wait_for
-from test_treadle import timer_runs
+from test_treadle import fake_scheduler, timer_runs
 
 SCRIPTS = Path(system.__file__).parent
 REPO = SCRIPTS.parent.parent.parent
@@ -214,6 +214,31 @@ class TimerTests(unittest.TestCase):
             for w in {"mac": ["bootstrap gui/", "kickstart gui/", "bootout gui/"], "linux": ["daemon-reload", "enable weave-queue.timer", "start --no-block", "disable --now"],
                       "windows": ["/Create /TN weave-queue /XML", "/Run /TN weave-queue", "/Delete /TN weave-queue /F"]}[system.NAME]:
                 self.assertIn(w, said)
+
+    def test_a_timer_that_no_longer_runs_is_told_from_one_that_does(self):
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            (d / "bin").mkdir()
+            fake_scheduler(d / "bin", d)
+            env = {**os.environ, **home(d), "PATH": path_of(d / "bin", *SYSTEM_DIRS)}
+            env.pop("XDG_CONFIG_HOME", None)
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch("time.sleep"):
+                for which in ("queue", "helper"):
+                    self.assertEqual(system.timer_state(which), "none")
+                    self.assertEqual(system.timer_install([sys.executable], {}, d / "log", 600, which), "")
+                    self.assertEqual(system.timer_state(which), "running")
+                    if system.NAME != "mac":
+                        (d / "off").touch()                      # disabled, or without a next start
+                        self.assertEqual(system.timer_state(which), "stopped")
+                        (d / "off").unlink()
+                    (d / "loaded").unlink()
+                    self.assertEqual(system.timer_state(which), "stopped")
+                    self.assertIn("installed but not running, so nothing starts by itself. To start it: X", system.timer_said(which, "minute", "X"))
+                    self.assertTrue(system.timer_there(which))         # `loom uninstall` still finds it
+                    with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("x", 1)):
+                        self.assertEqual(system.timer_state(which), "unknown")
+                    self.assertTrue(system.timer_remove(which))
+                    self.assertEqual(system.timer_state(which), "none")
 
     @unittest.skipUnless(system.WINDOWS, "Task Scheduler")
     def test_a_timer_that_stays_is_said_to_be_there(self):
