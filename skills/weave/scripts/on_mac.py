@@ -44,6 +44,19 @@ def timer_there(which: str = "queue") -> bool:
     return _plist(which).exists()
 
 
+def timer_state(which: str = "queue") -> str:
+    """"running", "stopped" (its file is there, but launchd doesn't have it), "none", or "unknown" when launchd gave no answer."""
+    if not timer_there(which):
+        return "none"
+    if not (exe := _launchctl()):
+        return "stopped"
+    try:
+        r = subprocess.run([exe, "print", f"gui/{os.getuid()}/{_label(which)}"], capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    return "stopped" if r.returncode else "running"
+
+
 def timer_install(argv: list[str], env: dict, log: Path, every: int, which: str = "queue") -> str:
     """'' when the timer runs, else why not."""
     exe, p = _launchctl(), _plist(which)

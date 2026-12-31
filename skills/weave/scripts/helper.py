@@ -936,7 +936,7 @@ def show(api, p: dict) -> None:
     print(f"Helper {p['name']}{' of ' + p['main'] if p.get('main') else ''}: {'off' if p.get('off') else 'on'} · through "
           f"{', '.join(str(w) for w in s.ways) if p['way'] != 'herdr' else 'herdr'} · Sessions in "
           f"{H.HOSTS[p['app']]['title'] if p.get('app') else 'the first open of ' + ', '.join(H.HOSTS[a]['title'] for a in APPS)}")
-    print(f"timer: {'installed, every minute' if system.timer_there('helper') else 'none'} · log: {top() / 'helper.log'}")
+    print(f"timer: {system.timer_said('helper', 'minute', 'loom heddle --on')} · log: {top() / 'helper.log'}")
     last = max((sent.get("at") or {"": 0}).values(), default=0)
     print("last sign of life sent: " + (time.strftime("%Y-%m-%d %H:%M", time.localtime(last)) if last else "none yet"))
     for n, d in s.projects.items():

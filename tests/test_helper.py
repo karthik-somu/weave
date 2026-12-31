@@ -16,10 +16,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from quick import RUN_LOOM, home, slash
+from quick import RUN_LOOM, bin_of, home, slash
 from test_harness import fake_bin
 from test_loom import L, sh
-from test_treadle import QueueCase
+from test_treadle import QueueCase, fake_scheduler
 
 import harness as H  # noqa: E402  (test_loom put the scripts folder on sys.path)
 import helper  # noqa: E402
@@ -516,6 +516,15 @@ class ObeyTests(Built):
         self.typed("heddle", "--on", env=self.far_env, cwd=self.far)
         self.beats()
         self.assertEqual(self.runs_of(), 1)
+
+    def test_a_timer_the_system_dropped_is_shown(self):
+        self.pair()
+        fake_scheduler(bin_of(self.far_env), self.far)
+        with mock.patch.dict(os.environ, self.far_env, clear=True):
+            self.assertEqual(system.timer_state("helper"), "stopped")
+        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: loom heddle --on", self.heddle())
+        self.typed("heddle", "--on", env=self.far_env, cwd=self.far)
+        self.assertIn("timer: running, every minute", self.heddle())
 
     def test_a_step_at_work_stops_when_it_is_turned_off(self):
         mark = self.base / "ran"

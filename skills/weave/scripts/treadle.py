@@ -185,7 +185,19 @@ class Turn:
             d = e.get("data") or {}
             if e.get("ev") == "limit" and d.get("until", 0) > self.at:
                 out[d["harness"]] = (d["until"], d.get("said", ""))
+            elif e.get("ev") == "limit-lifted":
+                out.pop(d["harness"], None)
         return out
+
+    def look_again(self) -> None:
+        """A limit can lift before the time it named: after an upgrade, or when the provider resets it. Asked once in each start."""
+        for name in self.refused():
+            r = self.reading(name, fresh=True)
+            if r.error:
+                self.readings.pop(name)          # what it said before still counts, and the time it named
+            elif AL.agrees(r, self.at) is None:
+                self.loom.event("limit-lifted", None, harness=name)
+                self.say(f"{name}'s limit has lifted early: its work goes on")
 
     def out(self, name: str, model: str) -> str:
         """Why this Harness and model can't take a Session now, or ''."""
@@ -748,6 +760,7 @@ def step(loom, api) -> None:
             for r in turn.records:
                 pulls.fetch(r)
         try:
+            turn.look_again()
             for _ in range(ROUNDS):
                 if not U.active(loom) or loom.paused():       # the user stopped it, or paused weave, meanwhile
                     break
@@ -780,6 +793,17 @@ def at_work(rec, t, api) -> bool:
     return st == "working" or bool(s.get("route") in ("background", "helper") and s.get("ref") and not s.get("collected"))
 
 
+def only_answers(turn: Turn) -> list[str]:
+    """The Parked Tickets, when every Ticket that is left is one or waits behind one, so that only the user's answers are left."""
+    asks, rest = [], 0
+    for r in turn.records:
+        tix, mine = r.tickets(), {i: t for i, t in turn.queued(r).items() if t.state not in U.FINAL}
+        mark = {i for i, t in mine.items() if t.state == "BLOCKED" and (p := U.parked(t)) and p[0] != "away"}
+        asks += [r.mark(i) for i in mine if i in mark]
+        rest += len(set(mine) - mark - U.behind(tix, mark))
+    return [] if rest else asks
+
+
 def settle(loom, api, turn: Turn) -> None:
     """After a step: say what was done, and whether anything is left that a later one can do."""
     for r in turn.records:
@@ -794,10 +818,14 @@ def settle(loom, api, turn: Turn) -> None:
     if not left and not turn.waits and not turn.needs:
         return finish(loom, "every Ticket in the Queue is done", turn.said)
     idle = not working and not turn.waits
+    asks = only_answers(turn) if idle and not turn.needs else []
+    only = f"only your answers are left: {', '.join(asks)}" if asks else ""
     c = claimed()
-    write_claim({"root": str(loom.root), "since": c.get("since") or turn.run["at"], "at": time.time(), "said": turn.said[-20:], "idle": idle,
+    write_claim({"root": str(loom.root), "since": c.get("since") or turn.run["at"], "at": time.time(), "said": turn.said[-20:], "idle": idle, "asks": asks,
                  "waits": turn.waits, "needs": turn.needs, "working": working})
     print("\n".join(turn.said) or "nothing changed")
+    if only:
+        print(only)
     if working:
         print("at work: " + ", ".join(working))
     for k, v in turn.waits.items():
@@ -809,7 +837,7 @@ def settle(loom, api, turn: Turn) -> None:
     if idle and not c.get("idle"):
         n = U.waiting(loom)
         print("nothing is left that the Queue script can do without you")
-        system.notify("weave: nothing left to do without you", f"{loom.root.name}: " + (turn.needs[0][:150] if turn.needs else f"{n} thing{'s wait' if n != 1 else ' waits'} for you."))
+        system.notify("weave: nothing left to do without you", f"{loom.root.name}: " + (turn.needs[0][:150] if turn.needs else f"{only[:200]}. /weave-run shows the questions." if only else f"{n} thing{'s wait' if n != 1 else ' waits'} for you."))
 
 
 # ---------------------------------------------------------------- the command
@@ -949,9 +977,11 @@ def show(loom, api) -> None:
             print(f"  waiting for {k}" + (f" until {AL.clock(v)}" if v else ""))
         for x in c.get("needs") or []:
             print(f"  for you: {x}")
+        if c.get("asks"):
+            print(f"  only your answers are left: {', '.join(c['asks'])}. Each question, and the command that answers it, is in `loom rethread`")
         if c.get("working"):
             print(f"  at work: {', '.join(c['working'])}")
-    print(f"timer: {f'installed, every {EVERY // 60} minutes' if system.timer_there() else 'none'}")
+    print("timer: " + system.timer_said("queue", f"{EVERY // 60} minutes", "loom treadle --timer"))
     if p := loom.paused():
         print(f"{api.pause_line(p)} The Queue script does nothing until `/weave-run` resumes.")
     print("\n".join(U.rule_lines(run["rules"])))
@@ -962,6 +992,19 @@ def show(loom, api) -> None:
     for k in sorted(set(now) | set(run["rules"])):
         if k != "prefer" and now.get(k) != run["rules"].get(k) or k == "prefer" and (now.get(k) or {}) != (run["rules"].get(k) or {}):
             print(f"config.toml says something else for {k}; the run keeps the rule you approved until `loom treadle --rule {k}=… --yes`")
+
+
+def timer(loom, api) -> None:
+    """`loom treadle --timer`: the run goes on here, but the system dropped its timer."""
+    if not U.active(loom):
+        raise api.LoomError("no Unattended run goes on here, so it needs no timer")
+    if other := other_project(loom):
+        raise api.LoomError(f"{other} has this computer's queue")
+    if system.timer_state() == "running":
+        return print("the run's timer runs already")
+    if why := system.timer_missing() or install(loom):
+        raise api.LoomError(f"the timer can't be started: {why}")
+    print(f"The run's timer runs again: {system.timer_name()}")
 
 
 def rule(loom, api, a) -> None:
@@ -1019,6 +1062,8 @@ def command(loom, a, api) -> None:
             claim_path().unlink(missing_ok=True)
             system.timer_remove()
         return print("The run is over and its timer is gone. Sessions that run now finish; /weave-run collects them.")
+    if a.timer:
+        return timer(loom, api)
     if a.rule:
         return rule(loom, api, a)
     if a.attack:

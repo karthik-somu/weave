@@ -33,4 +33,4 @@ A rule changes only when the user asks: run `loom treadle --rule <key>=<value>`,
 - **A Parked Ticket** → put its question to the user, then `loom snag <ID> --answer -` with their answer.
 - **A default chosen for them** → read it out. One they don't want becomes a rejection, with a note.
 
-`loom treadle` shows the run, `loom treadle --stop` ends it, and `/weave-pause` holds it. While it goes on, the Queue script starts the Sessions of its Tickets, and `shuttle` refuses them.
+`loom treadle` shows the run, `loom treadle --stop` ends it, and `/weave-pause` holds it. When it says that the timer is installed but not running, `loom treadle --timer` starts it again; tell the user. While it goes on, the Queue script starts the Sessions of its Tickets, and `shuttle` refuses them.
