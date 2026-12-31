@@ -73,11 +73,16 @@ def _read() -> dict[str, dict]:
     return out
 
 
+def _keep(f: Path) -> None:
+    """What was written to a file is on the disk when this returns, so also there after a power cut."""
+    with open(f, "r+b") as fh:
+        os.fsync(fh.fileno())
+
+
 def _add(*lines: dict) -> None:
-    """On the disk when this returns, so also there after a power cut."""
-    T.append(_file(), *(json.dumps(x) for x in lines))
-    with open(_file(), "r+b") as f:
-        os.fsync(f.fileno())
+    if lines:
+        T.append(_file(), *(json.dumps(x) for x in lines))
+        _keep(_file())
 
 
 def _listed() -> dict[str, dict]:
@@ -141,6 +146,7 @@ def folder(path, why: str) -> Path:
         try:
             _part(e).mkdir()
             T.write(_part(e) / MARKER, e["id"] + "\n")
+            _keep(_part(e) / MARKER)
             os.rename(_part(e), p)
         except OSError:
             shutil.rmtree(_part(e), ignore_errors=True)
@@ -171,6 +177,12 @@ def _marked(p: Path, e: dict) -> bool:
         return _is_folder(p) and not _link(f) and T.read(f).strip() == e["id"]
     except (OSError, ValueError):
         return False
+
+
+def _half_marked(p: Path, e: dict) -> bool:
+    """The making broke off while the marker was written: the first part of the id, or none of it, and nothing else in the folder."""
+    f = p / MARKER
+    return [x.name for x in p.iterdir()] == [MARKER] and not _link(f) and f.is_file() and e["id"].startswith(T.read(f, "replace").strip())
 
 
 def _inside(p, top) -> bool:
@@ -305,7 +317,7 @@ def _failed(exc: Exception) -> str:
 def _folder(e: dict) -> Said:
     p, part, gone, kept = Path(e["what"]), _part(e), [], []
     if _is_folder(part):                        # an earlier making or removing broke off
-        if _marked(part, e):
+        if _marked(part, e) or _half_marked(part, e):
             _empty(part)
         else:
             part.rmdir()                        # only when it is empty
@@ -397,9 +409,9 @@ def _same_name(path) -> str:
 
 
 def _ran(f: Path) -> tuple[str, float]:
-    """(the folder a Session of Claude Code started in, when) by its record. The folder is "" when the record doesn't say."""
-    with open(f, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
+    """(the folder a Session of Claude Code started in, when) by its record. The folder is "" when the record doesn't say or can't be read."""
+    with contextlib.suppress(OSError):
+        for line in T.read(f, "replace").split("\n"):
             with contextlib.suppress(ValueError, AttributeError, TypeError):
                 d = json.loads(line)
                 if isinstance(cwd := d.get("cwd"), str) and cwd:
@@ -411,23 +423,39 @@ def _ran(f: Path) -> tuple[str, float]:
 
 def _records(e: dict) -> list[Path]:
     """What Claude Code keeps of the Sessions that ran in a listed folder, or in a folder inside it, since weave made it. Several paths
-    share one name there, so the name only says where to look, and the path in each record decides."""
+    share one name there, so the name only says where to look, and the path in each record decides. What can't be read isn't known to be
+    the trial's, so it stays."""
     top = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
-    where, out = _same_name(e["what"]), []
     start = re.sub(r"[^A-Za-z0-9]", "-", re.match(r"[\x00-\x7f]{0,200}", e["what"])[0])       # it shortens a long name, and has its own way with other letters
-    for d in sorted(top.iterdir()) if top.is_dir() else []:
-        if not d.name.lower().startswith(start.lower()) or not _is_folder(d):
-            continue
-        things = list(d.iterdir())
-        ran = {f: _ran(f) for f in things if f.suffix == ".jsonl" and f.is_file() and not _link(f)}
-        mine = {f.stem for f, (cwd, at) in ran.items() if (_same_name(cwd) == where or _inside(_same_name(cwd), where)) and at >= e["at"] - 2}
-        rest = [x for x in things if x.name.split(".")[0] not in mine]
-        # without another Session's record there, the rest (what Claude Code remembered) is the trial's too, when all of it is newer
-        if mine and not any(x.suffix == ".jsonl" for x in rest) and all(q.lstat().st_mtime >= e["at"] - 2 for x in rest for q in (x, *_below(x))):
-            out.append(d)
-        else:
-            out += [x for x in things if x not in rest]
+    out: list[Path] = []
+    with contextlib.suppress(OSError):
+        for d in sorted(top.iterdir()):
+            if d.name.lower().startswith(start.lower()) and _is_folder(d):
+                with contextlib.suppress(OSError):
+                    out += _records_in(d, e)
     return out
+
+
+def _records_in(d: Path, e: dict) -> list[Path]:
+    """The trial's part of one of Claude Code's folders: `ID.jsonl` for each Session, and for some a folder `ID` beside it."""
+    where, things = _same_name(e["what"]), list(d.iterdir())
+    ran = {f: _ran(f) for f in things if f.suffix == ".jsonl" and f.is_file() and not _link(f)}
+    mine = {f for f, (cwd, at) in ran.items() if (_same_name(cwd) == where or _inside(_same_name(cwd), where)) and at >= e["at"] - 2}
+    ids = {f.stem for f in mine}
+    mine |= {x for x in things if x.suffix != ".jsonl" and x.name in ids}
+    rest = [x for x in things if x not in mine]
+    # without another Session's record there, the rest (what Claude Code remembered) is the trial's too, when all of it is newer
+    if mine and not any(x.suffix == ".jsonl" for x in rest) and all(_since(x, e["at"] - 2) for x in rest):
+        return [d]
+    return sorted(mine, key=lambda x: (x.suffix == ".jsonl", x.name))        # the record last: when this breaks off, it still tells whose the rest is
+
+
+def _since(p: Path, at: float) -> bool:
+    """Nothing in it is older. What can't be read may be."""
+    try:
+        return all(q.lstat().st_mtime >= at for q in (p, *_below(p)))
+    except OSError:
+        return False
 
 
 def _below(p: Path) -> list[Path]:

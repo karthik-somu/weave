@@ -388,6 +388,63 @@ class EdgeTests(Base):
         self.assertFalse(mine.exists() or inside.parent.exists())
         self.assertTrue(before.exists() and notes.exists())
 
+    def test_a_making_that_broke_off(self):
+        def half(name: str, marker: str) -> Path:
+            p = self.dir / name
+            with contextlib.suppress(OSError), mock.patch.object(os, "rename", side_effect=OSError), mock.patch.object(shutil, "rmtree"):
+                self.left.folder(p, "this test")            # as if it was killed before the folder got its name
+            part, = (x for x in self.dir.glob(".weave-*") if x not in seen)
+            seen.append(part)
+            (part / self.left.MARKER).write_text(marker or (part / self.left.MARKER).read_text(encoding="utf-8")[:9], encoding="utf-8")
+            return part
+        seen: list[Path] = []
+        cut = half("half a marker", "")
+        full = half("something else in it", "")
+        (full / "mine.txt").write_text("the user's own\n", encoding="utf-8")
+        other = half("another marker", "not an id of weave's\n")
+        _, stayed = self.clear()
+        self.assertFalse(cut.exists())
+        self.assertEqual((full / "mine.txt").read_text(encoding="utf-8"), "the user's own\n")
+        self.assertTrue(other.exists())
+        self.assertEqual({Path(x).name for x in stayed}, {"something else in it", "another marker"})
+
+    def test_only_a_sessions_own_files_go(self):
+        trial = self.folder("trial two")
+        mine = self.claude_record(trial, "s1")
+        (mine.parent / "s1" / "subagents").mkdir(parents=True)
+        dotted = self.claude_record(trial, "s2.jsonl")              # s2.jsonl.jsonl, beside the user's s2.jsonl
+        theirs = [self.claude_record(trial, s, ran_in=self.dir / "trial-two") for s in ("s1.backup", "s2")]
+        (mine.parent / "s1.backup").mkdir()
+        self.assertEqual(self.clear()[1], {})
+        self.assertEqual({p.name for p in mine.parent.iterdir()}, {"s1.backup", *(f.name for f in theirs)})
+        self.assertFalse(dotted.exists())
+
+    def test_records_that_cannot_be_read(self):
+        trial = self.folder("trial one")
+        mine, locked, marked = (self.claude_record(trial, s) for s in ("made-up-1", "made-up-2", "made-up-3"))
+        marked.write_text(json.dumps({"cwd": str(trial)}) + "\n", encoding="utf-8-sig")       # with a byte order mark
+        real = Path.read_bytes
+
+        def read_bytes(p: Path) -> bytes:
+            if p == locked:
+                raise PermissionError(13, "Permission denied", str(p))
+            return real(p)
+        with mock.patch.object(Path, "read_bytes", read_bytes):
+            self.assertEqual(self.clear()[1], {})
+        self.assertFalse(trial.exists())
+        self.assertEqual([f for f in (mine, locked, marked) if f.exists()], [locked])
+
+    @unittest.skipIf(system.WINDOWS or not getattr(os, "getuid", int)(), "needs a folder that its owner can't read")
+    def test_a_record_folder_that_cannot_be_read(self):
+        trial = self.folder("trial one")
+        shut = self.claude_record(self.plain("trial one 2"), "made-up-1").parent
+        self.addCleanup(shut.chmod, 0o700)
+        shut.chmod(0)
+        r = self.weave("settings", "leftovers", typed="y\n")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertFalse(trial.exists())
+        self.assertTrue(shut.exists())
+
     def test_an_app_that_can_delete(self):
         log = self.dir / "codex.log"
         quick.fake_bin(quick.bin_of(os.environ), "codex", f"echo \"$@\" >> '{quick.slash(log)}'")
