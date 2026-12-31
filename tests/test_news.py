@@ -186,15 +186,30 @@ class NewsTests(unittest.TestCase):
             for msg in xmsgs:
                 self.assertNotIn(forbidden, msg)
 
-        # Normal titles with slash pairs or prose "Warning:" are preserved intact.
+        # Normal titles with slash pairs, prose "Warning:", exception names in prose,
+        # prose "error:", and common product names are preserved intact.
         normal = [
             {"id": "n1", "kind": "finished", "project": "shop", "title": "Add CI/CD and read/write mode", "at": DAY},
             {"id": "n2", "kind": "finished", "project": "shop", "title": "Show Warning: banner on top", "at": DAY + dt.timedelta(minutes=10)},
+            {"id": "n3", "kind": "finished", "project": "shop", "title": "Handle TypeError in parser", "at": DAY + dt.timedelta(minutes=20)},
+            {"id": "n4", "kind": "finished", "project": "shop", "title": "Add ZeroDivisionError handling to the calculator", "at": DAY + dt.timedelta(minutes=30)},
+            {"id": "n5", "kind": "finished", "project": "shop", "title": "Add error: handling to login", "at": DAY + dt.timedelta(minutes=40)},
+            {"id": "n6", "kind": "finished", "project": "shop", "title": "Improve error: messages", "at": DAY + dt.timedelta(minutes=50)},
+            {"id": "n7", "kind": "finished", "project": "Node.js", "title": "Support Node.js", "at": DAY + dt.timedelta(minutes=60)},
+            {"id": "n8", "kind": "finished", "project": "next.js", "title": "Upgrade router", "at": DAY + dt.timedelta(minutes=70)},
         ]
-        nmsgs, _ = news.decide(normal, now=DAY + dt.timedelta(minutes=20), quiet="off")
-        self.assertEqual(len(nmsgs), 2)
+        nmsgs, _ = news.decide(normal, now=DAY + dt.timedelta(minutes=80), quiet="off")
+        self.assertEqual(len(nmsgs), 8)
         self.assertIn("Add CI/CD and read/write mode", nmsgs[0])
         self.assertIn("Show Warning: banner on top", nmsgs[1])
+        self.assertIn("Handle TypeError in parser", nmsgs[2])
+        self.assertIn("Add ZeroDivisionError handling to the calculator", nmsgs[3])
+        self.assertIn("Add error: handling to login", nmsgs[4])
+        self.assertIn("Improve error: messages", nmsgs[5])
+        self.assertTrue(nmsgs[6].startswith("Node.js:"), nmsgs[6])
+        self.assertIn("Support Node.js", nmsgs[6])
+        self.assertTrue(nmsgs[7].startswith("next.js:"), nmsgs[7])
+        self.assertIn("Upgrade router", nmsgs[7])
 
         # Paths with spaces, UNC paths, backslash relative paths, and known source roots.
         path_cases = [

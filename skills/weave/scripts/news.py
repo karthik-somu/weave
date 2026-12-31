@@ -26,8 +26,20 @@ _INLINE_CODE = re.compile(r"`[^`]*`")
 _UNCLOSED_TICK = re.compile(r"`.*", re.S)
 _TRACEBACK = re.compile(r"\bTraceback\s*\(most recent call last\).*", re.I | re.S)
 _FILE_LINE = re.compile(r'\bFile\s+"[^"]+",\s*line\s+\d+(?:,\s*in\s+\S+)?', re.I)
-_EXCEPTION_TEXT = re.compile(r"\b[A-Z][A-Za-z0-9_]+(?:Error|Exception|Warning)\b(?:\s*:.*|\s+.*)", re.S)
-_ERROR_PREFIX = re.compile(r"\b(?:fatal|error|panic|exception)\s*:.*", re.I | re.S)
+_EXCEPTION_TEXT = re.compile(
+    r"\b[A-Z][A-Za-z0-9_]+(?:Error|Exception|Warning)\b\s*(?::.*|[\"'(\[\{<].*)",
+    re.S,
+)
+_TOOL_ERROR_PREFIX = (
+    r"build|compile|compiler|syntax|parse|parser|link|linker|runtime|type|load|import|"
+    r"git|npm|pip|cargo|go|make|cmake|gcc|clang|rustc|python|node|docker|ssh|curl|"
+    r"sql|db|auth|tls|ssl|http|network|io|fs|os|system|internal|server|client"
+)
+_ERROR_PREFIX = re.compile(
+    r"(?:^|[\r\n])\s*(?:(?:[a-z0-9_.-]+\s*:\s*)|(?:" + _TOOL_ERROR_PREFIX + r")\s+)?"
+    r"(?:fatal|error|panic|exception)\s*:.*",
+    re.I | re.S,
+)
 _SECRET_ASSIGN = re.compile(
     r"(?<![A-Za-z0-9_-])(?:[A-Za-z0-9_-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|"
     r"credential|passphrase)|[A-Z0-9_]+_(?:KEY|PASS|PWD|PAT|DSN|SALT))\s*(?:=>|[:=])\s*(?:\"[^\"]*\"|'[^']*'|\S+)",
@@ -66,6 +78,12 @@ _BARE_FILE = re.compile(
     r"html|css|scss|json|yaml|yml|toml|ini|cfg|conf|env|pem|key|crt|cer|pub|p12|pfx|jks|txt|log|md|xml|csv|db|sqlite|lock)\b",
     re.I,
 )
+_PRODUCT_NAMES = frozenset({
+    "node.js", "next.js", "vue.js", "react.js", "express.js", "nuxt.js", "nest.js",
+    "three.js", "d3.js", "chart.js", "ember.js", "alpine.js", "moment.js", "day.js",
+    "p5.js", "reveal.js", "leaflet.js", "highlight.js", "anime.js", "marked.js",
+    "svelte.js", "electron.js", "socket.io", "asp.net",
+})
 _SPACE = re.compile(r"\s+")
 
 _KIND_LABEL = {
@@ -178,8 +196,7 @@ def _item_key(event: dict, kind: str, project: str, title: str, at: float) -> st
     return f"{kind}:{ev}:{at:.6f}:{project}:{ticket}:{detail or title}"
 
 
-def clean_title(text: str) -> str:
-    """Strip code, secrets, file paths, and error text from a Ticket title or project name."""
+def _clean_text(text: str, *, strip_filenames: bool) -> str:
     if not text:
         return ""
     s = str(text)
@@ -201,10 +218,21 @@ def clean_title(text: str) -> str:
     s = _REL_MULTI_PATH.sub(" ", s)
     s = _REL_EXT_PATH.sub(" ", s)
     s = _SOURCE_ROOT_PATH.sub(" ", s)
-    s = _DOTFILE.sub(" ", s)
-    s = _BARE_FILE.sub(" ", s)
+    if strip_filenames:
+        s = _DOTFILE.sub(" ", s)
+        s = _BARE_FILE.sub(lambda m: m.group(0) if m.group(0).lower() in _PRODUCT_NAMES else " ", s)
     s = _SPACE.sub(" ", s).strip(" \t\r\n-:;,")
     return s
+
+
+def clean_title(text: str) -> str:
+    """Strip code, secrets, file paths, and error text from a Ticket title."""
+    return _clean_text(text, strip_filenames=True)
+
+
+def _clean_project(text: str) -> str:
+    """Strip real paths, code, and secrets from a project name without stripping bare file-like names."""
+    return _clean_text(text, strip_filenames=False)
 
 
 def _cut(text: str, limit: int) -> str:
@@ -253,7 +281,7 @@ def _normalize(
     if kind not in KINDS:
         return None
     raw_project = event.get("project") if event.get("project") else default_project
-    project = clean_title(str(raw_project or "")) or "weave"
+    project = _clean_project(str(raw_project or "")) or "weave"
     ticket = str(event.get("ticket") or "").strip()
     raw_title = event.get("title")
     if not raw_title and ticket and isinstance(titles, dict):
