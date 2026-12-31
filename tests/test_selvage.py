@@ -91,7 +91,7 @@ class SwitchTests(Case):
         self.selvage("--on", "--yes")
         other = self.tmp / "other"
         other.mkdir()
-        sh("git init -q -b main && echo .env > .gitignore && git add . && git commit -qm one", other)
+        sh("git init -q -b main && echo .env > .gitignore && git add . && git -c user.name=t -c user.email=t@example.invalid commit -qm one", other)
         (other / ".env").write_text(f"API_KEY={FAKE}\n")
         for first, second in ((self.root, other), (other, self.root)):
             for p in (first, second):

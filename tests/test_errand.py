@@ -128,7 +128,8 @@ class RunTests(Case):
         (self.wt / ".gitattributes").write_text("*.py filter=x\n")
         (self.wt / "app.py").write_text("y = 1\n")
         (self.wt / ".git").write_text(f"gitdir: {(fake / 'worktrees' / name).as_posix()}\n")
-        for go in (lambda: E.run(self.wt, SHOW), lambda: L.git(self.wt, "status", "--porcelain")):
+        for go in (lambda: E.run(self.wt, SHOW), lambda: L.git(self.wt, "status", "--porcelain"),
+                   lambda: E.runtime.facts(self.wt), lambda: HI.workspace._git(self.wt, "ls-files", "--others")):
             with self.assertRaisesRegex((HI.HiddenError, L.LoomError), "git"):
                 go()
         (self.wt / ".git").write_text(was)
@@ -144,7 +145,7 @@ class RunTests(Case):
         sh("git config --unset filter.x.clean", self.root)
         sub = self.wt / "sub"
         sub.mkdir()
-        sh("git init -q && echo x > x && git add x && git commit -qm x", sub)
+        sh("git init -q && echo x > x && git add x && git -c user.name=t -c user.email=t@example.invalid commit -qm x", sub)
         sh("git add sub 2>/dev/null", self.wt)
         for k in ("core.fsmonitor", "filter.x.clean"):
             sh(f"git config {k} \"touch '{ran.as_posix()}'; cat\"", sub)
@@ -158,7 +159,7 @@ class RunTests(Case):
     def test_a_repo_with_long_hashes_works(self):
         new = self.tmp / "long"
         new.mkdir()
-        sh("git init -q -b main --object-format=sha256 && echo hi > a && git add a && git commit -qm one", new)
+        sh("git init -q -b main --object-format=sha256 && echo hi > a && git add a && git -c user.name=t -c user.email=t@example.invalid commit -qm one", new)
         HI.save({"root": os.path.realpath(new), "repos": {"long": {"path": os.path.realpath(new), "trees": str(self.tmp / "long.weave"), "base": "main"}},
                  "files": [".env"], "vars": [], "out": [], "commands": ["cat a"], "setup": [], "on": True})
         (new / ".env").write_text(f"API_KEY={FAKE}\n")

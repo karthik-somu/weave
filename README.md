@@ -258,7 +258,7 @@ loom selvage --try --yes  # asks each app for a made-up secret
 - **An app is trusted only after a trial** on that computer, with a made-up secret in a throwaway project. After an app is updated it has to pass again.
 - **No unattended Session** starts in a project with secret files before the switch is on, nor in an app that didn't pass. When you are there, weave warns and you decide.
 
-**Tests that need a secret still run.** The commands you approve (weave suggests the project's `suite`; `loom selvage --approve` changes them) are run by a small program that your computer's timer starts outside every agent. It works in a private copy, removes it afterwards, and gives back the result with the secrets taken out. When an agent asks, it can take up to a minute to begin. Each command has to stand on its own: it gets a fresh copy with your worktree setup, but nothing that an earlier command left behind.
+**Tests that need a secret still run.** The commands you approve (weave suggests the project's `suite` and the checks of its open Tickets; `loom selvage --approve` brings the list up to date) are run by a small program that your computer's timer starts outside every agent. It works in a private copy, removes it afterwards, and gives back the result with the secrets taken out. When an agent asks, it can take up to a minute to begin. Each command has to stand on its own: it gets a fresh copy with your worktree setup, but nothing that an earlier command left behind. Outside an agent, weave runs no other check of such a project, and a run with nobody there doesn't start while one of its checks isn't approved.
 
 **Where it was tried** (2026-12-31; Claude Code 2.1.358, Codex 0.180.0, Antigravity 1.6.7), for Sessions that weave starts with nobody there:
 
@@ -271,10 +271,12 @@ loom selvage --try --yes  # asks each app for a made-up secret
 
 What it **doesn't** cover, whatever the switch says:
 
-- **An approved test can give a secret away.** An agent may have written it, and it runs with your own rights. It could send the value somewhere, or print it in a changed form. Use test keys, never production ones.
+- **An approved test can give a secret away.** An agent may have written it, or changed a file that it or your worktree setup loads, and all of that runs with your own rights, whatever the command looks like. It could send the value somewhere, or print it in a changed form. Use test keys, never production ones.
 - **Codex and Antigravity Sessions you open yourself.** Codex is held only where weave starts it in the background; `loom selvage --print codex` prints a profile you can add. Antigravity's Auto can run a command outside its sandbox, and its desktop app has rules of its own.
+- **Agents that work in another project.** Those that weave starts unattended are kept from the secrets of every project whose switch is on, but only when the switch is on where they work too. One that you open elsewhere can read this project's files by their path (in Antigravity its file tools can't).
 - **Hooks, MCP servers and plugins** that you added to an app run outside its sandbox. So do commands you type with `!`.
 - **T3 Code's threads and Claude Code's background sessions** weren't tried, so in such a project weave runs unattended Sessions in the background instead. Those in Orca weren't tried either.
+- **A git repo inside a worktree, and submodules.** weave stops there with a message, since git would follow settings that an agent can write. weave also switches git's hooks off for its own git commands in such a project.
 - **A secret file made while a Session is open** may be readable in it, on Linux above all.
 - **The makers' own word:** Anthropic says its sandbox isn't a security boundary.
 

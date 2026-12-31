@@ -282,11 +282,11 @@ def brief_lines(wt: Path | str) -> list[str]:
     """What an agent is told in a project whose secrets are hidden from it."""
     if not (d := HI.on(wt)):
         return []
-    out = ["- Secrets: this project's secret files are kept from you on purpose, so don't look for a way around that. Add files to git by name: `git add -A` can fail in a sandbox."]
+    out = ["- Secrets: this project's secret files are kept from you on purpose, so don't look for a way around that. Add files to git by name: `git add -A` can fail in a sandbox. Never ask for a command to run outside the sandbox: it is refused, and can end your Session."]
     if d.get("commands"):
         ask = f"{system.quote(system.python())} {system.quote(Path(__file__).resolve())} run {system.quote(wt)}"
-        out.append(f"  A test that needs them fails in your shell. These run with them, outside your sandbox, on your files as they are, and print the result without the secrets "
-                   f"(it can take a minute to begin): {'; '.join(f'`{ask} {system.quote(c)}`' for c in d['commands'])}")
+        out.append(f"  A test that needs them fails in your shell. The user approved the commands below for exactly that, so run them as they are here, with nothing added. weave then runs the test "
+                   f"outside your sandbox, on your files as they are, and prints the result with the secrets taken out (it can take a minute to begin): {'; '.join(f'`{ask} {system.quote(c)}`' for c in d['commands'])}")
     return out
 
 
