@@ -545,6 +545,46 @@ class FeaturesViewTests(unittest.TestCase):
         self.assertIn('data-theme="dark"', shell)
         self.assertIn("@media (max-width: 640px)", shell)
 
+        # 40 Features all owning one common file (e.g. loom.py) must not produce 780 lines
+        shared_feats = []
+        shared_tix = {}
+        for i in range(1, 41):
+            slug = f"shared-{i:02d}"
+            tid = f"{slug}/01"
+            shared_feats.append(make_feature(slug, f"Shared {i:02d}", tickets=[tid]))
+            owns = ["skills/weave/scripts/loom.py"]
+            if i in (1, 2):
+                owns.append("skills/weave/scripts/special.py")
+            shared_tix[tid] = {
+                "id": tid,
+                "feature": slug,
+                "title": f"Touch {i:02d}",
+                "state": "READY",
+                "deps": [f"shared-{i - 1:02d}/01"] if i > 1 and i % 8 == 0 else [],
+                "owns": owns,
+            }
+        shared_fv = features_view.build(sample_state(features=shared_feats, tickets=shared_tix))
+        shares_edges = [e for e in shared_fv["edges"] if e["kind"] == "shares_code"]
+        self.assertLessEqual(len(shares_edges), 40)
+        self.assertEqual([(e["from"], e["to"]) for e in shares_edges], [("shared-01", "shared-02")])
+        self.assertTrue(any(c["path"] == "skills/weave/scripts/loom.py" and c["count"] == 40 for c in shared_fv.get("common_files", [])))
+        self.assertIn("skills/weave/scripts/loom.py", shared_fv["dot"])
+        if shutil.which("node"):
+            js = (
+                "const Viz = require(process.argv[1]);\n"
+                "let dot = ''; process.stdin.on('data', d => dot += d);\n"
+                "process.stdin.on('end', async () => {\n"
+                "  const v = await Viz.instance();\n"
+                "  process.stdout.write(v.renderString(dot, {format: 'svg'}));\n"
+                "});\n"
+            )
+            viz = ROOT / "skills" / "weave" / "scripts" / "vendor" / "viz-global.js"
+            out = subprocess.run(["node", "-e", js, str(viz)], input=shared_fv["dot"], capture_output=True, encoding="utf-8", timeout=60)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            m_h = re.search(r'<svg[^>]*height="([0-9.]+)pt"', out.stdout)
+            self.assertIsNotNone(m_h)
+            self.assertLess(float(m_h.group(1)), 4000.0)
+
     def test_titles_are_text(self):
         evil = "<script>alert(1)</script>"
         state = sample_state(

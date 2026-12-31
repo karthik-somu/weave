@@ -568,9 +568,12 @@ function featuresView() {
     ? `<div class="card" id="featparts"><b>Parts of the code for ${esc(FEAT)}</b> <span class="muted">· marked in purple</span>
         <div class="mapwrap vizwrap" id="featpartswrap"><p class="muted">Drawing…</p></div></div>`
     : "";
+  const commonNote = (fv.common_files && fv.common_files.length)
+    ? `<p class="muted" style="font-size:12px">Shared by many Features (not drawn as lines): ${fv.common_files.map(c => `<code>${esc(c.path)}</code> (${c.count})`).join(", ")}</p>`
+    : "";
   return `<div class="card"><div class="lenses">${lenses}</div>
     <p class="muted" style="margin:4px 0 8px">${LENSES.features[1]}</p>${linesKey}
-    <p class="muted">${fv.features.length} Feature${fv.features.length === 1 ? "" : "s"} · ${fv.edges.length} link${fv.edges.length === 1 ? "" : "s"} · click a Feature to open its page and mark its parts of the code.</p>
+    <p class="muted">${fv.features.length} Feature${fv.features.length === 1 ? "" : "s"} · ${fv.edges.length} link${fv.edges.length === 1 ? "" : "s"} · click a Feature to open its page and mark its parts of the code.</p>${commonNote}
     <div class="mapwrap vizwrap featwrap" id="featwrap"><p class="muted">Drawing…</p></div></div>${featurePage()}${partsCard}`;
 }
 async function drawFeatures() {

@@ -23,6 +23,9 @@ STATE_STYLE: dict[str, tuple[str, str]] = {
     "cancelled": ("cancelled", "#b8b4ac"),
 }
 
+MAX_FEATURES_PER_FILE = 6
+MAX_SHARES_PER_FEATURE = 4
+
 DOT_HEAD = (
     '  graph [rankdir=LR, splines=true, concentrate=false, nodesep=0.45, ranksep=0.85, '
     'bgcolor="transparent", fontname="Helvetica", pad=0.25];\n'
@@ -147,8 +150,27 @@ def _components_for(slug: str, f: dict, owns_by: dict[str, list[str]], map_comps
     ]
 
 
-def _edges(state: dict, visible: list[dict], home: dict[str, str], owns_by: dict[str, list[str]]) -> list[dict]:
-    """Compute deduplicated 'builds_on' and 'shares_code' edges between visible Features."""
+def _common_files(slugs: list[str], owns_by: dict[str, list[str]]) -> tuple[set[str], list[dict]]:
+    """Return (widely-shared patterns, sorted [{path, count}]) for files owned by too many Features."""
+    all_pats = sorted({p for s in slugs for p in owns_by[s]})
+    wide: set[str] = set()
+    rows: list[dict] = []
+    for p in all_pats:
+        owners = [s for s in slugs if any(_globs_overlap(p, q) for q in owns_by[s])]
+        if len(owners) > MAX_FEATURES_PER_FILE:
+            wide.add(p)
+            rows.append({"path": p, "count": len(owners)})
+    return wide, rows
+
+
+def _edges(
+    state: dict,
+    visible: list[dict],
+    home: dict[str, str],
+    owns_by: dict[str, list[str]],
+    wide: set[str],
+) -> list[dict]:
+    """Compute deduplicated 'builds_on' and bounded 'shares_code' edges between visible Features."""
     tix = state.get("tickets") or {}
     builds: dict[tuple[str, str], list[str]] = defaultdict(list)
 
@@ -196,17 +218,35 @@ def _edges(state: dict, visible: list[dict], home: dict[str, str], owns_by: dict
             "label": "builds on",
             "reasons": sorted(builds[(fa, fb)])[:6],
         })
+    candidates: list[tuple[int, str, str, list[str]]] = []
     for i, a in enumerate(slugs):
+        a_pats = [p for p in owns_by[a] if p not in wide]
+        if not a_pats:
+            continue
         for b in slugs[i + 1:]:
-            shared = sorted({p for p in owns_by[a] if any(_globs_overlap(p, q) for q in owns_by[b])})
+            b_pats = [q for q in owns_by[b] if q not in wide]
+            if not b_pats:
+                continue
+            shared = sorted({p for p in a_pats if any(_globs_overlap(p, q) for q in b_pats)})
             if shared:
-                out.append({
-                    "from": a,
-                    "to": b,
-                    "kind": "shares_code",
-                    "label": "shares code with",
-                    "reasons": [f"shares {p}" for p in shared[:5]],
-                })
+                candidates.append((-len(shared), a, b, shared))
+    candidates.sort()
+    deg: dict[str, int] = defaultdict(int)
+    kept: list[tuple[str, str, list[str]]] = []
+    for _, a, b, shared in candidates:
+        if deg[a] < MAX_SHARES_PER_FEATURE and deg[b] < MAX_SHARES_PER_FEATURE:
+            deg[a] += 1
+            deg[b] += 1
+            kept.append((a, b, shared))
+    kept.sort(key=lambda x: (x[0], x[1]))
+    for a, b, shared in kept:
+        out.append({
+            "from": a,
+            "to": b,
+            "kind": "shares_code",
+            "label": "shares code with",
+            "reasons": [f"shares {p}" for p in shared[:5]],
+        })
     return out
 
 
@@ -223,6 +263,8 @@ def _dot(items: list[dict], edges: list[dict]) -> str:
         )
         tip = f'{it["title"]} ({it["state_label"]})' + (
             f' · parts: {", ".join(it["components"])}' if it.get("components") else ""
+        ) + (
+            f' · widely shared: {", ".join(it["common_files"][:4])}' if it.get("common_files") else ""
         )
         out.append(
             f'  {it["id"]} [id={_q("n-" + it["id"])}, class={_q("feat state-" + it["state"])}, '
@@ -253,6 +295,8 @@ def build(state: dict) -> dict:
     tix = state.get("tickets") or {}
     owns_by = _owns_by_feature(tix, home)
     map_comps = (state.get("map") or {}).get("components") or []
+    slugs = [f.get("slug", "") for f in feats]
+    wide, common_files = _common_files(slugs, owns_by)
     items: list[dict] = []
     for idx, f in enumerate(feats, 1):
         slug = f.get("slug", f"feature-{idx}")
@@ -260,7 +304,7 @@ def build(state: dict) -> dict:
         title = str(page.get("title") or f.get("title") or slug)
         st_key, st_label, color = _feature_state(f, tix, home)
         comps = _components_for(slug, f, owns_by, map_comps)
-        items.append({
+        item = {
             "slug": slug,
             "id": f"f{idx}",
             "title": title,
@@ -268,8 +312,12 @@ def build(state: dict) -> dict:
             "state_label": st_label,
             "color": color,
             "components": comps,
-        })
-    edges = _edges(state, feats, home, owns_by)
+        }
+        feat_common = sorted(p for p in owns_by.get(slug, []) if p in wide)
+        if feat_common:
+            item["common_files"] = feat_common
+        items.append(item)
+    edges = _edges(state, feats, home, owns_by, wide)
     by_id = {
         "n-" + it["id"]: {"slug": it["slug"], "components": it["components"]}
         for it in items
@@ -281,5 +329,6 @@ def build(state: dict) -> dict:
         "features": items,
         "by_id": by_id,
         "edges": edges,
+        "common_files": common_files,
         "dot": _dot(items, edges),
     }
