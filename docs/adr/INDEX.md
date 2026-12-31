@@ -68,7 +68,6 @@ generated: weave
 | 0057-a-backup-on-another-computer-is-made-here-first-and.md | A backup on another computer is made here first, and checked there by backup.py's own code | human | proposed |
 | 0058-backup-schedule-state-lives-under-weave-backup-and-renewed-check.md | Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar | human | proposed |
 | 0059-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, not their dates | human | proposed |
-| 0059-which-computer-gets-a-kind-of-work.md | Which computer gets a kind of work | human | proposed |
 | 0060-a-restored-copy-keeps-its-worktrees-inside-its-own-folder.md | A restored copy keeps its worktrees inside its own folder | human | proposed |
 | 0061-which-backups-are-the-newest-seven-follows-the-order-they.md | Which backups are the newest seven follows the order they were made, also for ones made by hand | human | proposed |
 | 0062-backup-schedule-state-lives-under-weave-backup-with-sidecar-files.md | Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup | human | proposed |
@@ -81,6 +80,7 @@ generated: weave
 | 0069-a-feature-s-cost-or-estimate-is-unknown-when-any.md | A Feature's cost or estimate is unknown when any of its finished Tickets lacks it | human | proposed |
 | 0071-the-telegram-token-goes-to-the-system-s-password-store.md | The Telegram token goes to the system's password store or a private file, and only straight to Telegram | human | proposed |
 | 0073-the-dashboard-s-settings-tab-is-built-by-python-into.md | The dashboard's Settings tab is built by Python into state.js and cleaned of secrets | human | proposed |
+| 0075-which-computer-gets-a-kind-of-work.md | Which computer gets a kind of work | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -144,7 +144,6 @@ generated: weave
 - ADR-0057 A backup on another computer is made here first, and checked there by backup.py's own code (proposed)
 - ADR-0058 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar (proposed)
 - ADR-0059 Which backups are the newest seven follows the order they were made, not their dates (proposed)
-- ADR-0059 Which computer gets a kind of work (proposed)
 - ADR-0060 A restored copy keeps its worktrees inside its own folder (proposed)
 - ADR-0061 Which backups are the newest seven follows the order they were made, also for ones made by hand (proposed)
 - ADR-0062 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup (proposed)
@@ -157,3 +156,4 @@ generated: weave
 - ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it (proposed)
 - ADR-0071 The Telegram token goes to the system's password store or a private file, and only straight to Telegram (proposed)
 - ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets (proposed)
+- ADR-0075 Which computer gets a kind of work (proposed)

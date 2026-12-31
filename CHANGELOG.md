@@ -17,7 +17,6 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0057 A backup on another computer is made here first, and checked there by backup.py's own code · proposed
 - ADR-0058 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar · proposed
 - ADR-0059 Which backups are the newest seven follows the order they were made, not their dates · proposed
-- ADR-0059 Which computer gets a kind of work · proposed
 - ADR-0060 A restored copy keeps its worktrees inside its own folder · proposed
 - ADR-0061 Which backups are the newest seven follows the order they were made, also for ones made by hand · proposed · replaces ADR-0059
 - ADR-0062 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup · proposed · replaces ADR-0058
@@ -30,6 +29,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it · proposed
 - ADR-0071 The Telegram token goes to the system's password store or a private file, and only straight to Telegram · proposed
 - ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets · proposed
+- ADR-0075 Which computer gets a kind of work · proposed
 
 ## 2026-12-31
 
