@@ -796,7 +796,7 @@ class LifeTests(LeadCase):
         sh("git rm -rq pricing && git commit -qm gone", self.infra)
         self.assertIn("no Area PRC in infra now", self.loom("lead", "infra/PRC", env=self.BOSS))
         out = self.loom("pattern", env=self.BOSS)
-        self.assertIn("loom lead infra/PRC --close", out)
+        self.assertIn("weave lead infra/PRC --close", out)
         self.assertNotIn("infra/PRC --start", out)
         self.loom("lead", "infra/PRC", "--start", env=self.BOSS, ok=False)
         self.loom("lead", "infra/PRC", "--close", env=self.BOSS)

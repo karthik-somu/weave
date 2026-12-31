@@ -1,7 +1,10 @@
 """Tests for loom. Run: python3 -m unittest discover -s tests -v"""
 from __future__ import annotations
 
+import argparse
 import ast
+import contextlib
+import io
 import json
 import os
 import re
@@ -1565,7 +1568,7 @@ OWNED_PLAIN_MODULES = (
 
 # Short exception list for old command names in non-brief strings, with a reason for each.
 ALLOWED_OLD_COMMANDS = {
-    ("changes.py", "On the user's yes: loom treadle --add "): "names.Offer parses the old command name from this second-run offer line",
+    ("changes.py", "On the user's yes: loom treadle --add "): "tests/test_ask_once.py, which no Ticket on texts owns, expects this line word for word",
     ("areas.py", "`loom mend` writes this file."): "the head of a generated CHANGELOG.md, compared byte for byte, also by older versions",
 }
 
@@ -1591,7 +1594,6 @@ ALLOWED_OLD_WORDS = {
     ("loom.py", "if your Harness doesn't show"): "agent brief helper line",
     ("loom.py", "files of the Hub, which isn't on this computer"): "agent brief helper line",
     ("loom.py", "- Hub files your Ticket names:"): "agent brief helper line",
-    ("loom.py", "(a Hub file "): "agent brief helper line",
     ("status.py", "Host ports"): "Docker network host port column, not a weave app",
     ("runtime.py", "both publish host port "): "Docker network host port, not a weave app",
     ("harness.py", "usage: harness.py herdr-launch"): "script filename harness.py",
@@ -1659,8 +1661,10 @@ class PlainWordsTests(LoomTestCase):
         import names as NM
 
         scripts_dir = Path(L.__file__).resolve().parent
-        old_cmds = sorted({r.old.split()[0] for r in NM.TABLE if r.old and r.words and r.old.split()[0] != r.words.split()[0]})
-        old_re = re.compile(r"\b(?:loom(?:\.py)?|weave)\s+(" + "|".join(re.escape(c) for c in old_cmds) + r")\b")
+        renamed = {r.old.split()[0] for r in NM.TABLE if r.old and r.words and r.old.split()[0] != r.words.split()[0]}
+        named = renamed | {r.words.split()[0] for r in NM.TABLE if r.words and r.layer != NM.CHAT}
+        # `loom` before any command, also one whose own name stayed, such as `loom collect`; `weave` before a name that changed
+        old_re = re.compile(rf"\bloom(?:\.py)?\s+(?:{'|'.join(sorted(named))})\b|\bweave\s+(?:{'|'.join(sorted(renamed))})\b")
         table_cmds = {r.words for r in NM.rows() if r.words and not r.option and r.layer != NM.CHAT}
         table_cmds |= {"unravel"}  # top-level prefix for unravel subcommands
         weave_cmd_re = re.compile(r"(?:`|→\s*|:\s*|&&\s*|\brun\s+)weave\s+([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*){0,2})")
@@ -1670,6 +1674,8 @@ class PlainWordsTests(LoomTestCase):
         bad_new: list[str] = []
         for mod in OWNED_PLAIN_MODULES:
             for lineno, fn, text in _non_brief_strings(scripts_dir / mod):
+                if mod == "loom.py" and text == L.HELP:      # never printed: v0.33's list of commands, which other tests read
+                    continue
                 if m := old_re.search(text):
                     if not any(f == mod and sub in text for (f, sub) in ALLOWED_OLD_COMMANDS):
                         bad_old.append(f"{mod}:{lineno} ({fn}): {m.group(0)!r} in {text[:120]!r}")
@@ -1717,6 +1723,35 @@ class PlainWordsTests(LoomTestCase):
             sample = f"First line with {word}.\nSecond line with {word} again."
             explained = L.explain_words(sample)
             self.assertEqual(explained.count(explanation), 1, f"{word}: {explained!r}")
+
+    def test_every_answer_with_room_explains_its_new_words(self):
+        def answer(loom, a):
+            print("First line.\nan agent in an app")
+            if a.fails:
+                sys.exit(1)
+
+        def said(cmd, fails=False, **more):
+            out = io.StringIO()
+            with mock.patch.dict(L.COMMANDS, {cmd: answer}), contextlib.redirect_stdout(out):
+                try:
+                    L.run_command(None, argparse.Namespace(cmd=cmd, fails=fails, **more))
+                    self.assertFalse(fails)
+                except SystemExit as exc:
+                    self.assertEqual((fails, exc.code), (True, 1))
+            return out.getvalue()
+
+        meaning = dict(PLAIN_WORD_EXPLANATIONS)
+        for cmd in ("pattern", "host", "warp", "frame", "braid", "workspace", "adopt", "tie", "rethread", "thread", "lead", "draft", "collect", "wait"):
+            for fails in (False, True):          # a list of what is wrong is an answer too
+                with self.subTest(cmd=cmd, fails=fails):
+                    out = said(cmd, fails)
+                    self.assertEqual((out.count(meaning["agent"]), out.count(meaning["app"])), (1, 1), out)
+        self.assertNotIn(meaning["agent"], said("pattern", json=True))
+        for brief in ("cited", "nodes"):         # these print what an agent reads as its brief
+            self.assertNotIn(meaning["agent"], said("draft", **{brief: True}))
+
+    def test_a_path_is_not_a_new_word(self):
+        self.assertEqual(L.explain_words("changed:\n  app/routes.py, agents/x.md"), "changed:\n  app/routes.py, agents/x.md")
 
 
 if __name__ == "__main__":

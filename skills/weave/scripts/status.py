@@ -24,8 +24,8 @@ def _table(head: list[str], rows: list[list]) -> list[str]:
 
 # Words a person wouldn't know on sight (docs/proposals/v0-34.md, section 5): the word, how it appears, what it means.
 PLAIN_WORDS = (
-    ("agent", r"agents?(?!\w|\.\w)", "the AI that does the work, such as Claude Code, Codex or Antigravity"),
-    ("app", r"apps?(?!\w|\.\w)", "the window you see agents work in, such as T3 Code, Orca or herdr"),
+    ("agent", r"agents?(?!\w|\.\w|/)", "the AI that does the work, such as Claude Code, Codex or Antigravity"),
+    ("app", r"apps?(?!\w|\.\w|/)", "the window you see agents work in, such as T3 Code, Orca or herdr"),
     ("group of repos", r"groups? of repos", "one folder over several git repos that belong together"),
     ("autorun", r"autoruns?", "weave works through approved work with nobody there"),
     ("waiting for your review", r"waiting for your review", "merged into the Feature branch already, and you can still reject it"),
@@ -34,12 +34,17 @@ PLAIN_WORDS = (
 )
 
 
-def explain_words(text: str) -> str:
-    """`text` with a closing line for each new word it uses, saying what it means. A one-line answer has no room for it."""
+def meanings(text: str) -> list[str]:
+    """A line for each new word `text` uses, saying what it means. A one-line answer has no room for it."""
     if "\n" not in text.strip():
-        return text
-    lines = [f"{word}: {meaning}" for word, shown, meaning in PLAIN_WORDS
-             if meaning not in text and re.search(rf"(?<![\w./-]){shown}", text, re.I)]
+        return []
+    return [f"{word}: {meaning}" for word, shown, meaning in PLAIN_WORDS
+            if meaning not in text and re.search(rf"(?<![\w./-]){shown}", text, re.I)]
+
+
+def explain_words(text: str) -> str:
+    """`text`, closing with its `meanings`."""
+    lines = meanings(text)
     return text.rstrip("\n") + "\n\n" + "\n".join(lines) + "\n" if lines else text
 
 

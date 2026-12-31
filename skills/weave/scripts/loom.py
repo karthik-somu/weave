@@ -2336,7 +2336,7 @@ class Loom:
         nxt += [f"human: {q}" for q in CH.questions(self, tix)]
         for t in tix.values():
             if t.get("note") and t["note"]["final"]:
-                nxt.append(f"collect: {t['id']}'s {t['note']['role']} has finished its note → loom collect {t['id']}")
+                nxt.append(f"collect: {t['id']}'s {t['note']['role']} has finished its note → weave collect {t['id']}")
             elif t["state"] == "IN_PROGRESS" and t["claim_live"]:
                 nxt.append(f"wait: {t['id']} in progress ({t['claim']['agent']}"
                            + (f", {t['note']['status']}" if t.get("note") else f", started {ago(t['claim']['started'])}") + ")")
@@ -2483,7 +2483,7 @@ def links_md(c: dict, data: dict, m: dict, owned: list[str]) -> str:
         if defines:
             out.append(line("Defines", defines[:12] + ([f"+{len(defines) - 12} more"] if len(defines) > 12 else [])))
     if imp:
-        out.append(f"- **If it changes:** {lenses.summary(imp)} (`loom unravel impact \"{name}\"` names them)")
+        out.append(f"- **If it changes:** {lenses.summary(imp)} (`weave unravel impact \"{name}\"` names them)")
     return "\n".join(out)
 
 
@@ -3296,7 +3296,7 @@ def cmd_pattern(loom: Loom, a) -> None:
     if s["warped"]:
         pf = pipeline_facts(loom)
         if pf["offer"]:
-            print("pipeline · no CI yet; /weave offers a Pipeline Feature while planning (loom pipeline)")
+            print("pipeline · no CI yet; /weave offers a Pipeline Feature while planning (weave pipeline)")
     for f in CH.each(s["features"]):
         n = len(f["tickets"])
         print(f"\n{f['slug']}  {'approved' if f['approved'] else 'NOT APPROVED'}  "
@@ -3311,7 +3311,7 @@ def cmd_pattern(loom: Loom, a) -> None:
             if t.get("note"):
                 n = t["note"]
                 extra += (f"  · {n['role']} note: {n['status'] or '(empty)'} ({ago(n['changed'])})"
-                          + ("  → finished, not yet checked: loom collect" if n["final"] else ""))
+                          + ("  → finished, not yet checked: weave collect" if n["final"] else ""))
             if t["attempts"]:
                 extra += f"  rework×{t['attempts']}"
             print(f"  {tid:<14} {t['state']:<22} {t['size'] or '?':<2} {t['risk'] or '?':<6} {t['title'][:48]}{extra}")
@@ -3320,7 +3320,7 @@ def cmd_pattern(loom: Loom, a) -> None:
         og = [n for n, g in u["guides"].items() if g["stale"]]
         of = [f["title"] for f in u["flows"] if f["stale"]]
         print(f"unravel · {len(u['guides'])} Component guides ({len(og)} out of date), {len(u['flows'])} Flows ({len(of)} out of date)"
-              + (" · details: loom unravel stale" if og or of else ""))
+              + (" · details: weave unravel stale" if og or of else ""))
     if s["progress"]:
         pr = s["progress"]
         k = {st: sum(1 for x in pr["milestones"] if x["status"] == st) for st in external.MILESTONE_STATES}
@@ -3373,7 +3373,7 @@ def lens_line(ls: dict, m: dict) -> str:
             f"{len(found)} Outside services (+{len(ls['services']) - len(found)} possible), "
             f"{len(ls['comp_coupling'])} pairs that change together"
             + (f", {len(cx)} Cited links ({sum(x['status'] == 'stale' for x in cx)} stale)" if (cx := ls.get("cited")) else "")
-            + " · impact: loom unravel impact <Component|file>")
+            + " · impact: weave unravel impact <Component|file>")
 
 
 def outside_names(loom: Loom) -> set[str]:
@@ -3532,7 +3532,7 @@ def cmd_unravel(loom: Loom, a) -> None:
         return
     if act == "new":
         if len(args) < 2 or args[0] not in ("guide", "flow"):
-            raise LoomError("usage: loom unravel new guide <Component> | new flow <title> [--component C]")
+            raise LoomError("usage: weave unravel new guide <Component> | new flow <title> [--component C]")
         loom.unravel_dir.mkdir(parents=True, exist_ok=True)
         loom.ensure_gitignore()
         if args[0] == "guide":
@@ -3540,7 +3540,7 @@ def cmd_unravel(loom: Loom, a) -> None:
             p = loom.guide_path(c["name"])
             old = T.read(p) if p.exists() else ""
             if old and unravel.stamp_of(old).get("level") != "links":
-                raise LoomError(f"{p} already exists; edit it and run `loom unravel check guide \"{c['name']}\"`")
+                raise LoomError(f"{p} already exists; edit it and run `weave unravel check guide \"{c['name']}\"`")
             level = a.level or "guide"
             body = unravel.GUIDE_TEMPLATE.format(name=c["name"], level=level,
                                                  detail_section=unravel.DETAIL_SECTION if level == "detail" else "")
@@ -3555,14 +3555,14 @@ def cmd_unravel(loom: Loom, a) -> None:
             comp = unravel.slug(loom.component(a.component)["name"]) if a.component else "none"
             p = loom.unravel_dir / "flows" / f"{unravel.slug(title)}.md"
             if p.exists():
-                raise LoomError(f"{p} already exists; edit it and run `loom unravel check flow {p.stem}`")
+                raise LoomError(f"{p} already exists; edit it and run `weave unravel check flow {p.stem}`")
             p.parent.mkdir(parents=True, exist_ok=True)
             T.write(p, unravel.FLOW_TEMPLATE.format(title=title, component=comp))
-        print(f"template {p}\n  fill it in, then run `loom unravel check {args[0]} ...`")
+        print(f"template {p}\n  fill it in, then run `weave unravel check {args[0]} ...`")
         return
     if act == "check":
         if len(args) < 2 or args[0] not in ("guide", "flow"):
-            raise LoomError("usage: loom unravel check guide <Component> | check flow <slug>")
+            raise LoomError("usage: weave unravel check guide <Component> | check flow <slug>")
         m = draft.parse(T.read(loom.map_path)) if loom.map_path.exists() else {"components": []}
         names = {c["name"] for c in m["components"]}
         files = set(draft.repo_files(loom.root))
@@ -3571,7 +3571,7 @@ def cmd_unravel(loom: Loom, a) -> None:
             c = loom.component(" ".join(args[1:]))
             p = loom.guide_path(c["name"])
             if not p.exists():
-                raise LoomError(f"no guide yet; `loom unravel new guide \"{c['name']}\"` writes a template")
+                raise LoomError(f"no guide yet; `weave unravel new guide \"{c['name']}\"` writes a template")
             text = T.read(p)
             g = unravel.parse_guide(text)
             errs = unravel.validate_guide(g, text, names, files, loom.root)
@@ -3610,7 +3610,7 @@ def cmd_unravel(loom: Loom, a) -> None:
         return
     if act == "impact":
         if not args:
-            raise LoomError("usage: loom unravel impact <Component> | <Decision id> | <file> [<file> ...]")
+            raise LoomError("usage: weave unravel impact <Component> | <Decision id> | <file> [<file> ...]")
         if len(args) == 1 and areas.ID_RE.fullmatch(args[0]):
             st = areas.load(loom.root)
             if (e := areas.find_id(st, args[0])):
@@ -3823,7 +3823,7 @@ def cmd_migrate(loom: Loom, a) -> None:
             raise LoomError(f"{repo.name} keeps its own Tickets, so run this there: cd {system.quote(repo.path)}")
         if a.tickets:
             if not path.exists():
-                raise LoomError(f"no move list yet: run `loom migrate {slug}` first")
+                raise LoomError(f"no move list yet: run `weave migrate {slug}` first")
             plan = migrate.parse_list(T.read(path), loom.root)
             issues = path.parent / "issues"
             if issues.exists() and any(issues.glob("*.md")):
@@ -3874,7 +3874,7 @@ def cmd_migrate(loom: Loom, a) -> None:
         print(f"  {m.old} → {m.new or '?'} · {m.why}" + (" · stub" if m.stub and m.new else ""))
     if stay:
         print(f"{len(stay)} marked `?`: read those, propose an Area for each, and end its reason with `(model)`; one left as `?` stays")
-    print(f"The list is {path.relative_to(loom.root).as_posix()}. Show it to the user, who may change any line. On a yes: loom migrate {slug} --tickets")
+    print(f"The list is {path.relative_to(loom.root).as_posix()}. Show it to the user, who may change any line. On a yes: weave migrate {slug} --tickets")
 
 
 def migrate_here(loom: Loom, a, path: Path) -> None:
@@ -3955,7 +3955,7 @@ def draft_offers(loom: Loom, a) -> None:
     print("  1. free: this Feature's folder becomes an Area (weave map draw --areas <folder>=<CODE>:<kind> --approve)")
     if hot.keys() & {"doc_lines", "doc_sections"}:
         size = nodes.estimate(loom.root, [f for f in files if f.endswith(".md")], unravel.AGENT_OVERHEAD)
-        print(f"  2. as its own Feature, about {round(size, -3) // 1000}k tokens or more: migrate the rest (loom migrate"
+        print(f"  2. as its own Feature, about {round(size, -3) // 1000}k tokens or more: migrate the rest (weave migrate"
               + (f" --repo {repo.name}" if not repo.is_hub else "") + ")")
     if (big := [hot[k][1] for k in ("area_decisions", "area_lines") if k in hot]):
         size = nodes.estimate(loom.root, [f for f in files if f.startswith(big[0])], unravel.AGENT_OVERHEAD)
@@ -5121,7 +5121,7 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
     return "\n".join(notes + [
         f"Launched {d.role} {agent} for {t.id} in {title} · {who}{acp}.",
         f"Brief: {bf}" + (f" · log: {log}" if d.route in {"acp", "herdr", "vscode", "background"} else ""),
-        f"It writes its note in the worktree; `loom wait {t.id}` returns when it reports or stops, and collects it."])
+        f"It writes its note in the worktree; `weave wait {t.id}` returns when it reports or stops, and collects it."])
 
 
 def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", via: str = "", terminal: list[str] | None = None, **show: str) -> None:
@@ -6792,7 +6792,7 @@ def cmd_wait(loom: Loom, a) -> None:
             if st == "stopped" and not stopped[t.id] and quiet[t.id] in (0, STILL_QUIET):
                 return done([f"{t.id}: its {role} stopped ({detail}). Its note says: "
                              f"{note['status'] if note else 'nothing yet'}. Look at it in its app; once it has "
-                             f"finished its note, `loom collect {t.id}` records it."])
+                             f"finished its note, `weave collect {t.id}` records it."])
             stopped[t.id] = st == "stopped" and not quiet[t.id]
             for log, code, m in failed_sessions(loom, t):
                 if (str(log), m) not in failed_before[t.id]:
@@ -7111,7 +7111,7 @@ def carry(loom: Loom, t: Ticket, d: Dispatch, text: str, wt: Path) -> tuple[str,
             with contextlib.suppress(UnicodeDecodeError):   # a logo goes as it is
                 data = loom.clean(data.decode()).encode()
             if len(data) > room:
-                print(f"note: {rel} (a Hub file {t.id} names) is too large to send to {d.machine.name}", file=sys.stderr)
+                print(f"note: {rel} (a file in the folder over the group that {t.id} names) is too large to send to {d.machine.name}", file=sys.stderr)
                 continue
             room -= len(data)
             files[f"brief/hub/{rel}"] = data
@@ -7287,7 +7287,7 @@ def start_there(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: P
                 f"Sent {d.role} {agent} of {t.id} to the Helper on {who} ({d.place.why}). It starts within a minute or two.",
                 f"Brief: {bf}",
                 f"{'Its Helper brings in the newest work, runs the checks and sends the result' if d.role == 'implementer' else 'Its Helper sends what it wrote'}; "
-                f"`loom wait {t.id}` returns then, and collects it."])
+                f"`weave wait {t.id}` returns then, and collects it."])
         argv = H.with_env(H.agent_argv(p, H.host_id("herdr", p), d.model, d.extra(loom)), loom.stack_env(wt, repo, m))
         if d.harness == "claude-code":        # what is allowed here says nothing about that computer
             argv = ["env", *(x for v in G.BILLS for x in ("-u", v)), *(argv[1:] if argv[0] == "env" else argv)]
@@ -7311,7 +7311,7 @@ def start_there(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: P
     return "\n".join(notes + [
         f"Launched {d.role} {agent} for {t.id} in herdr on {who} ({d.place.why}). Terminal: {ref}.",
         f"Brief: {bf} · log: {log}",
-        f"It writes its note in its worktree on {m.name}; `loom wait {t.id}` returns when it reports or stops, and collects it."])
+        f"It writes its note in its worktree on {m.name}; `weave wait {t.id}` returns when it reports or stops, and collects it."])
 
 
 def left_item(loom: Loom, t: Ticket, m: MA.Machine, rwt: str, refs: list[str]) -> dict:
@@ -8014,7 +8014,7 @@ def adopt_unravel(loom: Loom, src: Path, pre: str, files: set[str]) -> list[str]
         attrs["cites"] = ",".join(pre + c for c in attrs.get("cites", "none").split(",") if c and c != "none") or "none"
         dest.parent.mkdir(parents=True, exist_ok=True)
         T.write(dest, unravel.restamp(text, kind, **attrs))
-        out.append(f"unravel: {kind} {p.stem}; run `loom unravel check {kind} ...` to re-check it")
+        out.append(f"unravel: {kind} {p.stem}; run `weave unravel check {kind} ...` to re-check it")
     return out
 
 
@@ -8790,13 +8790,13 @@ def hub_facts(loom: Loom) -> dict:
     team = leads.facts(loom)
     for x in team["leads"]:
         if x["gone"]:
-            nxt.append(f"lead: {x['gone']}, so end its Lead → loom lead {x['place']} --close")
+            nxt.append(f"lead: {x['gone']}, so end its Lead → weave lead {x['place']} --close")
         elif x["status"] == leads.OPEN and not x["running"]:
-            nxt.append(f"human: open the Lead of {x['place']}; `loom lead {x['place']} --start` prints the command again")
+            nxt.append(f"human: open the Lead of {x['place']}; `weave lead {x['place']} --start` prints the command again")
         elif x["status"] == leads.STARTED and not x["running"]:
-            nxt.append(f"lead: the Lead of {x['place']} has stopped; start it again → loom lead {x['place']} --start")
+            nxt.append(f"lead: the Lead of {x['place']} has stopped; start it again → weave lead {x['place']} --start")
         elif x["status"] == leads.DONE:
-            nxt.append(f"lead: the Lead of {x['place']} says its work is done; check it, then → loom lead {x['place']} --close")
+            nxt.append(f"lead: the Lead of {x['place']} says its work is done; check it, then → weave lead {x['place']} --close")
     return {"records": recs, "hub_tasks": tasks, "hub_next": nxt, "seats": seat_facts(loom), "leads": team,
             "repo_tasks": creel.lists(loom, sys.modules[__name__])}
 
@@ -8982,7 +8982,7 @@ def cmd_lead(loom: Loom, a) -> None:
                         (" (`weave settings repos records` shows how to move this one)" if loom.ws else "; here you run the work yourself"))
     if not a.place:
         out = leads.lines(leads.facts(hub))
-        return print("\n".join(out) if out else "no Leads. For larger work in one repo or Area: loom lead <REPO[/AREA]> --tickets N --about FILE")
+        return print("\n".join(out) if out else "no Leads. For larger work in one repo or Area: weave lead <REPO[/AREA]> --tickets N --about FILE")
     starts = a.start or a.join or a.about or a.tickets is not None
     x = leads.place(hub, a.place, recorded=not starts)
     rec = leads.rec_of(hub, x.repo)             # None when that repo is gone
@@ -8995,7 +8995,7 @@ def cmd_lead(loom: Loom, a) -> None:
     old = leads.known(hub, x)
     if a.about or a.tickets is not None:
         if old and old.status in (leads.OPEN, leads.STARTED, leads.DONE):
-            raise LoomError(f"{x.place} has a Lead already ({old.status}). Close it first: loom lead {x.place} --close")
+            raise LoomError(f"{x.place} has a Lead already ({old.status}). Close it first: weave lead {x.place} --close")
         if not a.about or not a.tickets or a.tickets < 1:
             raise LoomError("say what the Lead is for and how many Tickets you expect: --about FILE --tickets N")
         x.about, x.tickets, x.since = loom.clean(read_note(a.about)).strip(), a.tickets, iso()
@@ -9007,14 +9007,14 @@ def cmd_lead(loom: Loom, a) -> None:
             hub.rebuild()
         return print("\n".join(leads.offer(hub, x)))
     if not old:
-        raise LoomError(f"no Lead is planned for {x.place}: loom lead {x.place} --tickets N --about FILE")
+        raise LoomError(f"no Lead is planned for {x.place}: weave lead {x.place} --tickets N --about FILE")
     if a.start:
         return lead_starts(hub, rec, old, a)
     if a.close:
         with hub.dispatching():
             if any(y.key == x.key for y, _ in leads.running(hub, ask=True)) and not a.anyway:
-                raise LoomError(f"the Lead of {x.place} is still at work. Ask it to finish and run `loom lead {x.place} --leave`. If the user says its "
-                                f"Session is closed: loom lead {x.place} --close --anyway")
+                raise LoomError(f"the Lead of {x.place} is still at work. Ask it to finish and run `weave lead {x.place} --leave`. If the user says its "
+                                f"Session is closed: weave lead {x.place} --close --anyway")
             if rec and leads.governed(rec):        # what it added still needs a yes when it is gone
                 with rec.lock():
                     if late := sorted(rec.waits_for_yes()):
@@ -9044,10 +9044,10 @@ def lead_frees(hub: Loom, rec: Loom | None, x) -> None:
 def lead_starts(hub: Loom, rec: Loom, x, a) -> None:
     """The user said yes: a Session of its own in a running Host, or the command to open it."""
     if x.status == leads.CLOSED:
-        raise LoomError(f"the Lead of {x.place} was closed. Plan the new work first: loom lead {x.place} --tickets N --about FILE")
+        raise LoomError(f"the Lead of {x.place} was closed. Plan the new work first: weave lead {x.place} --tickets N --about FILE")
     if not a.anyway and x.status == leads.ASKED and not leads.cost(hub, x.tickets)["needed"]:
         raise LoomError(f"this work needs no Lead: {hubs.many(x.tickets, 'Ticket')} fit in one Session of the Coordinator. If the user wants one anyway: "
-                        f"loom lead {x.place} --start --anyway")
+                        f"weave lead {x.place} --start --anyway")
     hub.refuse_new_session()
     rec.refuse_if_paused()
     with hub.dispatching():
@@ -9101,7 +9101,7 @@ def lead_joins(rec: Loom, x, a) -> None:
     """The new Session's first command: from here on it is this place's Lead."""
     hub, was = rec.top, leads.known(rec.top, x)
     if not was or was.status not in (leads.OPEN, leads.STARTED):
-        raise LoomError(f"no Lead of {x.place} is waiting to begin; the Coordinator starts one after the user's yes (`loom lead {x.place} --start` in the folder over the group)")
+        raise LoomError(f"no Lead of {x.place} is waiting to begin; the Coordinator starts one after the user's yes (`weave lead {x.place} --start` in the folder over the group)")
     m = hubs.me(rec)
     if not m:
         raise LoomError("loom can't tell this Session apart from others here, so it can't be a Lead. The Coordinator runs this work itself")
@@ -9109,7 +9109,7 @@ def lead_joins(rec: Loom, x, a) -> None:
     rec.refuse_if_paused()
     with hub.dispatching():
         if (s := hubs.seat(hub)) and hubs.same(s, m):
-            raise LoomError("this Session is the Coordinator. A Lead is a Session of its own, opened with the command from `loom lead … --start`")
+            raise LoomError("this Session is the Coordinator. A Lead is a Session of its own, opened with the command from `weave lead … --start`")
         leads.may_run(hub, x)
         with rec.lock():
             if note := hubs.take(rec, x.area, False, iso()):
@@ -9147,7 +9147,7 @@ def lead_leaves(rec: Loom, x, a) -> None:
         return
     if a.done and (left := [t.id for t in rec.tickets().values() if t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION", "VERIFIED")
                             and (not x.area or area_now(rec, t) == x.area)]):
-        raise LoomError(f"not done: {', '.join(left)} still under way. To stop here and let another Session go on: loom lead {x.place} --leave")
+        raise LoomError(f"not done: {', '.join(left)} still under way. To stop here and let another Session go on: weave lead {x.place} --leave")
     now = leads.known(hub, x)
     with hub.dispatching():
         with rec.lock():
@@ -9158,7 +9158,7 @@ def lead_leaves(rec: Loom, x, a) -> None:
                 leads.write(hub, now)
             hub.event("lead", None, place=x.place, did="done" if a.done else "left")
             hub.rebuild()
-    print(f"the Lead of {x.place} {'has finished; the Coordinator checks and closes it' if a.done else 'has stopped; `loom lead ' + x.place + ' --start` in the folder over the group starts it again'}")
+    print(f"the Lead of {x.place} {'has finished; the Coordinator checks and closes it' if a.done else 'has stopped; `weave lead ' + x.place + ' --start` in the folder over the group starts it again'}")
 
 
 WORK = {"shuttle", "collect", "wait", "inspect", "darn", "bind", "snag", "cut", "rethread"}   # what only the managing Session does
@@ -9663,7 +9663,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 # Answers a person reads, which close by saying what the new words in them mean. Not the ones that print a brief.
-EXPLAINED = ("pattern", "host", "warp", "frame", "braid", "workspace", "adopt")
+EXPLAINED = ("pattern", "host", "warp", "frame", "braid", "workspace", "adopt", "tie", "rethread", "thread", "lead", "draft", "collect", "wait")
 explain_words = ST.explain_words
 
 
@@ -9682,14 +9682,22 @@ class Heard:
 
 
 def run_command(loom: Loom, args: argparse.Namespace) -> None:
-    if args.cmd not in EXPLAINED or getattr(args, "json", False):
+    brief = args.cmd == "draft" and (getattr(args, "cited", False) or getattr(args, "nodes", False))
+    if args.cmd not in EXPLAINED or brief or getattr(args, "json", False):
         return COMMANDS[args.cmd](loom, args)
     heard = Heard(sys.stdout)
-    with contextlib.redirect_stdout(heard):
-        COMMANDS[args.cmd](loom, args)
-    said = "".join(heard.said).rstrip("\n")
-    if more := explain_words(said)[len(said):].strip("\n"):
-        print(f"\n{more}")
+    try:
+        with contextlib.redirect_stdout(heard):
+            COMMANDS[args.cmd](loom, args)
+    except SystemExit:                       # it said what is wrong, in as many words
+        explain_heard(heard)
+        raise
+    explain_heard(heard)
+
+
+def explain_heard(heard: Heard) -> None:
+    if more := ST.meanings("".join(heard.said)):
+        print("\n" + "\n".join(more))
 
 
 def carry_out(call: NM.Call, args: argparse.Namespace, typed: list[str]) -> int:

@@ -537,7 +537,7 @@ def stale(root: Path, stamp: dict, paths: list[str]) -> list[str]:
     """Files among `paths` (globs allowed) that changed after the stamped commit, committed or not."""
     commit = stamp.get("commit")
     if not commit or commit == "none":
-        return ["(never checked with `loom unravel check`)"]
+        return ["(never checked with `weave unravel check`)"]
     if not workspace.commit_ok(root, commit):
         return [f"(stamped at {commit}, which is no longer in history)"]
     changed = workspace.changed(root, commit)
