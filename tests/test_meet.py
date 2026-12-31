@@ -17,7 +17,7 @@ class BlockedReadTests(LendCase):
 
     def test_it_makes_and_refreshes_a_copy(self):
         (self.repo / ".env").chmod(0)
-        self.make()
+        self.assertIn("stays behind: .env", self.make())
         self.assertFalse((self.test / ".env").exists())
         (self.repo / "more.txt").write_text("x")
         self.loom("spool", "--refresh", "mini")

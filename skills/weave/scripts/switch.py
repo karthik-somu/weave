@@ -238,6 +238,8 @@ def make(loom, a, api) -> None:
             return say("  " + S.loom_cmd(loom, "spool", "--to", a.to, "--test", *(["--name", a.name] if a.name else []), *(["--secrets"] if a.secrets else []), "--go"))
         put(loom, here, ssh, d, e, "", go)
     say(f"done: the Test copy {name} is on {target}, in {d['folder']}, checked. Work goes on here, in the Live copy")
+    for x in staying(here, go):
+        say(x)
     say("Keep the Live copy on the computer you mainly use, so that it is never out of reach")
     if here.skipped:
         say(f"Install its packages there before you test ({names(map(S.far_label, here.skipped))} stayed here): `loom spool --set-up` in {d['folder']} runs the project's own setup steps")
