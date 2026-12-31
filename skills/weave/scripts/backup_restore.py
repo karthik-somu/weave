@@ -58,19 +58,19 @@ def _git_env() -> dict[str, str]:
     }
 
 
-def _run_git(cwd: Path, *args: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
+def _run_git(cwd: Path, *args: str, stdin: bytes = b"", env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(
         # no hook runs while restoring, wherever one comes from
         ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", *args],
         cwd=cwd,
         input=stdin,
         capture_output=True,
-        env=_git_env(),
+        env={**_git_env(), **(env or {})},
     )
 
 
-def _git(cwd: Path, *args: str, stdin: bytes = b"") -> str:
-    r = _run_git(cwd, *args, stdin=stdin)
+def _git(cwd: Path, *args: str, stdin: bytes = b"", env: dict[str, str] | None = None) -> str:
+    r = _run_git(cwd, *args, stdin=stdin, env=env)
     if r.returncode:
         raise RestoreError(f"git {args[0]} failed in {backup._text(cwd)} (exit {r.returncode})")
     return F.decode(r.stdout)
@@ -818,6 +818,39 @@ def _check_places(src: Path, dest: Path, m: dict, repo_dirs: list[Path], co_dirs
             raise RestoreError(f"this backup has a link that points outside or into .git ({backup._text(name)} -> {backup._text(target)})")
 
 
+def _no_filters(co_dir: Path) -> tuple[set[str], dict[str, str]]:
+    """The filters that this computer's git has, such as Git LFS, and the variables that make git do without them."""
+    keys = F.decode(_run_git(co_dir, "config", "-z", "--name-only", "--get-regexp", r"^filter\..+\.").stdout).split("\0")
+    names = {k[len("filter."):].rpartition(".")[0] for k in keys if k}
+    off = [(f"filter.{n}.{k}", v) for n in sorted(names) for k, v in (("smudge", ""), ("process", ""), ("required", "false"))]
+    env = {"GIT_CONFIG_COUNT": str(len(off))}
+    for i, (key, value) in enumerate(off):
+        env |= {f"GIT_CONFIG_KEY_{i}": key, f"GIT_CONFIG_VALUE_{i}": value}
+    return names, env
+
+
+def _files_of_commit(co_dir: Path, *args: str) -> dict[str, str]:
+    """Put a commit's files in the folder with the git command `args`. One filter that fails would stop all of it, as Git LFS
+    does for a file that no server has. Such a file stays as git keeps it. Returns those: name → its filter."""
+    if _run_git(co_dir, *args).returncode == 0:
+        return {}
+    names, off = _no_filters(co_dir)
+    _git(co_dir, *args, env=off)
+    tracked = _git(co_dir, "ls-files", "-z")
+    row = _git(co_dir, "check-attr", "-z", "--stdin", "filter", stdin=F.encode(tracked)).split("\0")
+    failed: dict[str, str] = {}
+    for name, used in zip(row[0::3], row[2::3]):
+        if used not in names or not backup._real_file(co_dir / name):
+            continue
+        again = ("checkout-index", "--force", "--index", "--", name)
+        (co_dir / name).unlink()            # git leaves a file alone that looks as it should
+        if _run_git(co_dir, *again).returncode:
+            _clear(co_dir / name)
+            _git(co_dir, *again, env=off)
+            failed[name] = used
+    return failed
+
+
 def _check_out(src: Path, dest: Path, m: dict, c: dict, co_dir: Path, rdir: Path, chosen: set[str]) -> list[str]:
     """Put one checkout's commit, staged changes and files in its folder. Returns what is missing."""
     missing: list[str] = []
@@ -829,13 +862,14 @@ def _check_out(src: Path, dest: Path, m: dict, c: dict, co_dir: Path, rdir: Path
     what = label if is_main else f"the worktree {label}"
     _real_way(dest, co_dir)
 
+    failed: dict[str, str] = {}
     if head and here:
         if branch and _run_git(co_dir, "symbolic-ref", "HEAD", branch).returncode:
             missing.append(f"{what} isn't on {branch}")
         if branch or not is_main:
-            _git(co_dir, "reset", "--hard", "--quiet", head if is_main else "HEAD")
+            failed = _files_of_commit(co_dir, "reset", "--hard", "--quiet", head if is_main else "HEAD")
         else:
-            _git(co_dir, "checkout", "--detach", "--force", "--quiet", head)
+            failed = _files_of_commit(co_dir, "checkout", "--detach", "--force", "--quiet", head)
     elif branch and is_main:
         _run_git(co_dir, "symbolic-ref", "HEAD", branch)
 
@@ -851,6 +885,10 @@ def _check_out(src: Path, dest: Path, m: dict, c: dict, co_dir: Path, rdir: Path
             missing.append(f"what was staged in {what}: " + ", ".join(sorted({backup._text(e["path"]) for e in staged})))
     _apply_files(src, co_dir, c, chosen)
 
+    own = {_norm_slash(e["path"]) for e in _to_apply(c)}          # these came from the backup itself
+    for used in sorted(set(failed.values())):
+        if names := [backup._text(n) for n, f in failed.items() if f == used and n not in own]:
+            missing.append(f"the content of {', '.join(names)} in {label}: git's filter '{used}' couldn't get it, so only what git itself keeps is there")
     for entry in c.get("files") or []:
         if entry.get("behind") and _project_name(c, entry) in chosen:
             missing.append(f"{backup._text(_project_name(c, entry))} (a secret file that you added. Its folder is a link now)")

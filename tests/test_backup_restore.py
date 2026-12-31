@@ -767,6 +767,43 @@ class BackupRestoreTests(LoomTestCase):
         self.put("linked\\a.md", "a file of its own\n")
         self.refused(self.make_backup().folder, "dest")
 
+    def filters(self, smudge: str) -> None:
+        sh(f"git config --global filter.lfs.clean cat && git config --global filter.lfs.smudge {system.quote(smudge)}"
+           " && git config --global filter.lfs.required true", self.repo)
+
+    @unittest.skipIf(system.WINDOWS, "a shell script as a filter")
+    def test_a_file_that_its_filter_cannot_get(self):
+        pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 3\n"
+        self.put(".gitattributes", "*.bin filter=lfs -text\n")
+        self.pushed()
+        self.filters("cat")
+        for name, oid in (("lost é.bin", "a"), ("there.bin", "b"), ("edited.bin", "a")):
+            self.commit(name, pointer.format(oid * 64))
+        sh(f"git worktree add -q -b weave/auth-01 {system.quote(self.wt1)} main", self.repo)
+        self.put("edited.bin", "the real content\n")
+        self.put("work.txt", "work\n")
+        bk = self.make_backup()
+        script = self.put("smudge.sh", 'text=$(cat)\ncase "$text" in *aaaa*) exit 1;; *) echo real;; esac\n', self.base)
+        self.filters(f"sh {system.quote(script)}")
+
+        for how in ("on a branch", "detached"):
+            if how == "detached":
+                sh("git -c filter.lfs.smudge=cat checkout -q --detach", self.repo)
+                bk = self.make_backup()
+            res = self.restore_mod.restore(bk, self.base / how)
+            for top in (res.folder, *res.worktrees):
+                self.assertEqual((top / "lost é.bin").read_text(encoding="utf-8"), pointer.format("a" * 64))
+                self.assertEqual((top / "there.bin").read_text(encoding="utf-8"), "real\n")
+            self.assertEqual((res.folder / "edited.bin").read_text(encoding="utf-8"), "the real content\n")
+            self.assertEqual((res.folder / "work.txt").read_text(encoding="utf-8"), "work\n")
+            self.assertEqual(sh("git rev-parse HEAD", res.folder), sh("git rev-parse HEAD", self.repo))
+            named = [x for x in res.missing if "filter" in x]
+            self.assertEqual(len(named), 2)
+            self.assertIn("lost é.bin", named[0])
+            self.assertNotIn("there.bin", "".join(named))
+            self.assertNotIn("edited.bin", named[0])        # the main folder has its real content, from the backup
+            self.assertIn("edited.bin", named[1])           # the worktree doesn't
+
     def test_from_another_system(self):
         self.pushed()
         pushed_sha = sh("git rev-parse HEAD", self.repo).strip()
