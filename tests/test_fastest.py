@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -123,6 +124,45 @@ class Ranking(Case):
         self.assertEqual([], self.choose().notes)
         self.ran("beta", 100, 200)
         self.assertEqual(1, len(self.choose().notes))
+
+    def test_a_note_that_cannot_be_kept(self):
+        self.paired("alpha")
+        self.paired("beta")
+        self.rank("alpha", "beta")
+        self.ran("alpha", 500)
+        self.ran("beta", 100)
+        real = mail.save
+
+        def save(path, d):
+            if path.name == "fastest.json":
+                raise PermissionError(13, "no", str(path))
+            real(path, d)
+
+        with mock.patch.object(mail, "save", save):
+            a = self.choose()
+        self.assertEqual(("alpha", 1), (a.computer, len(a.notes)))
+
+    def test_ranking_while_it_chooses(self):
+        self.paired("alpha")
+        self.paired("beta")
+        self.rank("alpha", "beta")
+        self.ran("alpha", 500)
+        self.ran("beta", 100)
+        real, user = mail.save, []
+
+        def save(path, d):
+            if path.name == "fastest.json" and not user:        # the user ranks just before weave writes its note
+                user.append(threading.Thread(target=fastest.command, args=(self.loom, ["computers", "rank", "beta", "alpha"])))
+                user[0].start()
+                user[0].join(0.5)
+            real(path, d)
+
+        with mock.patch.object(creel, "is_person", return_value=True), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(mail, "save", save):
+            self.choose()
+            user[0].join(10)
+        self.assertEqual(["beta", "alpha"], self.order())
+        self.assertEqual([], self.choose().notes)
 
 
 class Needs(Case):

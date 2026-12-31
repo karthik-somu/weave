@@ -134,7 +134,7 @@ def _ask(loom, c: _Computer, kind: str, repo) -> tuple[str, str, float | None]:
             jobs = [j for j in (state.get("jobs") or {}).values() if j.get("state") != "stopped"]
             if state.get("busy") or len(jobs) >= post.sessions():
                 return "busy", state.get("busy") or "it has as many Sessions as it takes", None
-        except (mail.MailError, MA.MachineError) as exc:
+        except (mail.MailError, MA.MachineError, OSError) as exc:
             return "off", str(exc), None
         return "", "", None
     try:
@@ -158,6 +158,20 @@ def _kept() -> dict:
         return {}
 
 
+@contextlib.contextmanager
+def _changing():
+    """What is kept, read, changed and written while no other process does the same. OSError when it can't be."""
+    _file().parent.mkdir(parents=True, exist_ok=True)
+    with open(_file().with_suffix(".lock"), "a+", encoding="utf-8") as fh:
+        system.lock(fh)
+        try:
+            kept = mail.load(_file())
+        except ValueError:                  # it can't be read as JSON, so nothing in it is lost
+            kept = {}
+        yield kept
+        mail.save(_file(), kept)
+
+
 def ranking() -> list[str]:
     return [x for x in _kept().get("order", []) if isinstance(x, str)]
 
@@ -175,10 +189,10 @@ def _other_order(kind: str, times: dict) -> list[str]:
     if len(ranked) < 2:
         return []
     measured = sorted(ranked, key=lambda n: _median(times, n, kind))       # a tie stays as the user has it
-    said = kept.get("said", {})
-    if measured == said.get(kind):
+    if measured == kept.get("said", {}).get(kind):
         return []
-    mail.save(_file(), {**kept, "said": {**said, kind: measured}})
+    with contextlib.suppress(OSError), _changing() as now:      # a note that can't be written never stops the work
+        now.setdefault("said", {})[kind] = measured
     if measured == ranked:
         return []
     take = iter(measured)
@@ -256,8 +270,7 @@ def choose(loom, kind: str, needs: list[str] = (), cmds: list[str] = (), repo=No
 
 def command(loom, words: list[str]) -> None:
     given = words[2:]
-    every, kept = _computers(loom), _kept()
-    order = ranking()
+    every, order = _computers(loom), ranking()
     if not given:
         if not order:
             return print("You haven't ranked your computers. The fastest first: weave computers rank NAME NAME …\n"
@@ -271,5 +284,6 @@ def command(loom, words: list[str]) -> None:
                             f"{', '.join('here' if n == MA.MAIN else n for n in every)}. Nothing was changed")
     if len(set(new)) < len(new):
         raise names.Problem("a computer is named twice, and nothing was changed")
-    mail.save(_file(), {**kept, "order": new})
+    with _changing() as kept:
+        kept["order"] = new
     print("Saved. The fastest first: " + ", ".join(map(say, new)) + ". weave uses this order until you change it.")
