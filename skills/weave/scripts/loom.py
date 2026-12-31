@@ -12,6 +12,7 @@ import datetime as dt
 import fnmatch
 import functools
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -75,6 +76,7 @@ import creel  # noqa: E402  (sibling module: the Task list, v0.32)
 import hidden  # noqa: E402  (sibling module: what agents may not read, ADR-0016)
 import errand  # noqa: E402  (sibling module: tests that need secrets, outside the agent, ADR-0016)
 import selvage  # noqa: E402  (sibling module: the switch that hides a project's secrets, ADR-0016)
+import names as NM  # noqa: E402  (sibling module: the plain name of every command, v0.34)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
@@ -9595,15 +9597,57 @@ COMMANDS = {
 }
 
 
+def show_review(loom: Loom) -> None:
+    """`weave review`: what waits for the user, from the Task list. Tasks of their own are in `weave tasks`."""
+    out = []
+    for r in loom.every_record():
+        got = [x for x in creel.rows(r, sys.modules[__name__]) if x["owner"] != "agent" and x["kind"] != "task"]
+        out += ([f"{r.name or r.root.name}:"] if got and len(loom.every_record()) > 1 else []) + [f"  {creel.line(x)}" for x in got]
+    print("\n".join(loom.clean(x) for x in ["Waiting for you:", *out]) if out else "Nothing waits for you.")
+
+
+def show_computers(loom: Loom) -> None:
+    """`weave computers`: each computer weave may use for this project."""
+    if others := [m for m in machine_facts(loom) if not m["here"]]:
+        print("\n".join(machine_line(m) for m in others))
+    else:
+        print("weave uses only this computer. To add another one: weave computers NAME --pair --through folder:PATH|github|herdr")
+
+
+def show_or_call(loom: Loom | None, row: NM.Row, words: list[str]) -> None:
+    """A command without an old name: a module's own (names.py says how), or one that only shows."""
+    if row.module:
+        if row.user and not creel.is_person():
+            raise LoomError(f"only the user does this, in a terminal of their own, and nothing was changed: weave {row.words}")
+        return importlib.import_module(row.module).command(loom, words)
+    if row.words == "settings":
+        return print(NM.about(NM.rows(), ["settings"]))
+    if not loom:
+        Loom()                           # says why there is no project here
+    loom.require_orch()
+    (show_review if row.words == "review" else show_computers)(loom)
+
+
 def main(argv: list[str] | None = None) -> int:
     T.std()
-    args = build_parser().parse_args(argv)
+    call = NM.read(sys.argv[1:] if argv is None else argv)       # from here on a command has its old name, which every guard knows
+    if call.say:
+        print(call.say, file=sys.stderr if call.code else sys.stdout)
+        return call.code
+    args = argparse.Namespace(cmd="") if call.row else build_parser().parse_args(call.argv)
     if args.cmd in (None, "help"):
-        print(HELP)
+        print(NM.short())
         return 0
+    typed = sys.argv[1:] if argv is None else argv
+    if call.argv == typed and creel.is_person() and (new := NM.mention(typed)):
+        print(new, file=sys.stderr)
     loom = None
     try:
-        if args.cmd == "fibre":
+        if call.row:                     # new in v0.34: there is no old command that a guard would know
+            with contextlib.suppress(LoomError):
+                loom = Loom()            # None outside a project
+            show_or_call(loom, call.row, sys.argv[1:] if argv is None else argv)
+        elif args.cmd == "fibre":
             cmd_fibre(None, args)
         elif args.cmd == "compare":
             cmd_compare(args)
@@ -9643,7 +9687,7 @@ def main(argv: list[str] | None = None) -> int:
             if loom.warped:
                 loom.note_sessions()
     except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
-            mail.MailError, H.HarnessError, G.GuardError, hidden.HiddenError, limits.LimitsError, *T.BAD_FILE) as exc:
+            mail.MailError, NM.Problem, H.HarnessError, G.GuardError, hidden.HiddenError, limits.LimitsError, *T.BAD_FILE) as exc:
         if isinstance(exc, BrokenPipeError):     # `loom pattern | head`: nobody reads any more
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
             return 1

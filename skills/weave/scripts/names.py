@@ -421,6 +421,10 @@ def takes_a_word(row: Row) -> bool:
     return bool(re.match(r"\[?[^\[-]", row.args))
 
 
+def needs_a_word(row: Row) -> bool:
+    return takes_a_word(row) and not row.args.startswith("[")
+
+
 # ---------------------------------------------------------------- from what was typed to the old command
 
 class Call(NamedTuple):
@@ -445,15 +449,26 @@ def read(argv: list[str]) -> Call:
     if argv[0] in OLD and not any(r.words.split()[0] == argv[0] for r in TABLE if r.words):
         return Call(argv)
     every = [r for r in rows() if r.words and r.layer != CHAT]
+    if argv == ["help", "--all"]:
+        return Call(say=whole(every))
     commands = [r for r in every if not r.option]
     row = max((r for r in commands if _starts(argv, r)), key=lambda r: len(r.words.split()), default=None)
     rest = argv[len(row.words.split()):] if row else []
-    plain = bool(rest) and not rest[0].startswith("-")
-    if argv[0] == "unravel" and not row and len(argv) > 1 and argv[1].startswith("-"):
-        return Call(argv)             # as before: its parser takes the options first too
+    if (at := next((i for i, x in enumerate(argv) if x in ("-h", "--help")), 0)) and (told := about(every, row.words.split() if row else argv[:at])):
+        return Call(say=told)
     if row and row.module:
         return Call(row=row)
-    return Call(old_of(every, row, rest)) if row else Call()
+    if row and not rest and row.words in SHOWN:
+        return Call(row=row)
+    if row and row.old and (rest or not needs_a_word(row)) and (takes_a_word(row) or not rest or rest[0].startswith("-")):
+        return Call(old_of(every, row, rest))
+    if row and row.old and not rest:
+        return Call(say=f"weave: something is missing: weave {row.words} {row.args}", code=2)
+    if told := about(every, argv):          # the first words of several commands, such as `settings repos`
+        return Call(say=told)
+    if argv[0] == "unravel" and len(argv) > 1 and argv[1].startswith("-"):
+        return Call(argv)                   # its options may come first, as before
+    return Call(say=f"weave: there is no command `weave {' '.join(argv[:3])}`. The nearest is `weave {nearest(every, argv)}`", code=2)
 
 
 def old_of(every: list[Row], row: Row, rest: list[str]) -> list[str]:
@@ -467,3 +482,93 @@ def old_of(every: list[Row], row: Row, rest: list[str]) -> list[str]:
         elif words and not words[0].startswith("-"):
             out.append(words.pop(0))
     return out + [renamed.get(x, x) for x in words]
+
+
+# ---------------------------------------------------------------- help
+
+def _line(left: str, text: str, width: int, indent: str = "  ") -> str:
+    return f"{indent}{left:<{width}}   {text}"
+
+
+def short() -> str:
+    """`weave help`: the eleven commands of the terminal, and nothing else."""
+    out, second = [], {b for b, _ in TOGETHER.values()}
+    for r in TABLE:
+        if r.layer == TERMINAL and r.words not in second:
+            other, text = TOGETHER.get(r.words, ("", r.help))
+            out.append(_line(f"weave {r.words}" + (f", weave {other}" if other else ""), text, 26))
+    return "\n".join(["weave: from what you want to finished, checked work. In the chat of your agent, start with /weave.", "", *out])
+
+
+def _listed(some: list[Row]) -> list[str]:
+    some = [r._replace(help=r.help + " (only you, in your own terminal)") if r.user else r for r in some]
+    return [_line(f"--{r.words.rpartition(' --')[2]} {r.args}".rstrip(), r.help, 40, "      ") if r.option else _line(f"weave {r.words} {r.args}".rstrip(), r.help, 44) for r in some]
+
+
+def whole(every: list[Row]) -> str:
+    """`weave help --all`: every command and option."""
+    first = {r.words.split()[0] for r in TABLE if r.layer == TERMINAL}
+    return "\n".join(["In the chat of your agent:", *(_line(f"{r.words} {r.args}".rstrip(), r.help, 44) for r in TABLE if r.layer == CHAT),
+                      "", "In the terminal:", *_listed([r for r in every if r.words.split()[0] in first]),
+                      "", "For agents and scripts:", *_listed([r for r in every if r.words.split()[0] not in first]),
+                      "", "Only weave's own scripts call these:", *(_line(f"loom {r.old} {r.args}".rstrip(), r.help, 44) for r in TABLE if r.layer == SCRIPTS)])
+
+
+def about(every: list[Row], words: list[str]) -> str:
+    """The commands that begin with these words, or one command with its options. "" when there are none."""
+    some = [r for r in every if _starts(r.words.split(), Row(" ".join(words), "", "", ""))]
+    one = sum(not r.option for r in some) == 1
+    return "\n".join(_listed([r for r in some if one or not r.option]))
+
+
+# ---------------------------------------------------------------- a word that isn't one
+
+def _near(word: str, known: list[str]) -> str:
+    return next(iter(difflib.get_close_matches(word, known, 1, 0.6)), "")
+
+
+def nearest(every: list[Row], argv: list[str]) -> str:
+    """The known command that is most like what was typed, word by word; `help` when nothing is."""
+    names = {r.words: r.words.split() for r in every if not r.option}
+    got: list[str] = []
+    for word in argv:
+        nxt = list(dict.fromkeys(w[len(got)] for w in names.values() if w[:len(got)] == got and len(w) > len(got)))
+        olds = {} if got else {o: new_name([o]) for o in sorted(OLD) if o not in nxt}
+        hit = word if word in nxt else _near(word, [*nxt, *olds])
+        if not hit:
+            break
+        if hit in olds:
+            return olds[hit] or "help"
+        got.append(hit)
+    return " ".join(got) or "help"
+
+
+# ---------------------------------------------------------------- the new name of an old one
+
+def new_name(argv: list[str]) -> str:
+    """The new words for an old command, or "" when it is the same or only for weave's own scripts."""
+    have = {x.partition("=")[0] for x in argv} | {x.partition("=")[2] for x in argv if x.startswith("--")} | set(argv)
+    if any(r.layer == SCRIPTS and set(r.old.split()) <= have for r in TABLE):
+        return ""
+    fits = [r for r in TABLE if r.old and r.words and not r.option and r.old.split()[0] == argv[0] and set(r.old.split()) - {"*"} <= have]
+    best = max(fits, key=lambda r: len(set(r.old.split()) - {"*"}), default=None)
+    return "" if not best or best.words == best.old else best.words
+
+
+def mention(argv: list[str]) -> str:
+    """For a person who typed an old name: the new one, the first time on this computer. It lies with the locks, which
+    `loom uninstall` takes away."""
+    name = new_name(argv)
+    p = Path.home() / ".weave" / "locks" / "names-shown.json"
+    try:
+        shown = json.loads(T.read(p)) if p.exists() else []
+    except (OSError, ValueError):
+        shown = []
+    if not name or not isinstance(shown, list) or name in shown:
+        return ""
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        T.write(p, json.dumps([*shown, name]) + "\n")
+    except OSError:
+        pass                    # then it is said again
+    return f"This is now called `weave {name}`. The old name goes on working."
