@@ -33,6 +33,12 @@ def errands() -> Path:
     return Path.home() / ".weave" / "errands"
 
 
+def _make() -> None:
+    """A sandbox on Linux can neither hide nor open a folder that isn't there yet when its Session starts."""
+    for x in ("ask", "done", "work"):
+        (errands() / x).mkdir(parents=True, exist_ok=True)
+
+
 # ---------------------------------------------------------------- what is blocked
 
 def worktrees(repo: Path) -> list[Path]:
@@ -238,9 +244,7 @@ def _toml(s: str) -> str:
 
 def flags(name: str, d: dict, wt: Path, common: str = "", own: str = "", pay: bool = False, brief: Path | str = "") -> list[str]:
     """What a Session of this app with nobody there gets on its command line, in a project whose switch is on."""
-    if d.get("commands"):        # a sandbox opens only folders that are there
-        for x in ("ask", "done"):
-            (errands() / x).mkdir(parents=True, exist_ok=True)
+    _make()
     if name == "claude-code":
         return ["--settings", json.dumps({**({} if pay else json.loads(G.blank())), **claude(d)})]
     if name == "codex":
@@ -291,6 +295,7 @@ def put(d: dict, names: tuple[str, ...] = ("claude-code", "antigravity")) -> Non
             raise HiddenError(f"git holds {repo / LOCAL}, so weave can't keep settings for this computer in it. Take it out of git first: "
                               f"git rm --cached {LOCAL}. Nothing was changed")
         _merge(_settings(repo / LOCAL)[0], claude(d))
+    _make()
     try:
         for repo in repos:
             lines = [f"/{LOCAL}", f"/{LOCAL}{BEFORE}"]
