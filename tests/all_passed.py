@@ -69,7 +69,7 @@ def _run_jobs(repo: str, run_id: int) -> list[dict]:
     jobs: list[dict] = []
     page = 1
     while True:
-        data = _api_get(f"/repos/{repo}/actions/runs/{run_id}/jobs?per_page=100&page={page}")
+        data = _api_get(f"/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}")
         batch = data.get("jobs", [])
         if not batch:
             break

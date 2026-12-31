@@ -201,6 +201,64 @@ class AllPassedTests(unittest.TestCase):
         self.assertIn("tests.yml", message)
         self.assertGreaterEqual(clock["t"], 600.0)
 
+    def test_a_replaced_run(self):
+        seen_urls = []
+
+        def routes(url):
+            seen_urls.append(url)
+            if "/pulls/11/files" in url:
+                return [{"filename": "loom.py"}]
+            if "/actions/workflows/tests.yml/runs" in url:
+                return {
+                    "workflow_runs": [
+                        # Cancelled run from an older commit replaced by the newer push
+                        {
+                            "id": 50,
+                            "run_number": 4,
+                            "run_attempt": 1,
+                            "head_sha": "sha-older",
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                        },
+                        # Earlier cancelled run on the same commit replaced by a newer run
+                        {
+                            "id": 51,
+                            "run_number": 5,
+                            "run_attempt": 1,
+                            "head_sha": "sha-newest",
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "cancelled",
+                        },
+                        # The active replacement run on the newest commit
+                        {
+                            "id": 52,
+                            "run_number": 6,
+                            "run_attempt": 2,
+                            "head_sha": "sha-newest",
+                            "event": "pull_request",
+                            "status": "completed",
+                            "conclusion": "success",
+                        },
+                    ]
+                }
+            if "/actions/runs/52/jobs" in url:
+                self.assertIn("filter=latest", url)
+                return {
+                    "jobs": [
+                        {"name": "What has to run", "status": "completed", "conclusion": "success"},
+                        {"name": "Python 3.11, part 1/3", "status": "completed", "conclusion": "success"},
+                    ]
+                }
+            raise AssertionError(f"unexpected request (cancelled run counted?): {url}")
+
+        with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
+            ok, message = all_passed.check_pr("owner/repo", 11, "sha-newest", sleep=lambda _: None)
+
+        self.assertTrue(ok, message)
+        self.assertFalse(any("/runs/50/" in u or "/runs/51/" in u for u in seen_urls), seen_urls)
+
 
 if __name__ == "__main__":
     unittest.main()
