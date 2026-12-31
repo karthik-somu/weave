@@ -14,13 +14,16 @@ lock, so a program that is killed can break off its own last line and nothing el
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import json
 import os
+import re
 import shutil
 import signal
 import stat
 import subprocess
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -108,6 +111,11 @@ def note(kind: str, what, why: str) -> None:
         if (pid := int(what)) < 2:
             raise ValueError(f"{what} is no process of a test")
         e = {**_new(kind, pid, why), "born": system.born(pid)}
+    elif kind == "session":
+        app, _, ref = str(what).partition(" ")
+        if not app or not ref.strip() or app in ("claude", "claude-code"):
+            raise ValueError(f"a Session is noted as `APP ID`, and one of Claude Code by its folder, not {what!r}")
+        e = _new(kind, str(what), why)
     else:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
     with _held():
@@ -309,6 +317,9 @@ def _folder(e: dict) -> Said:
                 os.rename(part, p)              # what is left has its own name, for whoever looks for it
             raise
         gone.append(str(p))
+    for r in _records(e):                       # last, since they stay as long as the folder does
+        _drop(r)
+        gone.append(str(r))
     return gone, []
 
 
@@ -346,9 +357,77 @@ def _process(e: dict) -> Said:
     return [], [(name, "it doesn't end")]
 
 
+# ---------------------------------------------------------------- what the agents' apps keep of a Session
+
+# The apps whose own command deletes one Session, and what its ID looks like: Codex takes a name too, which could be another Session's,
+# and a word that isn't an ID could be an option. From each command's own help, 2027-01-01; T3 Code has none.
+_UUID = r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+DELETES = {"codex": (_UUID, ["codex", "delete", "--force"]), "opencode": (r"ses_\w+", ["opencode", "session", "delete"]),
+           "antigravity": (_UUID, ["agy", "conversations", "clean", "--yes"])}
+
+
+def _session(e: dict) -> Said:
+    import harness
+    app, _, ref = str(e["what"]).partition(" ")
+    shape, command = DELETES.get(harness.canon(app), ("", []))
+    if not command:
+        return [], [(_name(e), f"weave knows no command of {app} that deletes a Session, so delete it there")]
+    if not re.fullmatch(shape, ref):
+        return [], [(_name(e), f"{ref} doesn't look like the ID of a Session of {app}, so delete it there")]
+    if not shutil.which(command[0]):
+        return [], [(_name(e), f"`{command[0]}` isn't on this computer")]
+    r = subprocess.run(system.program([*command, ref]), capture_output=True, **T.TEXT, stdin=subprocess.DEVNULL, timeout=60)
+    if r.returncode:
+        return [], [(_name(e), f"{app} didn't delete it: {' '.join((r.stderr or r.stdout).split())[-200:]}")]
+    return [_name(e)], []
+
+
+def _same_name(path) -> str:
+    """A path to compare: a Mac may write an accent in two ways, and Windows large and small letters."""
+    return os.path.normcase(unicodedata.normalize("NFC", str(path)))
+
+
+def _ran(f: Path) -> tuple[str, float]:
+    """(the folder a Session of Claude Code started in, when) by its record. The folder is "" when the record doesn't say."""
+    with open(f, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            with contextlib.suppress(ValueError, AttributeError, TypeError):
+                d = json.loads(line)
+                if isinstance(cwd := d.get("cwd"), str) and cwd:
+                    with contextlib.suppress(ValueError, TypeError):
+                        return cwd, dt.datetime.fromisoformat(d.get("timestamp")).timestamp()
+                    return cwd, f.stat().st_mtime
+    return "", 0.0
+
+
+def _records(e: dict) -> list[Path]:
+    """What Claude Code keeps of the Sessions that ran in a listed folder, or in a folder inside it, since weave made it. Several paths
+    share one name there, so the name only says where to look, and the path in each record decides."""
+    top = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    where, out = _same_name(e["what"]), []
+    start = re.sub(r"[^A-Za-z0-9]", "-", re.match(r"[\x00-\x7f]{0,200}", e["what"])[0])       # it shortens a long name, and has its own way with other letters
+    for d in sorted(top.iterdir()) if top.is_dir() else []:
+        if not d.name.lower().startswith(start.lower()) or not _is_folder(d):
+            continue
+        things = list(d.iterdir())
+        ran = {f: _ran(f) for f in things if f.suffix == ".jsonl" and f.is_file() and not _link(f)}
+        mine = {f.stem for f, (cwd, at) in ran.items() if (_same_name(cwd) == where or _inside(_same_name(cwd), where)) and at >= e["at"] - 2}
+        rest = [x for x in things if x.name.split(".")[0] not in mine]
+        # without another Session's record there, the rest (what Claude Code remembered) is the trial's too, when all of it is newer
+        if mine and not any(x.suffix == ".jsonl" for x in rest) and all(q.lstat().st_mtime >= e["at"] - 2 for x in rest for q in (x, *_below(x))):
+            out.append(d)
+        else:
+            out += [x for x in things if x not in rest]
+    return out
+
+
+def _below(p: Path) -> list[Path]:
+    return [Path(d) / f for d, _, fs in _walk(p) for f in fs] if _is_folder(p) else []
+
+
 # ---------------------------------------------------------------- removing
 
-REMOVE = {"folder": _folder, "process": _process}
+REMOVE = {"folder": _folder, "process": _process, "session": _session}
 
 
 def _name(e: dict) -> str:
@@ -358,7 +437,7 @@ def _name(e: dict) -> str:
 def _there(e: dict) -> bool:
     if e["kind"] == "process":
         return _look(e) != "over"
-    return os.path.lexists(e["what"]) or os.path.lexists(_part(e))
+    return e["kind"] == "session" or os.path.lexists(e["what"]) or os.path.lexists(_part(e)) or bool(_records(e))
 
 
 def _remove(things: list[dict]) -> Said:
