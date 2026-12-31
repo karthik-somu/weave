@@ -185,9 +185,9 @@ def _held(repo: str, ps: list[str]) -> set[str]:
 
 
 def secret_vars(environ: dict | None = None) -> list[str]:
-    """Names of the shell's variables that look secret. Not the ones an app signs in with: `guard.py` sees to those."""
+    """Names of the shell's variables that look secret. Not the ones that mark a Session of an app."""
     env = os.environ if environ is None else environ
-    own = (*AL.PAID_ENV, *AL.SESSION_ENV, "PWD", "OLDPWD", "SSH_*", "GIT_CONFIG_*")
+    own = (*AL.SESSION_ENV, "PWD", "OLDPWD", "SSH_*", "GIT_CONFIG_*")
     return sorted(k for k, v in env.items() if v and redact.secret_name(k) and not any(fnmatch.fnmatch(k, g) for g in own))
 
 

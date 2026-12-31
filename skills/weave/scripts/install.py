@@ -35,9 +35,9 @@ GONE = ("weave-status",)       # replaced by /unravel and /weave-run in v0.5.0
 RECORD = "install.json"        # in the copy: its version, and where its links are
 PARTS = {"mac": ("on_unix.py", "on_mac.py"), "linux": ("on_unix.py", "on_linux.py"), "windows": ("on_windows.py",)}
 # What weave keeps in ~/.weave beside the copy. Anything else there is another computer's work (ADR-0023) and stays.
-STATE = ("allowances.json", "base-merge.json", "bin", "computer-id", "locks", "helper", "helper-timer.json", "mail", "outposts", "paired.json", "queue-timer.json", "queue.json", "queue.lock",
-         "queue.log", "welcome.html", "welcomed")
-TIMERS = ("queue", "helper")
+STATE = ("allowances.json", "base-merge.json", "bin", "computer-id", "errands", "locks", "helper", "helper-timer.json", "mail", "outposts", "paired.json", "queue-timer.json", "queue.json", "queue.lock",
+         "queue.log", "secrets", "secrets-timer.json", "welcome.html", "welcomed")
+TIMERS = ("queue", "helper", "secrets")
 CALLS = """First command, in the Harness you use (open a repo there first):
   Claude Code    /weave <objective>     (reads ~/.claude/skills)
   Codex          $weave <objective>     (type $ to mention a skill; reads ~/.agents/skills)

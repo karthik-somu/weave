@@ -1,0 +1,391 @@
+"""errand: run a test that needs a project's secrets outside the agent's reach (v0.33, ADR-0016). Standard library only.
+
+An agent's sandbox keeps it, and so any loom it starts, from the secret files. So loom leaves a request, and a small program
+that the computer's own timer starts, outside every sandbox, runs it in a private copy and answers with the redacted result:
+
+  ~/.weave/errands/ask/<key>.json    a request: which project, which commit, which command. An agent may write here
+  ~/.weave/errands/done/<key>.json   exit code, redacted output, names of what was redacted. An agent may only read here
+  ~/.weave/errands/work/             the private copies, with the secrets in them; removed after each step. No agent may read here
+
+A request is never believed: it only picks among what the user approved for that project on this computer. What an approved
+test does with the secrets while it runs isn't limited: it runs with the user's own rights.
+
+  python3 errand.py run <checkout> <command>    for a script or over ssh: prints {"rc", "out", "redacted"} and nothing else
+  python3 errand.py step                        what the timer starts
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import blocks as BL
+import guard as G
+import hidden as HI
+import redact
+import runtime
+import system
+import textio as T
+import wtsetup
+
+TIMER = "secrets"
+EVERY = 60               # seconds between two starts of the program
+STAY = 55                # and how long it waits for the next request once there was one
+QUIET = 200              # seconds without a sign of life after which callers stop waiting
+LONGEST = 3600
+KEY = re.compile(r"[0-9a-f]{32}")
+SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+ENV_NAMES = re.compile(r"COMPOSE_PROJECT_NAME|WEAVE_PORT_\d{1,5}")
+ENV_VALUES = re.compile(r"[A-Za-z0-9_-]{1,100}")
+FAILED = 126             # the exit code when the command never ran
+
+
+class ErrandError(HI.HiddenError):
+    pass
+
+
+@dataclass
+class Result:
+    rc: int                                             # -1: timed out
+    out: str                                            # redacted
+    names: list[str] = field(default_factory=list)      # what was redacted: names or kinds, never values
+
+
+def ask_dir() -> Path:
+    return BL.errands() / "ask"
+
+
+def done_dir() -> Path:
+    return BL.errands() / "done"
+
+
+def work_dir() -> Path:
+    return BL.errands() / "work"
+
+
+def _git(cwd: Path | str, *args: str, env: dict | None = None) -> str:
+    # the hooks of a repo never run here: an agent may have written them
+    r = subprocess.run(["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", *args], cwd=cwd, capture_output=True, **T.TEXT,
+                       env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL)
+    if r.returncode:
+        raise ErrandError(f"git {args[0]} failed in {cwd}: {r.stderr.strip()[-300:]}")
+    return r.stdout.strip()
+
+
+# ---------------------------------------------------------------- the side of the caller, who may sit in a sandbox
+
+def covers(d: dict | None, cmd: str) -> bool:
+    """Is this exactly a command that the user approved for a project whose switch is on?"""
+    return bool(d and d.get("on") and cmd in d.get("commands", []))
+
+
+def outside(d: dict) -> bool:
+    """Can this program itself read the project's secrets? Then no agent's sandbox is around it."""
+    try:
+        for f in d["files"]:
+            if (p := Path(d["root"]) / f).exists():
+                with open(p, "rb"):
+                    pass
+        work_dir().mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=work_dir()):
+            return True
+    except OSError:
+        return False
+
+
+def snapshot(checkout: Path, d: dict) -> str:
+    """A commit of the checkout as it is now, with what isn't committed yet, and without the hidden files. No branch moves."""
+    index = Path(_git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "index"))
+    away = [f":(top,exclude,literal){f}" for f in hidden_in(d, repo_of(d, checkout))]
+    with tempfile.TemporaryDirectory() as tmp:
+        mine = Path(tmp) / "index"
+        if index.exists():                      # git then looks only at files that changed
+            mine.write_bytes(index.read_bytes())
+        env = {"GIT_INDEX_FILE": str(mine)}
+        _git(checkout, "add", "-A", "--", ":(top)", *away, env=env)
+        tree = _git(checkout, "write-tree", env=env)
+    who = {f"GIT_{x}_{y}": z for x in ("AUTHOR", "COMMITTER") for y, z in (("NAME", "weave"), ("EMAIL", "weave@localhost"))}
+    return _git(checkout, "commit-tree", tree, "-p", "HEAD", "-m", "weave: a test run", env=who)
+
+
+def repo_of(d: dict, checkout: Path) -> str:
+    """The project's name for the repo that a checkout belongs to."""
+    main = HI.main_of(checkout)
+    for name, r in d["repos"].items():
+        if os.path.realpath(r["path"]) == str(main):
+            return name
+    raise ErrandError(f"{checkout} belongs to no repo of this project on this computer")
+
+
+def hidden_in(d: dict, repo: str) -> list[str]:
+    """The approved files that lie in one repo, relative to it."""
+    tops = sorted((Path(r["path"]) for r in d["repos"].values()), key=lambda p: -len(str(p)))
+    out = []
+    for f in d["files"]:
+        p = Path(d["root"]) / f
+        if next((t for t in tops if system.inside(p, t)), None) == Path(d["repos"][repo]["path"]):
+            out.append(Path(os.path.relpath(p, d["repos"][repo]["path"])).as_posix())
+    return out
+
+
+def run(checkout: Path | str, cmd: str, env: dict | None = None, timeout: float = 900) -> Result:
+    """Run one approved command on this checkout as it is now, with the project's secrets. The value is in nothing that comes back.
+
+    Works from the user's terminal, from the timers and over ssh, and from inside an agent's sandbox, where it waits for the
+    program outside. Refuses, with ErrandError, what the user didn't approve for this project on this computer."""
+    checkout = Path(os.path.realpath(checkout))
+    d = HI.on(checkout)
+    if not d:
+        raise ErrandError(f"{checkout} is in no project whose secrets weave hides here (`loom selvage`)")
+    if not covers(d, cmd):
+        raise ErrandError(f"`{redact.Redactor({}).clean(cmd)}` isn't approved to run with this project's secrets. The user can approve it in their own "
+                          "terminal: loom selvage --approve")
+    top = Path(os.path.realpath(_git(checkout, "rev-parse", "--show-toplevel")))
+    q = {"root": d["root"], "repo": repo_of(d, checkout), "sha": snapshot(checkout, d), "cwd": Path(os.path.relpath(checkout, top)).as_posix(), "cmd": cmd,
+         "env": {k: v for k, v in (env or {}).items() if ENV_NAMES.fullmatch(k)}, "timeout": timeout}
+    if outside(d):
+        return perform(q)
+    return _wait(q)
+
+
+def beat() -> float:
+    """When the program outside last showed that it runs."""
+    with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):
+        return float(T.load_json(done_dir() / "beat.json").get("at", 0))
+    return 0
+
+
+def _wait(q: dict) -> Result:
+    key, start = secrets.token_hex(16), time.time()
+    done = done_dir() / f"{key}.json"
+    try:
+        ask_dir().mkdir(parents=True, exist_ok=True)
+        G.put(ask_dir() / f"{key}.json", json.dumps(q))
+    except OSError as exc:
+        raise ErrandError(f"can't leave a request in {ask_dir()} ({exc.strerror}): the agent's sandbox doesn't let loom write there") from None
+    while not done.exists():
+        if time.time() - max(start, beat()) > QUIET:
+            with contextlib.suppress(OSError):
+                (ask_dir() / f"{key}.json").unlink()
+            raise ErrandError("the program that runs tests with secrets isn't running on this computer → loom selvage, in your own terminal")
+        time.sleep(0.3)
+    a = T.load_json(done)
+    return Result(a["rc"], a["out"], a["names"])
+
+
+# ---------------------------------------------------------------- the side that can read the secrets
+
+def perform(q: dict) -> Result:
+    """Do one request in a private copy. Everything in it is checked against what the user approved, and nothing in an answer
+    comes from a secret file unredacted, also when it goes wrong."""
+    d = next((p for p in HI.projects() if p["root"] == q.get("root")), None)
+    try:
+        repo, cmd, sha, cwd = q.get("repo"), q.get("cmd"), q.get("sha"), q.get("cwd") or "."
+        if not covers(d, cmd):
+            raise ErrandError("that command isn't approved for this project on this computer")
+        if repo not in d["repos"] or not isinstance(sha, str) or not SHA.fullmatch(sha):
+            raise ErrandError("the request names no repo or commit of this project")
+        env = q.get("env") or {}
+        if not isinstance(env, dict) or not all(ENV_NAMES.fullmatch(k) and isinstance(v, str) and ENV_VALUES.fullmatch(v) for k, v in env.items()):
+            raise ErrandError("the request sets a variable that it may not")
+        timeout = min(float(q.get("timeout") or 900), LONGEST)
+        with _held():
+            return _in_copy(d, repo, sha, str(cwd), cmd, env, timeout)
+    except (ErrandError, wtsetup.SetupError, G.GuardError, OSError, ValueError, TypeError) as exc:
+        text = f"weave couldn't run this test with the project's secrets: {exc}"
+        return Result(FAILED, *(_redactor(d, {}).scan(text) if d else (text, [])))
+
+
+@contextlib.contextmanager
+def _held():
+    """One at a time on this computer: the copies share a folder, and tests may share a port."""
+    work_dir().mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(BL.errands(), 0o700)
+    with open(work_dir() / "lock", "a+") as fh:
+        system.lock(fh)
+        yield
+
+
+def _in_copy(d: dict, repo: str, sha: str, cwd: str, cmd: str, env: dict, timeout: float) -> Result:
+    r = d["repos"][repo]
+    top = work_dir() / hashlib.sha256(os.path.normcase(r["path"]).encode()).hexdigest()[:12]
+    bare, wt = top / "git", top / "tree"
+    system.rmtree(top, ignore_errors=True)           # one that a crash left
+    top.mkdir(parents=True)
+    try:
+        # its own git folder, which only borrows the objects: no hook, setting or branch of the agent's repo is used here
+        _git(top, "init", "-q", "--bare", str(bare))
+        objects = Path(_git(r["path"], "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+        T.write(bare / "objects" / "info" / "alternates", objects.as_posix() + "\n")
+        _git(bare, "worktree", "add", "-q", "--detach", str(wt), sha)
+        here = Path(os.path.realpath(wt / cwd))
+        if not system.inside(here, os.path.realpath(wt)) or not here.is_dir():
+            raise ErrandError("the request names a folder outside the checkout")
+        _bring(d, repo, Path(r["path"]), wt)
+        own = login_vars(d.get("vars", []))
+        red = _redactor(d, own)
+        full = {**system.tools({k: v for k, v in os.environ.items() if k != G.NOBODY}), **own, **env}
+        for s in d.get("setup", []):
+            rc, out = _sh(s, wt, full, timeout)
+            if rc:
+                out, names = red.scan(out)
+                return Result(FAILED, f"setup failed in the private copy: `{red.clean(s)}` (exit {rc})\n{out}", names)
+        rc, out = _sh(cmd, here, full, timeout)
+        if rc == -1:
+            return Result(-1, f"timed out after {timeout:g}s")
+        out = out.replace(str(here), ".")        # the copy is gone when someone reads this
+        return Result(rc, *red.scan(out))
+    finally:
+        if (name := env.get("COMPOSE_PROJECT_NAME")) and runtime.docker() and runtime.facts(wt):
+            runtime.down(name, wt)
+        system.rmtree(top, ignore_errors=True)
+
+
+def _sh(cmd: str, cwd: Path, env: dict, timeout: float) -> tuple[int, str]:
+    try:
+        r = system.run(cmd, cwd, env, timeout)
+        return r.returncode, r.stdout + r.stderr
+    except subprocess.TimeoutExpired:
+        return -1, ""
+
+
+def _bring(d: dict, repo: str, main: Path, wt: Path) -> None:
+    """Copy the approved files, and what .worktreeinclude lists, from the main checkout into the private copy. The commit came
+    from an agent, so nothing is written through a link in it, or over a file of its own."""
+    secret = hidden_in(d, repo)
+    plan = wtsetup.load(main, d["repos"][repo].get("base", "main"), lambda _: None)
+    more = [f for f in wtsetup.included(main, plan) if f not in secret] if plan else []
+    for f in [*secret, *more]:
+        src, to = main / f, wt / f
+        if not src.is_file():
+            continue
+        if os.path.lexists(to):
+            if f in more:
+                continue
+            raise ErrandError(f"the checkout has a {f} of its own where the project's secret file goes")
+        if any((wt / p).is_symlink() for p in Path(f).parents):
+            raise ErrandError(f"{f} would go through a link in the checkout")
+        to.parent.mkdir(parents=True, exist_ok=True)
+        to.write_bytes(src.read_bytes())
+        with contextlib.suppress(OSError):
+            os.chmod(to, 0o600 if f in secret else src.stat().st_mode & 0o777)
+
+
+def login_vars(names: list[str]) -> dict[str, str]:
+    """The approved variables, as a new terminal of the user would have them. Those already here are taken as they are."""
+    out = {k: os.environ[k] for k in names if os.environ.get(k)}
+    if (rest := [k for k in names if k not in out]) and not system.WINDOWS:
+        say = f"import json,os;print('\\0'+json.dumps({{k:os.environ.get(k) for k in {rest!r}}})+'\\0')"
+        with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, IndexError):
+            r = subprocess.run([os.environ.get("SHELL") or "/bin/sh", "-l", "-i", "-c", f"{system.quote(sys.executable)} -c {system.quote(say)}"],
+                               capture_output=True, **T.TEXT, timeout=20, stdin=subprocess.DEVNULL, start_new_session=True)
+            out |= {k: v for k, v in json.loads(r.stdout.split("\0")[1]).items() if v}
+    return out
+
+
+def _redactor(d: dict, own: dict[str, str]) -> redact.Redactor:
+    """Knows every value in the approved files, also as base64 and hex would carry it."""
+    pairs = [*own.items(), *((k, v) for k, v in os.environ.items() if redact.secret_name(k) and k not in ("PWD", "OLDPWD"))]
+    pairs += redact.env_values(Path(d["root"]))
+    for f in d["files"]:
+        with contextlib.suppress(OSError):
+            text = T.read(Path(d["root"]) / f, "replace")[:redact.MAX_FILE]
+            pairs += redact.parse_env(text).items()
+            pairs += [(f, line.strip()) for line in text.splitlines() if len(line.strip()) >= 12 and "=" not in line.strip().rstrip("=")]
+            pairs += [(f, m) for m in re.findall(r"[\"']([^\"'\n]{8,})[\"']", text)]
+    for k, v in list(pairs):
+        if len(v) >= 8:
+            raw = v.encode()
+            pairs += [(k, raw.hex()), *((k, base64.b64encode(b"\0" * n + raw).decode()[(n * 8 + 5) // 6:].rstrip("=")[:-1]) for n in range(3))]
+    return redact.Redactor(pairs)
+
+
+# ---------------------------------------------------------------- the program that the timer starts
+
+def step(stay: float = STAY) -> None:
+    """Answer what is asked, and stay a while for the next one: a check of a Ticket often has several."""
+    for p in (ask_dir(), done_dir(), work_dir()):
+        p.mkdir(parents=True, exist_ok=True)
+    with open(BL.errands() / "work" / "step.lock", "a+") as fh:
+        if not system.lock(fh, wait=False):
+            return
+        if not any(p.get("on") for p in HI.projects()):
+            system.timer_remove(TIMER)
+            return
+        over = threading.Event()
+        threading.Thread(target=_beats, args=(over,), daemon=True).start()
+        try:
+            end = 0.0
+            while True:
+                for p in sorted(ask_dir().iterdir(), key=lambda p: p.stat().st_mtime if p.exists() else 0):
+                    if _answer(p):
+                        end = time.time() + stay
+                if time.time() >= end:
+                    break
+                time.sleep(0.3)
+                HI.forget()                  # the user may have switched it off, or approved another command
+            for p in done_dir().glob("*.json"):
+                if p.name != "beat.json" and time.time() - p.stat().st_mtime > 3600:
+                    p.unlink(missing_ok=True)
+        finally:
+            over.set()
+
+
+def _beats(over: threading.Event) -> None:
+    while True:
+        with contextlib.suppress(OSError):
+            G.put(done_dir() / "beat.json", json.dumps({"at": time.time()}))
+        if over.wait(20):
+            return
+
+
+def _answer(p: Path) -> bool:
+    if not (p.suffix == ".json" and KEY.fullmatch(p.stem)) or p.is_symlink() or not p.is_file():
+        return False
+    try:
+        q = json.loads(p.read_bytes()[:100_000])
+    except (OSError, ValueError):
+        q = None
+    with contextlib.suppress(OSError):
+        p.unlink()
+    a = perform(q) if isinstance(q, dict) else Result(FAILED, "the request can't be read")
+    G.put(done_dir() / f"{p.stem}.json", json.dumps({"rc": a.rc, "out": a.out[-200_000:], "names": a.names}))
+    return True
+
+
+def install() -> str:
+    """'' when the timer runs, else why not."""
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "SHELL") if os.environ.get(k)}
+    return system.timer_missing() or system.timer_install([sys.executable, str(Path(__file__).resolve()), "step"], env, BL.errands() / "errands.log", EVERY, TIMER)
+
+
+def main(argv: list[str]) -> int:
+    T.std()
+    if argv == ["step"]:
+        step()
+        return 0
+    if len(argv) == 3 and argv[0] == "run":
+        try:
+            r = run(argv[1], argv[2])
+        except HI.HiddenError as exc:
+            r = Result(FAILED, str(exc))
+        print(json.dumps({"rc": r.rc, "out": r.out, "redacted": r.names}))
+        return 0 if r.rc == 0 else 1
+    print("usage: errand.py run <checkout> <command> | step", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
