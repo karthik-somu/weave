@@ -89,10 +89,10 @@ class PauseTests(Case):
 
     def test_checkpoint_goes_only_through_hosts_that_can_send(self):
         self.plan_two()
-        self.ticket("pay", 1, "Card form")
-        self.loom("thread", "pay", "--approve")
+        self.ticket("auth", 3, "Card form")
+        self.loom("thread", "auth", "--approve")
         self.loom("shuttle", "auth/01")
-        self.loom("shuttle", "pay/01")
+        self.loom("shuttle", "auth/03")
         sf = self.session_file("auth/01")   # as if herdr had started it
         s = json.loads(sf.read_text()); s.update(route="herdr", ref="proj-auth-01-imp"); sf.write_text(json.dumps(s))
         calls = self.base / "hc-calls"
@@ -101,7 +101,7 @@ class PauseTests(Case):
 exit 0''')
         out = self.loom("tie")
         self.assertIn("auth/01 implementer · herdr", out)
-        self.assertIn("pay/01 implementer · ", out)   # a pasted or native brief: no Host to message
+        self.assertIn("auth/03 implementer · ", out)   # a pasted or native brief: no Host to message
         self.assertIn("(listed only)", out)
         self.assertIn("question: ask this Session to commit", out)
         self.assertNotIn("send", calls.read_text())

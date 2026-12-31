@@ -1059,6 +1059,11 @@ class Build:
             d["tickets"] = [nm.ticket(i) if isinstance(i, str) else i for i in d["tickets"]]
         if isinstance(d.get("features"), list):
             d["features"] = [nm.features.get(f, f) for f in d["features"]]
+        of = lambda k: changes.key(nm.features.get(changes.feature_of(k), changes.feature_of(k)), changes.number(k))  # noqa: E731  a Change (ADR-0045)
+        d.update({x: of(d[x]) for x in ("change", "under") if isinstance(d.get(x), str)})
+        d.update({x: [of(k) for k in d[x]] for x in ("changes", "joined") if isinstance(d.get(x), list)})
+        if isinstance(d.get("rests_on"), dict):
+            d["rests_on"] = {of(k): v for k, v in d["rests_on"].items()}
         if e.get("ev") in ("approve", "scope-noted") and isinstance(d.get("scope"), dict):
             d["scope"] = {nm.ticket(i): v for i, v in d["scope"].items()}
         return json.dumps(e, sort_keys=True)

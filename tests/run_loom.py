@@ -9,4 +9,6 @@ import loom  # noqa: E402
 
 if os.environ.get("TEST_TERMINAL"):       # on Windows, where a test can't give loom a terminal
     loom.spool.terminal = lambda: True
+if os.environ.get("TEST_BEFORE_V32"):     # as v0.31 was: two Features of one repo under way at the same time
+    loom.CH.Turn.why_not = lambda *_: ""
 sys.exit(loom.main())

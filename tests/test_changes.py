@@ -250,6 +250,7 @@ class TurnTests(ChangeCase):
         self.add("pay", 1, "Card form")
         self.loom("shuttle", "auth/01")
         self.assertIn("one Change at a time", self.loom("shuttle", "pay/01", ok=False))
+        self.assertIn("one Change at a time", self.loom("pick", "pay/01", role="implementer", agent="w", ok=False))
         self.assertNotIn("pay/01", self.lm().frontier())
         self.loom("shuttle", "auth/02")              # within a Change side by side, as before
         self.implement("auth/01", {"src/login_form.py": "x = 1\n"})

@@ -5211,7 +5211,8 @@ def cmd_pick(loom: Loom, a) -> None:
         if c and loom.claim_live(c) and c["agent"] != loom.agent and c.get("by") != "loom":
             raise LoomError(f"{t.id} is claimed by {c['agent']} (last beat {ago(c['beat'])})")
         if t.state != "IN_PROGRESS":
-            if (why := hubs.waits(loom, t.change)):
+            tix = loom.snapshot()["tickets"]
+            if (why := hubs.waits(loom, t.change) or CH.Turn(loom, tix, t.change).why_not(tix[t.id])):
                 raise LoomError(f"{t.id} can't start yet: {why}")
         loom.refuse_without_yes(t)                 # whatever State its file says: a Ticket really started is on record
         if t.state != "IN_PROGRESS":

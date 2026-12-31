@@ -549,7 +549,7 @@ class SeatTests(HubCase):
         self.assertIn("manages Area PRC only", self.loom("shuttle", "edge/01", cwd=self.infra, env=self.B, ok=False))
         self.assertIn("another Session manages Area PRC", self.loom("shuttle", "p/01", cwd=self.infra, env=self.A, ok=False))
         self.loom("shuttle", "p/01", cwd=self.infra, env=self.B)
-        self.loom("shuttle", "edge/01", cwd=self.infra, env=self.A)
+        self.assertIn("one Change at a time in a repo", self.loom("shuttle", "edge/01", cwd=self.infra, env=self.A, ok=False))
 
 
 class PauseTests(HubCase):
