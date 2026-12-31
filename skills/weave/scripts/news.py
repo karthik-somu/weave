@@ -22,7 +22,7 @@ _FENCED_CODE = re.compile(r"```.*?```", re.S)
 _INLINE_CODE = re.compile(r"`[^`]*`")
 _TRACEBACK = re.compile(r"\bTraceback\s*\(most recent call last\).*", re.I | re.S)
 _ERROR_TEXT = re.compile(r"\b[A-Za-z_]*?(?:Error|Exception|Warning)\s*:.*", re.S)
-_WIN_PATH = re.compile(r"(?:[A-Za-z]:\\|\\\\)[^\s,;)\"']+")
+_WIN_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\)[^\s,;)\"']+")
 _UNIX_PATH = re.compile(r"(?<!\w)(?:~|\.\.?|)/(?:[\w.\-]+/)*[\w.\-]+")
 _REL_PATH = re.compile(r"\b[\w.\-]+(?:/[\w.\-]+)+")
 _SPACE = re.compile(r"\s+")
@@ -354,8 +354,10 @@ def decide(
     for p in prev.get("pending") or ():
         if isinstance(p, dict) and p.get("id") and p["id"] not in sent_set:
             entry = dict(p)
-            if entry.get("kind") == "needs_you" and not entry.get("number"):
-                entry["number"] = _question_number(entry, qmap, entry["id"], str(entry.get("ticket") or ""))
+            if entry.get("kind") == "needs_you":
+                matched = qmap.get(str(entry.get("ticket") or "")) or qmap.get(entry["id"])
+                if matched:
+                    entry["number"] = matched
             pending_map[entry["id"]] = entry
 
     fresh: list[dict] = []
