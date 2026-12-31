@@ -811,6 +811,12 @@ class SameAsV020Tests(LoomTestCase):
         self.assertGreater(len(seen[0]), 200)
         moved = {"move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json"}   # ignored since v0.25
         self.assertLessEqual(moved, set(seen[1]))
+        at = seen[1].index("## Task list")                      # the Task list, since v0.32
+        added = ["## Task list", "", "| Whose | What | Now | How |", "|---|---|---|---|", "| Agents | auth/02: Cookie | in progress | – |", ""]
+        self.assertEqual(seen[1][at:at + len(added)], added)
+        del seen[1][at:at + len(added)]
+        moved |= {"tasks · 0 for you, 0 shared, 1 for agents (loom creel)", "todo.lock", "merged.json", "todo/"}
+        self.assertLessEqual(moved, set(seen[1]))
         self.assertEqual(seen[0], [x for x in seen[1] if x not in moved])
 
 

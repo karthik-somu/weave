@@ -7927,9 +7927,9 @@ FIBRE_REPO = FIBRE_SOURCES[""]["repo"]
 # Every skill a weave file or brief can name, then the ones those skills name in turn. The Skill
 # pack holds all of them, and each has a Stand-in (a test enforces both).
 FIBRE_NAMED = ("grill-with-docs", "wayfinder", "to-spec", "to-tickets", "triage", "diagnosing-bugs",
-               "prototype", "research", "tdd", "code-review", "pstack:blast-radius", "pstack:benchmark-checklist",
+               "prototype", "research", "tdd", "code-review", "grilling", "pstack:blast-radius", "pstack:benchmark-checklist",
                "pstack:create-formal-verification-skill")
-FIBRE_NESTED = ("grilling", "domain-modeling", "codebase-design", "pstack:unslop")
+FIBRE_NESTED = ("domain-modeling", "codebase-design", "pstack:unslop")
 FIBRE_ALL = FIBRE_NAMED + FIBRE_NESTED
 # pstack skills that run their own orchestration or model setup; weave owns those jobs.
 FIBRE_SKIP = {"arena", "swarm", "poteto-mode", "setup-pstack", "poteto-help", "automate-me"}
