@@ -121,9 +121,19 @@ class RunTests(Shown):
         self.assertIn("in T3 Code", out)
         self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
         starts = self.apps("thread", "start")
-        self.assertEqual(len(starts), 1)                         # Claude Code's; Codex isn't shown to stay in Auto there
-        self.assertIn("claudeAgent", starts[0])
-        self.assertIn("no test has shown that T3 Code holds codex", out)
+        self.assertEqual([x[x.index("--provider") + 1] for x in starts], ["claudeAgent", "codex"])
+
+    def test_codex_builds_beside_t3_code_and_reviews_in_it(self):
+        self.usage(short=97)
+        self.plan("Login form")
+        self.begin("t3")
+        out = self.steps()
+        self.assertIn("Codex's sandbox can't commit there", out)
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED", out)
+        self.assertEqual(len(self.apps("thread", "start")), 1)
+        build = self.calls("implementer")[0]["argv"]
+        dirs = [build[i + 1] for i, x in enumerate(build) if x == "--add-dir"]
+        self.assertEqual([Path(d).name for d in dirs], [".git", "auth-01"])       # or its sandbox refuses `git commit`
 
     def test_a_run_started_in_orca_or_herdr_has_a_terminal_there(self):
         for app, what in (("orca", ("terminal", "create")), ("herdr", ("run", "--bg"))):

@@ -4919,7 +4919,7 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
             common = git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
             paid = loom.queue.fund(p.name, d.model)
             res = shown.launch(loom.queue.app, p, model, wt, bf, log, env, loom.c("run", "session_timeout", 240), common, label,
-                               H.herdr_session(loom.repo_label(repo), t.id, d.role, n), paid)
+                               H.herdr_session(loom.repo_label(repo), t.id, d.role, n), paid, d.role != "reviewer")
             if paid:
                 loom.top.event("spend", None, session=res["ref"], usd=paid["budget"], **({"pay": True} if paid.get("pay") else {}))
         elif d.route == "acp":

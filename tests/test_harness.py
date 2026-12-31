@@ -344,6 +344,13 @@ class DocDisagreementTests(unittest.TestCase):
         with self.assertRaises(H.HarnessError):
             H.launch_t3(H.Profile("codex"), "m", Path(self.tmp.name), "brief")
 
+    def test_t3_gets_antigravitys_effort_as_an_option(self):
+        fake_bin(self.bin, "t3", f'echo "$@" >> {self.calls}; echo "{{}}"')
+        H.launch_t3(H.Profile("antigravity"), "gemini-4-neon-high", Path(self.tmp.name), "brief")
+        H.launch_t3(H.Profile("codex"), "some-model-high", Path(self.tmp.name), "brief")
+        self.assertIn("--provider antigravity --model gemini-4-neon --option thought_level=high", self.log())
+        self.assertIn("--model some-model-high", self.log())
+
     # Orca
     def test_orca_status_exit_0_with_app_not_running_is_down(self):
         fake_bin(self.bin, "orca", """echo '{"ok":true,"result":{"app":{"running":false}}}'""")

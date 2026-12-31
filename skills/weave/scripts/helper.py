@@ -492,7 +492,7 @@ class Step:
             if show == "orca" and H.host_running("orca"):
                 H.orca_allow(clone_of(j["project"]))         # or it wouldn't see the worktree
             res = shown.launch(show, p, j["model"], wt, bf, log, env, j["minutes"], git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir"), j["title"],
-                               H.herdr_name(j["terminal"] + (f"-{n}" if n > 1 else "")))
+                               H.herdr_name(j["terminal"] + (f"-{n}" if n > 1 else "")), builds=j["role"] != "reviewer")
         j |= {"phase": "running", "ref": res.get("ref", ""), "via": res.get("via", ""), "show": res.get("show", ""), "shown_in": res.get("terminal", ""), "began": time.time()}
         self.keep(j)
         self.remember(j)

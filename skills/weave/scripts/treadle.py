@@ -990,8 +990,7 @@ def begin(loom, api, a) -> None:
         print(f"  kept out: {x}")
     for n in good:
         at = starts.get(n)
-        print("\n".join("  " + x for x in AL.describe(seen[n], now)) + (f"\n  {n}: starts {AL.clock(at) if at > now else 'at once: its latest useful start has passed'}" if a.start == "week" and at is not None else "")
-              + ("\n  " + n + ": never tried unattended by weave" if n in H.UNTRIED else ""))
+        print("\n".join("  " + x for x in AL.describe(seen[n], now)) + (f"\n  {n}: starts {AL.clock(at) if at > now else 'at once: its latest useful start has passed'}" if a.start == "week" and at is not None else ""))
     for x in why:
         print(f"  {x}")
     if a.spend:
@@ -1007,8 +1006,8 @@ def begin(loom, api, a) -> None:
               "background: `loom watch` shows one live." if app != "claude" else
               "Its Claude Code Sessions show in `claude agents` on this computer. Every other one runs in the background: `loom watch` shows one live.")
         for n in good:
-            if x := shown.why_not(app, n, bool(a.spend)):
-                print(f"  {n} runs in the background for now: {x}")
+            if x := shown.why_not(app, n, bool(a.spend), builds=True):
+                print(f"  {n} builds in the background for now: {x}")
     else:
         print("Its Sessions run in the background: `loom watch` shows one live.")
     print("The computer must stay awake, a laptop with its lid open. " + system.power())

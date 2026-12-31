@@ -506,7 +506,10 @@ def t3_environments() -> list[str]:
 def launch_t3(p: Profile, model: str, wt: Path, brief: str, title: str = "") -> dict:
     exe = host_bin("t3") or "t3"
     _run([exe, "project", "add", str(wt)])   # already known → harmless failure; thread start reports a real one
-    r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, *(["--model", model] if model else []),
+    # Antigravity's own names end in how hard the model thinks (`gemini-4-neon-high`); T3 Code has that as an option (trial 2026-12-31)
+    m = re.fullmatch(r"(.+)-(low|medium|high|xhigh)", model) if p.name == "antigravity" else None
+    model, more = (m[1], ["--option", f"thought_level={m[2]}"]) if m else (model, [])
+    r = _run([exe, "thread", "start", "--provider", host_id("t3", p) or p.name, *(["--model", model] if model else []), *more,
               *(["--title", title] if title else []), "--json",
               str(wt), "-"], cwd=wt, stdin=brief)   # T3's CLI wants flags before its arguments
     if r.returncode != 0:   # exit 2 means "waiting" only with --wait, which loom never passes
@@ -762,7 +765,6 @@ def herdr_state(d: dict) -> tuple[str, str]:
 # How each Harness runs one prompt to its end in its automatic mode, with its own safety checks on. One that isn't here isn't
 # used unattended. Neither are Cursor and Grok Build, since weave can't tell whether they cost money (ADR-0044).
 UNATTENDED = ("claude-code", "codex", "antigravity")
-UNTRIED = ("antigravity",)
 
 
 def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, common: str, budget: float = 0, pay: bool = False) -> tuple[list[str], bool]:
@@ -774,10 +776,21 @@ def headless_argv(name: str, exe: str, model: str, wt: Path, brief_file: Path, c
                 "--strict-mcp-config", "--output-format", "stream-json", "--verbose", *([] if pay else ["--settings", guard.blank()]),
                 *(["--max-budget-usd", f"{budget:.2f}"] if budget else [])], True
     if name == "codex":
-        return [exe, "exec", *(["-m", model] if model else []), "-C", str(wt), "--approve-for-me", *(["--add-dir", common] if common else []), "-"], True
+        # Codex keeps a worktree's own git folder read-only, even inside a folder it may write, unless that is named too (tried 2026-12-31)
+        own = [str(git_dir(wt))] if common else []
+        return [exe, "exec", *(["-m", model] if model else []), "-C", str(wt), "--approve-for-me", *(x for d in ([common, *own] if common else []) for x in ("--add-dir", d)), "-"], True
     if name == "antigravity":
         return [exe, "-p", follow, "--mode", "auto", *(["--model", model] if model else []), *(["--add-dir", common] if common else [])], False
     raise HarnessError(f"weave knows no automatic mode for {name}")
+
+
+def git_dir(wt: Path) -> Path:
+    """The git folder of one worktree: what its `.git` file names, or `.git` itself."""
+    p = Path(wt) / ".git"
+    with contextlib.suppress(OSError):
+        if p.is_file():
+            return (Path(wt) / T.read(p).removeprefix("gitdir:").strip()).resolve()
+    return p
 
 
 def headless_command(p: Profile, model: str, wt: Path, brief_file: Path, log: Path, env: dict | None, minutes: int, common: str = "",

@@ -28,7 +28,7 @@ import textio as T
 
 # The systems on which a test showed that a Session in the app stays in Auto and is collected (docs/proposals/v0-32.md, 3).
 HOLDS = {"herdr": ("mac", "linux", "windows"), "orca": ("mac", "windows"), "t3": ("mac", "linux", "windows"), "claude": ("mac", "linux", "windows")}
-THREADS = ("claude-code",)            # the Harnesses that T3 Code's own Auto was shown to hold
+THREADS = ("claude-code", "codex", "antigravity")            # the Harnesses that T3 Code's own Auto was shown to hold
 LOOK = float(os.environ.get("WEAVE_LOOK") or 5)      # seconds between two looks at a Session
 SURE = 2                              # looks in a row that must say the same before a Session counts as over
 AWAY = 24                             # looks in a row without an answer before its app counts as closed
@@ -49,7 +49,7 @@ def t3_mode() -> str:
     return "full-access"
 
 
-def why_not(app: str, harness: str, paid: bool = False) -> str:
+def why_not(app: str, harness: str, paid: bool = False, builds: bool = False) -> str:
     """Why a Session of this Harness can't show in this app now, or ''."""
     name = TITLES[app]
     if system.NAME not in HOLDS[app]:
@@ -69,6 +69,8 @@ def why_not(app: str, harness: str, paid: bool = False) -> str:
     if app == "t3":
         if harness not in THREADS:
             return f"no test has shown that T3 Code holds {harness} to its automatic mode"
+        if harness == "codex" and builds:         # tried 2026-12-31: `git commit` was refused, and T3 Code passes on no folder to allow
+            return "Codex's sandbox can't commit there, so only its reviews show in T3 Code"
         if paid or G.allowed(harness):
             return "weave can't measure what a T3 Code thread costs, and paid use is allowed"
         if (mode := t3_mode()) != "auto":
@@ -77,11 +79,11 @@ def why_not(app: str, harness: str, paid: bool = False) -> str:
 
 
 def launch(app: str, p: H.Profile, model: str, wt: Path, brief: Path, log: Path, env: dict | None, minutes: int, common: str,
-           title: str, terminal: str, paid: dict | None = None) -> dict:
+           title: str, terminal: str, paid: dict | None = None, builds: bool = False) -> dict:
     """Start one Session: in `app` when it can be there, else in the background. `show` in the result says where it went, and
     `why` why not in the app. Raises HarnessError when it couldn't be started at all."""
     paid = paid or {}
-    why = why_not(app, p.name, bool(paid)) if app else ""
+    why = why_not(app, p.name, bool(paid), builds) if app else ""
     if app and not why:
         try:
             if app == "herdr":
