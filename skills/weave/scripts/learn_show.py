@@ -74,8 +74,18 @@ def _features(loom, rows: list[dict]) -> list[str]:
             key = learn.feature_key(record.root, feature)
             if some := [r for r in rows if r["feature"] == key]:
                 name = f"{record.name}:{feature}" if record.name else feature
-                out.append(f"  {name}: cost {_dollars([r['cost'] for r in some])}, estimate {_dollars([r['estimate'] for r in some])}")
+                out.append(f"  {name}: cost {_dollars([r['cost'] for r in some])}, estimate {_dollars([r['estimate'] for r in some])}"
+                           f" ({len(some)} finished Ticket{'s' if len(some) > 1 else ''} so far)")
     return ["", "What each Feature cost:", *out] if out else []
+
+
+def _names(cfg: dict, agent: str, model: str) -> tuple[str, dict] | None:
+    """The table of `agent` in `cfg`, by the name it has there, and its models, when `model` is one of them."""
+    for name, table in H.tables(cfg).items():
+        models = table.get("models") if isinstance(table, dict) else None
+        if H.canon(name) == H.canon(agent) and isinstance(models, dict) and model in models.values():
+            return name, models
+    return None
 
 
 def _use(loom, words: list[str]) -> None:
@@ -85,11 +95,13 @@ def _use(loom, words: list[str]) -> None:
     agent, old, new = words
     if not loom or not loom.warped:
         raise names.Problem("models belong to a project; run this in one that weave is set up in. Nothing was changed")
-    for name, table in H.tables(loom.own_cfg).items():
-        models = table.get("models") if isinstance(table, dict) else None
-        if H.canon(name) == H.canon(agent) and isinstance(models, dict) and old in models.values():
-            settings._write(settings._api(loom), loom, f"harness.{name}.models", {t: new if m == old else m for t, m in models.items()})
-            return print(f"{agent} now uses {new} where it used {old}.")
+    if found := _names(loom.own_cfg, agent, old):
+        name, models = found
+        settings._write(settings._api(loom), loom, f"harness.{name}.models", {t: new if m == old else m for t, m in models.items()})
+        return print(f"{agent} now uses {new} where it used {old}.")
+    if loom.hub and _names(loom.hub.own_cfg, agent, old):
+        raise names.Problem(f"the model {old} for {agent} is named in the group's config; run this in the group's folder, "
+                            f"{system.quote(loom.hub.root)}. Nothing was changed")
     raise names.Problem(f"this project's config does not name the model {old} for {agent}. Nothing was changed")
 
 
@@ -101,4 +113,6 @@ def command(loom, args: list[str]) -> None:
     loom = loom if loom and loom.warped else None
     rows = learn.rows(loom.root if loom else None)
     out = _table(rows) + (_features(loom, rows) if loom else [])
-    print("\n".join(out).lstrip("\n") or "No numbers yet: weave shows them once a Ticket is finished.")
+    none = (f"Finished Tickets: {len(rows)}, but none with a known model and kind of work, so there are no numbers by model."
+            if rows else "No numbers yet: weave shows them once a Ticket is finished.")
+    print("\n".join(out).lstrip("\n") or none)

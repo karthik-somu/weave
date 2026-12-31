@@ -151,12 +151,22 @@ class Numbers(Case):
         self.assertIn("  no-estimate: cost $3.00, estimate unknown", out)
         self.assertIn("  neither: cost unknown, estimate unknown", out)
         self.assertNotIn("empty", out)
+        self.assertIn("  both: cost $3.00, estimate $2.00 (2 finished Tickets so far)", out)
+        self.assertIn("  half: ", self.shown(L.Loom(root=self.project("half"))))
+        self.assertIn("(1 finished Ticket so far)", self.shown(L.Loom(root=root)))
 
     def test_cost_unknown_when_one_ticket_has_none(self):
         root = self.project("part")
         self.made(1, 1, cost=2.0, feature=learn.feature_key(root, "part"))
         self.made(1, 1, feature=learn.feature_key(root, "part"))
         self.assertIn("  part: cost unknown, estimate unknown", self.shown(L.Loom(root=root)))
+
+    def test_tickets_without_a_known_model(self):
+        self.made(3, 3, model=None, agent=None)
+        out = self.shown()
+        self.assertEqual(1, len(out.splitlines()))
+        self.assertNotIn("No numbers yet", out)
+        self.assertIn("Finished Tickets: 3", out)
 
     def test_words_reach_it(self):
         row = next(r for r in names.rows() if r.words == "status learned")
@@ -194,6 +204,19 @@ class UseAnotherModel(Case):
             with self.assertRaises(names.Problem):
                 self.say(*words)
         self.assertEqual(CONFIG, T.read(self.config))
+
+    def test_a_name_from_the_group_says_where_to_run_it(self):
+        T.write(self.config, '[workspace]\nrepos = { web = "web" }\nrecords = "own"\n' + CONFIG)
+        child = self.root / "web"
+        (child / ".orchestrator").mkdir(parents=True)
+        quick.sh("git init -q", child)
+        T.write(child / ".orchestrator" / "config.toml", 'settings = "hub"\n')
+        T.write(child / ".orchestrator" / "events.jsonl", T.read(self.root / ".orchestrator" / "events.jsonl"))
+        before = self.files()
+        with self.assertRaises(names.Problem) as refused:
+            learn_show.command(L.Loom(root=child), ["settings", "model", "claude-code", "sonnet", "opus"])
+        self.assertIn(f"run this in the group's folder, {quick.system.quote(self.root)}", str(refused.exception))
+        self.assertEqual(before, self.files())
 
     def test_only_the_user(self):
         self.assertTrue(next(r for r in names.rows() if r.words == "settings model").user)
