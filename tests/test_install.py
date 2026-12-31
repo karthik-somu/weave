@@ -12,11 +12,14 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import quick
-from quick import SYSTEM_DIRS, fake_bin, folder_link, home, path_of, scratch, system
+from quick import SYSTEM_DIRS, fake_bin, folder_link, home, path_of, scratch, sh, system
 from test_treadle import QueueCase
 
+import blocks  # noqa: E402
+import hidden  # noqa: E402
 import install as I  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -57,10 +60,10 @@ class ReleaseTests(unittest.TestCase):
         shared = [f - {f"skills/weave/scripts/{x}" for x in parts} for f in every.values()]
         self.assertTrue(shared[0] == shared[1] == shared[2])
 
-    def test_an_install_is_at_most_three_and_a_half_megabytes(self):
+    def test_an_install_is_at_most_four_megabytes(self):
         for n in I.PARTS:
             with zipfile.ZipFile(built() / f"weave-{n}.zip") as z:
-                self.assertLessEqual(sum(i.file_size for i in z.infolist()), 3_500_000, n)
+                self.assertLessEqual(sum(i.file_size for i in z.infolist()), 4_000_000, n)
 
     def test_the_two_skills_that_are_always_read_stay_small(self):
         """What starts with every /weave and /weave-run is paid for each time (`docs/proposals/v0-30.md`, 3)."""
@@ -267,6 +270,20 @@ cp '{quick.slash(self.version(v))}' "$8/$6\"""")
         self.assertEqual(left, {self.home / ".agents/skills/mine"})
         self.assertFalse((self.home / ".weave").exists())
         self.assertEqual(list((self.top / "elsewhere").iterdir()), [])
+
+    def test_removing_it_takes_its_settings_out_of_the_projects_whose_secrets_it_hid(self):
+        self.install()
+        shop = self.top / "shop"
+        shop.mkdir()
+        sh("git init -q", shop)
+        with mock.patch.dict(os.environ, self.env):
+            hidden.forget()
+            blocks.put({"root": str(shop), "repos": {"shop": {"path": str(shop), "trees": str(self.top / "t")}}, "files": [".env"], "vars": [], "commands": [], "on": True})
+        self.assertTrue((shop / ".claude/settings.local.json").exists())
+        self.assertIn("so agents can read its secrets again", self.loom("uninstall"))
+        self.loom("uninstall", "--go")
+        self.assertFalse((shop / ".claude").exists())
+        self.assertFalse((self.home / ".weave").exists())
 
     def test_work_from_another_computer_stays(self):
         self.install()

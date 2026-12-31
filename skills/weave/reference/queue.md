@@ -11,7 +11,8 @@ Settle all of these with the user in one round, the most blocking first:
 3. Criteria a worker could read two ways. Rewrite them.
 4. Steps with an effect outside the repo: deploying, publishing, sending messages, spending money, changing live data. Take them out of the Ticket, or give the Ticket `**Hold:** <the step>`. Then it, and what builds on it, stays out of the Queue.
 5. Paid extra usage, credits and overage are off in each subscription's own settings. loom can't always see them. When `loom guard` says that the lock is off, offer it once: show what `loom guard --on` prints, and on their yes run it with `--yes`.
-6. `loom creel --plan`: when it names tasks to go through, offer `/weave tasks` once ([tasks.md](tasks.md)). An agent may be able to do part of them in the same run. On a no, go on.
+6. Secrets: when `loom selvage` says that agents can read them, no unattended Session starts here. Tell the user what it prints, and that `loom selvage --on` and then `--try` are theirs to run, in their own terminal. Never read, list or print a secret file yourself.
+7. `loom creel --plan`: when it names tasks to go through, offer `/weave tasks` once ([tasks.md](tasks.md)). An agent may be able to do part of them in the same run. On a no, go on.
 
 ## Attack the plan, before approval
 

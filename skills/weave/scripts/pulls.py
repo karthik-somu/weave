@@ -117,8 +117,21 @@ def known(loom, repo, branch: str) -> dict:
     return out
 
 
+def still_live(loom) -> None:
+    """Only the Live copy pushes and merges, and another one may have become live meanwhile (ADR-0047)."""
+    import copies
+    import mark             # it uses this module
+    if copies.test_copy(loom.top):
+        raise PullError("this is a Test copy, and only the Live copy pushes and merges into the base branch")
+    try:
+        mark.check(loom)
+    except mark.SpoolError as exc:
+        raise PullError(str(exc)) from None
+
+
 def push(loom, repo, branch: str) -> str:
     """Push one of loom's own branches. Work someone else pushed there since is never overwritten."""
+    still_live(loom)
     here = sha(repo.path, f"refs/heads/{branch}")
     if not here:
         raise PullError(f"{branch} isn't in {repo.path.name}")
@@ -271,8 +284,11 @@ def into_base(loom, api, slug: str, repo, branch: str, base: str, url: str, tix:
         if r.returncode != 0:
             call(["git", "merge", "--abort"], iw, False)
             return f"{url} isn't merged: it conflicts with {base}", "", False
-        suite = loom.suite_of(repo) or list(dict.fromkeys(c for t in tix for c in t.verify))
-        bad = next((c for c in suite if loom.sh(c, iw, repo)[0] != 0), "")
+        repo_suite = loom.suite_of(repo)
+        suite = repo_suite or list(dict.fromkeys(c for t in tix for c in t.verify))
+        turn = loom.suite_turn(repo, slug, on=bool(repo_suite))
+        with turn:
+            bad = next((c for c in suite if loom.sh(c, iw, repo)[0] != 0), "")
         loom.stack_down(iw, repo, slug)
         if bad:
             call(["git", "merge", "--abort"], iw, False)
@@ -294,6 +310,7 @@ def into_base(loom, api, slug: str, repo, branch: str, base: str, url: str, tix:
         return "", "the checks on GitHub", False
     if pr.get("reviewDecision") in ("REVIEW_REQUIRED", "CHANGES_REQUESTED") or pr["mergeStateStatus"] in ("BLOCKED", "DIRTY", "DRAFT") or pr["mergeable"] != "MERGEABLE":
         return f"{url} isn't merged: the repo's own rules on GitHub want something from a person first", "", False
+    still_live(loom)
     can = gh_json(repo.path, "repo", "view", github(repo), "--json", "mergeCommitAllowed,squashMergeAllowed")
     how = "--merge" if can.get("mergeCommitAllowed") else "--squash" if can.get("squashMergeAllowed") else "--rebase"
     call(["gh", "pr", "merge", url, how, "--match-head-commit", head], repo.path)

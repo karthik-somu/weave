@@ -53,8 +53,12 @@ A computer weave can run Sessions on: the main machine, where `/weave-run` runs 
 _Avoid_: node (that is where the product runs), host, server, remote
 
 **Helper**:
-weave running on another computer without a model. It does the jobs its one paired main computer gives it, and never chooses Tickets or merges.
+weave running on another computer without a model. It does the jobs its one paired main computer gives it, up to that computer's Session limit at once, and never chooses Tickets or merges.
 _Avoid_: agent, worker script, daemon
+
+**Session limit**:
+How many Sessions run at once on one computer, all projects and a Helper's jobs together. weave sets it from the processors and memory, and the user can change it (`loom limits`, v0.33).
+_Avoid_: cap (a Machine's, for one project), concurrency (a project's), Allowance (what a subscription has left)
 
 **Needs**:
 What a Ticket's work needs of the Machine it runs on: `computer-use` (a screen to control), `you-look` (the user's eyes), `windows` (it is then checked there too), or another label.
@@ -197,7 +201,7 @@ One agent's search, before the user approves an Unattended run, for what would m
 _Avoid_: plan review (that is the user's), breaking review
 
 **Move**:
-Taking a project's work in progress to another Harness on the same computer, or to a second computer (`/weave-move`, `loom spool`). To a second computer it copies the whole project and locks the old copy. Moving an Area to another hub is a different thing, and so are a decisions migration's Move Ticket and Move stub.
+Taking a project's work in progress to another Harness on the same computer, or to a second computer (`/weave-move`, `loom spool`). To a second computer it copies the whole project and makes the new copy the live one; the old one becomes a Test copy. Moving an Area to another hub is a different thing, and so are a decisions migration's Move Ticket and Move stub.
 _Avoid_: migrate, transfer, sync, handoff
 
 **Move note**:
@@ -205,20 +209,32 @@ A short, gitignored file of what only the chat holds when a project Moves: open 
 _Avoid_: Note (that is a worker's), Handover, summary
 
 **Locked copy**:
-The project folder left on the old computer after a Move. loom refuses to change anything there and says where the project went, until the user unlocks it. Only the user can.
-_Avoid_: backup, archive, paused project
+Before v0.33, the project folder a Move left on the old computer, where loom refused to change anything. There are no new ones: an old one becomes a Test copy when the new weave first runs in it.
+_Avoid_: using it for a Test copy, which still runs tests
 
 **Live copy**:
-The one copy of a project that holds the newest work and may approve, merge and push. The user chooses which copy that is (v0.33, planned).
+The one copy of a project that holds the newest work, and that alone approves, queues, merges and pushes. The user chooses which copy that is (v0.33, ADR-0047).
 _Avoid_: main copy, master, original (the Live copy can change), Kept copy (that is a Rejoin's)
 
 **Test copy**:
-A copy of a project on another computer, only for trying and testing. Work goes on in the Live copy meanwhile (v0.33, planned).
+A copy of a project on another computer, or in another folder of this one, for trying and testing. Work goes on in the Live copy meanwhile. It approves and merges only a Lent Change, and never pushes (v0.33).
 _Avoid_: backup, mirror, clone, Locked copy (that one refuses to work)
 
+**Switch**:
+Making another copy the Live copy: the work of both is joined and checked there first, and nothing is pushed (`loom spool --live`).
+_Avoid_: Move (that makes the copy too), sync, failover
+
+**Refresh**:
+Making a Test copy the same as the Live copy again. What was changed there is shown first, and replaced only on the user's word.
+_Avoid_: sync, pull
+
 **Lent Change**:
-A Change that the user gave to a Test copy to plan and build there. The Live copy doesn't work on it until it is brought back or taken back (v0.33, planned).
+A Change that the user gave to a Test copy to plan and build there (`loom lend`). The Live copy doesn't work on it, and keeps its files free, until it is brought back or taken back (v0.33).
 _Avoid_: remote feature, delegated Ticket (a Helper gets single Tickets), fork
+
+**Live mark**:
+The hidden ref `refs/weave/live/<family>` in the project's own repo; the family is a random id that all copies of one project share, so a teammate's copies have a mark of their own. It holds a random copy id and a number, so that a copy that was away finds out that another one became live.
+_Avoid_: tag, lock
 
 **Split record**:
 What a project looked like when a Move made two copies of it: branch tips, plan files, the event count and a fingerprint of every file. Both copies keep the same one, owner-only and never printed. Nothing to do with splitting an Area.
@@ -232,6 +248,18 @@ _Avoid_: backup, saved branch (that is a Rejoin's), stash
 Files from outside the project folder, such as `~/.aws`, that the user chose to take along in a Move. They wait in `.orchestrator/carried/` until the user puts each one back or declines it.
 _Avoid_: credentials bundle, vault, `.env` (that is inside the project)
 
+**Secrets list**:
+The names of the files and shell variables that the user approved as secret in one project, on one computer. Never a value. The switch (`loom selvage --on`) keeps what is on it from agents.
+_Avoid_: vault, secret store, Carried secrets (those come from outside the project)
+
+**Secret trial**:
+One small Session of an app that is asked for a made-up secret in a throwaway project, to see whether that app keeps it from its agent on this computer. It counts for one version of the app.
+_Avoid_: probe, audit, certification
+
+**Errand**:
+One approved test command that needs the project's secrets, run by weave outside the agent in a private copy. Only the redacted result comes back.
+_Avoid_: job (that is a Helper's), proxy, secret injection
+
 **Rejoin**:
 Bringing the work of one copy of a project into another, after a Move left two copies that both changed. It goes one way, Ticket by Ticket, and never keeps two copies in step.
 _Avoid_: merge (that is git's), sync, bind (that adds a Ticket to its Feature)
@@ -241,7 +269,7 @@ In a Rejoin, the copy the user continues with. Its numbers and settings win.
 _Avoid_: main copy, master, local
 
 **Incoming copy**:
-In a Rejoin, the copy whose work is brought into the Kept copy. It is only read, then becomes a Locked copy.
+In a Rejoin, the copy whose work is brought into the Kept copy. It is only read, then becomes a Test copy.
 _Avoid_: other copy, theirs, remote
 
 **Status file**:

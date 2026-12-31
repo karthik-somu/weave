@@ -288,7 +288,7 @@ class LimitTests(HubCase):
         self.plan_in(self.plan, "words", "New words", "`docs/**`")
         self.assertIn("words/01", self.loom("shuttle", "--frontier", cwd=self.plan))
         self.loom("shuttle", "edge/01", cwd=self.infra)
-        self.assertNotIn("words/01", self.loom("shuttle", "--frontier", cwd=self.plan))
+        self.assertEqual(self.loom("shuttle", "--frontier", cwd=self.plan).strip(), "note: words/01 waits: [run] concurrency (1)")
 
     def test_ports_are_shared_out_across_the_hub(self):
         kid, hub = SettingsTests.child(self, self.infra), SettingsTests.child(self, self.hub)
@@ -324,7 +324,7 @@ class DashboardTests(HubCase):
                 self.assertNotIn("Tickets integrated", (d / ".orchestrator" / f).read_text(), (d, f))
 
     def test_agents_are_kept_from_the_hubs_carried_secrets(self):
-        self.assertIn(f"{shell_path(self.hub)}/.orchestrator/carried/**", json.loads('"' + self.loom("selvage", cwd=self.infra).replace('"', "").replace("\n", "") + '"'))
+        self.assertIn(f"{shell_path(self.hub)}/.orchestrator/carried/**", json.loads('"' + self.loom("selvage", "--print", cwd=self.infra).replace('"', "").replace("\n", "") + '"'))
 
 
 class MigrateTests(HubCase):
@@ -577,7 +577,7 @@ class PauseTests(HubCase):
         self.loom("shuttle", "edge/01", cwd=self.infra)
         self.assertIn("infra:edge/01", self.loom("spool"))
         (self.hub / ".orchestrator/move.json").write_text(json.dumps({"role": "old", "locked": True, "to": "mini", "at": "2026-01-01", "id": "x", "folder": "f"}))
-        self.assertIn("moved to mini", self.loom("shuttle", "--frontier", cwd=self.infra, ok=False))
+        self.assertIn("this is a Test copy", self.loom("shuttle", "--frontier", cwd=self.infra, ok=False))
 
 
 class SharedContextTests(HubCase):

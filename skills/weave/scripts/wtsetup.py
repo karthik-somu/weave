@@ -113,7 +113,7 @@ def _ignored(cwd: Path, files: list[str]) -> list[str]:
 
 
 def secret_names(files: list[str]) -> list[str]:
-    return sorted(f for f in files if any(fnmatch.fnmatch(f.rsplit("/", 1)[-1], g) for g in SECRET_GLOBS))
+    return sorted(f for f in files if any(fnmatch.fnmatch(f.rsplit("/", 1)[-1].lower(), g) for g in SECRET_GLOBS))
 
 
 # ---------------------------------------------------------------- doing it

@@ -1,7 +1,7 @@
 """helper: weave on a computer that works for the user's main computer (v0.31, ADR-0043). Standard library only.
 
 No model runs here. That computer's own timer starts `loom heddle --step` every minute; one step reads the signed jobs,
-brings its one Session a step further, and sends back what it found. It chooses no Ticket, merges none into a Feature
+brings its Sessions a step further (up to this computer's limit at once), and sends back what it found. It chooses no Ticket, merges none into a Feature
 branch, and runs a command only when the user approved it: for the project, or in the approved Ticket.
 
   ~/.weave/helper/pair.json      the pairing: its code, where the mail is, which app starts the Sessions, on or off
@@ -31,6 +31,8 @@ from pathlib import Path
 import allowance as AL
 import guard as G
 import harness as H
+import hidden
+import limits
 import machines as MA
 import mail
 import redact
@@ -229,17 +231,31 @@ class Step:
                 self.on()
                 try:
                     quick[j["kind"]](j)
-                except (HelperError, MA.MachineError, mail.MailError, OSError, subprocess.SubprocessError) as exc:
+                except (HelperError, MA.MachineError, mail.MailError, hidden.HiddenError, OSError, subprocess.SubprocessError) as exc:
                     self.failed(j, str(exc))
                 self.forget(j)
         mine = [j for j in self.jobs() if j["kind"] == "session"]
-        now = next((j for j in mine if j["phase"] != "got"), None) or next(iter(mine), None)       # one at a time
-        if now:
+        for j in [x for x in mine if x["phase"] != "got"]:
+            self.on()
             try:
-                self.advance(now)
-            except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, OSError, subprocess.SubprocessError) as exc:
-                self.failed(now, str(exc))
-                self.forget(now)
+                self.advance(j)
+            except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, hidden.HiddenError, OSError, subprocess.SubprocessError) as exc:
+                self.failed(j, str(exc))
+                self.forget(j)
+        cap = limits.sessions() - limits.elsewhere(limits.HELPER)
+        for j in [x for x in self.jobs() if x["kind"] == "session" and x["phase"] == "got"]:
+            active = [x for x in self.jobs() if x["kind"] == "session" and x["phase"] != "got"]
+            if len(active) >= cap:
+                break
+            if any(a["project"] == j["project"] and a.get("worktree") == j.get("worktree") for a in active):
+                continue
+            self.on()
+            try:
+                self.advance(j)
+            except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, hidden.HiddenError, OSError, subprocess.SubprocessError) as exc:
+                self.failed(j, str(exc))
+                self.forget(j)
+        limits.note(limits.HELPER, sum(1 for x in self.jobs() if x["kind"] == "session" and x["phase"] != "got"), 240)
 
     def failed(self, j: dict, why: str) -> None:
         self.say(f"{j['kind']} {j.get('ticket', '')}: {why}")
@@ -378,6 +394,10 @@ class Step:
         c, wt = clone_of(j["project"]), worktree_of(j["project"], name)
         self.remove(c, wt)
         out = []
+        suite = set(self.known(j).get("commands") or [])
+        def wait_say(msg: str) -> None:
+            self.busy = msg
+            self.say(msg)
         try:
             self.worktree(j, name, ref)
             if files[1]:
@@ -385,11 +405,14 @@ class Step:
                                    cwd=wt, input="\0".join(files[1]).encode(), capture_output=True)
                 if r.returncode != 0:
                     raise HelperError(f"its tests can't be checked out: {r.stderr.decode(errors='replace').strip()[-200:]}")
-            for cmd in cmds:
-                self.on()
-                self.busy = f"runs `{cmd[:80]}`"
-                rc, text, hidden = self.sh(cmd, wt, j)
-                out.append({"cmd": cmd, "rc": rc, "tail": text, "on": self.p["name"], **({"redacted": hidden} if hidden else {})})
+            what = f"{self.known(j).get('title') or j['project']} {j.get('ticket', '')}".strip()
+            turn = limits.suite_turn(what=what, say=wait_say) if any(c in suite for c in cmds) else contextlib.nullcontext()
+            with turn:
+                for cmd in cmds:
+                    self.on()
+                    self.busy = f"runs `{cmd[:80]}`"
+                    rc, text, hidden = self.sh(cmd, wt, j)
+                    out.append({"cmd": cmd, "rc": rc, "tail": text, "on": self.p["name"], **({"redacted": hidden} if hidden else {})})
         finally:
             self.busy = ""
             self.stack_down(j, wt)
@@ -477,6 +500,7 @@ class Step:
             r = last if r.error and last and time.time() - last.at < 24 * 3600 else r
             cost = [] if p.name == "claude-code" else G.found(p.name, [wt], {})       # also with paid use allowed: that is for the user's own work
             why = f"it might cost money: {'; '.join(cost[:4])}" if cost else G.why_not(p.name, [wt], {}) or r.charges or (f"what is left of its Allowance isn't known ({r.error})" if r.error else "")
+            why = why or hidden.why_not(p.name, [wt], p.bin) or hidden.kept(keep_of(j["project"]))
             if why:
                 raise HelperError(f"refused: {p.name} on this computer isn't used unattended: {why}")
         elif why := G.may_cost(p.name, p.bin, [wt]):
@@ -696,7 +720,8 @@ class Step:
         jobs = [j for j in self.jobs() if j["kind"] == "session"]
         return {"name": self.p["name"], "version": self.api.LOOM_VERSION, "os": system.NAME if system.WINDOWS else "", "system": system.TITLE,
                 "off": bool(self.p.get("off")), "app": self.p.get("app", ""), "busy": self.busy, "tools": self.p.get("tools") or {},
-                "apps": self.p.get("open") or [], "guards": G.summary(list(self.p.get("tools") or {})), "refused": mail.load(top() / "refused.json"), "left": mail.load(top() / "left.json"),
+                "apps": self.p.get("open") or [], "guards": G.summary(list(self.p.get("tools") or {})), "sessions": limits.sessions(),
+                "refused": mail.load(top() / "refused.json"), "left": mail.load(top() / "left.json"),
                 "jobs": {j["id"]: {"phase": j["phase"], "state": j.get("state", ""), "detail": j.get("wait") or j.get("detail", ""), "route": j.get("route", ""),
                                    "fixing": bool(j.get("fixing")), "note": self.clean_text(j, self.note(j)) if j["phase"] != "got" else ""} for j in jobs},
                 "projects": {n: {"ready": d.get("ready"), "why": d.get("why", ""), "asked": d.get("asked", ""), "has": has(clone_of(n))} for n, d in self.projects.items()}}
@@ -850,6 +875,7 @@ def switch(on: bool, p: dict) -> None:
     p["off"] = not on
     mail.save(pair_file(), p)
     if not on:
+        limits.note(limits.HELPER, 0, 0)
         system.timer_remove("helper")
         for s in map(mail.load, files_in("jobs")):         # nobody sees it in an app, so it would go on unwatched
             if s.get("route") == "background" and s.get("ref"):
@@ -935,6 +961,7 @@ def command(api, a) -> None:
             busy = [j for j in Step(api, p).jobs() if j["kind"] == "session"]
             if busy and not spool.ask(f"{busy[0]['title']} isn't finished, and its result won't reach the main computer. Leave anyway?"):
                 return print("Nothing was done")
+            limits.note(limits.HELPER, 0, 0)
             system.timer_remove("helper")
             system.rmtree(top() / "jobs", ignore_errors=True)
             system.rmtree(top() / "out", ignore_errors=True)

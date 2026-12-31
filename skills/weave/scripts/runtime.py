@@ -87,7 +87,8 @@ def remove_volumes(name: str) -> tuple[list[str], str]:
 def files_of(checkout: Path) -> list[str]:
     """Compose files in a checkout (tracked or new, not ignored), repo-relative."""
     try:
-        r = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=checkout,
+        import errand        # it needs this module first
+        r = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=checkout, env=errand.git_env(["git", "ls-files"], checkout),
                            capture_output=True, **T.TEXT, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return []

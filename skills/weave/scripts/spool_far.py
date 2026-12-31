@@ -7,6 +7,7 @@ Everything it answers is a file name, a count, a size, a hash or a fixed word. T
 quote a remote's address or a file's content, never leaves this file.
 """
 import contextlib
+import fnmatch
 import hashlib
 import json
 import os
@@ -28,13 +29,14 @@ WINDOWS = os.name == "nt"
 MARK = "WEAVE-SPOOL "          # starts the one line of output spool.py reads
 CHUNK = 1 << 20
 SPLIT_REFS = "refs/weave/split/"
+MAX_SUGGESTED = 6
 BY_NAME = {"node_modules", "__pycache__"}
 TAG = b"Signature: 8a477f597d28d172789f06886806bc55"      # https://bford.info/cachedir/
 TOOL_DIRS = ("%ProgramFiles%/Git/cmd", "%LOCALAPPDATA%/Programs/Git/cmd", "%ProgramFiles%/Docker/Docker/resources/bin") if WINDOWS else \
     ("/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "/usr/bin", "/bin", "/usr/sbin")
 SKILL_DIRS = ("~/.claude/skills", "~/.agents/skills", "~/.hermes/skills", "~/.gemini/config/skills")
 # weave's own files that belong to one copy only, relative to the project folder
-OWN = {".orchestrator/claude-settings.json", ".orchestrator/move.json", ".orchestrator/.lock", ".orchestrator/claims",
+OWN = {".orchestrator/claude-settings.json", ".orchestrator/move.json", ".orchestrator/copy.json", ".orchestrator/copies.json", ".orchestrator/COPY.md", ".orchestrator/.lock", ".orchestrator/claims",
        ".orchestrator/carried", ".orchestrator/carried.json", ".orchestrator/rejoin.json", ".orchestrator/moves/pending.json", ".orchestrator/moves/log.txt", ".orchestrator/moves/set-up.txt"}
 JOURNALS = {"journal.json", "volumes.json"}      # in the staging folder: what a swap did, so it can be put back
 SETUP_MARKER = "weave-setup.json"
@@ -112,13 +114,13 @@ def refs_of(repo):
     return dict(x.split(" ", 1) for x in out.splitlines() if " " in x)
 
 
-def checkout_facts(path):
-    """HEAD and what `git status` says, without this account's global ignore file (it differs between computers)."""
+def checkout_facts(path, gone=()):
+    """HEAD and what `git status` says but for the new files `gone`, without this account's global ignore file (it differs between computers)."""
     head = (git(path, "rev-parse", "--verify", "-q", "HEAD", check=False) or "").strip()
     ref = (git(path, "symbolic-ref", "-q", "HEAD", check=False) or "").strip()
     st = git(path, "-c", "core.excludesFile=/dev/null", "-c", "core.fsmonitor=false", "status", "--porcelain", "-z",
              "--untracked-files=all")
-    rows = sorted(x for x in st.split("\0") if x)
+    rows = sorted(x for x in st.split("\0") if x and not (x.startswith("?? ") and x[3:] in gone))
     return {"head": head, "ref": ref, "status": hashlib.sha256(encode("\0".join(rows))).hexdigest(), "dirty": len(rows)}
 
 
@@ -357,27 +359,60 @@ def weaves(rel, kids=()):
     return any(rel == f"{k}.orchestrator" or rel.startswith(f"{k}.orchestrator/") for k in ("", *kids))
 
 
-def changed_since(rec, tops):
-    """What differs from a Split record, in words: [] when this copy is as it was when the two parted."""
-    out = []
+def ignored(tops, keys):
+    """Those of these files that git ignores, each asked of the checkout it is in."""
+    by, out = {}, set()
+    for k in keys:
+        path = at(tops, k)
+        d = os.path.dirname(path)
+        while len(d) > len(tops[int(k.partition('/')[0])]) and not os.path.lexists(os.path.join(d, ".git")):
+            d = os.path.dirname(d)
+        by.setdefault(d, {})[under(path, d)] = k
+    for d, names in by.items():
+        got = git(d, "check-ignore", "-z", "--stdin", stdin=encode("\0".join(names) + "\0"), check=False) or ""
+        out |= {names[x] for x in got.split("\0") if x in names}
+    return out
+
+
+def tracked(tops, key):
+    path = at(tops, key)
+    return bool(git(os.path.dirname(path), "ls-files", "-z", "--", os.path.basename(path), check=False))
+
+
+def changed_since(rec, tops, seen=None):
+    """What differs from a Split record, in words: [] when this copy is as it was when the two parted. `seen` gets the files' names."""
+    out, new = [], []
     for key, r in rec["repos"].items():
         path = at(tops, key)
         now = {k: v for k, v in (refs_of(path) if os.path.isdir(path) else {}).items() if k.startswith("refs/heads/")}
         if now != {k: v for k, v in r["refs"].items() if k.startswith("refs/heads/")}:
             out.append(f"branches{'' if key == '0/.' else ' in ' + key.split('/', 1)[1]}")
+        if os.path.isdir(path) and "stashes" in r and stashes(path) != r["stashes"]:
+            out.append(f"stashes{'' if key == '0/.' else ' in ' + key.split('/', 1)[1]}")
+        head = (git(path, "rev-parse", "--verify", "-q", "HEAD", check=False) or "").strip() if os.path.isdir(path) else ""
+        if head and head != r.get("heads", {}).get(key, head) and head not in now.values():
+            out.append(f"commits on no branch{'' if key == '0/.' else ' in ' + key.split('/', 1)[1]}")
     kids = rec.get("records", {})
     if event_count(tops[0]) != rec["events"]:
         out.append("weave's history")
     out += [f"weave's history in {k.rstrip('/')}" for k, n in kids.items() if event_count(os.path.join(tops[0], k)) != n]
-    left, n, stays = dict(rec["files"]), 0, set(rec.get("links_left", []))
+    stays, quiet = set(rec.get("links_left", [])), set(rec.get("ignored", []))         # `ignored`: test output and settings, which are no work
+    left, n = {k: v for k, v in rec["files"].items() if k not in quiet}, 0
     for i, top in enumerate(tops):
         for rel, v in (walk(top, i == 0)["files"] if os.path.isdir(top) else {}).items():
-            if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)) or f"{i}/{rel}" in stays:
+            if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)) or f"{i}/{rel}" in stays or f"{i}/{rel}" in quiet:
                 continue
             was = left.pop(f"{i}/{rel}", None)
-            if was is None or was[0] != v[2] or was[1] != (digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]):
+            if was is None and rec.get("tracked"):
+                new.append(f"{i}/{rel}")
+            elif was is None or was[0] != v[2] or was[1] != (digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]):
                 n += 1
-    n += sum(1 for k in left if not weaves(k.split("/", 1)[1], kids) or not k.startswith("0/"))
+                seen is not None and seen.append(f"{i}/{rel}")
+    new = sorted(set(new) - ignored(tops, new))
+    gone = [k for k in left if not weaves(k.split("/", 1)[1], kids) or not k.startswith("0/")]
+    n += len(new) + len(gone)
+    if seen is not None:
+        seen += new + gone
     if n:
         out.append(f"{n} file{'s' if n != 1 else ''}")
     return out
@@ -463,6 +498,10 @@ def save(path, data, mode=0o600):
         json.dump(data, fh)
         fh.flush()
         os.fsync(fh.fileno())
+    replace(tmp, path)
+
+
+def replace(tmp, path):
     for left in range(20 if WINDOWS else 0, -1, -1):
         try:
             return os.replace(tmp, path)
@@ -474,6 +513,79 @@ def save(path, data, mode=0o600):
 
 def record_of(folder, mid):
     return load(os.path.join(folder, ".orchestrator", "moves", f"{mid}.json"))
+
+
+# ---------------------------------------------------------------- the Live copy and its Test copies (ADR-0047)
+
+NO_PUSH = "this-is-a-test-copy.push-from-the-live-copy://"       # git knows no such kind of address, so a push to the remote's name fails, and says this
+
+
+def values(repo, key):
+    return (git(repo, "config", "--local", "--get-all", key, check=False) or "").splitlines()
+
+
+def set_values(repo, key, new):
+    if values(repo, key):
+        git(repo, "config", "--local", "--unset-all", key)
+    for v in new:
+        git(repo, "config", "--local", "--add", key, v)
+
+
+def pushing(repo, on):
+    """Let a repo push to its remotes, or stop it. Reading stays as it is, and an own push address comes back later."""
+    for name in (git(repo, "remote", check=False) or "").splitlines():
+        key, kept = f"remote.{name}.pushurl", f"weave-copy.{name}.pushurl"
+        blocked = NO_PUSH in values(repo, key)
+        if not on and not blocked:
+            set_values(repo, kept, values(repo, key))
+            set_values(repo, key, [NO_PUSH])
+        elif on and blocked:
+            set_values(repo, key, values(repo, kept))
+            set_values(repo, kept, [])
+
+
+def copy_file(folder):
+    return os.path.join(folder, ".orchestrator", "copy.json")
+
+
+def note_of(c):
+    """COPY.md: what a Session has to know of the copy it is in."""
+    live, out = c.get("live") or {}, ["<!-- Written by weave. Don't edit it: `loom` writes it again. -->", ""]
+    if c["kind"] == "live":
+        return "\n".join([*out, "# This is the Live copy", "",
+                          "It holds this project's newest work. Only here are plans approved, Tickets queued and merged, and branches pushed.",
+                          "Copies of it are for testing: `loom spool --copies` lists them.", ""])
+    out += ["# This is a Test copy", "",
+            f"- **The Live copy** is on {live.get('name') or 'another computer'}, in `{live.get('folder', '?')}`. Work goes on there.",
+            f"- **Last refreshed:** {c.get('refreshed') or c.get('at', '?')}. It may be behind.",
+            f"- **Secrets:** {'it holds some, or may' if c.get('secrets', True) else 'none'}.", "", "What a Session may do here:", ""]
+    if c.get("secrets", True):
+        out += ["- **No agent works in this copy**, since it holds secrets. Stop here and tell the user.",
+                "- From the Live copy, weave runs the approved test commands here: `loom spool --run COPY`."]
+    else:
+        out += ["- Try things and run tests. An edit made here stays here, unless the user has it brought into the Live copy.",
+                "- Once, before the work starts, tell the user: the Live copy belongs on the computer they mainly use, so that it is never out of reach."]
+    if c.get("docker"):
+        out += [f"- A Docker stack started by hand gets a project name of its own, so that it shares nothing with another copy: `COMPOSE_PROJECT_NAME=<repo>-{c['docker']}`."]
+    if n := c.get("loan"):
+        out += [f"- **Build the Change `{n['mark']}`,** which was lent to this copy: plan, approve, queue and merge it into its own branch, as in any project.",
+                f"  It may touch only: {', '.join(f'`{x}`' for x in n['areas'])}. A Ticket that needs another file waits.", "- Work on no other Change, and push nothing."]
+        return "\n".join([*out, ""])
+    return "\n".join([*out, "- Approve, queue, merge and push nothing: weave refuses, and git's own push is blocked.",
+                      "- The user can make this the Live copy: `loom spool --live`, in their own terminal.", ""])
+
+
+def set_copy(folder, repos, c):
+    """Say which kind of copy this is. `repos`: the paths of its repos."""
+    if not c.get("family"):             # a teammate's copies of the same repo are another family, and nothing here is about them
+        c["family"] = load(copy_file(folder)).get("family") or os.urandom(6).hex()
+    save(copy_file(folder), c)
+    note = os.path.join(folder, ".orchestrator", "COPY.md")
+    with open(note + ".tmp", "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(note_of(c))
+    replace(note + ".tmp", note)
+    for r in repos:
+        pushing(r, c["kind"] == "live")
 
 
 # ---------------------------------------------------------------- operations
@@ -675,6 +787,9 @@ def op_lock(q, _):
         raise Far("the copy there isn't the one this Rejoin read")
     save(os.path.join(folder, ".orchestrator", "move.json"), {"id": q["id"], "role": "old", "locked": True, "rejoined": True, "at": q["at"], "to": q["to"],
                                                               "folder": q["back"], "wts": q["wts"], "volumes": []})
+    if q.get("copy"):
+        tops = the_tops(folder, q["wts"])
+        set_copy(folder, [at(tops, r) for r in q["repos"]], q["copy"])
     return {}
 
 
@@ -801,12 +916,30 @@ def free_name(path):
     return name
 
 
+def ignored_files(tops):
+    """Every file git ignores in a copy's checkouts, but for what `walk` leaves out as rebuildable."""
+    out = []
+    for i, top in enumerate(tops):
+        if os.path.isdir(top):
+            out += [f"{i}/{rel}" for rel, v in walk(top, i == 0)["files"].items() if v[0] != "d" and not in_git(rel)]
+    return sorted(ignored(tops, out))
+
+
+def own_files(tops):
+    """What git ignores in a copy, but for weave's own files: a database, settings, test output. No commit holds it, so it is never deleted unasked."""
+    return [k for k in ignored_files(tops) if not weaves(k.partition("/")[2]) and "/.weave/" not in k]
+
+
 def op_place(q, _):
     """Put the incoming folders into position. A journal lets `undo` put everything back, also after a break."""
     st, tops, mode = q["staging"], q["tops"], q["mode"]
     j = {"tops": tops, "moved": [], "placed": [], "kept": []}
     journal = os.path.join(st, "journal.json")
-    keep = []
+    keep, files = [], []
+    if mode == "in-place":
+        j["own"] = own_files(tops)
+    if mode == "in-place" and q.get("keep_ignored"):       # a Test copy's own test output, installed packages and secret files stay in it
+        files = [k for k in ignored_files(tops) if not weaves(k.partition("/")[2])]
     if mode == "in-place":
         for i, top in enumerate(tops):
             if os.path.isdir(top) and not os.path.islink(top):
@@ -835,7 +968,23 @@ def op_place(q, _):
             j["kept"].append([old, new])
             save(journal, j)
             os.rename(old, new)
-    return {"before": [slash(b) for _, b in j["moved"]], "kept": len(j["kept"])}
+    folders = len(j["kept"])
+    for key in files:
+        i, _, rel = key.partition("/")
+        if tops[int(i)] not in before:
+            continue
+        old, new = os.path.join(before[tops[int(i)]], rel), os.path.join(tops[int(i)], rel)
+        tree = os.path.dirname(old)                    # the checkout it was in: a worktree that isn't here any more takes its files with it
+        while len(tree) > len(before[tops[int(i)]]) and not os.path.lexists(os.path.join(tree, ".git")):
+            tree = os.path.dirname(tree)
+        if not os.path.lexists(os.path.join(tops[int(i)], under(tree, before[tops[int(i)]]), ".git")):
+            continue
+        if os.path.lexists(old) and not os.path.lexists(new):
+            j["kept"].append([old, new])
+            save(journal, j)
+            os.makedirs(os.path.dirname(new), exist_ok=True)
+            os.rename(old, new)
+    return {"before": [slash(b) for _, b in j["moved"]], "kept": folders}
 
 
 def put_back(q):
@@ -844,7 +993,7 @@ def put_back(q):
     journal = os.path.join(st, "journal.json")
     j = load(journal)
     for old, new in reversed(j.get("kept", [])):
-        if os.path.isdir(new) and not os.path.lexists(old):
+        if os.path.lexists(new) and not os.path.lexists(old):
             os.rename(new, old)
     for i, top in reversed(j.get("placed", [])):
         back = os.path.join(st, str(i))
@@ -987,14 +1136,40 @@ def drop_snapshots(paths, mid):
                     git(p, "update-ref", "-d", ref, check=False)
 
 
+def same(a, b):
+    """The same file or link in both places."""
+    if os.path.islink(a) or os.path.islink(b):
+        return os.path.islink(a) and os.path.islink(b) and os.readlink(a) == os.readlink(b)
+    return os.path.isfile(a) and os.path.isfile(b) and os.path.getsize(a) == os.path.getsize(b) and digest(a) == digest(b)
+
+
 def op_finish(q, _):
     """The new copy is right: say so in it, tidy up. Safe to run twice."""
     tops, st = q["tops"], q["staging"]
     orch = os.path.join(tops[0], ".orchestrator")
     j = load(os.path.join(st, "journal.json"))
-    save(os.path.join(orch, "move.json"), {"id": q["id"], "role": "new", "at": q["date"], "checked": True, "from": q["from"]})
+    if q.get("copy", {}).get("kind") == "test":       # an older weave sees a Locked copy, and accepts no work here
+        live = q["copy"]["live"]
+        save(os.path.join(orch, "move.json"), {"id": q["id"], "role": "old", "locked": True, "checked": True, "at": q["date"], "to": live["name"], "folder": live["folder"],
+                                               "wts": q["wts"], "volumes": []})
+    else:
+        save(os.path.join(orch, "move.json"), {"id": q["id"], "role": "new", "at": q["date"], "checked": True, "from": q["from"]})
+    if q.get("copy"):
+        if q.get("secret"):             # what it had of its own stays in it, so it may hold secrets that weave didn't send
+            names = [k.rsplit("/", 1)[-1] for k in ignored_files(tops)]
+            q["copy"]["secrets"] = bool(q["copy"].get("secrets")) or any(fnmatch.fnmatch(n.lower(), g) for n in names for g in q["secret"] if not n.endswith(tuple(q["shared"])))
+        set_copy(tops[0], [at(tops, r) for r in q["repos"]], q["copy"])
+    if q.get("copies") is not None:
+        save(os.path.join(orch, "copies.json"), {"copies": q["copies"]})
     if q["mode"] == "in-place":
-        for new, old in j.get("moved", []):
+        aside = dict(map(tuple, j.get("moved", [])))
+        rec = record_of(aside[tops[0]], q["tidy"]) if q.get("tidy") and tops[0] in aside else {}
+        was = [aside.get(t, t + ".none") for t in tops]
+        only = any(os.path.lexists(p := at(was, k)) and not same(p, at(tops, k)) for k in j.get("own", []))         # nothing else has it
+        if rec and not only and not changed_since(rec, was):
+            for old in aside.values():
+                drop_tree(old)              # a Test copy as weave made it: nothing in it was its own
+        for new, old in aside.items():
             if os.path.isdir(old) and os.path.isdir(new):
                 thin(old, new)
     drop_records(tops[0], tops, q["repos"], q["id"], q["ends"])
@@ -1003,34 +1178,370 @@ def op_finish(q, _):
     return {"before": [slash(b) for _, b in j.get("moved", []) if os.path.lexists(b)]}
 
 
-def op_setup(q, _):
-    """After a Move to another system: loom there runs the project's own setup steps. Its answer holds names and exit codes only."""
+def login_env():
+    """The environment of a terminal here, as far as finding programs goes."""
     env = dict(os.environ)
     if not WINDOWS:                 # `ssh host command` reads no profile, and package managers are often only on the PATH it sets
         with contextlib.suppress(OSError, subprocess.TimeoutExpired):
             r = subprocess.run([env.get("SHELL") or "sh", "-lc", 'printf "\\n%s" "$PATH"'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
             if (p := decode(r.stdout).rpartition("\n")[2]) and r.returncode == 0:
                 env["PATH"] = p + os.pathsep + env.get("PATH", "")
-    r = subprocess.run([sys.executable, q["weave"], "spool", "--set-up"], cwd=the_folder(q["folder"]), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    return env
+
+
+def op_versions(q, _):
+    return {"weave": weave_versions()}
+
+
+def op_run(q, _):
+    """Run the project's tests in this Test copy. weave's own errand.py here redacts what they print."""
+    r = subprocess.run([sys.executable, q["errand"] or os.path.join(os.path.dirname(weave_versions()[q["version"]]), "errand.py"), "copy", the_folder(q["folder"])],
+                       input=json.dumps({"commands": q["commands"], "timeout": q["timeout"]}).encode(), env=login_env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if r.returncode:
+        raise Far("weave there couldn't run the tests")
+    return {"results": json.loads(decode(r.stdout).splitlines()[-1])}
+
+
+def op_setup(q, _):
+    """After a Move to another system: loom there runs the project's own setup steps. Its answer holds names and exit codes only."""
+    r = subprocess.run([sys.executable, q["weave"], "spool", "--set-up"], cwd=the_folder(q["folder"]), env=login_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL)
     return {"rows": [x[7:].strip() for x in decode(r.stdout).splitlines() if x.startswith("setup: ")], "code": r.returncode}
+
+
+def unmerge(now, did):
+    """An app's settings without what `loom selvage --on` put in (blocks.py). What the user changed since stays."""
+    d = json.loads(json.dumps(now))
+    for what, where, *x in reversed(did):
+        at = d
+        for k in where[:-1]:
+            at = at.get(k) if isinstance(at, dict) else None
+        k = where[-1]
+        if not isinstance(at, dict) or k not in at:
+            continue
+        if what == "added" and isinstance(at[k], list):
+            at[k] = [v for v in at[k] if v not in x[0]]
+        elif what == "set" and at[k] == x[0]:
+            if x[1] is None:
+                del at[k]
+            else:
+                at[k] = x[1]
+        elif what == "made" and at[k] in ({}, []):
+            del at[k]
+    return d
+
+
+def remerge(now, did):
+    """The other way round: put back what a record says was put in."""
+    d = json.loads(json.dumps(now))
+    for what, where, *x in did:
+        at = d
+        for k in where[:-1]:
+            at = at.setdefault(k, {})
+        k = where[-1]
+        if what == "added":
+            at[k] = [*at.get(k, []), *(v for v in x[0] if v not in at.get(k, []))]
+        elif what == "set":
+            at[k] = x[0]
+        elif k not in at:
+            nested = any(w[: len(where)] == where and len(w) > len(where) for _, w, *_ in did)
+            at[k] = {} if nested else []
+    return d
+
+
+LOCAL, BEFORE = ".claude/settings.local.json", ".before-weave"
+
+
+def op_blocked(q, _):
+    """What the blocking of secrets put into Claude Code's settings in this folder: {repo: its record}. It is for this computer only,
+    so the new Live copy takes it out of its own (`unblock`)."""
+    top, d, out = os.path.realpath(the_folder(q["folder"])), os.path.expanduser("~/.weave/secrets"), {}
+    for n in os.listdir(d) if os.path.isdir(d) else []:
+        for repo, r in ((load(os.path.join(d, n)).get("put") or {}).get("claude") or {}).items():
+            if (p := os.path.realpath(repo)) == top or p.startswith(top + os.sep):
+                out[under(p, top) if p != top else "."] = r["did"]
+    return {"blocked": out}
+
+
+def op_unblock(q, _):
+    """Take out the blocking that came along from the other computer, and put back this one's own where its switch is on."""
+    folder, mine = the_folder(q["folder"]), op_blocked(q, None)["blocked"]
+    for repo in {*q["blocked"], *mine}:
+        p = os.path.join(folder, repo, LOCAL)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(p + BEFORE)
+        now = load(p)
+        if new := remerge(unmerge(now, q["blocked"].get(repo, [])), mine.get(repo, [])):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            save(p, new)
+        elif now:
+            os.unlink(p)
+    return {}
+
+
+def op_turn(q, _):
+    """Make this copy the Live one, or a Test copy. The first write decides it; the rest only follows from it, so it is safe to run twice."""
+    folder = the_folder(q["folder"])
+    orch, tops, c = os.path.join(folder, ".orchestrator"), the_tops(folder, q["wts"]), q["copy"]
+    now = load(copy_file(folder))
+    if now.get("id") != c["id"] and (now or not q.get("adopt")):         # `adopt`: a copy from before v0.33, which says nothing of itself
+        raise Far("the folder there isn't the copy this switch began with, so nothing was changed in it")
+    c["family"] = c.get("family") or now.get("family")
+    if q.get("repos") is None:
+        q["repos"] = [r["at"] for r in survey(tops, hashes=False)["repos"]]
+    if q.get("record"):
+        os.makedirs(os.path.join(orch, "moves"), mode=0o700, exist_ok=True)
+        save(os.path.join(orch, "moves", f"{q['record']['id']}.json"), q["record"])
+    if q.get("copies") is not None:
+        save(os.path.join(orch, "copies.json"), {"copies": q["copies"]})
+    save(copy_file(folder), c)
+    set_copy(folder, [at(tops, r) for r in q["repos"]], c)
+    save(os.path.join(orch, "move.json"), q["move"])
+    if c["kind"] == "test":
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(orch, "copies.json"))
+    drop_records(folder, tops, q["repos"], q["move"]["id"], q["ends"])
+    if q.get("blocked") is not None:
+        op_unblock(q, None)
+    return {}
+
+
+def op_loan(q, _):
+    """Lend this Test copy a Change (`loan`), change the loan, or end it (None). `was`: the loan it must have now."""
+    folder = the_folder(q["folder"])
+    c = load(copy_file(folder))
+    if c.get("id") != q["copy"] or c.get("kind") != "test":
+        raise Far("the folder there isn't that Test copy any more")
+    if not q["loan"] and not c.get("loan"):
+        return {}                       # ended already, by a run that broke off after it
+    if (c.get("loan") or {}).get("id", "") != q["was"]:
+        raise Far("that copy has another loan than the Live copy thinks")
+    if q["loan"] and c.get("secrets", True):
+        raise Far("that copy holds secrets, or may, so no Change can be lent to it")
+    if q.get("event"):                  # a run of the Live copy came along in the history, and it doesn't go on here
+        with open(os.path.join(folder, ".orchestrator", "events.jsonl"), "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(q["event"] + "\n")
+    c.pop("loan", None)
+    set_copy(folder, [], {**c, "loan": q["loan"]} if q["loan"] else c)
+    return {}
+
+
+def op_parcel(q, _):
+    """What was done for the lent Change: its branches as a bundle, the Feature's files, and the history since the two parted."""
+    folder = the_folder(q["folder"])
+    tops, c = the_tops(folder, q["wts"]), load(copy_file(folder))
+    if c.get("id") != q["copy"]:
+        raise Far("the folder there isn't that Test copy any more")
+    loan = c.get("loan")
+    if not loan:
+        return {"loan": None}
+    rec, seen, at_ = record_of(folder, c["base"]), [], loan["at"]
+    orch, box = os.path.join(folder, at_, ".orchestrator"), os.path.join(folder, ".orchestrator", "moves")
+    mine, out = re.compile(r"refs/heads/weave/" + re.escape(loan["feature"]) + r"(\.\d+|-\d+)?"), {"loan": loan, "heads": {}, "files": [], "pack": []}
+    for n, (key, r) in enumerate(rec["repos"].items()):
+        repo = at(tops, key)
+        heads = {k: v for k, v in refs_of(repo).items() if mine.fullmatch(k) and r["refs"].get(k) != v}
+        if not heads:
+            continue
+        out["heads"][key] = heads
+        have = [x for x in q["have"].get(key, []) if git(repo, "cat-file", "-e", x + "^{commit}", check=False) is not None]
+        have = sorted(have, key=lambda x: x not in r["refs"].values())[:300]           # Windows takes about 700 on one command line
+        name = f"loan-{n}.bundle"
+        with contextlib.suppress(FileNotFoundError):
+            drop(os.path.join(box, name))
+        if git(repo, "bundle", "create", "--quiet", os.path.join(box, name), *heads, "--not", *have, check=False) is not None:
+            out["pack"].append([key, f"0/.orchestrator/moves/{name}"])
+    top = os.path.join(orch, "features", loan["feature"])
+    for b, ds, fs in os.walk(top):
+        ds[:] = [d for d in ds if d != "sessions"]
+        out["files"] += [f"0/{under(os.path.join(b, f), folder)}" for f in fs]
+    was = rec["events"] if not at_ else next((n for k, n in rec.get("records", {}).items() if k.strip("/") == at_), 0)
+    with open(os.path.join(orch, "events.jsonl"), encoding="utf-8", errors="replace") as fh:
+        out["events"] = [x.rstrip("\n") for i, x in enumerate(fh) if i >= was and x.strip()]
+    changed_since(rec, tops, seen)
+    inner = under(os.path.join(orch, "x"), folder)[:-1]
+    out["also"] = [k.split("/", 1)[1] for k in seen if k.startswith("0/") and not k[2:].startswith(inner + "features/") and k[2:] not in (inner + "events.jsonl", inner + "STATUS.md")]
+    return out
+
+
+def op_told(q, _):
+    """Another copy became the Live one while this Test copy wasn't looked at."""
+    folder = the_folder(q["folder"])
+    c = load(copy_file(folder))
+    if c.get("id") == q["copy"] and c.get("kind") == "test":
+        set_copy(folder, [], {**{k: v for k, v in c.items() if k != "handed"}, "live": q["live"]})
+    return {}
+
+
+def op_unlist(q, _):
+    """Secret files taken out of one copy on the user's word: out of the Split record too, or a later joining takes that for a deletion."""
+    folder = the_folder(q["folder"])
+    if rec := record_of(folder, q["id"]):
+        for k in q["files"]:
+            rec["files"].pop(k, None)
+        rec["ignored"] = [k for k in rec.get("ignored", []) if k not in q["files"]]
+        save(os.path.join(folder, ".orchestrator", "moves", f"{q['id']}.json"), rec)
+    return {}
+
+
+def op_forget(q, _):
+    """Take secret files out of a Test copy: only the named ones, and only as they were when the Live copy got them."""
+    folder = the_folder(q["folder"])
+    tops, c, left = the_tops(folder, q["wts"]), load(copy_file(folder)), []
+    if c.get("id") != q["copy"] or c.get("kind") != "test":
+        raise Far("the folder there isn't that Test copy, so nothing was removed")
+    for k, h in q["files"].items():
+        path = at(tops, k)
+        if os.path.isfile(path) and not os.path.islink(path) and digest(path, raw=True) == h:
+            drop(path)
+        elif os.path.lexists(path):
+            left.append(k)
+    out = [k for k in q["files"] if k not in left]
+    op_unlist({"folder": q["folder"], "id": c["base"], "files": out}, None)
+    c.update(secrets=bool(left) or bool(q["rest"]), removed=out)
+    set_copy(folder, [], c)
+    return {"left": left}
+
+
+def op_copies(q, _):
+    return {"copies": load(os.path.join(the_folder(q["folder"]), ".orchestrator", "copies.json")).get("copies", [])}
 
 
 def op_state(q, _):
     """For a second run, and for unlocking: which Move this copy came from, and what has changed since."""
     folder = the_folder(q["folder"])
     m = load(os.path.join(folder, ".orchestrator", "move.json"))
-    out = {"id": m.get("id"), "role": m.get("role"), "checked": bool(m.get("checked")), "locked": bool(m.get("locked")), "changed": None,
+    out = {"id": m.get("id"), "role": m.get("role"), "checked": bool(m.get("checked")), "locked": bool(m.get("locked")), "changed": None, "files": [],
+           "copy": load(copy_file(folder)), "carried": any(not e.get("answer") for e in load(os.path.join(folder, ".orchestrator", "carried.json")).get("files", [])),
            "swapped": bool(load(os.path.join(staging_of(folder, q["id"]), "journal.json")).get("placed"))}
     if m.get("id") == q["id"] and (rec := record_of(folder, q["id"])):
         with contextlib.suppress(Far, KeyError):
-            out["changed"] = changed_since(rec, the_tops(folder, q["wts"]))
+            out["changed"] = changed_since(rec, the_tops(folder, q["wts"]), out["files"])
     return out
+
+
+def op_own(q, _):
+    """The files git ignores there, with a fingerprint each, so that the Live copy can say which of them only that copy has."""
+    tops = the_tops(the_folder(q["folder"]), q["wts"])
+    return {"files": {k: digest(at(tops, k)) if os.path.isfile(at(tops, k)) else "" for k in own_files(tops)}}
+
+
+def op_remove(q, _):
+    """Delete a Test copy that weave made here: its project folder, and its worktrees one by one. Nothing else beside them."""
+    folder = the_folder(q["folder"])
+    c = load(copy_file(folder))
+    if c.get("id") != q["copy"] or c.get("kind") != "test":
+        raise Far("the folder there isn't the Test copy weave made, so nothing was deleted")
+    tops, trees = the_tops(folder, q["wts"]), []
+    for r in survey(tops, hashes=False)["repos"]:
+        trees += [at(tops, w["at"]) for w in r["worktrees"] if not w["at"].startswith("0/")]
+    for t in trees:
+        drop_tree(t)
+    for t in tops[1:]:
+        with contextlib.suppress(OSError):
+            os.rmdir(t)                 # only when nothing else is in it
+    drop_tree(folder)
+    return {"left": [slash(t) for t in tops if os.path.lexists(t)]}
 
 
 def op_id(q, _):
     """This computer's random name; made on the first Move, so only `--go` asks."""
     return {"id": computer_id()}
+
+
+def memory():
+    """Physical memory in bytes, or 0 when it can't be read. Works on macOS, Linux and Windows."""
+    if WINDOWS:
+        with contextlib.suppress(OSError, AttributeError, ImportError):
+            import ctypes
+            import ctypes.wintypes as W
+
+            class _Mem(ctypes.Structure):
+                _fields_ = [("length", W.DWORD), ("load", W.DWORD), ("phys", ctypes.c_uint64), ("avail_phys", ctypes.c_uint64),
+                            ("page", ctypes.c_uint64), ("avail_page", ctypes.c_uint64), ("virt", ctypes.c_uint64),
+                            ("avail_virt", ctypes.c_uint64), ("avail_ext", ctypes.c_uint64)]
+
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            fn = k.GlobalMemoryStatusEx
+            fn.restype, fn.argtypes = W.BOOL, [ctypes.POINTER(_Mem)]
+            m = _Mem(length=ctypes.sizeof(_Mem))
+            if fn(ctypes.byref(m)) and m.phys > 0:
+                return int(m.phys)
+        return 0
+    if sys.platform == "darwin":
+        with contextlib.suppress(OSError, AttributeError, ImportError):
+            import ctypes
+            val = ctypes.c_uint64()
+            size = ctypes.c_size_t(ctypes.sizeof(val))
+            if ctypes.CDLL(None).sysctlbyname(b"hw.memsize", ctypes.byref(val), ctypes.byref(size), None, 0) == 0 and val.value > 0:
+                return int(val.value)
+        for exe in (shutil.which("sysctl"), "/usr/sbin/sysctl"):
+            if exe:
+                with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
+                    r = subprocess.run([exe, "-n", "hw.memsize"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+                    txt = decode(r.stdout).strip()
+                    if r.returncode == 0 and txt.isdigit():
+                        return int(txt)
+        return 0
+    with contextlib.suppress(OSError, ValueError):
+        with open("/proc/meminfo", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        return int(parts[1]) * 1024
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        pages, size = os.sysconf("SC_PHYS_PAGES"), os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and size > 0:
+            return pages * size
+    return 0
+
+
+def sessions_for(cpus, gb):
+    """The suggested Session limit: one for every two processors and every 4 GB, 6 at most. Mostly they wait for their model, and full test runs take turns."""
+    return max(1, min(cpus // 2, int(gb) // 4 if gb and gb > 0 else MAX_SUGGESTED, MAX_SUGGESTED))
+
+
+def op_strength(q, _):
+    """This computer's system, processors, memory, Session limit, running Sessions and what is left of each Allowance."""
+    cpus = max(1, os.cpu_count() or 1)
+    total = memory()
+    gb = max(1, round(total / (1024 ** 3))) if total and total > 0 else None
+    weave = os.path.join(os.path.expanduser("~"), ".weave")
+    own = load(os.path.join(weave, "limits.json")).get("sessions")
+    limit = own if isinstance(own, int) and not isinstance(own, bool) and own >= 1 else sessions_for(cpus, gb)
+    busy_n, now_t = 0, time.time()
+    busy_dir = os.path.join(weave, "busy")
+    for name in sorted(os.listdir(busy_dir)) if os.path.isdir(busy_dir) else []:
+        if not name.endswith(".json"):
+            continue
+        d = load(os.path.join(busy_dir, name))
+        with contextlib.suppress(KeyError, TypeError, ValueError):
+            if d["until"] > now_t and (d["root"] == "helper" or os.path.isdir(d["root"])):
+                busy_n += max(0, int(d["sessions"]))
+    allowances = {}
+    for h, entry in load(os.path.join(weave, "allowances.json")).items():
+        if not isinstance(h, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,30}", h) or not isinstance(entry, dict):
+            continue
+        last = entry.get("last")
+        if not isinstance(last, dict):
+            continue
+        wins = []
+        for w in last.get("windows") or []:
+            if not isinstance(w, dict):
+                continue
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                mins, used, resets = int(w["minutes"]), float(w["used"]), float(w.get("resets") or 0)
+                if mins > 0:
+                    left = round(max(0.0, min(100.0, 100.0 - used)), 1)
+                    scope = re.sub(r"[^A-Za-z0-9 ._-]+", "", str(w.get("scope") or ""))[:30]
+                    wins.append({"minutes": mins, "left": left, "resets": resets, "scope": scope})
+        if wins or last.get("refused"):
+            at_ts = 0.0
+            with contextlib.suppress(TypeError, ValueError):
+                at_ts = float(last.get("at") or 0)
+            allowances[h] = {"windows": wins, "at": at_ts, "refused": bool(last.get("refused"))}
+    return {"system": platform.system(), "cpus": cpus, "memory_gb": gb, "limit": limit, "busy": busy_n, "allowances": allowances}
 
 
 # ---------------------------------------------------------------- Docker volumes

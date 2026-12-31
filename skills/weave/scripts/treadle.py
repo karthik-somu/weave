@@ -25,9 +25,12 @@ from pathlib import Path
 import allowance as AL
 import breaking as B
 import changes as CH
+import copies
 import creel
 import guard as G
 import harness as H
+import hidden
+import lend
 import hubs
 import machines as MA
 import pulls
@@ -134,7 +137,8 @@ class Turn:
     """One start: the rules, what each Allowance says now, and what was done."""
 
     def __init__(self, loom, api, run: dict):
-        self.loom, self.api, self.run, self.rules = loom, api, run, run["rules"]
+        self.loom, self.api, self.run = loom, api, run
+        self.rules = {**run["rules"], "pull_requests": False} if lend.held(loom) else run["rules"]        # only the Live copy pushes
         self.slots = int(self.rules["builds"])
         self.at = time.time()
         self.readings: dict[str, AL.Reading] = {}
@@ -165,14 +169,15 @@ class Turn:
         try:
             with contextlib.redirect_stdout(buf):
                 fn(rec, argparse.Namespace(**{**args, **kw}))
-        except (self.api.LoomError, workspace.WorkspaceError, H.HarnessError, pulls.PullError) as exc:
+        except (self.api.LoomError, workspace.WorkspaceError, H.HarnessError, pulls.PullError, hidden.HiddenError) as exc:
             what = kw.get("id") or kw.get("feature") or ""
             self.say(f"{rec.mark(what)}: {str(exc).removeprefix(what + ': ')}")
             return ""
         return buf.getvalue()
 
     def queued(self, rec) -> dict:
-        return {i: t for i, t in rec.tickets().items() if U.covers(rec, t)}
+        away = lend.Rules(rec)
+        return {i: t for i, t in rec.tickets().items() if U.covers(rec, t) and not away.theirs(t.change)}
 
     # -- which Harness (ADR-0039)
     def reading(self, name: str, fresh: bool = False) -> AL.Reading:
@@ -214,7 +219,7 @@ class Turn:
         self.dry.discard(name)
         if (only := self.rules.get("only")) and name != only:
             return f"this run uses only {only}"
-        if why := unfit(name, self.run, folders):
+        if why := unfit(name, self.run, folders, self.loom.profiles[name].bin if name in self.loom.profiles else ""):
             return why
         if name in (r := self.refused()):
             self.waits[f"{name}'s limit"] = r[name][0]
@@ -604,6 +609,8 @@ class Turn:
             try:
                 if i not in rec.frontier():
                     CH.say_held(self, rec, t)
+                    if why := rec.waiting.get(i):
+                        self.say(f"{rec.mark(i)} waits: {why}")
                     continue
                 if why := beside(rec, t):
                     self.say(f"{rec.mark(i)} waits: {why}")
@@ -652,7 +659,7 @@ class Turn:
         return [(rec, t) for rec in self.records for t in self.queued(rec).values() if t.state not in U.FINAL]
 
 
-def unfit(name: str, run: dict, folders: tuple = ()) -> str:
+def unfit(name: str, run: dict, folders: tuple = (), exe: str = "") -> str:
     """Why a Harness is never used in this run, whatever its Allowance says, or ''."""
     if name not in H.UNATTENDED:
         return f"weave can't check whether it costs money ({G.UNSURE[name]}), so it isn't used unattended" if name in G.UNSURE else \
@@ -662,7 +669,7 @@ def unfit(name: str, run: dict, folders: tuple = ()) -> str:
             return G.why_not(name, folders, {})
         if name not in G.MEASURED:
             return f"not used unattended: weave can't measure what a Session of it costs ({places[0]})"
-    return ""
+    return hidden.why_not(name, list(folders), exe or G.AL.CAN_READ.get(name, ""))
 
 
 def latest(r: AL.Reading, rules: dict, now: float, need: float | None = None) -> float | None:
@@ -841,6 +848,27 @@ def finish(loom, reason: str, last: list[str]) -> None:
     system.notify("weave: the run is over", f"{loom.root.name}: {reason}. " + (f"{n} thing{'s wait' if n != 1 else ' waits'} for you." if n else "Nothing waits for you."))
     claim_path().unlink(missing_ok=True)
     system.timer_remove()
+    import spool                    # it uses this module
+    for line in spool.switch.keep_up(loom, spool.switch.api_of()):
+        print(line)
+
+
+def stop(loom, reason: str) -> bool:
+    """End the run that goes on here, if there is one, and take its timer away. Sessions that run now finish."""
+    if not U.active(loom):
+        return False
+    with loom.lock():
+        loom.event("queue-end", None, reason=reason)
+        loom.rebuild(promote=False)
+    give_back(loom)
+    return True
+
+
+def give_back(loom) -> None:
+    """This computer's queue is free again, if this project had it."""
+    if Path(claimed().get("root") or loom.root) == loom.root:
+        claim_path().unlink(missing_ok=True)
+        system.timer_remove()
 
 
 def step(loom, api) -> None:
@@ -859,8 +887,9 @@ def step(loom, api) -> None:
                     claim_path().unlink(missing_ok=True)
                     system.timer_remove()
             return
-        if spool.lock_of(loom):
-            return print("this copy of the project has moved: nothing done")
+        if copies.test_copy(loom) and not lend.held(loom):
+            give_back(loom)
+            return print("this is a Test copy of the project now: nothing done, and its timer is gone")
         if run["until"] and time.time() >= run["until"]:
             return finish(loom, "its end time has passed", [])
         if p := loom.paused():
@@ -881,6 +910,7 @@ def step(loom, api) -> None:
         finally:
             for r in turn.records:
                 r.queue, r.only = None, None
+        lend.look_in(loom)
         settle(loom, api, turn)
 
 
@@ -963,7 +993,7 @@ def usable(loom, now: float, spend: float = 0, only: str = "") -> tuple[list[str
             continue
         if not p.installed:
             why.append(f"{name}: not installed")
-        elif x := unfit(name, {}, (loom.root,)):
+        elif x := unfit(name, {}, (loom.root,), p.bin):
             why.append(f"{name}: {x}")
         else:
             r = seen[name] = G.read(name, p.bin, now)
@@ -996,18 +1026,32 @@ def begin(loom, api, a) -> None:
     if p := loom.paused():
         raise api.LoomError(f"{api.pause_line(p)} `/weave-run` resumes it first")
     spool.refuse_if_carried(loom)
-    tickets, out_of, feats = {}, [], []
+    tickets, out_of, feats, cmds = {}, [], [], []
     for rec in loom.every_record():
         ok, no_yes = rec.approved_features(), rec.waits_for_yes()
         tix = rec.tickets()
-        open_ = {i: t for i, t in tix.items() if t.state not in U.FINAL and (not a.features or {t.feature, t.change, rec.mark(t.feature), rec.mark(t.change)} & set(a.features))}
+        away = lend.Rules(rec)
+        open_ = {i: t for i, t in tix.items() if t.state not in U.FINAL and not away.theirs(t.change) and (not a.features or {t.feature, t.change, rec.mark(t.feature), rec.mark(t.change)} & set(a.features))}
         kept = {i: why for i, t in open_.items() if (why := "its plan isn't approved" if t.change not in ok or i in no_yes else U.held(t, rec))}
         kept |= {i: "it builds on one that is kept out" for i in U.behind(tix, set(kept)) if i in open_ and i not in kept}
         tickets |= {rec.mark(i): t.scope for i, t in open_.items() if i not in kept}
         out_of += [f"{rec.mark(i)}: {why}" for i, why in kept.items()]
+        cmds += [c for i, t in open_.items() if i not in kept for c in (*t.verify, *rec.suite_of(rec.repo_of(t)))]
         feats += sorted({rec.mark(t.feature) for i, t in open_.items() if i not in kept})
     if not tickets:
         raise api.LoomError("no approved Ticket can go into the Queue" + (":\n  " + "\n  ".join(out_of) if out_of else "; plan one with /weave"))
+    if open_to := hidden.readable(loom.root):
+        raise api.LoomError(f"nothing works here with nobody there yet: agents could read this project's secrets ({', '.join(open_to[:3])}{' and more' if len(open_to) > 3 else ''}).\n"
+                            "To hide them, in your own terminal:\n"
+                            "  loom selvage --on           shows what would change\n"
+                            "  loom selvage --on --yes     does it\n"
+                            "  loom selvage --try --yes    checks that each app keeps to it\n"
+                            "Then start again. A file that holds no secret: loom selvage --on --leave NAME --yes")
+    if (d := hidden.on(loom.root)) and (new := [c for c in dict.fromkeys(cmds) if c not in d["commands"]]):
+        raise api.LoomError("this project's secrets are hidden, so nobody runs a check outside the agents that you didn't approve. Not approved yet:\n  "
+                            + "\n  ".join(new) + "\nIn your own terminal: loom selvage --approve, then start again")
+    if a.spend and copies.test_copy(loom):
+        raise api.LoomError("a run in a Test copy uses no paid credits: `--spend` works only in the Live copy")
     if a.spend is not None and not (math.isfinite(a.spend) and a.spend >= LEAST):
         raise api.LoomError(f"--spend takes an amount in dollars, at least {LEAST:g}")
     if a.spend and not (paid := [n for n in G.MEASURED if G.allowed(n)]):
@@ -1202,14 +1246,8 @@ def command(loom, a, api) -> None:
             raise
         return None
     if a.stop:
-        if not U.active(loom):
+        if not stop(loom, "you stopped it"):
             raise api.LoomError("no Unattended run goes on here")
-        with loom.lock():
-            loom.event("queue-end", None, reason="you stopped it")
-            loom.rebuild(promote=False)
-        if Path(claimed().get("root") or loom.root) == loom.root:
-            claim_path().unlink(missing_ok=True)
-            system.timer_remove()
         return print("The run is over and its timer is gone. Sessions that run now finish; /weave-run collects them.")
     if a.timer:
         return timer(loom, api)

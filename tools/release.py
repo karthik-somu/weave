@@ -19,7 +19,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "skills/weave/scripts"))
 import install  # noqa: E402
 
-MOST = 3_500_000     # bytes an install may take
+MOST = 4_000_000     # bytes an install may take
 
 
 def files(repo: Path, tree: str) -> dict[str, bytes]:

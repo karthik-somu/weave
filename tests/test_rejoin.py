@@ -42,7 +42,7 @@ class RejoinCase(SpoolCase):
         super().setUp()
         for k in [k for k in self.env if k in hubs.SESSION_VARS or k == "CLAUDE_PID"]:      # the tests' own Session isn't one of these copies'
             del self.env[k]
-        self.env.update(self.ME, TEST_BEFORE_V32="1")        # the copies hold work on two Features, as v0.31 left them
+        self.env.update(self.ME, TEST_BEFORE_V32="1", TEST_BEFORE_V33="1")        # work on two Features, as v0.31 left it, in two copies that both accept work, as v0.32 did
         made = quick.scratch() / f"rejoin-{type(self).__name__}"
         if not made.exists():
             self.part()
@@ -68,7 +68,7 @@ class RejoinCase(SpoolCase):
         self.before_the_move()
         sh("git add -A && (git reset -q loose.txt 2>/dev/null; git commit -q --allow-empty -m plan)", self.repo)     # loose.txt parts uncommitted
         self.go()
-        self.tty("spool", "--unlock", answers="y\n")
+        self.unlock()
         for r in (self.repo, self.there):
             self.at(r, "rethread", "--resume")
 
@@ -188,12 +188,12 @@ class JoinTests(RejoinCase):
             self.assertTrue(all(x in it for x in side.decode().splitlines()))
         stamps = [json.loads(x)["ts"] for x in lines]
         self.assertEqual(stamps, sorted(stamps))
-        # the other copy: only the lock is new
+        # the other copy: only what says it is a Test copy is new
         after = tree(self.there)
-        self.assertEqual({k for k in after if after[k] != theirs.get(k)} | set(theirs) - set(after), {"proj/.orchestrator/move.json"})
+        self.assertEqual({k for k in after if after[k] != theirs.get(k)} | set(theirs) - set(after), {f"proj/.orchestrator/{f}" for f in ("move.json", "copy.json", "COPY.md")})
         self.assertTrue(self.locked(self.there))
         self.assertFalse(self.locked())
-        self.assertIn("was joined into the copy on", self.at(self.there, "spool"))
+        self.assertIn("This is a Test copy", (self.there / ".orchestrator/COPY.md").read_text())
         # nothing left over, the record used up, and weave goes on
         self.assertEqual([p.name for p in self.base.iterdir() if ".rejoin-" in p.name], [])
         self.assertFalse((self.repo / ".orchestrator/moves").exists())
@@ -203,7 +203,6 @@ class JoinTests(RejoinCase):
         self.loom("rethread", "--resume")
         self.do(self.repo, "auth/02", {"src/session_cookie.py": "x\n"})
         self.assertIn("no Split record", self.go("--rejoin", ok=False))
-        self.assertIn("once per Move", self.tty("spool", "--unlock", answers="n\n", cwd=self.there, home=self.far))
 
     def test_the_same_ticket_finished_twice_and_the_other_side_chosen(self):
         self.do(self.repo, "auth/01", {"src/login_form.py": "here\n"})
@@ -477,7 +476,7 @@ class BreakTests(RejoinCase):
         self.assertNotIn(f"rm -rf '{self.there}", out)
         self.assertTrue(self.locked(self.there))
         self.tty("spool", "--undo-rejoin", answers="y\n")             # and what it says to do brings the work
-        self.tty("spool", "--unlock", answers="y\n", cwd=self.there, home=self.far)
+        self.unlock(self.there)
         self.pause(self.there)
         self.assertNotIn("Don't delete", self.rejoin())
         self.assertEqual((self.wt_of(self.repo, "auth/03") / "src/log_out.py").read_text(), "later\n")
@@ -489,7 +488,7 @@ class BreakTests(RejoinCase):
         self.assertFalse(self.wt_of(self.repo, "auth/03").exists())
         self.assertIn("--undo-rejoin", self.loom("rethread", "--resume", ok=False))
         self.assertIn("Don't work here yet", self.loom("spool", "--to", "mini", "--rejoin", ok=False))
-        self.tty("spool", "--unlock", answers="y\n", cwd=self.there, home=self.far)
+        self.unlock(self.there)
         self.assertIn("the undo that broke off is finished now", self.rejoin())
         self.assertIn("half", (self.wt_of(self.repo, "auth/03") / "src/log_out.py").read_text())
         self.assertTrue((self.repo / "node_modules/dep").exists())
@@ -585,7 +584,7 @@ class BreakTests(RejoinCase):
                     self.usable(before, theirs)
         self.trouble("lock", "before")
         out = self.rejoin(ok=False)
-        self.assertIn("in place, but the copy on mini isn't locked yet", out)
+        self.assertIn("in place, but the copy on mini isn't a Test copy yet", out)
         self.assertEqual(theirs, tree(self.there))
         self.assertIn("run its command again", self.tty("spool", "--undo-rejoin", answers="y\n", ok=False))
         self.trouble("lock", "after")
@@ -630,7 +629,7 @@ class BreakTests(RejoinCase):
         self.assertEqual(self.on("weave/auth", "src/session_cookie.py", aside), "new\n")
         self.assertIn("no Rejoin to undo", self.tty("spool", "--undo-rejoin", ok=False))
         self.assertIn("auth/03", sh("git worktree list", self.repo).replace("auth-03", "auth/03"))
-        self.tty("spool", "--unlock", answers="y\n", cwd=self.there, home=self.far)
+        self.unlock(self.there)
         self.rejoin()
         self.assertEqual(self.states()["mail/01"], "INTEGRATED")
 
@@ -1047,7 +1046,7 @@ class HubRejoin(RejoinCase):
         for r in (self.repo / "api", self.repo / "web", self.repo):
             sh("git add -A && git commit -q --allow-empty -m weave", r)
         self.go()
-        self.tty("spool", "--unlock", answers="y\n")
+        self.unlock()
         for r in (self.repo, self.there):
             self.at(r, "rethread", "--resume")
 

@@ -89,7 +89,15 @@ def home(d: Path | str) -> dict:
     return {"HOME": str(d), **({"USERPROFILE": str(d)} if system.WINDOWS else {})}
 
 
+def roomy(d: Path | str) -> None:
+    """Room for six Sessions in this home folder, so that the tests start the same number on every computer, a small one too."""
+    p = Path(d) / ".weave" / "limits.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text('{"sessions": 6}', encoding="utf-8")
+
+
 own_home()
+roomy(os.environ["HOME"])
 
 
 def link(p: Path, target: Path | str) -> None:

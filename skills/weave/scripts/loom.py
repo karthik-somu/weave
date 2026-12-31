@@ -28,6 +28,7 @@ from pathlib import Path, PurePosixPath
 
 LOOM_PATH = Path(__file__).resolve()
 sys.path.insert(0, str(LOOM_PATH.parent))
+import copies  # noqa: E402  (sibling module: the Live copy and its Test copies, ADR-0047)
 import draft  # noqa: E402  (sibling module: the Weave map)
 import external  # noqa: E402  (sibling module: External plans and PROGRESS.md)
 import areas  # noqa: E402  (sibling module: Areas and their Decisions, ADR-0028)
@@ -46,6 +47,7 @@ import welcome  # noqa: E402  (sibling module: the pre-written Start here page, 
 import runtime  # noqa: E402  (sibling module: one Compose project per worktree, ADR-0025)
 import status as ST  # noqa: E402  (sibling module: STATUS.md, ADR-0024)
 import guard as G  # noqa: E402  (sibling module: nothing beyond the subscription unless the user allows it, ADR-0044)
+import limits  # noqa: E402  (sibling module: Sessions at once on this computer, and one full test suite at a time)
 import harness as H  # noqa: E402  (sibling module: Harness profiles, routing and Hosts, ADR-0018)
 import models as M  # noqa: E402  (sibling module: context windows from published data)
 import machines as MA  # noqa: E402  (sibling module: other computers through herdr, and placement, ADR-0023)
@@ -56,6 +58,7 @@ import ply  # noqa: E402  (sibling module: SHARED.md and SPECIALTY.md, ADR-0034)
 import hubs  # noqa: E402  (sibling module: a record per repo, Hub tasks and seats, ADR-0035)
 import rehome  # noqa: E402  (sibling module: an ADR-0011 Hub's records into its repos, ADR-0035)
 import leads  # noqa: E402  (sibling module: Leads under a Hub's Coordinator, ADR-0036)
+import lend  # noqa: E402  (sibling module: a Change built in a Test copy, ADR-0047)
 import allowance as AL  # noqa: E402  (sibling module: what each subscription has left, ADR-0039)
 import breaking as B  # noqa: E402  (sibling module: reviews that try to break the work, and the plan attack, v0.30)
 import install  # noqa: E402  (sibling module: weave on this computer, ADR-0042)
@@ -69,6 +72,9 @@ import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is
 import shown  # noqa: E402  (sibling module: unattended Sessions in the app their run was started from, ADR-0044)
 import spool  # noqa: E402  (sibling module: moving work in progress to another app or computer, ADR-0031)
 import creel  # noqa: E402  (sibling module: the Task list, v0.32)
+import hidden  # noqa: E402  (sibling module: what agents may not read, ADR-0016)
+import errand  # noqa: E402  (sibling module: tests that need secrets, outside the agent, ADR-0016)
+import selvage  # noqa: E402  (sibling module: the switch that hides a project's secrets, ADR-0016)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
@@ -98,10 +104,10 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.32.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.33.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
-           "claude-settings.json", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json", "todo.lock", "merged.json"]
+           "claude-settings.json", "copy.json", "copies.json", "COPY.md", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json", "todo.lock", "merged.json"]
 # keys whose values loom itself reads back or matches on (IDs, paths, states); redaction leaves them alone
 PLAIN_KEYS = frozenset("""id agent_id feature features slug state frm to worktree path branch root project ticket tickets deps
     owns commit start skill repo repos prefix base num name components files changed tests_touched deleted_tests out_of_scope
@@ -164,7 +170,13 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   tie [--reason R] [--checkpoint]  pause: start no new Sessions; list running ones and your changes (pause)
   spool [--to COMPUTER[:FOLDER]] [--volumes] [--also PATH]...  plan a move to another app or computer (move)
   spool --note F [--replace]   save the Move note the user approved; the next rethread --resume reads it once
-  spool --to C ... --go | --unpack | --unlock   copy, check and lock / put secrets back / unlock (the user, in a terminal)
+  spool --to C ... --go | --unpack   a Move: copy, check, and make the new copy the Live one / put secrets back (the user, in a terminal)
+  spool --to C[:FOLDER] --test [--name N] [--secrets] [--go]   plan / make a Test copy; work goes on here (Test copy, ADR-0047)
+  spool --copies | --refresh N | --remove N   list the Test copies / bring one up to date / delete it
+  spool --run N [--command C]  run the project's tests in a Test copy; where it holds secrets, only what the user approved
+  spool --live N | --live --lost | --bring N  make N the Live copy / this one, when the Live copy is lost / bring in what was done in N (the user)
+  lend [CHANGE | --idea N --areas A] --to COPY | --suggest [--yes]   a Test copy plans and builds one Change / which could go where
+  lend | --back [COPY] | --take COPY | --widen COPY --areas A   how far it is / test it here and bring it in / take it back early / more files
   spool --set-up               run the project's own setup steps again, after a Move to another kind of system
   spool --to C[:FOLDER] --rejoin [--go]   both copies changed since a Move: plan / join the one there into this one (the user)
   spool --undo-rejoin          go back to this copy as it was before the Rejoin (the user, in a terminal)
@@ -193,6 +205,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   guard                        what keeps this computer within the subscription, and which keys weave found (guards, ADR-0044)
   guard --on | --off [--yes]   the lock in the user's own Claude Code settings: show the change / make it
   guard --paid H | --unpaid H  may this Harness cost money here? Only the user allows it (paid use)
+  limits [--sessions N|auto]   this computer's processors, memory and Session limit (needs no repo)
   frame <machine>              check another computer and write its [machine.<name>] entry (machines)
   frame <machine> --pair --through folder:PATH|github|herdr   make the pairing code for a Helper there (the user, in a terminal)
   frame <machine> --go         the user's yes to copy this project there and to its commands (the user, in a terminal)
@@ -205,7 +218,9 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   update [--from FILE]         get the newest release for this computer, when you ask for it (update)
   uninstall [--go]             what removing weave from this computer takes away / remove it (remove)
   mend                         refresh the Weave map, progress, guides by code (refresh, free)
-  selvage [--write]            Claude Code settings that stop agents reading .env files (block secrets)
+  selvage                      which secrets agents could read here, and which apps are held (block secrets)
+  selvage --on | --off | --approve | --try [APP]   hide them / undo / which tests may use them / try each app (the user, in a terminal)
+  selvage --write | --print [APP]   only settings for Claude Code / what an app would get
   fibre <skill> [--cat]        fetch an outside skill (pstack:<name> etc.)  (fetch skill)
   fibre --pack DIR             copy every skill weave uses, for offline use (skill pack)
   unravel glance [C|all] | estimate C|all|flow [--level L] | new guide C | new flow T
@@ -252,7 +267,7 @@ def unique_path(directory: Path, stem: str, suffix: str) -> Path:
 
 
 def run(cmd: list[str], cwd: Path, check: bool = True) -> subprocess.CompletedProcess:
-    r = subprocess.run(cmd, cwd=cwd, capture_output=True, **T.TEXT)
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, **T.TEXT, env=errand.git_env(cmd, cwd))
     if check and r.returncode != 0:
         raise LoomError(f"{' '.join(cmd)} failed in {cwd}:\n{r.stderr.strip() or r.stdout.strip()}")
     return r
@@ -949,6 +964,8 @@ class Loom:
             no[ch.profile.name] = why
         if ch.profile and ch.profile.name in G.UNSURE:
             ch.why.append(f"weave can't check whether {ch.profile.name} costs money beyond a subscription: {G.UNSURE[ch.profile.name]}")
+        if ch.profile and not worker and (said := hidden.warning(ch.profile.name, [self.repo_of(t).path, self.ticket_worktree(t)], ch.profile.bin)):
+            ch.why.append(said)          # someone is there: they decide
         return ch
 
     def may_cost(self, p: "H.Profile", t: "Ticket", worker: "MA.Machine | None") -> str:
@@ -980,18 +997,25 @@ class Loom:
     @property
     def machines(self) -> dict[str, MA.Machine]:
         ms = MA.load(self.cfg)
+        if not ms:
+            return {}
+        here = max(0, limits.sessions() - limits.elsewhere(str(self.top.root)))
+        main = ms[MA.MAIN]
+        main.cap = min(main.cap, here) if main.cap_set else here
         for m in ms.values():
             if m.helper:
                 if m.name not in self._posts:
                     self._posts[m.name] = outpost.Outpost(self, m)
                 m.post = self._posts[m.name]
+                far = m.post.sessions()
+                m.cap = min(m.cap, far) if m.cap_set else far
         if self.queue is None:
             return ms
         # an Unattended run works on this computer, and on others only through a Helper (ADR-0043)
         ms = {n: m for n, m in ms.items() if m.main or m.helper}
         if len(ms) < 2:
             return {}
-        ms[MA.MAIN].cap = self.queue.slots
+        main.cap = min(main.cap, self.queue.slots)
         return ms
 
     def forget_config(self) -> None:
@@ -1014,6 +1038,39 @@ class Loom:
         """Sessions loom believes are running, with their Machine: what each Machine's `cap` counts."""
         return self.working_here(skip) + [dict(x, ticket=r.mark(x["ticket"])) for r in self.others() for x in r.working_here()]
 
+    def sessions_here(self, skip: tuple[str, str] = ("", "")) -> int:
+        """Sessions currently running on this computer (builds, reviewers, provers), across the Hub."""
+        return sum(1 for x in self.working(skip) if x["machine"] == MA.MAIN)
+
+    def suite_turn(self, repo, what: str = "", on: bool = True):
+        """This computer's turn for a full test run; `on` False: these checks are no full run, and need none."""
+        return limits.suite_turn(what=f"{self.repo_label(repo)} {what}".strip(), say=self.queue.say if self.queue else None) if on else contextlib.nullcontext()
+
+    def note_sessions(self) -> None:
+        """This project's number, for the others on this computer (`limits`)."""
+        limits.note(str(self.top.root), self.sessions_here(), self.c("run", "session_timeout", 240))
+
+    def slot_limit(self, in_flight: int, here_busy: int, has_machines: bool) -> tuple[int, str]:
+        """(how many more Tickets may start, why none can when <= 0). Lower of project concurrency, run builds and computer limit wins."""
+        conc = self.c("run", "concurrency", 3)
+        caps: list[tuple[int, int, str]] = [(conc - in_flight, conc, f"[run] concurrency ({conc})")]
+        if self.queue is not None:
+            b = self.queue.slots
+            caps.append((b - in_flight, b, f"this run's builds limit ({b})"))
+        if not has_machines:
+            top, comp = str(self.top.root), limits.sessions()
+            caps.append((comp - here_busy - limits.elsewhere(top), comp, limits.full(top, here_busy)))
+        left = min(x[0] for x in caps)
+        if left > 0:
+            return left, ""
+        hit = [x for x in caps if x[0] <= 0]
+        tight = min(x[0] for x in hit)
+        best = [x for x in hit if x[0] == tight]
+        if len(best) > 1:
+            low = min(x[1] for x in best)
+            best = [x for x in best if x[1] == low]
+        return left, " and ".join(x[2] for x in best)
+
     def working_here(self, skip: tuple[str, str] = ("", "")) -> list[dict]:
         out = []
         for t in self.tickets().values():
@@ -1025,7 +1082,7 @@ class Loom:
                 rnd = self.round(t) if self.round_path(t).exists() else {}
                 for role, done in (("reviewer", "review"), ("prover", "proof")):
                     s = session_of(self, t, role)
-                    at = s.get("dispatched", "")
+                    at = s.get("dispatched") or s.get("started", "")
                     if at and not s.get("collected") and not rnd.get(done) and at >= rnd.get("at", "") and (t.id, role) != skip \
                             and (now() - parse_iso(at)).total_seconds() < 60 * self.c("run", "session_timeout", 240):
                         out.append({"ticket": t.id, "role": role, "machine": s.get("machine") or MA.MAIN})
@@ -1609,9 +1666,11 @@ class Loom:
             if not plan or wtsetup.is_ready(wt):
                 return
             files = wtsetup.included(repo.path, plan)
+            if d := hidden.on(repo.path):        # only the private copy that tests run in gets those
+                files = [f for f in files if f not in errand.hidden_in(d, errand.repo_of(d, repo.path))]
             self.warn_secret_files(repo, wtsetup.secret_names(files))
             wtsetup.apply(plan, files, repo.path, base, wt, lambda cmd: self.sh(cmd, wt, repo, setup=True)[:2], say)
-        except wtsetup.SetupError as exc:
+        except (wtsetup.SetupError, hidden.HiddenError) as exc:
             raise LoomError(self.clean(
                 f"worktree setup failed in {wt}: {exc}\nFix it and run the same loom command again "
                 f"([worktree] setup = false switches setup off).")) from None
@@ -1627,14 +1686,17 @@ class Loom:
                   "dummy values there, never production credentials.", file=sys.stderr)
 
     # -- running the project's commands; keeping secrets out of records (ADR-0016)
+    def env_names(self, repo: Repo | None = None) -> list[str] | None:
+        """The variables that this project's commands get, or None for all of them."""
+        return BASIC_ENV + self.rset(repo, "run", "env_allow", []) if self.rset(repo, "run", "env", "inherit") == "minimal" else None
+
     def cmd_env(self, repo: Repo | None = None, cwd: Path | None = None) -> dict[str, str]:
         mode, allow = self.rset(repo, "run", "env", "inherit"), self.rset(repo, "run", "env_allow", [])
         if mode not in ("inherit", "minimal"):
             raise LoomError(f"run.env must be \"inherit\" or \"minimal\", not {mode!r}")
         if not isinstance(allow, list):
             raise LoomError("run.env_allow must be a list of variable names")
-        env = {k: v for k, v in os.environ.items()
-               if mode == "inherit" or any(fnmatch.fnmatchcase(k, p) for p in BASIC_ENV + allow)}
+        env = {k: v for k, v in os.environ.items() if mode == "inherit" or any(fnmatch.fnmatchcase(k, p) for p in BASIC_ENV + allow)}
         return dict(system.tools(env), WEAVE_LOOM=str(LOOM_PATH), **(self.stack_env(cwd, repo) if cwd else {}))
 
     # -- runtime isolation (v0.20, ADR-0025)
@@ -1645,6 +1707,11 @@ class Loom:
 
     def repo_label(self, repo: Repo | None) -> str:
         return self.root.name if not repo or repo.is_hub else repo.path.name
+
+    def docker_label(self, repo: Repo | None) -> str:
+        """A Test copy has a Docker setup of its own, also beside another copy on one computer, and keeps it when it becomes the Live copy (ADR-0047)."""
+        own = copies.state(self.top).get("docker")
+        return self.repo_label(repo) + (f"-{own}" if own else "")
 
     def compose_of(self, checkout: Path) -> dict:
         key = str(checkout)
@@ -1662,7 +1729,7 @@ class Loom:
         return root / rel.parts[0] if rel.parts else None
 
     def project_of(self, wt: Path, repo: Repo | None) -> str:
-        return runtime.project_name(self.repo_label(repo), wt.name)
+        return runtime.project_name(self.docker_label(repo), wt.name)
 
     def stack_env(self, cwd: Path | None, repo: Repo | None = None, on: MA.Machine | None = None) -> dict[str, str]:
         """COMPOSE_PROJECT_NAME for a worktree loom made in a repo with a compose file, and WEAVE_PORT_<P> for each
@@ -1728,7 +1795,7 @@ class Loom:
             return None
         ports, over = runtime.ports_of(cf, files), []
         if (opted := runtime.opted_of(cf, files)):   # opted-in ports move per slot; one that would pass 65535 clashes
-            name = runtime.project_name(self.repo_label(repo), f"{t['id'].split('/')[0]}-{t['id'].split('/')[1]}")
+            name = runtime.project_name(self.docker_label(repo), f"{t['id'].split('/')[0]}-{t['id'].split('/')[1]}")
             _, over = runtime.port_env(opted, self.slot(name, keep=False, machine=on.name if on else ""))
             ports |= set(over)
         return {"repo": repo.name, "files": files, "ports": ports, "over": over, "opted": opted,
@@ -1761,6 +1828,16 @@ class Loom:
         """Run one of the project's commands: exit code (-1: timed out), redacted output, what was redacted."""
         timeout = self.c("run", "command_timeout", 900)
         env = self.cmd_env(repo, cwd)
+        if d := hidden.on(cwd):          # agents may not read its secrets, so neither may what they start (ADR-0016)
+            if not setup and errand.covers(d, cmd):
+                try:
+                    r = errand.run(cwd, cmd, self.stack_env(cwd, repo), timeout)
+                except hidden.HiddenError as exc:
+                    return errand.FAILED, self.clean(str(exc)), []
+                return r.rc, tail(r.out), r.names
+            if why := errand.refused(d, cmd):
+                return errand.FAILED, why, []
+            env = {k: v for k, v in env.items() if k not in d.get("vars", [])}
         try:
             r = run_group(cmd, cwd, env, timeout) if setup or system.WINDOWS else \
                 subprocess.run(system.shell(cmd), cwd=cwd, capture_output=True, encoding="utf-8", errors="replace",
@@ -1999,7 +2076,7 @@ class Loom:
         """STATUS.md from the snapshot (ADR-0024); also gives the dashboard the pause and the Runtime facts."""
         try:
             facts = status_facts(self, state)
-            state["moved"], state["paused"], state["runtime"] = facts["moved"], facts["paused"], self.clean_obj(facts["runtime"])
+            state["copy"], state["paused"], state["runtime"] = facts["copy"], facts["paused"], self.clean_obj(facts["runtime"])
             T.write(self.orch / "STATUS.md", self.clean(ST.build(state, facts)))
         except Exception as exc:  # the status page must never block state changes
             print(f"warning: STATUS.md not rebuilt: {exc}", file=sys.stderr)
@@ -2145,15 +2222,16 @@ class Loom:
     # -- scheduling
     def frontier(self, tix: dict | None = None) -> list[str]:
         tix = tix if tix is not None else self.snapshot()["tickets"]
-        busy = [t for t in tix.values() if t["state"] == "IN_PROGRESS" or t["claim_live"]]
+        busy = [t for t in tix.values() if (t["state"] == "IN_PROGRESS" or t["claim_live"]) and not lend.Rules(self).theirs(CH.of(t))]
         elsewhere = self.busy_elsewhere()
-        slots = (self.c("run", "concurrency", 3) if self.only is None else self.queue.slots) \
-            - len(busy) - len(elsewhere)
+        ms = self.machines
+        in_flight = len(busy) + len(elsewhere)
+        here_busy = self.sessions_here() if not ms else 0
+        slots, limit_why = self.slot_limit(in_flight, here_busy, bool(ms))
         fixing = U.fixing(tix)
         rest = U.behind(tix, fixing) if fixing else set()
         taken = [o for t in busy for o in t["owns"]]
         stacks: dict[str, dict | None] = {}
-        ms = self.machines
         given: dict[str, int] = {}
         screens: set[str] = set()
         self.waiting, self.held = {}, {}
@@ -2174,7 +2252,7 @@ class Loom:
             on = self.machine_of(c or {}) if ms else None
             if (x := r.stack_of({"id": t.id, "repo": "", "owns": t.owns}, on)):
                 up.append((on.name if on else MA.MAIN, x))
-        out = []
+        out, blocked_by_limit = [], []
         order = sorted(tix.values(), key=lambda t: ({"REWORK": 0, "PAUSED": 1, "READY": 2}.get(t["state"], 9), turn.rank(t), t["id"]))
         if self.only is not None:
             order = [tix[i] for i in self.only if i in tix]
@@ -2184,14 +2262,15 @@ class Loom:
             if (why := order_of(CH.of(t)) or turn.why_not(t)):
                 self.held[CH.of(t)] = why
                 continue
-            if t["id"] in yours:
-                self.held[t["id"]] = yours[t["id"]]
-                continue
-            if slots <= 0:
+            if why := yours.get(t["id"]) or turn.lend.missing(t["owns"]):
+                self.held[t["id"]] = why
                 continue
             if any(tix.get(d, {}).get("state") != "INTEGRATED" for d in t["deps"]):
                 continue
             if owns_overlap(t["owns"], taken):
+                continue
+            if slots <= 0:
+                blocked_by_limit.append(t["id"])
                 continue
             if (why := self.no_screen(t)):
                 self.waiting[t["id"]] = why
@@ -2216,9 +2295,22 @@ class Loom:
             if mine:
                 up.append((where, mine))
             slots -= 1
+        if not out and blocked_by_limit and limit_why:
+            for tid in blocked_by_limit:
+                self.waiting[tid] = limit_why
         return out
 
     def next_steps(self, tix: dict, feats: list[dict], mp: dict | None = None, prog: dict | None = None) -> list[str]:
+        c, loan = copies.test_copy(self.top), lend.held(self)
+        if loan:
+            mine = lambda k: loan["record"] == self.name and k == loan["change"]  # noqa: E731
+            tix, feats = {i: t for i, t in tix.items() if mine(CH.of(t))}, [f for f in CH.each(feats) if mine(f["slug"])]
+            if feats and all(f["done"] for f in feats):
+                return [f"finished: '{loan['mark']}' waits for the Live copy, which brings it back with `loom lend --back`"]
+            if not tix:
+                return [f"plan '{loan['mark']}', which was lent to this copy: /weave"]
+        elif c:
+            return [f"try things and run tests: {'only the user, since this copy holds secrets' if c.get('secrets', True) else 'an edit made here stays here'}"]
         nxt = []
         merged = CH.Log(self, tix).merged if any(f["done"] for f in CH.each(feats)) else {}
         for f in CH.each(feats):
@@ -2499,7 +2591,8 @@ def agents_block(loom: Loom) -> str:
 Development is orchestrated by the weave skills; the repo is the source of truth.
 State lives in `.orchestrator/` and changes only through `loom` (`{system.loom(LOOM_PATH)} help`).
 Working a Ticket you were handed: follow `{REFERENCE / 'implementer.md'}`.
-Leave `.orchestrator/` files alone except through `loom`.{workspace_note(loom)}
+Leave `.orchestrator/` files alone except through `loom`.
+Before you change anything, read `.orchestrator/COPY.md` if it is there: it says whether this is the project's Live copy or a Test copy.{workspace_note(loom)}
 
 {ROUTING}{AREAS_BLOCK if areas.has_any(loom.root) else ""}
 <!-- weave:end -->"""
@@ -2888,6 +2981,8 @@ def cmd_thread(loom: Loom, a) -> None:
         if wrong := CH.twice(loom, CH.feature_of(feature)) + CH.place(loom, loom.tickets(CH.feature_of(feature))):
             print("\n".join(["thread: fix these before approval:"] + [f"  - {p}" for p in wrong]))
             sys.exit(1)
+        if (n := lend.held(loom)) and a.approve and (more := {t.change for t in loom.tickets(feature).values() if t.id in loom.waits_for_yes(loom.tickets(feature))} - {n["change"]}):
+            raise LoomError(f"{', '.join(sorted(more))} wasn't lent to this copy. Only '{n['mark']}' was")
         tix = motif.planned(loom, feature)         # a finished Change isn't checked or approved again (ADR-0045)
         if by and {i: t.scope for i, t in tix.items()} != {i: t.scope for i, t in shown.items()}:
             raise LoomError(f"the Tickets of '{feature}' changed while the user was asked, so nothing was approved. Run it again")
@@ -3159,13 +3254,17 @@ def cmd_pattern(loom: Loom, a) -> None:
         print("not set up for planning yet: run `loom warp` before planning a Feature")
     else:
         print(s["token_mode_line"])
-    if (mv := spool.lock_of(loom.top)):
-        print(f"Moved to {mv['to']} on {mv['at']}: this old copy is locked. `loom spool` says where it went and how to delete it.")
+    if (c := copies.test_copy(loom.top)):
+        print(f"This is a Test copy, last refreshed on {c.get('refreshed', '?')}. The Live copy is on {copies.where(c)}.")
+    elif copies.unsure(loom.top):
+        print("Two copies of this project accepted work, and weave doesn't know which one is the Live copy. The user says it once: loom spool --live")
     elif (p := loom.paused()):
         print(f"{pause_line(p)} `/weave-run` resumes.")
     elif loom.hub and (p := loom.hub.paused()):
         print(f"The whole Hub is paused. {pause_line(p)} `/weave-run` in the Hub ({loom.hub.root}) resumes.")
     for line in hub_lines(loom, s):
+        print(line)
+    for line in lend.lines(loom.top):
         print(line)
     if s["tasks"]:
         print(f"tasks · {creel.counts(s['tasks'])} (loom creel)")
@@ -4834,6 +4933,8 @@ def cmd_shuttle(loom: Loom, a) -> None:
             raise LoomError(f"{t.id} waits{' for a Machine' if loom.machines else ''}: {loom.waiting[t.id]}")
         if t.change in loom.held:                  # nor past one Change at a time (ADR-0045)
             raise LoomError(f"{t.id} can't start yet: {loom.held[t.change]}")
+        if why := lend.Rules(loom).missing(t.owns):
+            raise LoomError(f"{t.id} can't start yet: {why}")
         if a.id and t.id not in ready and not a.force:
             raise LoomError(f"{t.id} is not on the frontier (dependencies, file overlap or concurrency); "
                             f"see `loom shuttle --frontier`")
@@ -4934,6 +5035,8 @@ def plan_dispatch(loom: Loom, t: Ticket, role: str, avoid: tuple[str, str] = (""
         if worker and MA.LOOK in t.needs and role == "implementer":
             d.notes.append(f"{worker.name} runs {t.id}; open Screen Sharing to {worker.name} to watch")
         return d
+    if why := limits.full(str(loom.top.root), loom.sessions_here(skip=(t.id, role))):
+        raise LoomError(f"{t.id}: its {role} waits: {why}")
     ch = loom.choose(t, role, avoid)
     if loom.queue is not None:       # nobody is there: a Session that runs to its end by itself (ADR-0038)
         if not ch.profile:
@@ -5064,7 +5167,7 @@ def brief(loom: Loom, t: Ticket, role: str, agent: str, wt: Path, d: Dispatch | 
         *skill_lines(loom, t, role, ROLE_SKILLS[role]),
         *stack_line(loom, wt, loom.repo_of(t), d.machine if d else None),
         *(evidence_lines(loom, t) if role == "implementer" else []),
-        *picture_lines(loom, t, wt), *U.brief_lines(loom, t, REFERENCE),
+        *picture_lines(loom, t, wt), *U.brief_lines(loom, t, REFERENCE), *errand.brief_lines(wt),
         *(area_lines(loom, t) if role == "implementer" else []), *migrate_lines(t, role),
         report_line(wt, role),
         "",
@@ -5265,7 +5368,7 @@ def cmd_pick(loom: Loom, a) -> None:
             raise LoomError(f"{t.id} is claimed by {c['agent']} (last beat {ago(c['beat'])})")
         if t.state != "IN_PROGRESS":
             tix = loom.snapshot()["tickets"]
-            if (why := hubs.waits(loom, t.change) or creel.waits(loom).get(t.id) or CH.Turn(loom, tix, t.change).why_not(tix[t.id])):
+            if (why := hubs.waits(loom, t.change) or creel.waits(loom).get(t.id) or CH.Turn(loom, tix, t.change).why_not(tix[t.id]) or lend.Rules(loom).missing(t.owns)):
                 raise LoomError(f"{t.id} can't start yet: {why}")
         loom.refuse_without_yes(t)                 # whatever State its file says: a Ticket really started is on record
         if t.state != "IN_PROGRESS":
@@ -5958,7 +6061,7 @@ def cmd_inspect(loom: Loom, a) -> None:
               if not B.applies(loom, t) or MA.SCREEN in t.needs else []),     # a breaking review judges the work, not its reasons
             *([d.line().split(", and also")[0].replace("checkpoint near", "plan to finish within")] if d.harness else []),
             *skill_lines(loom, t, "reviewer", ROLE_SKILLS["reviewer"]),
-            *reviewer_extras(loom, t), *B.brief_lines(loom, t, REFERENCE), *picture_lines(loom, t, wt),
+            *reviewer_extras(loom, t), *B.brief_lines(loom, t, REFERENCE), *picture_lines(loom, t, wt), *errand.brief_lines(wt),
             *([f"- Proof: passed (see `proof` in the machine-check record). Also check the Proof tests drive the "
                f"real surface the Ticket names (a command, an endpoint, the UI), not internals."]
               if loom.proofs_on(t) and rnd.get("proof") else []),
@@ -6281,26 +6384,34 @@ def cmd_bind(loom: Loom, a) -> None:
         if areas.has_any(iw):   # Ticket branches leave indexes alone, so parallel ones never conflict there
             if (wrote := areas.write(iw, areas.load(loom.root))):
                 git(iw, "add", "--", *wrote)
-        suite, far = loom.suite_of(repo) or t.verify, {}
+        repo_suite = loom.suite_of(repo)
+        suite, far = repo_suite or t.verify, {}
         try:   # with no suite of the repo's own, a Ticket that needs Windows is checked there once more, merged
-            if not loom.suite_of(repo) and suite and (m := checker(loom, t)):
+            if not repo_suite and suite and (m := checker(loom, t)):
                 merged = git(iw, "commit-tree", git(iw, "write-tree"), "-p", "HEAD", "-p", branch, "-m", f"weave: check {t.id}")
                 far = {c["cmd"]: c for c in run_there(loom, m, suite, iw, repo, merged, "merged", t=t)}
         except (LoomError, MA.MachineError):
             run(["git", "merge", "--abort"], iw, check=False)
             raise
         again = [c for c in U.recheck(loom, t) if c not in suite]    # a fix: what was built on the rejected work
-        for cmd in [*suite, *again]:
-            rc, out = (far[cmd]["rc"], far[cmd]["tail"]) if cmd in far else loom.sh(cmd, iw, repo)[:2]
-            if rc != 0:
-                run(["git", "merge", "--abort"], iw, check=False)
-                loom.stack_down(iw, repo, t.id)
-                note = (f"After merging into `{loom.feature_branch(t.change)}`, {'the suite' if cmd in suite else 'what was built on ' + t.get('fixes')} fails on `{cmd}`:\n\n"
-                        f"```\n{out}\n```")
-                rework_without_penalty(loom, t, note)
-                loom.rebuild()
-                print(loom.clean(f"{t.id}: suite failed after merge on `{cmd}` → REWORK"))
-                return
+        turn = loom.suite_turn(repo, t.id, on=bool(repo_suite))
+        failed = None
+        with turn:
+            for cmd in [*suite, *again]:
+                rc, out = (far[cmd]["rc"], far[cmd]["tail"]) if cmd in far else loom.sh(cmd, iw, repo)[:2]
+                if rc != 0:
+                    failed = (cmd, out)
+                    break
+        if failed:
+            cmd, out = failed
+            run(["git", "merge", "--abort"], iw, check=False)
+            loom.stack_down(iw, repo, t.id)
+            note = (f"After merging into `{loom.feature_branch(t.change)}`, {'the suite' if cmd in suite else 'what was built on ' + t.get('fixes')} fails on `{cmd}`:\n\n"
+                    f"```\n{out}\n```")
+            rework_without_penalty(loom, t, note)
+            loom.rebuild()
+            print(loom.clean(f"{t.id}: suite failed after merge on `{cmd}` → REWORK"))
+            return
         msg = f"weave: integrate {t.id} {t.title}"
         r = run(["git", "commit", "--no-verify", "-m", msg], iw, check=False)
         if r.returncode != 0 and "nothing to commit" not in (r.stdout + r.stderr):
@@ -7421,10 +7532,13 @@ def run_group(cmd: str, cwd: Path, env: dict, timeout: float) -> subprocess.Comp
 
 def run_cmds(loom: Loom, cmds: list[str], cwd: Path, repo: Repo) -> list[dict]:
     """Run commands as Verify does. `$WEAVE_LOOM` is loom's own path, for `python3 "$WEAVE_LOOM" compare`."""
+    suite = set(loom.suite_of(repo) or [])
+    turn = loom.suite_turn(repo, on=any(c in suite for c in cmds))
     out = []
-    for cmd in cmds:
-        rc, text, hidden = loom.sh(cmd, cwd, repo)
-        out.append({"cmd": cmd, "rc": rc, "tail": text, **({"redacted": hidden} if hidden else {})})
+    with turn:
+        for cmd in cmds:
+            rc, text, hidden = loom.sh(cmd, cwd, repo)
+            out.append({"cmd": cmd, "rc": rc, "tail": text, **({"redacted": hidden} if hidden else {})})
     return out
 
 
@@ -7626,6 +7740,8 @@ def inspect_proof(loom: Loom, a) -> None:
             raise LoomError(f"machine checks must pass first: loom inspect {t.id}")
         if a.brief:
             loom.refuse_new_session()   # a Prover brief starts a Session too
+            d = plan_dispatch(loom, t, "prover", loom.dispatched(t) if loom.dispatched(t)[0] else
+                              (loom.harness, loom.model_for(t.tier)))
             if "proof_start" not in rnd or "proof" in rnd:  # a fresh Prover (or a redo the user asked for)
                 rnd.pop("proof", None)
                 dispatches = sum(1 for e in loom.events()[0] if e.get("ev") == "prover" and e.get("ticket") == t.id)
@@ -7634,8 +7750,6 @@ def inspect_proof(loom: Loom, a) -> None:
                 loom.save_round(t, rnd)
                 loom.event("prover", t.id, agent_id=rnd["prover"])
                 loom.rebuild(promote=False)
-            d = plan_dispatch(loom, t, "prover", loom.dispatched(t) if loom.dispatched(t)[0] else
-                              (loom.harness, loom.model_for(t.tier)))
             ready = make_ready(loom, t, d, wt, prover_brief(loom, t, wt, rnd["prover"], d)) if d.machine else ""
             loom.event("dispatch", t.id, role="prover", agent_id=rnd["prover"], harness=d.harness, model=d.model,
                        route=d.route, **d.where())
@@ -7707,6 +7821,8 @@ def inspect_feature(loom: Loom, a) -> None:
             loom.refuse_new_session()   # the journey Prover is a Session too
             if not journey:
                 raise LoomError(f"'{slug}' has no journey (**Journey:** in its {CH.spec(loom, slug).name})")
+            if why := limits.full(str(loom.top.root), loom.sessions_here()):
+                raise LoomError(f"'{slug}': its journey Prover waits: {why}")
             iw = iws[jr.name][1]
             if "journey_start" not in rec:
                 rec["journey_start"] = git(iw, "rev-parse", "HEAD")
@@ -8242,7 +8358,7 @@ def record_fibre(name: str, source: str) -> None:
         return
     with contextlib.suppress(LoomError, OSError):
         lm = Loom()
-        if lm.warped and not spool.lock_of(lm):   # a Locked copy's history stays as it was (ADR-0031)
+        if lm.warped and not copies.test_copy(lm.top):   # a Test copy's history stays as it was (ADR-0047)
             with lm.lock():
                 lm.event("fibre", tid, skill=name, source=source)
 
@@ -8379,6 +8495,8 @@ def claude_settings(loom: Loom) -> dict:
 
 def cmd_selvage(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
+    if not a.write and (a.print != "claude-code" or hidden.on(loom.root)):
+        return selvage.command(loom, a)
     text = json.dumps(claude_settings(loom), indent=2)
     if not a.write:
         print(text)
@@ -8487,6 +8605,10 @@ def cmd_tie(loom: Loom, a) -> None:
             print(f"  {loom.root.name if k == HUB else k}: {v} file{'s' if v != 1 else ''}")
     for v in loom.volumes_left():
         print(f"volumes kept by Compose project {v['project']}: {', '.join(v['volumes'])}")
+    if not a.checkpoint:
+        lend.look_in(loom.top)
+        for line in lend.lines(loom.top) + spool.switch.keep_up(loom.top, spool_api()):
+            print(line)
     sendable = [x for x in sessions if H.can_send(x["route"], x["ref"], x["via"])]
     if a.checkpoint:
         sent = []
@@ -8573,15 +8695,30 @@ def cmd_watch(loom: Loom, a) -> None:
         shown.command(rows, a.ticket, loom.clean)
 
 
+def spool_api() -> argparse.Namespace:
+    """What the modules that copy a project use of this one."""
+    return argparse.Namespace(open_sessions=open_sessions, all_sessions=all_sessions, collect=collect, session_text=session_text, session_of=session_of,
+                              session_closed=session_closed, pause=start_pause, version=LOOM_VERSION,
+                              derived=DERIVED, file_tickets=file_tickets, send_back=rejoin_send_back, error=(LoomError, WorkspaceError))
+
+
+def cmd_lend(loom: Loom, a) -> None:
+    """One Change is built in a Test copy, and comes back (v0.33, ADR-0047)."""
+    loom.require_warped()
+    api = spool_api()
+    api.iso = iso
+    try:
+        lend.command(loom, a, api)
+    except spool.Far as exc:
+        raise LoomError(str(exc)) from None
+
+
 def cmd_spool(loom: Loom, a) -> None:
     """Move work in progress to another app or computer (v0.25, ADR-0031), or join two copies that both changed (v0.28, ADR-0032)."""
     if loom.hub:
         raise LoomError(f"a Move always takes the whole Hub. Run it there: cd {system.quote(loom.hub.root)} && loom spool")
-    api = argparse.Namespace(open_sessions=open_sessions, all_sessions=all_sessions, collect=collect, session_text=session_text, session_of=session_of,
-                             session_closed=session_closed, pause=start_pause, version=LOOM_VERSION,
-                             derived=DERIVED, file_tickets=file_tickets, send_back=rejoin_send_back, error=(LoomError, WorkspaceError))
     try:
-        spool.run(loom, a, api)
+        spool.run(loom, a, spool_api())
     except spool.Far as exc:
         raise LoomError(str(exc)) from None
 
@@ -9131,8 +9268,8 @@ def status_facts(loom: Loom, state: dict) -> dict:
         if e.get("ev") == "transition" and dd.get("to") == "INTEGRATED" and e.get("ticket"):
             commits[e["ticket"]] = dd.get("commit", "")
     adr = loom.root / "docs" / "adr"
-    mv = spool.lock_of(loom.top)
-    facts = {"moved": {"to": mv["to"], "at": mv["at"]} if mv else None, "paused": {"since": pause_when(p), "reason": (p.get("data") or {}).get("reason", "")} if p else None,
+    c = copies.test_copy(loom.top)
+    facts = {"copy": {"live": copies.where(c), "refreshed": c.get("refreshed", "?")} if c else None, "paused": {"since": pause_when(p), "reason": (p.get("data") or {}).get("reason", "")} if p else None,
              "commits": commits, "adrs": sorted(f.relative_to(loom.root).as_posix() for f in adr.glob("*.md")) if adr.is_dir() else [],
              "worktree_of": {}, "worktrees": []}
     by_path = {}
@@ -9361,9 +9498,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--also", action="append", default=[]); p.add_argument("--note"); p.add_argument("--replace", action="store_true")
     g = p.add_mutually_exclusive_group(); g.add_argument("--set-aside", action="store_true"); g.add_argument("--in-place", action="store_true")
     g = p.add_mutually_exclusive_group()
-    for x in ("--go", "--unpack", "--unlock", "--undo-rejoin", "--set-up"):
+    for x in ("--go", "--unpack", "--undo-rejoin", "--set-up"):
         g.add_argument(x, action="store_true")
+    p.add_argument("--test", action="store_true", help="with --to: a Test copy, while work goes on here"); p.add_argument("--name", default="", help="with --test: what to call it")
+    p.add_argument("--secrets", action="store_true", help="with --test: also the secret files the user approves by name")
+    p.add_argument("--folder", metavar="COMPUTER:FOLDER", help="where Test copies go on a computer"); p.add_argument("--gone", action="store_true")
+    p.add_argument("--copies", action="store_true"); p.add_argument("--lost", action="store_true"); p.add_argument("--check-live", action="store_true"); p.add_argument("--bring", metavar="COPY"); p.add_argument("--auto", choices=("on", "off"))
+    p.add_argument("--default", choices=("test", "move")); p.add_argument("--main", choices=("yes", "no"), help="is this the computer you mainly use?")
+    p.add_argument("--live", metavar="COPY", nargs="?", const="", help="make a Test copy the Live one: this one, or the one named (the user, in a terminal)"); p.add_argument("--refresh", metavar="COPY"); p.add_argument("--remove", metavar="COPY")
+    p.add_argument("--run", metavar="COPY", help="run the project's tests in a Test copy"); p.add_argument("--command", metavar="CMD", help="with --run: this one instead of the suite")
     p.add_argument("--rejoin", action="store_true", help="join the copy there into this one, when both changed since a Move")
+    p = sp.add_parser("lend"); p.add_argument("change", nargs="?"); p.add_argument("--to", default="", metavar="COPY"); p.add_argument("--idea", metavar="NAME")
+    p.add_argument("--areas", default="", metavar="COMPONENT,…"); p.add_argument("--back", nargs="*", metavar="COPY"); p.add_argument("--take", metavar="COPY")
+    p.add_argument("--away", action="store_true", help="with --take: don't try to reach it"); p.add_argument("--widen", nargs="?", const="", metavar="COPY")
+    p.add_argument("--suggest", action="store_true", help="show which Changes can be built at once and on which copy")
+    p.add_argument("--yes", action="store_true", help="with --suggest: lend every suggested Change")
     p = sp.add_parser("tie"); p.add_argument("--reason"); p.add_argument("--checkpoint", action="store_true")
     sp.add_parser("skein")
     p = sp.add_parser("watch"); p.add_argument("ticket", nargs="?", default="", help="its id, or part of it")
@@ -9401,6 +9550,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--on", action="store_true", help="the lock, in your own Claude Code settings"); g.add_argument("--off", action="store_true")
     g.add_argument("--paid", metavar="HARNESS", help="only when the user asked for it in the conversation"); g.add_argument("--unpaid", metavar="HARNESS")
     p.add_argument("--yes", action="store_true")
+    p = sp.add_parser("limits"); p.add_argument("--sessions", metavar="N|auto", help="Sessions at once on this computer (1 or more, or auto)")
     p = sp.add_parser("frame"); p.add_argument("machine")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--pair", action="store_true"); g.add_argument("--go", action="store_true")
@@ -9414,7 +9564,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--app", choices=helper.APPS)
     p = sp.add_parser("wait"); p.add_argument("ids", nargs="+"); p.add_argument("--timeout", type=float, default=4 * 3600)
     sp.add_parser("mend")
-    p = sp.add_parser("selvage"); p.add_argument("--write", action="store_true")
+    selvage.options(sp.add_parser("selvage"))
     p = sp.add_parser("checklist"); p.add_argument("feature"); p.add_argument("--base"); p.add_argument("--head")
     p = sp.add_parser("pipeline"); p.add_argument("--decide", choices=["planned", "later", "declined"])
     p.add_argument("--template", action="store_true")
@@ -9441,7 +9591,7 @@ COMMANDS = {
     "host": cmd_host, "wait": cmd_wait, "collect": cmd_collect, "tie": cmd_tie, "workspace": cmd_workspace,
     "frame": cmd_frame, "ply": cmd_ply, "creel": cmd_creel, "weft": cmd_weft, "migrate": cmd_migrate,
     "spool": cmd_spool, "braid": cmd_braid, "seat": cmd_seat, "lead": cmd_lead, "skein": cmd_skein, "watch": cmd_watch, "treadle": cmd_treadle,
-    "motif": cmd_motif,
+    "motif": cmd_motif, "lend": cmd_lend,
 }
 
 
@@ -9461,6 +9611,8 @@ def main(argv: list[str] | None = None) -> int:
             helper.command(sys.modules[__name__], args)
         elif args.cmd == "guard":        # one computer's, not one project's
             G.command(args, H.installed({}), H.KNOWN, treadle.run_here() or helper.unattended_here())
+        elif args.cmd == "limits":       # one computer's, not one project's
+            limits.command(args)
         elif args.cmd == "update":
             install.update(args.file)
         elif args.cmd == "uninstall":
@@ -9479,14 +9631,19 @@ def main(argv: list[str] | None = None) -> int:
                 os.chdir(args.root)
             loom = Loom()
             _ = loom.own_cfg, loom.hub and loom.hub.own_cfg      # a mistake there is said once, before anything starts
-            spool.refuse_if_locked(loom.top, args)
+            spool.refuse_in_test_copy(loom.top, args)
+            lend.refuse(loom, args)
             spool.rejoin.refuse_if_half(loom.top, args)
             rehome.refuse_if_moving(loom, args)
             leads.guard(loom, args, area_now)
             sit_down(loom, args)
             COMMANDS[args.cmd](loom, args)
+            if args.cmd in ("rethread", "shuttle", "bind"):
+                lend.look_in(loom.top)          # at most every ten minutes; finished Tickets come over, and a file that is free is added
+            if loom.warped:
+                loom.note_sessions()
     except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
-            mail.MailError, H.HarnessError, G.GuardError, *T.BAD_FILE) as exc:
+            mail.MailError, H.HarnessError, G.GuardError, hidden.HiddenError, limits.LimitsError, *T.BAD_FILE) as exc:
         if isinstance(exc, BrokenPipeError):     # `loom pattern | head`: nobody reads any more
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
             return 1

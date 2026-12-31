@@ -1,12 +1,16 @@
 # Two copies that both changed rejoin one way, Ticket by Ticket
 
-**Status:** accepted (decided in a grilling session on 2026-12-22), built in v0.28, on a record per repo (ADR-0035). Not yet tried on two real computers. Details are in `docs/proposals/rejoin.md`. This extends ADR-0031 (moving work in progress), which leaves this case out. ADR-0047 amends it for v0.33: copies can be joined at every switch, not once per Move.
+**Status:** accepted (decided in a grilling session on 2026-12-22), built in v0.28, on a record per repo (ADR-0035). Tried between three real computers in v0.33, as part of a switch. Details are in `docs/proposals/rejoin.md`. This extends ADR-0031 (moving work in progress), which leaves this case out. ADR-0047 amends it for v0.33: copies can be joined at every switch, not once per Move.
 
 A Move locks the old copy so that only one accepts work. The user can unlock it, and then both copies may change: different Tickets finished, the same Ticket finished twice, two Ticket 07s, two versions of a plan. ADR-0031 can only set one copy aside.
 
 git alone doesn't solve it. In a trial on two small copies, merging whole branches conflicted as soon as both had changed one Ticket, and the event log conflicted every time. But `loom bind` adds each finished Ticket to its Feature branch as one merge commit, and replaying just the wanted Ticket's commit worked cleanly.
 
 **So the user picks a Kept copy, and loom brings the Incoming copy's work into it Ticket by Ticket. It builds and tests the result beside the Kept copy, and swaps it in only when it is ready.**
+
+## Since v0.33
+
+ADR-0047 changed three things here. A Move no longer leaves a Locked copy that the user can unlock: it leaves a **Test copy**, and there is always one Live copy. The same joining now also runs inside a switch (`loom spool --live`) and to bring in what was done in a Test copy (`--bring`), so it can be done as often as needed: each one leaves a new Split record. And where this text says "Locked copy" below, read "Test copy".
 
 ## Decisions
 
