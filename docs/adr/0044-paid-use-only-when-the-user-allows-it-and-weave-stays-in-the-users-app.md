@@ -22,6 +22,8 @@ A stray API key, or credits switched on in an account, can turn subscription wor
 
 - **Paid use in a run is for Claude Code on the main computer only.** It is the one Harness whose Sessions report their cost and take a limit of their own. Each paid Session gets an equal share of what is left, at least $0.50.
 - **T3 Code can't give Codex a second folder.** Codex keeps a worktree's own Git folder read-only unless it is named, so its builds run in the background beside T3 Code. Its reviews commit nothing and show there.
+- **The subscription goes first where weave opens the Session's terminal, and in a run.** Elsewhere Claude Code itself takes a key before the subscription, and nothing below it can change that once paid use is allowed.
+- **An agent you talk to may allow paid use on your word.** A worker is refused by its folder and its environment. One that leaves its folder on purpose could get round that; only a terminal check would stop it, and that would take away asking the agent.
 - **Antigravity's Auto is a sandbox,** not a judge of each command as Claude Code's is. It is the nearest it has, and it held in the tests.
 - **A thread in T3 Code can't be ended from outside.** When one runs over its time, its Ticket is Parked and says so.
 

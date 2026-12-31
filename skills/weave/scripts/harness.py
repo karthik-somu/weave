@@ -371,12 +371,12 @@ def inside_host(environ: dict | None = None) -> str | None:
     return None
 
 
-def host_running(name: str) -> bool:
+def host_running(name: str, wait: float = PROBE_TIMEOUT) -> bool:
     exe = host_bin(name)
     if not exe:
         return False
     try:
-        r = subprocess.run([exe, *HOSTS[name]["probe"]], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
+        r = subprocess.run([exe, *HOSTS[name]["probe"]], capture_output=True, **T.TEXT, timeout=wait)
     except (OSError, subprocess.TimeoutExpired):
         return False
     if r.returncode == 0:

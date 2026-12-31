@@ -10,7 +10,7 @@ For a Hub whose repos each keep their own record (`loom pattern` prints `repos (
 
 ## Work that spans repos: a Hub task
 
-1. In each repo, plan an ordinary Feature for that repo's part.
+1. In each repo, plan an ordinary Feature, or a Change to one that is there, for that repo's part.
 2. In the Hub, tie them together, with the order: `loom braid <task> --title "…" --part api=login --part web=login-form --after web=api`. One part per repo. `--check "<command>"` adds a check the Hub runs before the task can close.
 3. A part that waits can't be started from the Hub or from its repo, also with `--force`, until each part before it is **merged into its repo's base branch**. Squashed and rebased merges count. If a pull request was merged on the remote, run `git fetch` in that repo. If loom still can't see a merge the user confirms, run `loom braid <task> --merged <repo>`; it covers what is integrated at that moment, so ask again after more Tickets there.
 4. `loom braid <task>` shows every part, read from its repo at that moment.

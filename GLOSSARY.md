@@ -145,7 +145,7 @@ A repo's `.orchestrator/`: its Tickets, history, Weave map and settings.
 _Avoid_: state folder, database
 
 **Hub task**:
-A piece of work that spans repos, kept in the Hub: one part per repo, each an ordinary Feature there, and which part waits for which. A part is finished once it is merged into its repo's base branch. The user closes the task.
+A piece of work that spans repos, kept in the Hub: one part per repo, each a Feature or a Change to one there, and which part waits for which. A part is finished once it is merged into its repo's base branch. The user closes the task.
 _Avoid_: epic, cross-repo Feature, parent Ticket
 
 **Seat**:
