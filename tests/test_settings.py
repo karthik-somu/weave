@@ -15,6 +15,7 @@ from unittest import mock
 
 import quick
 from quick import RUN_LOOM
+from test_hubs import HubCase
 from test_loom import LOOM, L, LoomTestCase
 
 import settings as S  # noqa: E402  (test_loom put the scripts folder on sys.path)
@@ -56,6 +57,10 @@ class SettingsCase(LoomTestCase):
     def cfg(self) -> Path:
         return self.repo / ".orchestrator" / "config.toml"
 
+    def files(self) -> dict:
+        roots = (self.repo / ".orchestrator", self.base / "a home" / ".weave", self.base / "a home" / ".claude")
+        return {str(p): p.read_bytes() for r in roots for p in r.rglob("*") if p.is_file() and p.suffix in (".toml", ".json") and p.name != "STATE.json"}
+
 
 class CatalogueTests(SettingsCase):
     def test_every_key_is_listed(self):
@@ -90,22 +95,18 @@ class CatalogueTests(SettingsCase):
 
 
 class TopicTests(SettingsCase):
-    def snapshot(self) -> dict:
-        roots = (self.repo / ".orchestrator", self.base / "a home" / ".weave", self.base / "a home" / ".claude")
-        return {str(p): p.read_bytes() for r in roots for p in r.rglob("*") if p.is_file() and p.suffix in (".toml", ".json") and p.name != "STATE.json"}
-
     def test_topic_or_command(self):
         quick.fake_bin(quick.bin_of(self.env), "claude")
         (self.repo / ".env").write_text("TOKEN=made-up-value\n")
         (self.repo / ".gitignore").write_text(".env\n")
-        before = self.snapshot()
+        before = self.files()
         for topic in S.TOPICS:
             with self.subTest(topic):
                 r = self.person("settings", topic)
                 self.assertEqual((r.returncode, r.stderr), (0, ""), r.stdout)
                 for key, s in S.BY_KEY.items():
                     (self.assertIn if s.topic == topic else self.assertNotIn)(f"\n  {key} = ", "\n" + r.stdout)
-        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.files(), before)
         self.assertIn("lock: off", self.person("settings", "spending").stdout)                      # what `loom guard` alone showed
         self.assertIn("Sessions at once", self.person("settings", "limits").stdout)
         self.assertIn("home:", self.person("settings", "apps").stdout)
@@ -132,10 +133,6 @@ class TopicTests(SettingsCase):
 
 
 class ChangeTests(SettingsCase):
-    def files(self) -> dict:
-        roots = (self.repo / ".orchestrator", self.base / "a home" / ".weave", self.base / "a home" / ".claude")
-        return {str(p): p.read_bytes() for r in roots for p in r.rglob("*") if p.is_file() and p.suffix in (".toml", ".json") and p.name != "STATE.json"}
-
     def changed(self, before: str) -> tuple[list[str], list[str]]:
         d = list(difflib.ndiff(before.split("\n"), self.cfg.read_text().split("\n")))
         return [x[2:] for x in d if x.startswith("- ")], [x[2:] for x in d if x.startswith("+ ")]
@@ -152,7 +149,7 @@ class ChangeTests(SettingsCase):
                 ("queue.prefer.code", "codex,claude-code", None, 'code = ["codex", "claude-code"]')):
             with self.subTest(key):
                 before = self.cfg.read_text()
-                r = self.person("settings", key, value)
+                r = self.person("settings", key, value, *["--yes"] * key.startswith("queue."))
                 self.assertEqual(r.returncode, 0, r.stderr)
                 removed, added = self.changed(before)
                 self.assertEqual(removed, [gone] if gone else [])
@@ -175,6 +172,7 @@ class ChangeTests(SettingsCase):
                 ("run.hosts", "t3,emacs", "t3, orca, herdr, hermes"), ("run.home", "nobody", "claude-code"), ("run.room", "XL=1", "XS=12000"),
                 ("queue.reserve", "200", "0 to 100"), ("sessions", "-1", "auto"), ("lock", "perhaps", "on or off"),
                 ("base_merge", "1", "on or off"), ("unravel.ai_patterns", "(", "regular expressions"), ("copies.default", "both", "test or move"),
+                ("queue.prefer.code", "nonsense", "claude-code"), ("run.prefer", "claude-code,nonsense", "codex"), ("git.base", " ", "name of a branch"),
                 ("secrets.names", "X", "weave settings secrets on")):
             with self.subTest(key=key, value=value):
                 r = self.person("settings", key, value)
@@ -201,6 +199,26 @@ class ChangeTests(SettingsCase):
                 new, was = self.person("settings", *typed_, **agent), self.person(*old, **agent)
                 self.assertEqual((new.returncode, was.returncode), (2, 2), new.stdout + new.stderr)
                 self.assertEqual(new.stderr, was.stderr)
+        self.assertEqual(self.files(), before)
+
+    def test_queue_and_gates_stay_the_users(self):
+        """Rules of an autorun and the approvals, with no run active: an agent that nobody watches, and a worker's folder."""
+        worker = self.repo / "a worker"
+        (worker / ".weave").mkdir(parents=True)
+        (worker / ".weave" / "worker").write_text("")
+        before = self.files()
+        old = ["treadle", "--rule", "reserve=5", "--yes"]
+        for name, cwd, env in (("unattended", self.repo, {"WEAVE_UNATTENDED": "1"}), ("worker's folder", worker, {})):
+            for typed_ in (["queue.reserve", "5", "--yes"], ["gates.plan_approval", "off"]):
+                with self.subTest(name, key=typed_[0]):
+                    new = self.run_("settings", *typed_, cwd=cwd, **env)
+                    was = self.run_(*old, cwd=cwd, **env)
+                    self.assertEqual((new.returncode, was.returncode), (2, 2), new.stdout + new.stderr)
+                    self.assertEqual(new.stderr.splitlines()[-1], was.stderr.splitlines()[-1])
+        self.assertEqual(self.files(), before)
+        shown = self.person("settings", "queue.reserve", "5")             # as before: nothing without --yes
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("weave settings queue.reserve 5 --yes", shown.stdout)
         self.assertEqual(self.files(), before)
 
     def test_no_secret_values(self):
@@ -230,6 +248,19 @@ class ChangeTests(SettingsCase):
 
     def test_no_name_means_two_things(self):
         self.assertEqual(set(S.BY_KEY) & {*S.TOPICS, "advanced", "offline"}, set())
+
+
+class GroupTests(HubCase):
+    def test_a_shared_limit_is_changed_in_the_groups_file(self):
+        mine = self.infra / ".orchestrator" / "config.toml"
+        before = mine.read_bytes()
+        for key, value in (("run.concurrency", "5"), ("machine.main.cap", "2")):
+            with self.subTest(key):
+                r = subprocess.run([sys.executable, str(RUN_LOOM), "settings", key, value], cwd=self.infra, env=self.env, capture_output=True,
+                                   encoding="utf-8", stdin=subprocess.DEVNULL)
+                self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((self.cfg(self.hub)["run"]["concurrency"], self.cfg(self.hub)["machine"]["main"]["cap"]), (5, 2))
+        self.assertEqual(mine.read_bytes(), before)
 
 
 if __name__ == "__main__":

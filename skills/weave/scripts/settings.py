@@ -97,9 +97,10 @@ def _paid(harness: str) -> Spec:
 
 
 def _prefer(kind: str) -> Spec:
-    return Spec(f"queue.prefer.{kind}", "apps", [], ("list", None), f"Which agent an autorun gives {kind} work to first.")
+    return Spec(f"queue.prefer.{kind}", "apps", [], "agents", f"Which agent an autorun gives {kind} work to first.")
 
 
+SHARED = ("run.concurrency", "machine.main.cap")      # limits that a group of repos has in its own file only (hubs.py)
 TOKENS = ("choice", ("low", "high"))
 LENS = ("choice", ("on", "off"))
 PASS = ("choice", ("offer", "run"))
@@ -151,7 +152,7 @@ SETTINGS = [
     # repos
     Spec("repos.names", "repos", [], None, "The repos in this group of repos.", COMMON,
          lambda api, loom: [r.name for r in loom.repos()[1:]] if loom and loom.ws else [], how="weave settings repos add NAME=FOLDER"),
-    Spec("git.base", "repos", "main", "str", "The branch that finished work goes into.", COMMON),
+    Spec("git.base", "repos", "main", "branch", "The branch that finished work goes into.", COMMON),
     Spec("git.worktree_dir", "repos", "", "str", "Where weave makes the separate folders it builds Tickets in."),
     Spec("worktree.setup", "repos", True, "bool", "Whether a new work folder is set up the way the repo says."),
     Spec("tasks.in_git", "repos", False, "bool", "Whether git may have the tasks that you and agents add.", ADVANCED,
@@ -181,7 +182,7 @@ SETTINGS = [
     Spec("proof.propose", "detail", "offer", ("choice", ("offer", "size-m")), "Whether proofs are listed with their cost or proposed for every medium Ticket."),
     # apps: which agent and app
     Spec("run.home", "apps", "auto", "agent", "The agent that runs weave, where auto takes the one you opened."),
-    Spec("run.prefer", "apps", [], ("list", None), "Which agent goes first when two fit a Ticket equally well."),
+    Spec("run.prefer", "apps", [], "agents", "Which agent goes first when two fit a Ticket equally well."),
     Spec("run.hosts", "apps", ["t3", "orca", "herdr", "hermes"], ("list", ("t3", "orca", "herdr", "hermes")), "The apps that weave may open Sessions in."),
     Spec("run.tier", "apps", "auto", ("choice", ("auto", "native", "sequential", "manual")), "How the agent you use starts the others."),
     Spec("run.room", "apps", {}, "room", "The tokens of free room that a Ticket of each size needs."),
@@ -252,21 +253,32 @@ def _default(api, loom, s: Spec):
     return s.default
 
 
+def _home(loom, key: str):
+    """The record whose config.toml this key belongs to: the group's for the autorun's rules and the shared limits."""
+    return loom.top if key.startswith("queue.") or key in SHARED else loom
+
+
 def _value(api, loom, s: Spec):
     if s.read:
         return s.read(api, loom)
-    cfg = {} if not loom else loom.top.cfg if s.key.startswith("queue.") else loom.cfg
+    cfg = _home(loom, s.key).cfg if loom else {}
     got = _at(cfg, s.key)
     return _default(api, loom, s) if got is None else got
 
 
 def _how(s: Spec) -> str:
+    if s.key.startswith("queue."):
+        return f"{_plain(s)} --yes"
+    return _plain(s)
+
+
+def _plain(s: Spec) -> str:
     if s.how:
         return s.how
     kind = s.kind
     takes = ("on|off" if kind == "bool" else "|".join(kind[1]) if isinstance(kind, tuple) and kind[0] == "choice"
              else "NUMBER" if isinstance(kind, tuple) and kind[0] == "int" or kind in ("number", "reserve")
-             else "A,B" if isinstance(kind, tuple) else "VALUE")
+             else "A,B" if isinstance(kind, tuple) or kind == "agents" else "VALUE")
     return f"weave settings {s.key} {takes}"
 
 
@@ -355,6 +367,8 @@ def _checked(api, loom, s: Spec, value: str):
         return True if low in ON else False if low in OFF else no("on or off")
     if kind == "str":
         return value
+    if kind == "branch":
+        return value.strip() or no("the name of a branch")
     if kind == "sessions":
         return "auto" if low == "auto" else int(low) if low.isdigit() and int(low) >= 1 else no("a whole number (1 or more) or auto")
     if kind in ("number", "reserve"):
@@ -362,9 +376,14 @@ def _checked(api, loom, s: Spec, value: str):
             return U.check(s.key.partition(".")[2], value)
         except ValueError:
             no("a number from 0 to 100" if kind == "reserve" else "a number, 0 or more")
-    if kind == "agent":
-        known = ["auto", *dict.fromkeys([*api.H.KNOWN, *(loom.profiles if loom else ())])]
-        return low if low in known else no(", ".join(known))
+    if kind in ("agent", "agents"):
+        known = list(dict.fromkeys([*api.H.KNOWN, *(loom.profiles if loom else ())]))
+        if kind == "agent":
+            return low if low in ("auto", *known) else no(", ".join(["auto", *known]))
+        got = _array(value) if value.lstrip().startswith("[") else _words(value)
+        if got is None or any(api.H.canon(x) not in known for x in got):
+            no(f"a list of {', '.join(known)}")
+        return got
     if kind == "room":
         pairs = [x.partition("=") for x in _words(value)]
         if not pairs or not all(k.strip().upper() in ("XS", "S", "M") and v.strip().isdigit() for k, _, v in pairs):
@@ -452,8 +471,11 @@ def edited(api, text: str, key: str, value) -> str:
 
 
 def _may_write(api, loom) -> None:
-    """loom's checks for a command that changes a project's record, which don't run by themselves for a module (names.py)."""
+    """loom's checks for a command that changes a project's record, which don't run by themselves for a module (names.py).
+    The approvals and limits are in that file, so an agent that nobody watches, or in a worker's folder, is refused (guard.py)."""
     loom.require_role("orchestrator")
+    if why := G.refuse_here():
+        raise api.LoomError(why)
     a = api.build_parser().parse_args(["treadle", "--rule", "builds=1"])      # the old command that writes config.toml
     api.spool.refuse_in_test_copy(loom.top, a)
     api.lend.refuse(loom, a)
@@ -510,10 +532,17 @@ def change(key: str, value: str, loom=None, more: tuple = ()) -> None:
         if got:
             return _call(api, ["settings", "apps", "orca", "--allow"])
         _write(api, loom, "host.orca.allowed", got)
-    elif key.startswith("queue.") and U.active(loom.top):      # the run that goes on takes it from its record
-        return _call(api, ["autorun", "rule", f"{key[6:]}={','.join(got) if isinstance(got, list) else got}", *more])
+    elif key.startswith("queue."):
+        typed_ = ",".join(got) if isinstance(got, list) else str(got)
+        if U.active(loom.top):                                  # the run that goes on takes it from its record
+            return _call(api, ["autorun", "rule", f"{key[6:]}={typed_}", *more])
+        if "--yes" not in more:                                 # as `weave autorun rule`, which only shows it then
+            print(_clean(loom, f"{key}: {_shown(_value(api, loom, s))} → {_shown(got)}\nNothing has changed. On the user's yes: "
+                               f"weave settings {key} {api.system.quote(typed_)} --yes"))
+            return
+        _write(api, _home(loom, key), key, got)
     else:
-        _write(api, loom.top if key.startswith("queue.") else loom, key, got)
+        _write(api, _home(loom, key), key, got)
     print(_clean(loom, f"{key} = {_shown(got)}"))
 
 
