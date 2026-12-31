@@ -63,6 +63,7 @@ generated: weave
 | 0052-what-weave-made-for-a-test-is-listed-before-it.md | What weave made for a test is listed before it is made, and only the list decides what goes | human | proposed |
 | 0053-weave-settings-changes-a-guarded-switch-only-through-its-own.md | `weave settings` changes a guarded switch only through its own command | human | proposed |
 | 0054-weave-settings-changes-a-guarded-switch-behind-the-same-guard.md | `weave settings` changes a guarded switch behind the same guard as before | human | proposed |
+| 0055-a-telegram-message-carries-the-ticket-s-title-as-approved.md | A Telegram message carries the Ticket's title as approved, and no other project text | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -121,3 +122,4 @@ generated: weave
 - ADR-0052 What weave made for a test is listed before it is made, and only the list decides what goes (proposed)
 - ADR-0053 `weave settings` changes a guarded switch only through its own command (proposed)
 - ADR-0054 `weave settings` changes a guarded switch behind the same guard as before (proposed)
+- ADR-0055 A Telegram message carries the Ticket's title as approved, and no other project text (proposed)

@@ -12,6 +12,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0052 What weave made for a test is listed before it is made, and only the list decides what goes · proposed
 - ADR-0053 `weave settings` changes a guarded switch only through its own command · proposed
 - ADR-0054 `weave settings` changes a guarded switch behind the same guard as before · proposed · replaces ADR-0053
+- ADR-0055 A Telegram message carries the Ticket's title as approved, and no other project text · proposed
 
 ## 2026-12-31
 
