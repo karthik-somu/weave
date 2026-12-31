@@ -5,6 +5,7 @@
 #   from a clone:   powershell -ExecutionPolicy Bypass -File install.ps1 [--only unravel] [SKILLS-FOLDER...]
 #                   links the skills to the clone, to work on weave itself
 #   --from FILE     a release that is already here, as the first option
+# Either way it adds the commands weave and loom, in ~\.local\bin.
 # It says what is missing, such as Python or Git, and installs neither. The rest is skills/weave/scripts/install.py.
 & {
   $rest = @($args)

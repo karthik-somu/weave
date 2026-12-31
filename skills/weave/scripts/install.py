@@ -4,7 +4,8 @@
     python install.py [--clone] [--only SKILL] [SKILLS-FOLDER...]      what install.sh and install.ps1 run
 
 A release for one system unpacks to a folder with `skills/` in it. Its one copy goes to `~/.weave/app`, and each Harness's
-skills folder gets a link to every skill there (a junction on Windows, which needs no special right). `--clone` links to
+skills folder gets a link to every skill there (a junction on Windows, which needs no special right). Two small programs,
+`weave` and `loom`, go in ~/.local/bin and start the copy's loom.py (v0.34). `--clone` links to
 the checkout this file is in and copies nothing: for working on weave itself. It asks nothing, installs nothing else and
 never looks for a newer version by itself. `loom update` and `loom uninstall` are at the end."""
 from __future__ import annotations
@@ -205,7 +206,7 @@ def leads(p: Path) -> Path | None:
 
 def others(name: str) -> list[Path]:
     """Every program on PATH that goes by `name` and isn't weave's."""
-    ends = ["", ".ps1", *os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")] if system.WINDOWS else [""]
+    ends = [*os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";"), ".ps1", ""] if system.WINDOWS else [""]
     found = (Path(d) / f"{name}{e}" for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d) for e in ends)
     return [p for p in found if p.is_file() and os.access(p, os.X_OK) and leads(p) is None]
 
@@ -215,7 +216,8 @@ def programs_into_copy() -> list[Path]:
     return [p for name in PROGRAMS for p in program_files(name) if (to := leads(p)) and (system.inside(to, app()) or not to.exists())]
 
 
-def place_programs(top: Path) -> list[str]:
+def place_programs(top: Path, again: bool = False) -> list[str]:
+    """`again`: an update, which takes over no program that starts a clone by now."""
     to, said, made = top / "skills" / "weave" / "scripts" / "loom.py", [], []
     for name in PROGRAMS:
         files = program_files(name)
@@ -229,6 +231,9 @@ def place_programs(top: Path) -> list[str]:
             continue
         if theirs:
             said.append(f"{theirs[0]} stays: weave didn't make it, so there is no `{name}` command")
+            continue
+        if again and (clone := next((t for p in files if (t := leads(p)) and t.exists() and not system.inside(t, app())), None)):
+            said.append(f"skipped {files[0]}: it starts {clone}")
             continue
         for p in files:
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -274,7 +279,7 @@ def users_path(add: Path | None = None) -> str:
     """Windows only: the user's own PATH, with `add` put at its end."""
     import ctypes
     import winreg
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as k:
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | (winreg.KEY_SET_VALUE if add else 0)) as k:
         try:
             old, kind = winreg.QueryValueEx(k, "Path")
         except FileNotFoundError:
@@ -403,7 +408,7 @@ def install(source: Path, only: list[str], dests: list[Path], again: bool = Fals
     swap(new)
     said = place_links(app(), links, again)
     said += [f"removed {p}" for p in take_links(links, links)]
-    said += place_programs(app())
+    said += place_programs(app(), again)
     before = f" (was {was['version']})" if was.get("version") not in (None, version(app())) else ""
     said.insert(0, f"weave {version(app())}{before} for {'Linux (WSL)' if system.is_wsl() else system.TITLE}, {size(app())}, in {app()}")
     said += [f"The skills no longer link to {c}. Delete that folder yourself if you don't work on weave there" for c in clones]
@@ -521,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
             if wrong := [s for s in a.only if not (here() / "skills" / s).is_dir()]:
                 raise InstallError(f"no skill '{wrong[0]}' in {here() / 'skills'}")
             said = [f"weave {version(here())} for {system.TITLE}, linked to {here()}",
-                    *place_links(here(), {str(d): a.only or list(SKILLS) for d in dests or default_dests()})]
+                    *place_links(here(), {str(d): a.only or list(SKILLS) for d in dests or default_dests()}), *place_programs(here())]
         else:
             said = install(here(), a.only, dests, a.again)
     except (InstallError, *T.BAD_FILE) as exc:

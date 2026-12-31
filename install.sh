@@ -4,6 +4,7 @@
 #   from a release: curl -fsSL https://github.com/karthik-somu/weave/releases/latest/download/install.sh | bash
 #                   downloads only this system's files and keeps one copy, in ~/.weave/app. Options go after `bash -s --`:
 #                   --only unravel, SKILLS-FOLDER..., --from FILE (a release that is already here)
+# Either way it adds the commands `weave` and `loom`, in ~/.local/bin.
 # It says what is missing, such as Python, and installs nothing else. The rest is skills/weave/scripts/install.py.
 set -euo pipefail
 

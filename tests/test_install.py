@@ -386,8 +386,7 @@ class ProgramTests(InstallCase):
             self.assertEqual(self.typed(name, "help"), want, name)
             self.typed(name, "nothing-like-this", code=2)
         for name in ("weave", "loom"):                              # an update replaces both
-            text = self.program(name).read_text()
-            self.program(name).write_text(text + "exit 9\n" if system.WINDOWS else text.replace("loom.py", "old.py"))
+            self.program(name).write_bytes(self.program(name).read_bytes().replace(b"loom.py", b"gone.py"))
         self.loom("update", "--from", self.version("99.1"))
         for name in ("weave", "loom"):
             self.assertIn("weave help", self.typed(name, "help"), name)
@@ -477,6 +476,23 @@ class ProgramTests(InstallCase):
         out = self.install()
         self.assertIn("To update:  weave update\nTo remove:  weave update --remove", out)
         self.assertNotIn("isn't on your PATH", out)
+
+    def test_clone_points_at_the_clone(self):
+        clone = self.top / "my clone"
+        shutil.copytree(REPO / "skills", clone / "skills", ignore=shutil.ignore_patterns("__pycache__"))
+        for n in ("install.sh", "install.ps1"):
+            shutil.copy(REPO / n, clone / n)
+        self.stub(clone, "print('from the clone')\n")
+        self.starter(folder=clone)
+        for name in ("weave", "loom"):
+            self.assertEqual(self.typed(name), "from the clone\n", name)
+        self.install()                                          # a release takes them over from the clone
+        self.assertIn("weave help", self.typed("weave", "help"))
+        self.starter(folder=clone)
+        self.loom("update", "--from", self.version("99.1"))     # an update leaves what leads to a clone
+        self.assertEqual(self.typed("weave"), "from the clone\n")
+        self.loom("uninstall", "--go")
+        self.assertEqual(self.typed("weave"), "from the clone\n")
 
     def test_arguments_pass_through(self):
         self.install()
