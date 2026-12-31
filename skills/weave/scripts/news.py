@@ -353,7 +353,7 @@ def decide(
             sent_set.add(item["id"])
             continue
         was_quiet = bool(pending_map.get(item["id"], {}).get("from_quiet"))
-        item["from_quiet"] = was_quiet
+        item["from_quiet"] = was_quiet or in_quiet(item["at"], quiet=quiet, tz=tz)
         pending_map[item["id"]] = item
 
     # Drop any pending items that have now been settled.

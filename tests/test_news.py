@@ -269,6 +269,29 @@ class NewsTests(unittest.TestCase):
         msgs, _ = news.decide(off_ev, now="2026-06-10T21:05:00Z", quiet="off", tz=tz)
         self.assertEqual(len(msgs), 1)
 
+        # No call during quiet hours (computer asleep): three quiet-hours events 10+ min apart
+        # first seen at 07:00 local still come as ONE message.
+        asleep_events = [
+            {"id": "as1", "kind": "needs_you", "project": "shop", "title": "First overnight", "at": "2026-06-10T21:00:00Z"},   # 23:00 CEST
+            {"id": "as2", "kind": "stopped", "project": "shop", "title": "Second overnight", "at": "2026-06-10T21:10:00Z"},    # 23:10 CEST
+            {"id": "as3", "kind": "finished", "project": "shop", "title": "Third overnight", "at": "2026-06-11T02:00:00Z"},    # 04:00 CEST
+        ]
+        msgs, _ = news.decide(asleep_events, now="2026-06-11T05:00:00Z", tz=tz)  # 07:00 CEST
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("First overnight", msgs[0])
+        self.assertIn("Second overnight", msgs[0])
+        self.assertIn("Third overnight", msgs[0])
+
+        # Pending item from quiet hours + a new quiet-hours item first seen at 07:00 -> ONE message.
+        mix1 = {"id": "mx1", "kind": "needs_you", "project": "shop", "title": "Seen at night", "at": "2026-06-10T21:00:00Z"}
+        mix2 = {"id": "mx2", "kind": "finished", "project": "shop", "title": "Seen at morning", "at": "2026-06-11T00:30:00Z"}
+        msgs, mx_state = news.decide([mix1], now="2026-06-10T21:05:00Z", tz=tz)
+        self.assertEqual(msgs, [])
+        msgs, _ = news.decide([mix1, mix2], now="2026-06-11T05:00:00Z", state=mx_state, tz=tz)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("Seen at night", msgs[0])
+        self.assertIn("Seen at morning", msgs[0])
+
     def test_question_has_its_number(self):
         # Explicit number on the question event
         ev_explicit = [
