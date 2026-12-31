@@ -366,5 +366,8 @@ def finished(loom, done: dict) -> None:
     others = [c["name"] for c in turn["copies"][:-1]]
     if others:
         say(f"Not joined, since only these two were: {names(others)}. `loom spool --copies` in the new Live copy lists them")
+    if helpers := [m.name for m in loom.machines.values() if m.helper]:
+        say(f"Helpers are paired with one computer. To use {names(helpers)} from the new Live copy: `loom frame NAME --pair` there. If nothing here uses them any more, "
+            f"the project's old clone on them can go: ~/.weave/clones/{loom.repo_label(None)}")
     say(("This is the computer you mainly use, and the Live copy isn't on it now. " if W.mine().get("main") == "yes" and done["tops"] else "")
         + "Keep the Live copy on the computer you mainly use, so that it is never out of reach. To go on: open it in your coding app and type /weave-run")

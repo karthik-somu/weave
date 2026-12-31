@@ -1070,6 +1070,8 @@ def plan_far(loom, a, api) -> None:
     here = Here(loom)
     here.look()
     stops, lines = here.stops(), here_lines(loom, here, api)
+    if chosen := switch.mine().get("default"):
+        say(f"the user's default on this computer: {'a Test copy (`--test`), and the work stays here' if chosen == 'test' else 'a Move, and the work goes on there'}")
     say(f"Plan for moving {loom.root.name} to {target} (nothing has changed on either computer):")
     for x in lines:
         say(f"  {x}")
