@@ -1,7 +1,7 @@
 """helper: weave on a computer that works for the user's main computer (v0.31, ADR-0043). Standard library only.
 
 No model runs here. That computer's own timer starts `loom heddle --step` every minute; one step reads the signed jobs,
-brings its one Session a step further, and sends back what it found. It chooses no Ticket, merges none into a Feature
+brings its Sessions a step further (up to this computer's limit at once), and sends back what it found. It chooses no Ticket, merges none into a Feature
 branch, and runs a command only when the user approved it: for the project, or in the approved Ticket.
 
   ~/.weave/helper/pair.json      the pairing: its code, where the mail is, which app starts the Sessions, on or off
@@ -234,13 +234,26 @@ class Step:
                     self.failed(j, str(exc))
                 self.forget(j)
         mine = [j for j in self.jobs() if j["kind"] == "session"]
-        now = next((j for j in mine if j["phase"] != "got"), None) or next(iter(mine), None)       # one at a time
-        if now:
+        for j in [x for x in mine if x["phase"] != "got"]:
+            self.on()
             try:
-                self.advance(now)
+                self.advance(j)
             except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, OSError, subprocess.SubprocessError) as exc:
-                self.failed(now, str(exc))
-                self.forget(now)
+                self.failed(j, str(exc))
+                self.forget(j)
+        cap = limits.sessions()
+        for j in [x for x in self.jobs() if x["kind"] == "session" and x["phase"] == "got"]:
+            active = [x for x in self.jobs() if x["kind"] == "session" and x["phase"] != "got"]
+            if len(active) >= cap:
+                break
+            if any(a["project"] == j["project"] and a.get("worktree") == j.get("worktree") for a in active):
+                continue
+            self.on()
+            try:
+                self.advance(j)
+            except (HelperError, MA.MachineError, mail.MailError, H.HarnessError, OSError, subprocess.SubprocessError) as exc:
+                self.failed(j, str(exc))
+                self.forget(j)
 
     def failed(self, j: dict, why: str) -> None:
         self.say(f"{j['kind']} {j.get('ticket', '')}: {why}")
@@ -704,7 +717,8 @@ class Step:
         jobs = [j for j in self.jobs() if j["kind"] == "session"]
         return {"name": self.p["name"], "version": self.api.LOOM_VERSION, "os": system.NAME if system.WINDOWS else "", "system": system.TITLE,
                 "off": bool(self.p.get("off")), "app": self.p.get("app", ""), "busy": self.busy, "tools": self.p.get("tools") or {},
-                "apps": self.p.get("open") or [], "guards": G.summary(list(self.p.get("tools") or {})), "refused": mail.load(top() / "refused.json"), "left": mail.load(top() / "left.json"),
+                "apps": self.p.get("open") or [], "guards": G.summary(list(self.p.get("tools") or {})), "sessions": limits.sessions(),
+                "refused": mail.load(top() / "refused.json"), "left": mail.load(top() / "left.json"),
                 "jobs": {j["id"]: {"phase": j["phase"], "state": j.get("state", ""), "detail": j.get("wait") or j.get("detail", ""), "route": j.get("route", ""),
                                    "fixing": bool(j.get("fixing")), "note": self.clean_text(j, self.note(j)) if j["phase"] != "got" else ""} for j in jobs},
                 "projects": {n: {"ready": d.get("ready"), "why": d.get("why", ""), "asked": d.get("asked", ""), "has": has(clone_of(n))} for n, d in self.projects.items()}}

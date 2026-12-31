@@ -993,6 +993,8 @@ class Loom:
                 if m.name not in self._posts:
                     self._posts[m.name] = outpost.Outpost(self, m)
                 m.post = self._posts[m.name]
+                far = m.post.sessions()
+                m.cap = min(m.cap, far) if m.cap_set else far
         if self.queue is None:
             return ms
         # an Unattended run works on this computer, and on others only through a Helper (ADR-0043)
