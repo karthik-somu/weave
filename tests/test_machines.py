@@ -413,7 +413,10 @@ class DispatchTests(Case):
         self.loom("thread", "auth", "--approve")
         self.loom("shuttle", "auth/01")
         self.assertEqual((self.rwt("auth/01") / "out.txt").read_text(), "proj-auth-01 5432\n")
-        self.assertEqual(self.terms()["mini/t1"]["argv"][:3], ["env", "COMPOSE_PROJECT_NAME=proj-auth-01", "WEAVE_PORT_5432=5432"])
+        argv = self.terms()["mini/t1"]["argv"]
+        self.assertEqual(argv[:3], ["env", "-u", "ANTHROPIC_API_KEY"])     # nothing there may bill a key (v0.32)
+        i = argv.index("COMPOSE_PROJECT_NAME=proj-auth-01")
+        self.assertEqual(argv[i + 1], "WEAVE_PORT_5432=5432")
         slots = json.loads((self.repo / ".orchestrator/runtime.json").read_text())
         self.assertEqual(slots["machines"]["mini"]["slots"], {"proj-auth-01": 0})
 
@@ -810,6 +813,12 @@ class SameAsV020Tests(LoomTestCase):
         self.maxDiff = None
         self.assertGreater(len(seen[0]), 200)
         moved = {"move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json"}   # ignored since v0.25
+        self.assertLessEqual(moved, set(seen[1]))
+        at = seen[1].index("## Task list")                      # the Task list, since v0.32
+        added = ["## Task list", "", "| Whose | What | Now | How |", "|---|---|---|---|", "| Agents | auth/02: Cookie | in progress | – |", ""]
+        self.assertEqual(seen[1][at:at + len(added)], added)
+        del seen[1][at:at + len(added)]
+        moved |= {"tasks · 0 for you, 0 shared, 1 for agents (loom creel)", "todo.lock", "merged.json", "todo/"}
         self.assertLessEqual(moved, set(seen[1]))
         self.assertEqual(seen[0], [x for x in seen[1] if x not in moved])
 

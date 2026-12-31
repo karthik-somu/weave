@@ -336,6 +336,17 @@ def timer_there(which: str = "queue") -> bool:
     return _job_file(which).exists()
 
 
+def timer_state(which: str = "queue") -> str:
+    """"running", "stopped" (its file is there, but the task is gone or disabled), "none", or "unknown" when Task Scheduler gave no answer."""
+    if not timer_there(which):
+        return "none"
+    if not shutil.which("schtasks"):
+        return "stopped"
+    if not (r := _schtasks("/Query", "/TN", f"weave-{which}", "/XML")):       # its other formats are in the language of Windows
+        return "unknown"
+    return "stopped" if r.returncode or re.search(r"<Enabled>\s*false\s*</Enabled>", r.stdout, re.I) else "running"
+
+
 XML = """<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>weave's {what}</Description></RegistrationInfo>

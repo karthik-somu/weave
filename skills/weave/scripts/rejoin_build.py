@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 import areas
+import changes
 import hubs
 import rejoin_diff as D
 import spool_far as F
@@ -298,7 +299,8 @@ class Build:
             return "weave/" + self.d.names[p].ticket(tid).replace("/", "-")
         nm = self.names_of(key)
         f = b.removeprefix("weave/")
-        return f"weave/{nm.features[f]}" if nm and b.startswith("weave/") and f in nm.features else b
+        f, dot, n = f.partition(".")           # weave/auth.2 is a later Change of auth (ADR-0045)
+        return f"weave/{nm.features[f]}{dot}{n}" if nm and b.startswith("weave/") and f in nm.features else b
 
     def t_branches(self, key: str) -> dict[str, tuple[str, str]]:
         self._tb = getattr(self, "_tb", {})
@@ -1057,15 +1059,20 @@ class Build:
             d["tickets"] = [nm.ticket(i) if isinstance(i, str) else i for i in d["tickets"]]
         if isinstance(d.get("features"), list):
             d["features"] = [nm.features.get(f, f) for f in d["features"]]
+        of = lambda k: changes.key(nm.features.get(changes.feature_of(k), changes.feature_of(k)), changes.number(k))  # noqa: E731  a Change (ADR-0045)
+        d.update({x: of(d[x]) for x in ("change", "under") if isinstance(d.get(x), str)})
+        d.update({x: [of(k) for k in d[x]] for x in ("changes", "joined") if isinstance(d.get(x), list)})
+        if isinstance(d.get("rests_on"), dict):
+            d["rests_on"] = {of(k): v for k, v in d["rests_on"].items()}
         if e.get("ev") in ("approve", "scope-noted") and isinstance(d.get("scope"), dict):
             d["scope"] = {nm.ticket(i): v for i, v in d["scope"].items()}
         return json.dumps(e, sort_keys=True)
 
     def plan_of(self, lm, feature: str, nm: Names | None = None, name: str = "", base: dict | None = None) -> str:
         """A Feature's plan as one text: its spec and its Tickets, without how far they are."""
-        spec = D.read(lm.orch / "features" / feature / "spec.md")
+        spec = D.read(changes.spec(lm, feature))
         rows = {}
-        for i, t in lm.tickets(feature).items():
+        for i, t in lm.in_change(feature).items():
             text = nm.ticket_text(t.text, (base or {}).get(i, ""), i) if nm else t.text
             rows[(nm.ticket(i) if nm else i).split("/")[1]] = D.signature(text)
         return json.dumps([nm.text(spec, "") if nm else spec, sorted(rows.items())])
@@ -1081,9 +1088,9 @@ class Build:
             back = {v: a for a, v in nm.features.items()}
             bad = []
             for f in sorted(lm.approved_features()):
-                now, there = self.plan_of(lm, f), back.get(f, f)
+                now, there = self.plan_of(lm, f), changes.key(back.get(changes.feature_of(f), changes.feature_of(f)), changes.number(f))
                 ok = (f in ka and self.plan_of(k, f) == now) or (there in ta and self.plan_of(t, there, nm, base=self.d.base_ids[p]) == now)
-                if not ok and lm.tickets(f):
+                if not ok and lm.in_change(f):
                     bad.append(f)
             out[p] = bad
         return out
@@ -1161,7 +1168,7 @@ class Build:
         if work and not self.g(key, "rev-parse", "--verify", "-q", f"refs/heads/{b}"):
             self.must(self.path(key), "update-ref", f"refs/heads/{b}", work)
         self.api.send_back(lm, t, f"This Ticket was finished in {'the other copy' if side == 't' else 'this copy'} of the project, and doesn't fit into the joined one: {why}\n\n"
-                                  f"Its work is on `{b}`. Bring it up to date with `{lm.feature_branch(t.feature)}`, then re-run Verify.")
+                                  f"Its work is on `{b}`. Bring it up to date with `{lm.feature_branch(t.change)}`, then re-run Verify.")
 
     def finish_records(self) -> None:
         """File Features that both sides finished together, and rebuild what is generated."""
@@ -1169,8 +1176,8 @@ class Build:
             if p not in self.d.names:
                 continue
             with lm.lock():
-                for f in lm.features():
-                    ts = list(lm.tickets(f).values())
+                for f in changes.groups(lm.tickets()):
+                    ts = list(lm.in_change(f).values())
                     if not ts or not all(t.state in DONE for t in ts) or lm.filed(f) or not areas.has_any(lm.root) or self.was_done(p, f):
                         continue
                     for repo in lm.feature_repos(ts):
@@ -1187,7 +1194,7 @@ class Build:
     def was_done(self, p: str, f: str) -> bool:
         """One side alone had finished this Feature, so its Tickets were filed there, or never will be."""
         back = {b: a for a, b in self.d.names[p].features.items()}
-        return any(ts and all(t.state in DONE for t in ts.values()) for ts in (self.k.records[p].tickets(f), self.t.records[p].tickets(back.get(f, f))))
+        return any(ts and all(t.state in DONE for t in ts.values()) for ts in (self.k.records[p].in_change(f), self.t.records[p].in_change(changes.key(back.get(changes.feature_of(f), changes.feature_of(f)), changes.number(f)))))
 
     def all(self) -> list[str]:
         """Everything after the questions. Returns the saved branches."""

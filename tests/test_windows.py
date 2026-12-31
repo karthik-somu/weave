@@ -404,7 +404,8 @@ class DispatchTests(Case):
         self.start()
         argv = self.terms()["pc/t1"]["argv"]
         self.assertEqual(argv[0], "C:/Program Files/Git/usr/bin/env.exe")
-        self.assertTrue(argv[1].startswith("COMPOSE_PROJECT_NAME="))
+        self.assertEqual(argv[1:3], ["-u", "ANTHROPIC_API_KEY"])          # nothing there may bill a key (v0.32)
+        self.assertTrue(any(x.startswith("COMPOSE_PROJECT_NAME=") for x in argv))
 
 
 class FrameTests(Case):

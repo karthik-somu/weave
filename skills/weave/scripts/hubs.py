@@ -312,7 +312,7 @@ def record_named(hub, repo: str):
 def finished(rec, feature: str) -> tuple[bool, str, dict]:
     """(done, words, counts) of a Feature, read from its own repo's record now. Done: every Ticket is integrated, and the
     Feature is merged into that repo's base branch."""
-    tix = rec.tickets(feature)
+    tix = rec.in_change(feature)         # a part names a Feature, for its first Change, or a later one: auth.2 (ADR-0045)
     n = {"tickets": sum(t.state != "CANCELLED" for t in tix.values()), "integrated": sum(t.state == "INTEGRATED" for t in tix.values())}
     if not n["tickets"]:
         return False, "not planned yet" if not tix else "every Ticket was cancelled", n
@@ -327,9 +327,9 @@ def finished(rec, feature: str) -> tuple[bool, str, dict]:
     last, said = "", False
     for e in rec.events()[0]:
         d = e.get("data") or {}
-        if e.get("ev") == "transition" and d.get("to") == "INTEGRATED" and str(e.get("ticket", "")).split("/")[0] == feature:
+        if e.get("ev") == "transition" and d.get("to") == "INTEGRATED" and e.get("ticket") in tix:
             last, said = d.get("commit") or last, False      # the user's word covers what was integrated when they gave it
-        elif e.get("ev") == "merged" and d.get("feature") == feature:
+        elif e.get("ev") == "merged" and d.get("feature") == feature or e.get("ev") == "change-merged" and d.get("change") == feature:
             said = True
     if said:
         return True, "merged (you said so)", n
@@ -347,7 +347,7 @@ def look(hub, t: Task) -> list[dict]:
         done, words, n = finished(rec, p.feature) if rec else (False, "this repo or its record isn't here", {"tickets": 0, "integrated": 0})
         seen[p.repo] = done
         out.append({"repo": p.repo, "feature": p.feature, "after": p.after, "done": done, "words": words, **n,
-                    "path": f"{folder_of(hub, p.repo)}.orchestrator/features/{p.feature}"})
+                    "path": f"{folder_of(hub, p.repo)}.orchestrator/features/{p.feature.partition('.')[0]}"})
     for x in out:
         x["waits"] = [] if x["done"] else [a for a in x["after"] if not seen.get(a)]
     return out

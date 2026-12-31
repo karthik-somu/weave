@@ -107,6 +107,14 @@ class ReadTests(unittest.TestCase):
                 self.assertIn("no way", A.read("grok", now=NOW).error)
 
 
+class KeepTests(unittest.TestCase):
+    def test_a_reading_that_cant_be_kept_stops_nothing(self):
+        with mock.patch.object(A.workspace, "put", side_effect=PermissionError(13, "Access is denied")) as put:
+            A.note(A.Reading("codex", charges="credits", at=1))
+            A.note_cost("codex", "S", 1)
+        self.assertEqual(put.call_count, 2)
+
+
 class PlanTests(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.TemporaryDirectory()
@@ -166,7 +174,7 @@ class SkeinTests(LoomTestCase):
         out = self.loom("skein")
         self.assertIn("claude-code: 5-hour 53% used", out)
         self.assertIn("claude-code: weekly 7% used", out)
-        self.assertRegex(out, r"grok: not known: .*used until it refuses")
+        self.assertRegex(out, r"grok: not known: .*isn.t used unattended")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # A script runs the queue, and a timer starts it
 
-**Status:** accepted (decided in grilling sessions on 2026-12-26 and 27), built in v0.29. Details are in `docs/proposals/unattended-runs.md`. This builds on ADR-0001, which left room for scheduled waking, and amends ADR-0025 (test data) for Unattended runs.
+**Status:** accepted (decided in grilling sessions on 2026-12-26 and 27), built in v0.29. Details are in `docs/proposals/unattended-runs.md`. This builds on ADR-0001, which left room for scheduled waking, and amends ADR-0025 (test data) for Unattended runs. ADR-0045 amends it for v0.32: one Change at a time in a repo.
 
 In a trial weekend, one chat ran a queue of builds in several repos. Its context was condensed four times while the rules kept growing. It drifted from the user's rule of one build and one review Session per task, two Sessions ran the same test stack at once, and left-over test data filled the disk. It also made about 11% of all model requests. And a chat can't run when its subscription is used up, which is when something has to wake the work.
 

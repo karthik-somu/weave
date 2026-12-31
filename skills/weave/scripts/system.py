@@ -8,7 +8,8 @@ except where what it says to the user differs, or a step exists on one system on
   commands    python() → its name, shell(command) → argv, program(argv) → argv, tools(env) → env
   files       lock(file, wait), lock_file(path)
   time        zone(name)
-  the timer   timer_missing(), timer_install(argv, env, log, every), timer_there(), timer_remove(), timer_start(), timer_name(), timer_note();
+  the timer   timer_missing(), timer_install(argv, env, log, every), timer_there() (its file), timer_state() (what the system says),
+              timer_remove(), timer_start(), timer_name(), timer_note();
               `which` is "queue" (the Queue script) or "helper" (ADR-0043), and each has a timer of its own
   the person  notify(title, text), power()
 """
@@ -44,6 +45,14 @@ shell, program, tools, lock, lock_file = _on.shell, _on.program, _on.tools, _on.
 notify, power = _on.notify, _on.power
 timer_missing, timer_install, timer_there = _on.timer_missing, _on.timer_install, _on.timer_there
 timer_remove, timer_start, timer_name, timer_note = _on.timer_remove, _on.timer_start, _on.timer_name, _on.timer_note
+timer_state = _on.timer_state
+
+
+def timer_said(which: str, every: str, again: str) -> str:
+    """The timer in words. `again`: the command that starts it again."""
+    return {"running": f"running, every {every}", "none": "none",
+            "stopped": f"installed but not running, so nothing starts by itself. To start it: {again}",
+            "unknown": f"installed, every {every}, but {TITLE} gave no answer about whether it runs"}[timer_state(which)]
 
 
 def same(pid: int, since: str) -> bool:

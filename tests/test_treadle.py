@@ -40,8 +40,18 @@ for f in (sys.stdin, sys.stdout):
 ctl, name, argv = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
 if argv[:2] == ["-p", "/usage"]:
     sys.exit(print((ctl / "usage").read_text()))
+if argv[:1] == ["app-server"]:
+    used = int((ctl / "codex").read_text())
+    for line in sys.stdin:
+        m = json.loads(line)
+        says = {"account/rateLimits/read": {"rateLimits": {"primary": {"usedPercent": used, "windowDurationMins": 10080, "resetsAt": time.time() + 6 * 86400}}}}.get(m["method"], {})
+        if "id" in m:
+            print(json.dumps({"id": m["id"], "result": says}), flush=True)
+    sys.exit(0)
 if name == "codex" and argv[:1] != ["exec"]:
     sys.exit(1)
+if "--bg" in argv:                    # its background sessions have their own tests, in test_shown.py
+    sys.exit("no --bg here")
 text = sys.stdin.read()
 p = next((x for x in re.findall(r"((?:\b[A-Za-z]:)?[/\\].*?[/\\](?:[a-z-]+-)?issues[/\\-][^/\\\s]+\.md)", text) if Path(x).exists()), None)
 if p:
@@ -53,12 +63,16 @@ with open(ctl / "calls", "a") as f:
     f.write(json.dumps({"name": name, "role": role, "id": tid, "argv": argv, "env": sorted(os.environ), "cwd": os.getcwd(), "text": text}) + "\n")
 def end(said, bad=False, denied=()):
     if name == "claude":
-        print(json.dumps({"type": "result", "subtype": "success", "is_error": bad, "result": said, "permission_denials": list(denied)}))
+        cost = {"total_cost_usd": float((ctl / "cost").read_text())} if (ctl / "cost").exists() else {}
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": bad, "result": said, "permission_denials": list(denied), **cost}))
     else:
         print(said)
     sys.exit(1 if bad else 0)
 if judge:
     sys.exit(print("JUDGED: the file is missing"))
+if name == "claude" and (ctl / "init").exists():
+    print(json.dumps({"type": "system", "subtype": "init", "apiKeySource": (ctl / "init").read_text()}), flush=True)
+    time.sleep(1)
 does = json.loads((ctl / "does").read_text()) if (ctl / "does").exists() else {}
 now = (does.get(f"{name} {role}") or does.get(f"{tid} {role}") or does.get(name) or [""])
 now = now.pop(0) if isinstance(now, list) and now else now if isinstance(now, str) else ""
@@ -67,6 +81,7 @@ if now == "limit":
     if name == "claude":
         (ctl / "usage").write_text(re.sub(r"session: \d+%", "session: 100%", (ctl / "usage").read_text()))
     else:
+        (ctl / "codex").write_text("100")
         end("ERROR: You\u2019ve hit your usage limit. Try again at 11:58 PM.", bad=True)
     end("You've hit your session limit \u00b7 resets 11:58pm", bad=True)
 if now == "talk":
@@ -115,6 +130,17 @@ def timer_runs() -> tuple[list[str], dict]:
     return said["ExecStart"][0], dict(x[0].split("=", 1) for x in said["Environment"])
 
 
+def fake_scheduler(where: Path, ctl: Path) -> None:
+    """launchctl, systemctl and schtasks that remember in `ctl/loaded` whether the timer runs. `ctl/off`: it is there, but disabled."""
+    d = str(ctl).replace("\\", "/")
+    fake_bin(where, "launchctl", f"""case "$1" in bootstrap) touch '{d}/loaded';; bootout) rm -f '{d}/loaded';; print) [ -e '{d}/loaded' ] || exit 113;; esac""")
+    fake_bin(where, "systemctl", f"""case "$*" in *" restart "*) touch '{d}/loaded';; *" disable "*) rm -f '{d}/loaded';;
+*" show "*) if [ -e '{d}/off' ]; then echo ActiveState=active; echo SubState=elapsed; elif [ -e '{d}/loaded' ]; then echo ActiveState=active; echo SubState=waiting
+  else echo ActiveState=inactive; echo SubState=dead; fi;; esac""")
+    fake_bin(where, "schtasks", f"""case "$*" in *Create*) touch '{d}/loaded';; *Delete*) rm -f '{d}/loaded';;
+*Query*) [ -e '{d}/loaded' ] || exit 1; [ -e '{d}/off' ] && echo '<Settings><Enabled>false</Enabled></Settings>' || echo '<Settings></Settings>';; esac""")
+
+
 class Fakes:
     """The programs a run needs, and one step at a time in place of the timer. `root` is the project or Hub."""
 
@@ -145,6 +171,7 @@ class Fakes:
                      '\n[harness.codex]\ncontext = 200000\nmodels = { deep = "gpt-big", standard = "gpt-mid", fast = "gpt-small" }\n\n[queue]\nmin_free_gb = 0\n')
 
     def usage(self, short=10, week=20):
+        (self.ctl / "codex").write_text("10")
         (self.ctl / "usage").write_text(USAGE.format(short=short, week=week))
         (self.home / ".weave/allowances.json").unlink(missing_ok=True)
 
@@ -276,6 +303,37 @@ class RunTests(QueueCase):
         self.assertIn("the run is over", self.steps())
         self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
 
+    def limited(self):
+        """A run whose only Session was cut off by a limit, with no other subscription to go on with."""
+        self.plan("Login form")
+        self.loom("treadle", "--rule", "prefer.code=claude-code", "--yes")
+        self.does(claude=["limit"], codex=["limit"])
+        self.start()
+        for _ in range(3):
+            out = self.step()
+        self.assertRegex(out, "waiting for claude-code's limit until")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_a_limit_that_lifts_early_is_noticed_at_the_next_start(self):
+        self.limited()
+        self.assertNotIn("lifted", self.step())                  # the Allowance is still used up
+        self.assertEqual(len(self.calls()), 2)
+        self.usage(short=0)                                      # an upgrade, or a reset by the provider
+        (self.ctl / "codex").write_text("100")
+        out = self.step()
+        self.assertIn("claude-code's limit has lifted early", out)
+        self.assertNotIn("codex's limit has lifted", out)
+        self.assertEqual([c["name"] for c in self.calls()[2:]], ["claude"])
+        (self.ctl / "usage").write_text("no answer")             # a later start that can't read it goes by what it said last, and doesn't wait again
+        self.assertIn("the run is over", self.steps())
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+
+    def test_a_limit_waits_as_before_when_the_allowance_cant_be_read(self):
+        self.limited()
+        (self.ctl / "usage").write_text("no answer")
+        self.assertIn("waiting for claude-code's limit until", self.step())
+        self.assertEqual(len(self.calls()), 2)
+
     def test_a_spent_allowance_is_not_used(self):
         self.usage(short=97)
         self.plan("Login form")
@@ -320,6 +378,25 @@ class RunTests(QueueCase):
         self.does()
         self.assertIn("the run is over", self.steps())
 
+    def test_when_only_answers_are_left_the_user_is_told_once(self):
+        self.plan("Login form", "Session cookie", "Footer", blocked={2: "01"})
+        self.does(**{"auth/01 implementer": ["denied"]})
+        self.start()
+        out = self.steps()
+        self.assertIn("only your answers are left: auth/01\n", out)         # auth/02 waits behind it
+        self.assertEqual(self.state("auth/03")["state"], "INTEGRATED")
+        self.told("only your answers are left: auth/01")
+        for _ in range(2):
+            self.assertIn("only your answers are left: auth/01", self.step())
+        if system.NAME != "linux":
+            self.assertEqual((self.ctl / "said").read_text().count("\n"), 1)
+        self.assertIn("only your answers are left: auth/01", self.loom("treadle"))
+        self.loom("snag", "auth/01", "--answer", "-", stdin="leave it out")
+        self.does()
+        out = self.steps()
+        self.assertNotIn("only your answers", out)
+        self.assertIn("the run is over", out)
+
     def test_work_a_failed_merge_sent_back_is_reviewed_again_and_parked_the_third_time(self):
         self.plan("Login form")
         p = self.repo / ".orchestrator/config.toml"
@@ -340,6 +417,20 @@ class RunTests(QueueCase):
 
 
 class GuardTests(QueueCase):
+    def test_a_timer_the_system_dropped_is_shown_and_started_again(self):
+        self.plan("Login form")
+        self.assertIn("no Unattended run", self.loom("treadle", "--timer", ok=False))
+        fake_scheduler(self.bin, self.ctl)
+        self.start()
+        self.assertIn("timer: running, every 10 minutes", self.loom("treadle"))
+        self.assertIn("runs already", self.loom("treadle", "--timer"))
+        (self.ctl / "loaded").unlink()
+        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: loom treadle --timer", self.loom("treadle"))
+        self.assertIn("The run's timer runs again", self.loom("treadle", "--timer"))
+        self.assertIn("timer: running", self.loom("treadle"))
+        self.assertIn("its timer is gone", self.loom("treadle", "--stop"))
+        self.assertFalse(self.timer())
+
     def test_one_project_at_a_time(self):
         self.plan("Login form")
         self.start()
@@ -451,13 +542,158 @@ class GuardTests(QueueCase):
                 self.assertEqual(bool(turn.out("claude-code", "mid")), bool(want))
             turn = Q.Turn(lm, sys.modules["loom"], run)       # nothing can be read now, and nothing was before
             turn.readings = {n: A.Reading(n, error="no answer") for n in ("claude-code", "codex")}
-            self.assertIn("saved until", turn.out("claude-code", "mid"))
+            self.assertIn("isn't known", turn.out("claude-code", "mid"))
             A.note(reading(1))
             A.note(A.Reading("codex", charges="credits", at=now - 9999))
             turn.readings = {}
             with mock.patch.object(A, "read", side_effect=lambda n, *_: A.Reading(n, error="no answer")):
                 self.assertIn("not used unattended: credits", turn.out("codex", "mid"))     # what it said before still counts
-        self.assertIn("weave knows no automatic mode", turn.out("cursor", "x"))
+        self.assertIn("weave can't check whether it costs money", turn.out("cursor", "x"))
+
+
+class PaidTests(QueueCase):
+    """Paid use inside a run (ADR-0044), with stand-ins: no key here is real, and nothing is ever billed."""
+
+    def setUp(self):
+        super().setUp()
+        self.used_up()
+
+    def used_up(self):
+        self.usage(short=99)
+        (self.ctl / "codex").write_text("99")
+
+    def paid(self, key=True):
+        self.loom("guard", "--paid", "claude-code", "--yes")
+        if key:
+            p = self.home / ".claude/settings.json"
+            p.parent.mkdir(exist_ok=True)
+            p.write_text(json.dumps({"env": {"ANTHROPIC_API_KEY": "sk-made-up-0000"}}))
+
+    def cost(self, usd):
+        (self.ctl / "cost").write_text(str(usd))
+
+    def budgets(self):
+        return [float(c["argv"][c["argv"].index("--max-budget-usd") + 1]) if "--max-budget-usd" in c["argv"] else 0 for c in self.calls()]
+
+    def test_a_run_may_use_one_harness_alone(self):
+        self.usage()
+        (self.ctl / "codex").write_text("5")
+        self.plan("Login form")
+        self.assertIn("no Harness called nobody", self.loom("treadle", "--start", "now", "--only", "nobody", ok=False))
+        out = self.loom("treadle", "--start", "now", "--only", "codex")
+        self.assertIn("It uses only codex", out)
+        self.assertIn("--only codex --yes", out)
+        self.loom("treadle", "--start", "now", "--only", "codex", "--yes")
+        self.steps()
+        self.assertEqual({c["name"] for c in self.calls()}, {"codex"})
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+
+    def test_a_worker_starts_and_ends_no_run(self):
+        self.usage()
+        self.plan("Login form")
+        (self.repo / ".weave").mkdir()
+        (self.repo / ".weave/worker").write_text("x")
+        for args in (("--start", "now", "--yes"), ("--stop",), ("--rule", "builds=9", "--yes")):
+            self.assertIn("a worker's", self.loom("treadle", *args, ok=False))
+
+    def test_no_amount_no_money_also_when_paid_use_is_allowed(self):
+        self.plan("Login form")
+        self.paid()
+        self.assertIn("It spends no money", self.start())
+        self.step()
+        self.assertEqual(self.calls(), [])
+        self.usage()                                # there is room again: the subscription, and the key left out
+        self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+        for c in self.calls():
+            if c["name"] == "claude" and c["role"] != "judge":
+                self.assertEqual(json.loads(c["argv"][c["argv"].index("--settings") + 1])["env"]["ANTHROPIC_API_KEY"], "")
+        self.assertEqual(set(self.budgets()), {0})
+
+    def test_an_amount_needs_the_users_word_first(self):
+        self.plan("Login form")
+        self.assertIn("paid use isn't allowed", self.loom("treadle", "--start", "now", "--spend", "5", "--yes", ok=False))
+        self.assertIn("at least 0.5", self.loom("treadle", "--start", "now", "--spend", "0", "--yes", ok=False))
+        self.assertIn("go with --start", self.loom("treadle", "--spend", "5", ok=False))
+
+    def test_the_subscription_goes_first_and_the_amount_ends_it(self):
+        self.plan("Login form", "Footer")
+        self.paid()
+        self.cost(1.8)
+        p = self.repo / ".orchestrator/config.toml"
+        p.write_text(p.read_text().replace("[queue]\n", "[queue]\nbuilds = 1\n"))
+        out = self.start("--spend", "3")
+        self.assertIn("It may cost up to $3, through claude-code, and only once every subscription here is used up", out)
+        self.usage()
+        self.step()
+        self.assertEqual(set(self.budgets()), {0})              # room left, so no money
+        self.used_up()
+        out = self.step()
+        self.assertEqual(max(self.budgets()), 3.0)
+        paid = [c for c, b in zip(self.calls(), self.budgets()) if b]
+        self.assertNotIn("--settings", paid[0]["argv"])         # the user's own key setup
+        out = "\n".join(self.step() for _ in range(3))
+        self.assertIn("of this run's $3 are spent", out)
+        self.assertEqual([b for b in self.budgets() if b], [3.0, 1.2])       # the second gets only what is left
+        self.assertIn("used up", out)
+        self.assertIn("paid use: $3.60 of $3 spent", self.loom("treadle"))
+
+    def test_sessions_at_once_share_it_and_one_that_says_no_cost_counts_whole(self):
+        self.plan("Login form", "Footer")
+        self.paid()
+        run = {"at": "2020-01-01T00:00:00Z", "rules": {**Q.U.defaults(), "builds": 2}, "spend": 4, "mode": "now", "tickets": {}}
+        with mock.patch.dict(os.environ, self.env):
+            lm = self.lm()
+            turn = Q.Turn(lm, sys.modules["loom"], run)
+            self.assertTrue(turn.out("claude-code", "mid"))
+            self.assertEqual(turn.fund("claude-code", "mid"), {"budget": 2.0, "pay": True})
+            lm.event("spend", None, session=str(self.base / "a.exit"), usd=2.0, pay=True)
+            self.assertEqual(turn.share(), 2.0)
+            lm.event("spend", None, session=str(self.base / "b.exit"), usd=2.0, pay=True)
+            self.assertEqual((turn.share(), turn.fund("claude-code", "mid")), (0.0, {}))
+            turn.paid({"ref": str(self.base / "a.exit"), "harness": "claude-code"})       # no log, so no cost to read
+            self.assertEqual(turn.spent(), (2.0, 2.0, 1))
+            (self.base / "b.log").write_text(json.dumps({"type": "result", "total_cost_usd": 0.25}))
+            turn.paid({"ref": str(self.base / "b.exit"), "harness": "claude-code"})
+            self.assertEqual(turn.spent(), (2.25, 0, 0))
+            self.assertEqual(turn.share(), 0.87)
+
+    def test_with_paid_credits_on_the_subscription_costs_nothing_until_it_is_used_up(self):
+        self.plan("Login form")
+        self.usage()
+        with open(self.ctl / "usage", "a") as f:
+            f.write("Usage credits: $3.00 of $20.00 spent\n")
+        (self.ctl / "codex").write_text("99")
+        self.paid(key=False)
+        self.cost(1)
+        self.start("--spend", "4")
+        self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
+        self.assertGreater(min(self.budgets()), 0)              # each could have run on into the credits
+        self.assertEqual({e["data"]["usd"] for e in self.lm().events()[0] if e["ev"] == "spent"}, {0})
+
+    def test_a_session_that_would_bill_a_key_is_ended(self):
+        self.usage()
+        self.plan("Login form")
+        (self.ctl / "init").write_text("ANTHROPIC_API_KEY")
+        self.does(claude=["silent"])
+        self.start()
+        self.step()
+        logs = "".join(p.read_text() for p in self.base.rglob("sessions/*.log"))
+        self.assertIn("weave ended this Session: it would have been billed to a key (ANTHROPIC_API_KEY)", logs)
+
+    def test_a_project_that_sets_a_key_is_named_and_nothing_starts(self):
+        self.usage()
+        d = self.repo / ".claude"
+        d.mkdir(exist_ok=True)
+        (d / "settings.local.json").write_text(json.dumps({"env": {"ANTHROPIC_API_KEY": "sk-made-up-1111"}}))
+        (self.ctl / "codex").write_text("99")
+        self.plan("Login form")
+        self.start()
+        out = self.step()
+        self.assertEqual(self.calls(), [])
+        self.assertRegex(out, r"ANTHROPIC_API_KEY in .*settings\.local\.json")
+        self.assertNotIn("sk-made-up", out)
 
 
 # Stands for `gh`, with the bare repo as GitHub: a pull request is merged when its head is in its base, as there.
@@ -750,10 +986,10 @@ class LaunchTests(unittest.TestCase):
 
     def test_every_known_harness_keeps_its_safety_checks(self):
         for n in H.UNATTENDED:
-            argv, _ = H.headless_argv(n, n, "m", Path("/wt"), Path("/b.md"), "/r/.git", ["npm test"])
+            argv, _ = H.headless_argv(n, n, "m", Path("/wt"), Path("/b.md"), "/r/.git")
             self.assertNotRegex(" ".join(argv), r"dangerous|bypass|yolo|always-approve")
         with self.assertRaises(H.HarnessError):
-            H.headless_argv("cursor", "cursor", "m", Path("/wt"), Path("/b.md"), "", [])
+            H.headless_argv("cursor", "cursor", "m", Path("/wt"), Path("/b.md"), "")
 
 
 if __name__ == "__main__":

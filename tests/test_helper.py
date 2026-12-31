@@ -16,17 +16,19 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from quick import RUN_LOOM, home, slash
+from quick import RUN_LOOM, bin_of, home, slash
 from test_harness import fake_bin
 from test_loom import L, sh
-from test_treadle import QueueCase
+from test_treadle import QueueCase, fake_scheduler
 
 import harness as H  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import guard as G  # noqa: E402
 import helper  # noqa: E402
 import install  # noqa: E402
 import machines as MA  # noqa: E402
 import mail  # noqa: E402
 import outpost  # noqa: E402
+import shown  # noqa: E402
 import system  # noqa: E402
 
 # Stands for T3 Code, Orca and herdr's `hc`: it runs the stand-in Harness on the brief it is given, then says that it ended.
@@ -120,7 +122,9 @@ class Pair(QueueCase):
         if system.NAME == "linux":
             fake_bin(self.apps, "orca-ide", f'exec "{sys.executable}" "{self.ctl}/app.py" "{self.ctl}" orca "$@"')
         self.env["WEAVE_WAIT_POLL"] = "0.05"
-        self.far_env = {k: v for k, v in self.env.items() if not k.startswith("WEAVE_") and k != "CLAUDECODE"}
+        self.far_env = {k: v for k, v in self.env.items() if not k.startswith("WEAVE_") and k not in ("CLAUDECODE", "ANTHROPIC_API_KEY", "T3CODE_HOME")}
+        (self.far / ".t3/userdata").mkdir(parents=True, exist_ok=True)
+        (self.far / ".t3/userdata/settings.json").write_text('{"defaultRuntimeMode": "auto"}')
         self.far_env.update(home(self.far), PATH=os.pathsep.join([str(self.apps), self.env["PATH"]]))
 
     # -- what each computer is told
@@ -516,6 +520,15 @@ class ObeyTests(Built):
         self.typed("heddle", "--on", env=self.far_env, cwd=self.far)
         self.beats()
         self.assertEqual(self.runs_of(), 1)
+
+    def test_a_timer_the_system_dropped_is_shown(self):
+        self.pair()
+        fake_scheduler(bin_of(self.far_env), self.far)
+        with mock.patch.dict(os.environ, self.far_env, clear=True):
+            self.assertEqual(system.timer_state("helper"), "stopped")
+        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: loom heddle --on", self.heddle())
+        self.typed("heddle", "--on", env=self.far_env, cwd=self.far)
+        self.assertIn("timer: running, every minute", self.heddle())
 
     def test_a_step_at_work_stops_when_it_is_turned_off(self):
         mark = self.base / "ran"
@@ -938,11 +951,33 @@ class GitHubTests(Built):
 
 
 class RunTests(GitHubTests):
-    """An Unattended run gives a Helper work, and never through an app that wasn't shown to hold a permission limit."""
+    """An Unattended run gives a Helper work, which shows there in the app the run was started from."""
     test_a_private_project_goes_through_it_and_leaves_nothing = test_a_public_project_never_does = None
     test_github_is_asked_before_every_write = test_one_made_public_later_stops_there = test_its_pull_request_is_opened_there_in_a_run = None
 
-    def test_it_runs_there_without_the_app_and_loom_says_why(self):
+    def test_it_shows_there_in_the_app_the_run_was_started_from(self):
+        sh("git remote remove origin", self.repo)
+        self.pair()
+        self.cap()
+        self.plan("Login form")
+        self.env[H.HOSTS["t3"]["env"][0]] = "1"
+        self.start()
+        del self.env[H.HOSTS["t3"]["env"][0]]
+        for on in (False, True):                # without weave's lock there: in the background, and it says why
+            (self.far / ".claude").mkdir(exist_ok=True)
+            (self.far / ".claude/settings.json").write_text(json.dumps(G._with({})[0] if on else {}))
+            (self.far / ".t3/userdata").mkdir(parents=True, exist_ok=True)
+            (self.far / ".t3/userdata/settings.json").write_text('{"defaultRuntimeMode": "auto"}')
+            with mock.patch.dict(os.environ, self.far_env, clear=True):
+                self.assertEqual(bool(shown.why_not("t3", "claude-code")), not on)
+        self.loom("treadle", "--step")
+        out = self.beat()
+        self.assertRegex(out, "started .*auth/01.* in T3 Code")
+        starts = [json.loads(x)["argv"] for x in (self.ctl / "apps").read_text().splitlines() if '"thread", "start"' in x]
+        self.assertEqual(len(starts), 1)
+        self.far_over()                          # Windows deletes no folder that a program still writes in
+
+    def test_with_no_app_it_runs_there_in_the_background(self):
         sh("git remote remove origin", self.repo)
         self.pair()
         self.cap()
@@ -956,7 +991,6 @@ class RunTests(GitHubTests):
             self.beats()
             if "the run is over" in out:
                 break
-        self.assertIn("in no app: no test has shown that T3 Code or Orca holds a Session to a permission limit", out)
         self.assertIn("the run is over: every Ticket in the Queue is done", out)
         self.assertEqual(self.state("auth/01")["state"], "INTEGRATED")
         self.assertEqual([c["name"] for c in self.calls() if c["name"] in ("t3", "orca", "hc")], [])
@@ -1005,9 +1039,6 @@ class RunTests(GitHubTests):
         self.beat()
         self.assertIn("isn't used unattended: paid usage credits look switched on", self.results()[0]["error"])
         self.assertEqual(self.calls(), [])
-
-    def test_every_app_is_kept_out_until_a_test_shows_that_it_holds(self):
-        self.assertEqual(H.HOLDS_LIMIT, ())
 
 
 class WindowsTests(Built):

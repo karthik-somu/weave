@@ -1,6 +1,6 @@
 # Work goes to the Allowance most likely to lapse, and never beyond a subscription
 
-**Status:** accepted (decided in a grilling session on 2026-12-26), built in v0.29. Details are in `docs/proposals/unattended-runs.md`. This extends ADR-0018.
+**Status:** accepted (decided in a grilling session on 2026-12-26), built in v0.29. Details are in `docs/proposals/unattended-runs.md`. This extends ADR-0018. ADR-0044 amends it for v0.32: staying within the subscription is the default, and the user can allow paid use.
 
 ADR-0018 picks a Harness by what it can do, then by a fixed order of preference. It doesn't know that one subscription is used up while another is about to reset with most of its week unused.
 

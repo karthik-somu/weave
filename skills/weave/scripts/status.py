@@ -7,7 +7,7 @@ passes the result through redact before writing. It never shows an environment v
 """
 from __future__ import annotations
 
-SECTIONS = ("Paused", "Features", "Done", "Running", "Next", "Blockers and decisions", "Decisions",
+SECTIONS = ("Paused", "Task list", "Features", "Done", "Running", "Next", "Blockers and decisions", "Decisions",
             "Git and worktrees", "Runtime", "Safety")
 
 
@@ -22,7 +22,7 @@ def _table(head: list[str], rows: list[list]) -> list[str]:
 
 def build(state: dict, facts: dict) -> str:
     tix = state.get("tickets") or {}
-    feats = state.get("features") or []
+    feats = [c for f in state.get("features") or [] for c in f.get("changes") or [f]]      # a row for each Change (ADR-0045)
     out = [f"# Status: {state.get('project', '')}", "",
            f"_Written by loom from its state at {state.get('generated', '')}; rewritten whenever loom changes its state (`loom tapestry` rewrites it now). "
            "Don't edit it: the Ticket files are the record._", ""]
@@ -37,6 +37,14 @@ def build(state: dict, facts: dict) -> str:
 
     if facts.get("returns"):     # only for a project that ran unattended (ADR-0037)
         out += ["## Waiting for you", "", *(x if x.startswith("- ") else f"\n{x}\n" for x in facts["returns"]), ""]
+
+    mine, who = state.get("tasks") or [], {"you": "You", "both": "You and an agent", "agent": "Agents"}
+    out += ["## Task list", ""]
+    out += _table(["Whose", "What", "Now", "How"], [[who[r["owner"]], f"{r['id']}: {r['text']}", " · ".join(filter(None, [
+        r["now"], "added by an agent" if r.get("by") == "agent" else ""])), f"`{r['do']}`" if r["do"].startswith("loom ") else r["do"]] for r in mine]) if mine else ["Nothing to do."]
+    if state.get("workspace") and "repo_tasks" in state:
+        out += ["", "Each repo of this Hub has its own list; `loom creel` here shows them together."]
+    out.append("")
 
     out += ["## Features", ""]
     if feats:

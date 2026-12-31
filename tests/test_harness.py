@@ -1,6 +1,8 @@
 """Tests for many Harnesses from one repo (v0.13, ADR-0018). Run: python3 -m unittest discover -s tests -v"""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -21,6 +23,7 @@ from test_loom import LOOM, LoomTestCase, sh  # noqa: F401  (shared fixtures)
 sys.path.insert(0, str(LOOM.parent))
 import acp  # noqa: E402
 import harness as H  # noqa: E402
+import loom as L  # noqa: E402
 import models as M  # noqa: E402
 
 FAKE_ACP = textwrap.dedent('''\
@@ -343,6 +346,26 @@ class DocDisagreementTests(unittest.TestCase):
         fake_bin(self.bin, "t3", 'echo "usage: bad flag" >&2; exit 2')
         with self.assertRaises(H.HarnessError):
             H.launch_t3(H.Profile("codex"), "m", Path(self.tmp.name), "brief")
+
+    def test_t3_gets_antigravitys_effort_as_an_option(self):
+        fake_bin(self.bin, "t3", f'''echo "$@" >> '{self.calls}'; echo "{{}}"''')
+        H.launch_t3(H.Profile("antigravity"), "gemini-4-neon-high", Path(self.tmp.name), "brief")
+        H.launch_t3(H.Profile("codex"), "some-model-high", Path(self.tmp.name), "brief")
+        self.assertIn("--provider antigravity --model gemini-4-neon --option thought_level=high", self.log())
+        self.assertIn("--model some-model-high", self.log())
+
+    def test_t3_with_full_access_gets_no_session(self):
+        fake_bin(self.bin, "t3", f'''echo "$@" >> '{self.calls}'; echo "{{}}"''')
+        with mock.patch.dict(os.environ, {"T3CODE_HOME": self.tmp.name}), mock.patch.object(H.guard, "lock_state", return_value="off"):       # no settings there, so T3 Code's own default
+            for name in ("claude-code", "antigravity"):
+                with self.subTest(name), self.assertRaisesRegex(H.HarnessError, "full access.*Auto"):
+                    H.launch_t3(H.Profile(name), "", Path(self.tmp.name), "brief")
+            self.assertEqual(self.log(), "")
+            host, notes = H.pick_host({"run": {"hosts": ["t3"]}}, H.Profile("antigravity"), {})
+            self.assertIsNone(host)
+            self.assertIn("isn't started in T3 Code", " ".join(notes))
+            with mock.patch.object(H.guard, "lock_state", return_value="on"):   # the lock holds Claude Code to Auto there, and only that
+                self.assertEqual([bool(H.t3_open(H.Profile(n))) for n in ("claude-code", "antigravity")], [False, True])
 
     # Orca
     def test_orca_status_exit_0_with_app_not_running_is_down(self):
@@ -946,6 +969,17 @@ exit 0''')
         self.loom("shuttle", "auth/01")   # the "agent" exits at once: initialize gets no answer
         out = w.communicate(timeout=40)[0]
         self.assertIn("a Session ended without reporting (exit 4)", out)
+
+    def test_wait_gives_an_agent_that_orca_calls_done_a_moment_to_go_on(self):
+        for done_for, says in ((3, "no report after"), (99, "stopped (its terminal in Orca is done)")):
+            looks = iter([("stopped", "its terminal in Orca is done")] * done_for + [("working", "working")] * 999)
+            self.ticket("auth", 1, "Login form")
+            loom = L.Loom(self.repo)
+            with self.subTest(done_for), mock.patch.object(L, "live_session", lambda *_: ("reviewer", *next(looks))), \
+                    mock.patch.dict(os.environ, {"WEAVE_WAIT_POLL": "0.01", "WEAVE_ROLE": "orchestrator"}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.suppress(SystemExit):
+                L.cmd_wait(loom, mock.Mock(ids=["auth/01"], timeout=1))
+            self.assertIn(says, out.getvalue())
 
     def test_wait_times_out_with_exit_code_3(self):
         self.ticket("auth", 1, "Login form")

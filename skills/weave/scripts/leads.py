@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import areas
+import guard as G
 import harness as H
 import hubs
 import system
@@ -252,9 +253,10 @@ def this_is(hub) -> dict | None:
 
 # ---------------------------------------------------------------- what a Lead may do
 
-LOOK = {"pattern", "tapestry", "unravel", "ply", "skein"}
+LOOK = {"pattern", "tapestry", "unravel", "ply", "skein", "watch"}
 DRAFT_WRITES = ("approve", "new", "progress", "routing", "cite", "node", "declined")
 DRAFT_LOOKS = ("outline", "labels", "cited", "nodes")
+CREEL_WRITES = ("add", "tickets", "keep", "done", "drop", "in_git", "merged")
 NEVER = {"warp": "changes a repo's setup", "workspace": "changes the Hub's repos", "spool": "moves the whole Hub", "adopt": "changes the Hub's repos",
          "treadle": "starts or changes an Unattended run of the whole Hub"}
 
@@ -264,7 +266,8 @@ def looks(a) -> bool:
     if a.cmd == "draft":
         return not any(getattr(a, k) for k in DRAFT_WRITES) and (any(getattr(a, k) for k in DRAFT_LOOKS) or a.areas is not None or a.offers is not None)
     return a.cmd in LOOK or a.cmd == "shuttle" and a.frontier or a.cmd == "weft" and not a.file and a.accept is None and a.leave is None \
-        or a.cmd == "host" and not a.allow or a.cmd == "pipeline" and not a.decide or a.cmd == "selvage" and not a.write
+        or a.cmd == "motif" and not any(getattr(a, k) for k in ("components", "now", "idea", "join", "apart", "pull", "merged", "reject", "keep")) \
+        or a.cmd == "host" and not a.allow or a.cmd == "pipeline" and not a.decide or a.cmd == "creel" and not any(getattr(a, k) for k in CREEL_WRITES) or a.cmd == "selvage" and not a.write
 
 
 def _repo_wide(a) -> str:
@@ -282,7 +285,7 @@ def _named(loom, a) -> dict:
     ids = [x for x in [getattr(a, "id", None), *(getattr(a, "ids", None) or [])] if x]
     f = getattr(a, "feature", None)
     tix = loom.tickets() if ids or f else {}
-    return {i: t for i, t in tix.items() if i in ids or (f and t.feature == f)}
+    return {i: t for i, t in tix.items() if i in ids or (f and f in (t.feature, t.change))}
 
 
 def guard(loom, a, area_of) -> None:
@@ -423,12 +426,14 @@ def launch(hub, x: Lead, p: H.Profile, host: str, bf: Path) -> dict:
     root = rec_of(hub, x.repo).root
     model, text = H.flag_model(p.model("deep") or ""), T.read(bf)
     title = f"{hub.root.name} — {x.place} — Lead"
+    if why := G.may_cost(p.name, p.bin, [root]):
+        raise H.HarnessError(f"{p.name} isn't started: {why}")
     if host == "t3":
         return H.launch_t3(p, model, root, text, title)
     if host == "orca":
         return H.launch_orca(p, model, root, text, hub.cfg, bf, title, environ={})   # not a worker of the Coordinator's terminal
     return H.launch_herdr(p, model, root, bf, f"{hub.root.name}-{x.key}-lead-{int(time.time()) % 100000}", bf.with_suffix(".log"),
-                          drop=[*hubs.SESSION_VARS, "CLAUDE_PID", "WEAVE_ROOT", "WEAVE_ROLE", "WEAVE_AGENT", "WEAVE_SESSION"])
+                          drop=[*G.left_out(p.name), *hubs.SESSION_VARS, "CLAUDE_PID", "WEAVE_ROOT", "WEAVE_ROLE", "WEAVE_AGENT", "WEAVE_SESSION"])
 
 
 def pick_host(hub, p: H.Profile) -> tuple[str | None, list[str]]:

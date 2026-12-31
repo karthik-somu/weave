@@ -420,7 +420,8 @@ class BraidTests(HubCase):
         self.do(self.infra, "edge/01", {"stacks/edge/new.yml": "a: 1\n"})
         self.loom("braid", "launch", "--merged", "infra")
         self.assertIn("merged (you said so)", self.loom("braid", "launch"))
-        self.put(self.infra, "edge", 2, "More rules", "`stacks/more/**`", verify="test -f stacks/more/x.yml")
+        p = self.put(self.infra, "edge", 2, "More rules", "`stacks/more/**`", verify="test -f stacks/more/x.yml")
+        L.Ticket(p, "edge").set_field("State", "PLANNED")        # already in this Change, as a fix is; new work would be the next one
         self.loom("thread", "edge", "--approve", cwd=self.infra)
         self.do(self.infra, "edge/02", {"stacks/more/x.yml": "a: 1\n"})
         self.assertIn("not merged", self.loom("braid", "launch"))
@@ -549,7 +550,7 @@ class SeatTests(HubCase):
         self.assertIn("manages Area PRC only", self.loom("shuttle", "edge/01", cwd=self.infra, env=self.B, ok=False))
         self.assertIn("another Session manages Area PRC", self.loom("shuttle", "p/01", cwd=self.infra, env=self.A, ok=False))
         self.loom("shuttle", "p/01", cwd=self.infra, env=self.B)
-        self.loom("shuttle", "edge/01", cwd=self.infra, env=self.A)
+        self.assertIn("one Change at a time in a repo", self.loom("shuttle", "edge/01", cwd=self.infra, env=self.A, ok=False))
 
 
 class PauseTests(HubCase):
@@ -689,6 +690,13 @@ class RehomeTests(WorkspaceCase):
         for d in (self.hub, self.plan, self.infra):
             self.assertFalse((d / ".orchestrator.moving").exists())
             self.assertFalse((d / ".orchestrator.before").exists())
+
+    def test_a_task_still_names_its_tickets_after_the_move(self):
+        self.loom("creel", "--add", "Audit it all", "--for", "agent")
+        self.loom("creel", "T1", "--tickets", "audit/01", "notes/01")
+        self.loom("workspace", "records", "--apply")
+        self.assertIn("**Tickets:** infra:audit/01, notes/01", next((self.hub / ".orchestrator/todo").glob("T1-*")).read_text())
+        self.assertIn("goes on as infra:audit/01, notes/01", self.loom("creel", "T1"))
 
     def test_the_plan_changes_nothing_and_the_move_loses_nothing(self):
         before = self.tree(self.hub / ".orchestrator")

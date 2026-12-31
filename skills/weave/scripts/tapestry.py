@@ -179,6 +179,8 @@ const ago = ts => { if(!ts) return "never"; const s=(Date.now()-Date.parse(ts))/
 let SEL = null, SELNODE = null, SELSVC = null, ENV = "", ENVD = null, SPLIT = false;
 const TABS = {
   start() { return S.welcome ? `<div class="card welcome">${S.welcome}</div>` : `<div class="card">Run <code>loom welcome</code> to build the Start here page.</div>`; },
+  tasks() { return taskCard(S.tasks || [], (S.repo_tasks || []).length ? "The Hub's own" : "Task list") + (S.repo_tasks || []).map(r => taskCard(r.tasks, r.name)).join("")
+    + `<p class="muted">Only you close a task of yours, in a terminal of your own. An agent's closes when its Ticket is merged. <code>/weave tasks</code> goes through yours and the shared ones to see what an agent could do.</p>`; },
   map() { return (S.map && S.lenses && VIZ_OK ? lensView() : mapView()) + (S.map ? componentPanel() : ""); },
   deploy() { return deployView(); },
   flows() { return flowsView(); },
@@ -187,12 +189,12 @@ const TABS = {
     let h = total ? `<div class="card"><b>${done}/${total}</b> Tickets integrated across ${S.features.length} Features
       ${bar(T)}<div class="next"><b>Next</b><ul>${(S.next.length?S.next:["nothing to do"]).map(n=>`<li>${esc(n)}</li>`).join("")}</ul></div></div>`
       : (S.next.length ? `<div class="card next"><b>Next</b><ul>${S.next.map(n=>`<li>${esc(n)}</li>`).join("")}</ul></div>` : "");
-    for (const f of S.features) {
+    for (const f of S.features.flatMap(f => f.changes || [f])) {
       const ts = f.tickets.map(i => S.tickets[i]);
       const blocked = ts.filter(t => t.state === "BLOCKED");
       h += `<div class="card"><b>${esc(f.title)}</b> <span class="muted">${esc(f.slug)} · ${esc(f.branch)}${(f.repos || []).length ? " in " + f.repos.map(esc).join(", ") : ""}</span>
         ${f.approved ? "" : ' <span class="pill" style="background:var(--s-planned)">plan not approved</span>'}${(f.added || []).length ? ` <span class="pill" style="background:var(--s-planned)">waits for your yes: ${f.added.map(esc).join(", ")}</span>` : ""}
-        ${f.done ? ' <span class="pill" style="background:var(--s-integrated)">ready for PR</span>' : ""}
+        ${f.done ? ` <span class="pill" style="background:var(--s-integrated)">${f.merged ? "merged" : "ready for PR"}</span>` : ""}
         ${bar(ts)}
         ${f.proof ? `<p class="${f.proof.pass ? "ok" : "bad"}">${f.proof.pass ? "✓" : "✗"} every Proof re-run on ${esc(f.branch)} @ <code>${esc(f.proof.commit)}</code> ${ago(f.proof.at)}</p>` : ""}
         ${f.proof_step ? `<p class="muted">${esc(f.proof_step)}</p>` : ""}
@@ -307,7 +309,15 @@ TABS.decisions = () => {
       <tr><td>${d.accepted}</td><td>${d.proposed}</td><td>${d.superseded + d.retired}</td><td>${n(fs, "stale tag")}</td><td>${n(fs, "unknown id", "broken link", "not self-contained")}</td></tr></table>
       ${a.entries.length ? `<details data-k="area-${esc(a.path)}"><summary>${a.entries.length} Decision${a.entries.length > 1 ? "s" : ""}</summary><table><tr><th>Id</th><th>Decision</th><th>Status</th><th>Date</th><th></th><th>Where</th></tr>${a.entries.map(row).join("")}</table></details>` : '<p class="muted">No Decisions yet.</p>'}</div>`; }).join("");
 };
-const TAB_ON = k => (k !== "start" || S.welcome) && (k !== "decisions" || (S.areas || []).length);
+/* v0.32: everything still to do and whose it is, read from where it is; the page only shows it */
+function taskCard(rows, title) {
+  const who = {you: ["You", "var(--s-ready)"], both: ["You and an agent", "var(--s-progress)"], agent: ["Agents", "var(--s-planned)"]};
+  const part = o => { const rs = rows.filter(r => r.owner === o); return rs.length ? `<tr><th colspan="3">${xpill(who[o][0], who[o][1])} <span class="muted">${rs.length}</span></th></tr>`
+    + rs.map(r => `<tr><td><code>${esc(r.id)}</code></td><td>${esc(r.text)}${r.by === "agent" ? ' <span class="muted">· added by an agent</span>' : ""}</td>
+      <td>${/^https:\/\//.test(r.now) ? `<a href="${esc(r.now)}">${esc(r.now)}</a>` : esc(r.now)}${r.do ? ` <code>${esc(r.do)}</code>` : ""}</td></tr>`).join("") : ""; };
+  return `<div class="card"><b>${esc(title)}</b>${rows.length ? `<table>${Object.keys(who).map(part).join("")}</table>` : ' <span class="muted">· nothing to do</span>'}</div>`;
+}
+const TAB_ON = k => (k !== "start" || S.welcome) && (k !== "tasks" || S.tasks) && (k !== "decisions" || (S.areas || []).length);
 const HOST = {native: "sub-agent", sequential: "this Session", manual: "pasted", t3: "T3 Code", orca: "Orca", herdr: "herdr", hermes: "Hermes kanban", acp: "ACP", vscode: "VS Code"};
 function noteLine(t) { const n = t.note; return n ? `<br>${n.final ? '<span class="bad">stopped, not yet checked</span>' : esc(n.status || "no note yet")} · ${ago(n.changed)}` : ""; }
 const BCOL = {"open": "var(--s-ready)", "in progress": "var(--s-progress)", "done": "var(--s-integrated)", "other": "var(--s-planned)"};
@@ -458,7 +468,8 @@ function workNote() {
 const LENSES = {deps: ["Dependencies", "What uses what: Components, the Outside services they talk to, and how they connect."],
   together: ["Changes together", "Files that usually change in the same commit, from git history. These links can exist even when no code imports the other."],
   impact: ["Impact", "Click a Component to see everything a change to it can reach, and why each one is listed."],
-  runs: ["Runs on", "Where each Component runs: the tags under it name its Nodes, from the Deployment and Runs on tables. Pick an environment to dim the Components not deployed there; click a tag to select its Node."]};
+  runs: ["Runs on", "Where each Component runs: the tags under it name its Nodes, from the Deployment and Runs on tables. Pick an environment to dim the Components not deployed there; click a tag to select its Node."],
+  features: ["Features", "Pick a Feature: the Components it uses light up, and its page opens."]};
 const shapeKey = (d, w = 26, h = 16) => `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${d}</svg>`;
 /* Shape shows Type (ADR-0020); colour still means state. Used by every legend and by the Graph's Tickets. */
 const TYPE_WORD = {code: "code", infra: "infra: deploys or runs things", data: "data: schema and migrations", doc: "doc: documents", area: "area: Decisions and their output"};
@@ -501,14 +512,39 @@ function lensView() {
   const found = Ls.services.filter(s => s.status === "found").length;
   return `${d.stale ? `<div class="card bad">The Weave map is out of date: ${esc(d.reason)}. Run <code>/unravel</code> to refresh it.</div>` : ""}
     <div class="card"><div class="lenses">${Object.entries(LENSES).map(([k, v]) => `<button data-lens="${k}" class="${k === LENS ? "on" : ""}">${v[0]}</button>`).join("")}</div>
-    <p class="muted" style="margin:4px 0 8px">${LENSES[LENS][1]}</p>${lensKey()}${LENS === "runs" ? runsHead() : ""}
+    <p class="muted" style="margin:4px 0 8px">${LENSES[LENS][1]}</p>${lensKey()}${LENS === "runs" ? runsHead() : ""}${LENS === "features" ? featureHead() : ""}
     <p class="muted">${M.components.length} Components · ${found} Outside services · ${Ls.code_edges.length} code links · ${Ls.comp_coupling.length} pairs that change together · drawn at <code>${esc(M.commit || "?")}</code>
       ${M.unmapped ? ` · ${M.unmapped} files unmapped` : ""} · hover anything for its evidence; click a Component to open it.</p>
     ${big ? `<div class="mapctl"><input id="mapq" type="search" placeholder="Find a Component…" value="${esc(QUERY)}">
       <button data-z="1.25">+</button><button data-z="0.8">−</button><button data-z="fit">Fit</button></div>` : ""}
     <div class="mapwrap vizwrap${big ? " zoomable" : ""}" id="mapwrap"><p class="muted">Drawing…</p></div>
     <p class="muted" style="font-size:12px">Links found by: ${Object.entries(Ls.methods).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join(" · ")}</p></div>
-    ${LENS === "impact" ? impactPanel() : ""}${LENS === "runs" ? nodePanel() : ""}`;
+    ${LENS === "impact" ? impactPanel() : ""}${LENS === "runs" ? nodePanel() : ""}${LENS === "features" ? featurePage() : ""}`;
+}
+/* ---------- the Features Lens (ADR-0045): a Feature's Components, and its page ---------- */
+let FEAT = "";
+const FEATS = () => { const fs = S.features.filter(f => f.page && !f.page.joined_to);
+  return fs.filter(f => f.slug !== "upkeep").concat(fs.find(f => f.slug === "upkeep") || {slug: "upkeep", page: {title: "Upkeep: work that belongs to no other Feature, such as updates and clean-up", components: [], confirmed: true, now: "", ideas: [], changes: []}}); };
+const featureNow = () => FEATS().find(f => f.slug === FEAT);
+const wlink = u => /^https:\/\//.test(u || "") ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\/[^/]+\//, ""))}</a>` : "";
+function featureHead() {
+  return `<div class="lenses feats">${FEATS().map(f => `<button data-feat="${esc(f.slug)}" title="${esc(f.page.title)}" class="${f.slug === FEAT ? "on" : ""}">${esc(f.slug)}</button>`).join("")}</div>`;
+}
+function featurePage() {
+  const f = featureNow(); if (!f) return `<div class="card" id="featpage"><p class="muted">Pick a Feature above to see its page.</p></div>`;
+  const p = f.page;
+  return `<div class="card" id="featpage"><b>${esc(p.title)}</b> <span class="muted">${esc(f.slug)}${(p.joined || []).length ? " · joined to it: " + p.joined.map(esc).join(", ") : ""}</span>
+    <p><b>Components</b> ${p.components.map(esc).join(", ") || '<span class="muted">none known yet</span>'}${p.components.length && !p.confirmed ? ' <span class="muted">(suggested; tell /weave if they are right)</span>' : ""}</p>
+    <h3>What it does now</h3>${p.now ? mdList(p.now) : `<p class="muted">Nothing yet: no Change of it is merged.</p>`}
+    <h3>Changes</h3>${p.changes.length ? `<table><tr><th>Change</th><th>What</th><th>Tickets</th><th>State</th><th>Pull request</th></tr>
+    ${p.changes.map(c => `<tr><td><code>${esc(c.key)}</code></td><td>${esc(c.title)}</td><td>${c.tickets.map(i => `<code>${esc(i)}</code>`).join(" ")}</td><td>${esc(c.state)}</td><td>${wlink(c.url) || '<span class="muted">none</span>'}</td></tr>`).join("")}</table>` : `<p class="muted">none yet</p>`}
+    ${p.ideas.length ? `<h3>Ideas for later</h3><ul>${p.ideas.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>`;
+}
+function lightFeature(svg) {
+  const f = featureNow(); if (!f) return;
+  const on = new Set(f.page.components);
+  svg.querySelectorAll('g.node').forEach(g => g.classList.add(on.has(g.dataset.n) ? 'lit' : 'dim'));
+  svg.querySelectorAll('g.edge').forEach(g => { const [a, b] = (g.dataset.e || "|").split("|"); if (!(on.has(a) && on.has(b))) g.classList.add('dim'); });
 }
 /* ---------- the Runs on Lens (ADR-0020 Stage B): tags under each Component, an environment filter ---------- */
 const DEP = () => (S.lenses && S.lenses.deploy) || {nodes: [], runs_on: [], envs: [], fresh: null};
@@ -705,7 +741,8 @@ function reveal(wrap, svg) {  // scroll a pane, not the page, to the first lit t
 }
 async function drawLens() {
   const M = S.map, Ls = S.lenses, wrap = document.getElementById('mapwrap');
-  document.querySelectorAll('.lenses button').forEach(b => b.onclick = () => { LENS = b.dataset.lens; show(); });
+  document.querySelectorAll('.lenses button[data-feat]').forEach(b => b.onclick = () => { FEAT = b.dataset.feat === FEAT ? "" : b.dataset.feat; show(); });
+  document.querySelectorAll('.lenses button[data-lens]').forEach(b => b.onclick = () => { LENS = b.dataset.lens; show(); });
   const es = document.getElementById('envsel'); if (es) es.onchange = () => { ENV = es.value; show(); };
   let svg;
   try { svg = await vizSVG(Ls.dot); } catch (e) { VIZ_OK = false; show(); return; }
@@ -731,6 +768,7 @@ async function drawLens() {
     svg.querySelectorAll('g.node').forEach(g => { const n = g.dataset.n || g.dataset.s; if (hit[n]) g.classList.add("hit-" + hit[n]); else g.classList.add('dim'); });
     svg.querySelectorAll('g.edge').forEach(g => { const [a, b] = (g.dataset.e || "|").split("|"); if (!(hit[a] && hit[b])) g.classList.add('dim'); });
   }
+  if (LENS === "features") lightFeature(svg);
   wrap.replaceChildren(svg);
   if (LENS === "runs") tagsUnder(svg);
   if (!wrap.classList.contains('zoomable')) { svg.removeAttribute('width'); svg.removeAttribute('height'); }

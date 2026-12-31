@@ -659,7 +659,7 @@ class PlaceTests(LeadCase):
         self.loom("thread", "s", "--approve", env=self.BOSS)
         self.assertIn("outside it", self.loom("shuttle", "s/01", env=self.LEAD, ok=False))
         self.loom("shuttle", "p/01", env=self.LEAD)
-        self.loom("shuttle", "s/01", env=self.BOSS)
+        self.assertIn("one Change at a time in a repo", self.loom("shuttle", "s/01", env=self.BOSS, ok=False))
 
     def test_a_ticket_whose_files_moved_out_of_the_area_is_refused(self):
         self.add_area()

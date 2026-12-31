@@ -62,6 +62,8 @@ class LoomTestCase(unittest.TestCase):
         self.env["XDG_CACHE_HOME"] = str(self.base / "cache")
         # Deterministic Harnesses and Hosts: only git and python on PATH, no Hosts probed, no catalogue fetched
         self.env.update(isolated_path(self.base), WEAVE_HOSTS="", WEAVE_MODELS_OFFLINE="1", WEAVE_FIBRE_OFFLINE="1", CODEX_HOME=str(Path(self.base) / "codex-home"))
+        self.env.update(quick.home(self.base / "a home"))       # never the one of whoever runs the tests
+        (self.base / "a home").mkdir()
         quick.copy_of(self.repo, self.first_repo)
 
     def first_repo(self, repo: Path) -> None:
@@ -71,7 +73,13 @@ class LoomTestCase(unittest.TestCase):
         self.loom("warp", cwd=repo)
 
     def tearDown(self):
-        self.tmp.cleanup()
+        for left in range(50, -1, -1):
+            try:
+                return self.tmp.cleanup()
+            except OSError:             # a Session's helper that writes its last line
+                if not left:
+                    raise
+                time.sleep(0.1)
 
     def loom(self, *args, role="orchestrator", agent=None, cwd=None, ok=True, stdin=None):
         env = dict(self.env, WEAVE_ROLE=role, WEAVE_AGENT=agent or role)
