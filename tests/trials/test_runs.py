@@ -15,7 +15,10 @@ REPO = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
 import quick  # noqa: E402,F401  (an empty home for this process)
+import autorun  # noqa: E402
+import common  # noqa: E402
 import leftovers  # noqa: E402
+import textio as T  # noqa: E402
 
 SCRIPTS = (
     "autorun.py",
@@ -120,6 +123,64 @@ class RunsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Sent 1 message(s) and received 1 update(s)", res.stdout)
             self.assertFalse(self.calls.exists())
+
+    def test_autorun_options(self):
+        cases = (
+            ("T3 Code", ["t3"], "claude-code", "antigravity", 3),
+            ("Orca", ["orca"], "codex", "claude-code", 2),
+            ("herdr", ["herdr"], "antigravity", "codex", 1),
+            ("none", [], "claude", "agy", 2),
+        )
+        for app_arg, expected_hosts, builder, reviewer, count in cases:
+            with self.subTest(app=app_arg, builder=builder, reviewer=reviewer, tickets=count):
+                res = self.run_script(
+                    "autorun.py",
+                    "--set-up-only",
+                    "--keep",
+                    "--app",
+                    app_arg,
+                    "--builder",
+                    builder,
+                    "--reviewer",
+                    reviewer,
+                    "--tickets",
+                    str(count),
+                )
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                roots = list(self.tmp.iterdir())
+                self.assertEqual(len(roots), 1, f"expected 1 kept workspace, got {roots}")
+                ws = roots[0]
+                try:
+                    repo = ws / "app"
+                    cfg = T.load_toml(repo / ".orchestrator" / "config.toml")
+                    want_builder = "claude-code" if builder == "claude" else builder
+                    want_reviewer = "antigravity" if reviewer == "agy" else reviewer
+                    self.assertEqual(cfg["run"]["hosts"], expected_hosts)
+                    self.assertEqual(cfg["run"]["home"], want_builder)
+                    self.assertIn(want_builder, cfg["harness"])
+                    self.assertIn(want_reviewer, cfg["harness"])
+                    self.assertIn("implementer", cfg["harness"][want_builder]["roles"])
+                    self.assertIn("reviewer", cfg["harness"][want_reviewer]["roles"])
+
+                    issues = sorted((repo / ".orchestrator" / "features" / "trial" / "issues").glob("*.md"))
+                    self.assertEqual(len(issues), count)
+                    for idx, issue in enumerate(issues, 1):
+                        text = issue.read_text(encoding="utf-8")
+                        self.assertIn(f"**Harness:** {want_builder}", text)
+                        self.assertIn(f"src/item_{idx}.py", text)
+                        self.assertIn(f"tests/test_item_{idx}.py", text)
+
+                    # Mark ticket 1 INTEGRATED and verify _ticket_results reports which passed
+                    first = issues[0]
+                    first.write_text(first.read_text(encoding="utf-8").replace("**State:** READY", "**State:** INTEGRATED"), encoding="utf-8")
+                    results = autorun._ticket_results(repo)
+                    self.assertEqual(results[0], ("trial/01", True))
+                    if count > 1:
+                        self.assertEqual(results[1], ("trial/02", False))
+                finally:
+                    common.clear(ws)
+                self.assertEqual(list(self.tmp.iterdir()), [])
+                self.assertEqual(leftovers._listed(), {})
 
 
 if __name__ == "__main__":
