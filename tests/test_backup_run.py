@@ -255,6 +255,8 @@ class BackupRunTests(LoomTestCase):
         out = self.loom("copies", "restore", str(self.disk), "1", str(self.base / "back"), cwd=self.base)
         self.assertEqual((self.base / "back" / "work.txt").read_text(encoding="utf-8"), "under way\n")
         self.assertIn("weave copies", out)
+        self.loom("copies", "restore", str(self.disk), "1", cwd=self.base)      # no folder named: one beside, after the project
+        self.assertEqual((self.base / "proj-restored" / "work.txt").read_text(encoding="utf-8"), "under way\n")
         with mock.patch.dict(self.env, {"TEST_TERMINAL": "1", "TEST_PERSON": "1"}):       # the user, in the restored folder
             live = self.loom("copies", "live", "--lost", cwd=self.base / "back", stdin="y\nyes\n")
         self.assertIn("this is the Live copy now", live)
