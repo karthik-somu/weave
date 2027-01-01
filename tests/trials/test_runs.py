@@ -122,6 +122,31 @@ class RunsTests(unittest.TestCase):
             self.assertIn("Spending lock held", res.stdout)
             self.assertTrue(self.calls.exists(), "lock.py --real did not call the stand-in agent")
 
+        # lock.py --real must fail loudly when claude emits no init record, leaks mode/key, or times out
+        with self.subTest(script="lock.py", mode="missing-init"):
+            quick.fake_bin(self.bins, "claude", 'printf "Error: not signed in\\n"\nexit 1\n')
+            res = self.run_script("lock.py", "--real")
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertNotIn("Spending lock held", res.stdout)
+            self.assertIn("not signed in", res.stdout + res.stderr)
+
+        with self.subTest(script="lock.py", mode="lock-failed"):
+            quick.fake_bin(
+                self.bins,
+                "claude",
+                'printf \'{"type":"system","subtype":"init","permissionMode":"bypassPermissions","apiKeySource":"ANTHROPIC_API_KEY"}\\n\'\nexit 0\n',
+            )
+            res = self.run_script("lock.py", "--real")
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("Spending lock did NOT hold", res.stdout)
+
+        with self.subTest(script="lock.py", mode="timeout"):
+            quick.fake_bin(self.bins, "claude", "sleep 30\n")
+            res = self.run_script("lock.py", "--real", "--timeout", "1")
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("timed out", (res.stdout + res.stderr).lower())
+            self.assertEqual(list(self.tmp.iterdir()), [])
+
         # phone_trial.py runs against the local Telegram stand-in and starts no agent
         with self.subTest(script="phone_trial.py", mode="stand-in"):
             self.calls.unlink(missing_ok=True)

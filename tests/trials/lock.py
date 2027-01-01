@@ -60,7 +60,7 @@ def _parse_init(output: str) -> tuple[str, str]:
     return "", ""
 
 
-def _run_real(root: Path, repo: Path, home: Path) -> int:
+def _run_real(root: Path, repo: Path, home: Path, *, timeout: int = 120) -> int:
     print("Starting a real claude agent with a made-up key to check the spending lock; this uses a tiny bit of your plan.", flush=True)
     exe = shutil.which("claude")
     if not exe:
@@ -79,10 +79,20 @@ def _run_real(root: Path, repo: Path, home: Path) -> int:
         "--verbose",
         "--no-session-persistence",
     ]
-    with common.running(system.program(cmd), root, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT) as p:
-        out, _ = p.communicate(timeout=120)
+    try:
+        with common.running(system.program(cmd), root, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT) as p:
+            out, _ = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f"lock.py: claude timed out after {timeout}s", file=sys.stderr)
+        return 1
     mode, source = _parse_init(out or "")
     print(f"Init record: permissionMode={mode or '(missing)'}, apiKeySource={source or '(missing)'}", flush=True)
+    if not mode or not source:
+        tail = (out or "").strip()[-400:]
+        if tail:
+            print(f"claude output:\n{tail}", file=sys.stderr)
+        print("Spending lock check failed: missing init record.", flush=True)
+        return 1
     ok = mode != "bypassPermissions" and source != "ANTHROPIC_API_KEY"
     print("Spending lock held." if ok else "Spending lock did NOT hold.", flush=True)
     return 0 if ok else 1
@@ -98,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--set-up-only", action="store_true", help="make the throwaway settings and apply the lock, start no agent")
     ap.add_argument("--real", action="store_true", help="start a real agent to check its init record (uses the plan)")
+    ap.add_argument("--timeout", type=int, default=120, help="seconds to wait for claude before failing (default: 120)")
     ap.add_argument("--keep", action="store_true", help="keep the throwaway folder instead of clearing it")
     a = ap.parse_args(argv)
 
@@ -115,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
                 return 0
-            return _run_real(root, repo, home)
+            return _run_real(root, repo, home, timeout=a.timeout)
     except (common.TrialError, G.GuardError) as exc:
         print(f"lock.py: {exc}", file=sys.stderr)
         return 2
