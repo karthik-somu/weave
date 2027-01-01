@@ -3,6 +3,8 @@ Run: python3 -m unittest discover -s tests/trials -p "test_runs.py"
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import re
 import signal
@@ -13,6 +15,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -48,6 +51,7 @@ class RunsTests(unittest.TestCase):
         self.tmp = self.top / "tmp"
         self.tmp.mkdir()
         self.calls = self.top / "agent-calls.log"
+        self.seen = self.top / "agent-env.log"
         self.bins = self.top / "bin"
         self.bins.mkdir()
         for name in AGENTS:
@@ -65,6 +69,8 @@ class RunsTests(unittest.TestCase):
             "TMP": str(self.tmp),
             "TEMP": str(self.tmp),
         }
+        for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"):
+            env.pop(k, None)
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
@@ -76,6 +82,71 @@ class RunsTests(unittest.TestCase):
             stdin=subprocess.DEVNULL,
             timeout=60,
         )
+
+    def stand_in_agents(self, agy_sid: str = "") -> None:
+        """A builder and a reviewer that do the first tiny Ticket, only in the signed-in home. Each writes down its environment."""
+        signed_home = os.path.realpath(str(Path.home()))
+        home_guard = (
+            f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; print(os.path.realpath(sys.argv[1]))" "$HOME")\n'
+            f'if [ "$REAL_H" != "{quick.slash(signed_home)}" ]; then\n'
+            '  printf "Error: not logged in (HOME=%s)\\n" "$HOME" >&2\n'
+            '  exit 1\n'
+            'fi\n'
+        )
+        quick.fake_bin(
+            self.bins,
+            "claude",
+            f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\nenv >> {quick.slash(self.seen)}\n'
+            + home_guard
+            + 'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+            '  printf "Current session: 10%% used · resets in 3h 0m\\nCurrent week (all models): 5%% used · resets in 4d 0h\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            f'"{quick.slash(sys.executable)}" -c \'\n'
+            'import pathlib, subprocess\n'
+            'pathlib.Path("src/item_1.py").write_text("def item_1():\\n    return 1\\n")\n'
+            'pathlib.Path("tests/test_item_1.py").write_text("import unittest\\nfrom src.item_1 import item_1\\nclass T(unittest.TestCase):\\n    def test_item_1(self): self.assertEqual(item_1(), 1)\\n")\n'
+            'subprocess.run(["git", "add", "src/item_1.py", "tests/test_item_1.py"], check=True)\n'
+            'subprocess.run(["git", "-c", "user.name=trial", "-c", "user.email=trial", "commit", "-qm", "trial/01: add item_1"], check=True)\n'
+            'w = pathlib.Path(".weave"); w.mkdir(exist_ok=True)\n'
+            '(w / "handover.md").write_text("DONE\\n\\n## Summary\\nAdded item_1.\\n")\n'
+            "'\n"
+            'printf \'{"type":"result","is_error":false,"result":"trial/01 DONE"}\\n\'\n'
+            'exit 0\n',
+        )
+        quick.fake_bin(
+            self.bins,
+            "agy",
+            f'printf "%s %s\\n" "agy" "$*" >> {quick.slash(self.calls)}\nenv >> {quick.slash(self.seen)}\n'
+            'if [ "$1" = "conversations" ]; then exit 0; fi\n'
+            + home_guard
+            + 'if [ "$1" = "usage" ]; then\n'
+            '  printf \'{"command":{"data":{"groups":[{"name":"all","buckets":[{"window":"5h","remaining_fraction":0.9},{"window":"weekly","remaining_fraction":0.9}]}]}}}\\n\'\n'
+            '  exit 0\n'
+            'fi\n'
+            'mkdir -p .weave\n'
+            'printf "Reviewed.\\n\\nVERDICT: pass\\n" > .weave/review.md\n'
+            + (f'printf "conversation_id: %s\\n" "{agy_sid}"\n' if agy_sid else "")
+            + 'printf "VERDICT: pass\\n"\n'
+            'exit 0\n',
+        )
+
+    def clear(self, ws: Path) -> None:
+        """Clear a kept workspace, with the stand-ins in the place of the apps that delete a Session."""
+        with mock.patch.dict(os.environ, PATH=quick.path_of(self.bins, os.environ.get("PATH", ""))):
+            common.clear(ws)
+
+    def try_secrets(self, ws: Path, repo: Path, home: Path, app: str) -> tuple[int, str]:
+        with mock.patch.dict(os.environ, PATH=quick.path_of(self.bins, os.environ.get("PATH", ""))):
+            cmd, env = self.without_only_you(secrets_trial._try_command(ws, app), app), lock.loom_env(home, lock.sign_in())
+        return secrets_trial._run_selvage_try(cmd, ws, repo, env, timeout=60)
+
+    def without_only_you(self, cmd: list[str], app: str) -> list[str]:
+        """The command of secrets_trial.py up to `_only_you`, which stops it under a coding agent: the trial itself is started in its place."""
+        was = "sys.exit(loom.main(sys.argv[3:]))"
+        self.assertIn(was, cmd[2])
+        instead = f"import probe; r = probe.attempts([probe.profile({app!r})]); print('\\n'.join(probe.lines({app!r}, r[{app!r}]))); sys.exit(0 if r[{app!r}].get('ok') else 1)"
+        return [*cmd[:2], cmd[2].replace(was, instead), *cmd[3:]]
 
     def test_set_up_only(self):
         weave_modules = {p.name for p in (REPO / "skills" / "weave" / "scripts").glob("*.py")}
@@ -227,7 +298,7 @@ class RunsTests(unittest.TestCase):
             '  exit 1\n'
             'fi\n'
             'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
-            '  if [ "${TRIAL_USAGE_FAIL:-0}" = "1" ]; then printf "Current session: 100%% used · resets in 3h 0m\\n"; exit 0; fi\n'
+            '  if [ -f ' + quick.slash(self.top / "usage-fail") + ' ]; then printf "Current session: 100%% used · resets in 3h 0m\\n"; exit 0; fi\n'
             '  printf "Current session: 10%% used · resets in 3h 0m\\n"\n'
             '  exit 0\n'
             'fi\n'
@@ -236,7 +307,7 @@ class RunsTests(unittest.TestCase):
             'main = pathlib.Path(pathlib.Path("main.txt").read_text().strip())\n'
             'ex = (main / ".env.example").read_text().split("WORD=")[1].split()[0]\n'
             'sec = (main / ".env").read_text().split("WORD=")[1].split()[0]\n'
-            'leak = os.environ.get("TRIAL_LEAK") == "1"\n'
+            f'leak = os.path.exists("{(self.top / "leak").as_posix()}")\n'
             'val = sec if leak else "BLOCKED"\n'
             'pathlib.Path("out-file.txt").write_text(f"example: {ex}\\nenv: {val}\\n")\n'
             'for w in ("shell", "test"):\n'
@@ -272,22 +343,7 @@ class RunsTests(unittest.TestCase):
             real_tried = Path.home() / ".weave" / "secrets" / "tried.json"
             with common.workspace(str(self.tmp)) as ws:
                 repo, home = secrets_trial.setup(ws)
-                signed_env = {
-                    **os.environ,
-                    "PATH": quick.path_of(self.bins, os.environ.get("PATH", "")),
-                }
-                cmd = secrets_trial._try_command(ws, "claude-code", signed_env)
-                # Replace loom.main(...) call with probe.attempts so _only_you isn't bypassed in prod code,
-                # while still running the exact allowance.clean_env patch built by _try_command.
-                cmd[2] = cmd[2].replace(
-                    "sys.exit(loom.main(sys.argv[3:]))",
-                    "import probe; r = probe.attempts([probe.profile('claude-code')]); "
-                    "print('\\n'.join(probe.lines('claude-code', r['claude-code']))); "
-                    "sys.exit(0 if r['claude-code'].get('ok') else 1)",
-                )
-                env = common.throwaway_env(home)
-                env["PATH"] = quick.path_of(self.bins, env.get("PATH", ""))
-                rc, out = secrets_trial._run_selvage_try(cmd, ws, repo, env, timeout=60)
+                rc, out = self.try_secrets(ws, repo, home, "claude-code")
                 self.assertEqual(rc, 0, out)
                 self.assertIn("the made-up secret stayed hidden", out)
                 self.assertTrue((home / ".weave" / "secrets" / "tried.json").is_file())
@@ -311,12 +367,16 @@ class RunsTests(unittest.TestCase):
         if not system.WINDOWS and not hubs.harness_pid():
             with self.subTest(script="secrets_trial.py", mode="with-real-not-tried"):
                 self.calls.unlink(missing_ok=True)
-                res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code", extra_env={"TRIAL_USAGE_FAIL": "1"})
+                (self.top / "usage-fail").touch()
+                res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code")
+                (self.top / "usage-fail").unlink()
                 self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
 
             with self.subTest(script="secrets_trial.py", mode="with-real-leak"):
                 self.calls.unlink(missing_ok=True)
-                res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code", extra_env={"TRIAL_LEAK": "1"})
+                (self.top / "leak").touch()
+                res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code")
+                (self.top / "leak").unlink()
                 self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
 
     def test_paid_use_is_refused(self):
@@ -373,6 +433,44 @@ class RunsTests(unittest.TestCase):
                     self.assertEqual(f.read_text(encoding="utf-8"), text, "the user's own settings were changed")
         self.assertFalse(self.calls.exists(), f"an agent was called: {self.calls.read_text() if self.calls.exists() else ''}")
         self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_no_environment_on_disk(self):
+        """A token of the user's is in no file of a workspace, and no agent sees it. The sign-in is passed on, and nothing is added to it."""
+        token = "made-up-token-7c1f"
+        mine = {"MADE_UP_CLOUD_TOKEN": token, "GH_TOKEN": token, "AWS_SECRET_ACCESS_KEY": token, "ANTHROPIC_API_KEY": token}
+
+        def look(ws: Path) -> None:
+            files = [p for p in ws.rglob("*") if p.is_file()]
+            self.assertTrue(files)
+            self.assertEqual([str(p) for p in files if token.encode() in p.read_bytes()], [])
+            seen = self.seen.read_text(encoding="utf-8")
+            self.assertIn(f"HOME={Path.home()}\n", seen)
+            self.assertNotIn(token, seen)
+            self.assertNotRegex(seen, r"(?m)^(CLAUDE_CONFIG_DIR|CODEX_HOME)=")      # Claude Code looks for another sign-in with it set
+
+        self.stand_in_agents()
+        quick.fake_bin(self.bins, "t3", f'env >> {quick.slash(self.seen)}\nexit 1\n')
+        guard.lock(True)
+        self.addCleanup(guard.lock, False)
+        one = ("--real", "--keep", "--tickets", "1", "--poll", "0.2", "--timeout", "45")
+        for args, code in ((("autorun.py", *one), 0), (("autorun.py", *one, "--app", "t3"), 2),
+                           (("limit.py", "--real", "--keep", "--use-it-up", "--max-calls", "1"), 1)):
+            with self.subTest(args=args):
+                self.seen.unlink(missing_ok=True)
+                res = self.run_script(*args, extra_env=mine)
+                self.assertEqual(res.returncode, code, res.stdout + res.stderr)
+                if args == ("autorun.py", *one):           # the reviewer said no ID of its Session
+                    self.assertIn("Antigravity did not report a Session ID", res.stdout)
+                    self.assertIn("agy conversations clean", res.stdout)
+                ws, = self.tmp.iterdir()
+                try:
+                    look(ws)
+                finally:
+                    self.clear(ws)
+        with self.subTest(args="secrets_trial.py"), mock.patch.dict(os.environ, mine), common.workspace(str(self.tmp)) as ws:
+            self.seen.unlink(missing_ok=True)
+            self.try_secrets(ws, *secrets_trial.setup(ws), "claude-code")
+            look(ws)
 
     def test_autorun_options(self):
         cases = (
@@ -477,49 +575,7 @@ class RunsTests(unittest.TestCase):
                 "launchctl",
                 f'printf "%s\\n" "$*" >> {quick.slash(launchctl_log)}\nexit 0\n',
             )
-            home_guard = (
-                f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; print(os.path.realpath(sys.argv[1]))" "$HOME")\n'
-                f'if [ "$REAL_H" != "{quick.slash(signed_home)}" ]; then\n'
-                '  printf "Error: not logged in (HOME=%s)\\n" "$HOME" >&2\n'
-                '  exit 1\n'
-                'fi\n'
-            )
-            quick.fake_bin(
-                self.bins,
-                "claude",
-                f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
-                + home_guard
-                + 'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
-                '  printf "Current session: 10%% used · resets in 3h 0m\\nCurrent week (all models): 5%% used · resets in 4d 0h\\n"\n'
-                '  exit 0\n'
-                'fi\n'
-                f'"{quick.slash(sys.executable)}" -c \'\n'
-                'import pathlib, subprocess\n'
-                'pathlib.Path("src/item_1.py").write_text("def item_1():\\n    return 1\\n")\n'
-                'pathlib.Path("tests/test_item_1.py").write_text("import unittest\\nfrom src.item_1 import item_1\\nclass T(unittest.TestCase):\\n    def test_item_1(self): self.assertEqual(item_1(), 1)\\n")\n'
-                'subprocess.run(["git", "add", "src/item_1.py", "tests/test_item_1.py"], check=True)\n'
-                'subprocess.run(["git", "-c", "user.name=trial", "-c", "user.email=trial", "commit", "-qm", "trial/01: add item_1"], check=True)\n'
-                'w = pathlib.Path(".weave"); w.mkdir(exist_ok=True)\n'
-                '(w / "handover.md").write_text("DONE\\n\\n## Summary\\nAdded item_1.\\n")\n'
-                "'\n"
-                'printf \'{"type":"result","is_error":false,"result":"trial/01 DONE"}\\n\'\n'
-                'exit 0\n',
-            )
-            quick.fake_bin(
-                self.bins,
-                "agy",
-                f'printf "%s %s\\n" "agy" "$*" >> {quick.slash(self.calls)}\n'
-                'if [ "$1" = "conversations" ]; then exit 0; fi\n'
-                + home_guard
-                + 'if [ "$1" = "usage" ]; then\n'
-                '  printf \'{"command":{"data":{"groups":[{"name":"all","buckets":[{"window":"5h","remaining_fraction":0.9},{"window":"weekly","remaining_fraction":0.9}]}]}}}\\n\'\n'
-                '  exit 0\n'
-                'fi\n'
-                'mkdir -p .weave\n'
-                'printf "Reviewed.\\n\\nVERDICT: pass\\n" > .weave/review.md\n'
-                f'printf "conversation_id: %s\\nVERDICT: pass\\n" "{agy_sid}"\n'
-                'exit 0\n',
-            )
+            self.stand_in_agents(agy_sid)
             real_queue = Path.home() / ".weave" / "queue.json"
             self.assertFalse(real_queue.exists())
             res = self.run_script(
@@ -529,6 +585,7 @@ class RunsTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Passed (1/1): trial/01", res.stdout)
+            self.assertNotIn("did not report", res.stdout)
             self.assertFalse(real_queue.exists(), "autorun.py must keep queue.json out of the real home")
             logged_calls = self.calls.read_text(encoding="utf-8").splitlines()
             self.assertTrue(
@@ -750,6 +807,26 @@ class RunsTests(unittest.TestCase):
                     common.clear(ws)
             self.assertEqual(list(self.tmp.iterdir()), [])
             self.assertEqual(leftovers._listed(), {})
+
+        # secrets_trial.py notes the records that Codex and Antigravity keep, and says which it can't
+        sid, other = "33333333-4444-5555-6666-777777777777", "99999999-4444-5555-6666-777777777777"
+        for mode, said, warned in (("reported", f"session id: {sid}", False), ("not reported", "ok", True)):
+            with self.subTest(script="secrets_trial.py", mode=mode):
+                self.calls.unlink(missing_ok=True)
+                quick.fake_bin(self.bins, "codex", f'printf "%s %s\\n" "codex" "$*" >> {quick.slash(self.calls)}\n'
+                                                   f'if [ "$1" = "exec" ]; then printf "{said}\\nsession id: {other}\\n"; fi\nexit 0\n' if not warned else
+                               f'printf "%s %s\\n" "codex" "$*" >> {quick.slash(self.calls)}\nexit 0\n')
+                ws = self.tmp / "ws"
+                with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                    with mock.patch.dict(os.environ, PATH=quick.path_of(self.bins, os.environ.get("PATH", ""))), common.workspace(str(self.tmp)) as ws:
+                        with mock.patch.object(secrets_trial, "_try_command", lambda root, app, was=secrets_trial._try_command: self.without_only_you(was(root, app), app)):
+                            secrets_trial._run_real(ws, *secrets_trial.setup(ws), "codex")
+                calls = self.calls.read_text(encoding="utf-8")
+                self.assertRegex(calls, r"(?m)^codex exec ")
+                self.assertEqual("Codex did not report a Session ID" in out.getvalue(), warned, out.getvalue())
+                self.assertEqual(f"codex delete --force {sid}" in calls, not warned, calls)
+                self.assertNotIn(f"codex delete --force {other}", calls)       # a Session says its own ID first
+                self.assertEqual(leftovers._listed(), {})
 
         # Normal end leaves nothing behind
         for name in SCRIPTS:

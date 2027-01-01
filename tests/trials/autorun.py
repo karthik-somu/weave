@@ -9,7 +9,6 @@ import argparse
 import contextlib
 import json
 import os
-import re
 import signal
 import socket
 import subprocess
@@ -21,7 +20,6 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
 
 import common  # noqa: E402
-import allowance as AL  # noqa: E402
 import guard as G  # noqa: E402
 import harness as H  # noqa: E402
 import leftovers  # noqa: E402
@@ -30,14 +28,7 @@ import projects  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
 
-LOOM = common.REPO / "skills" / "weave" / "scripts" / "loom.py"
 LOOPBACK = "127." + "0.0.1"
-_SESSION_UUID_RE = re.compile(
-    r"(?:conversation[_ -]?id|conversationId|session[_ -]?id|sessionId|thread[_ -]?id|threadId|conversation)\W+"
-    r"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})",
-    re.I,
-)
-_OPENCODE_ID_RE = re.compile(r"\b(ses_\w+)\b")
 APP_ALIASES = {
     "t3": "t3",
     "t3 code": "t3",
@@ -238,66 +229,13 @@ def _lock_in_home(home: Path) -> None:
         G.lock(True)
 
 
-def _signed_agent_env(signed_env: dict[str, str]) -> dict[str, str]:
-    """Sign-in home variables from `signed_env` for real agent processes launched inside a throwaway weave home."""
-    real_home = Path(signed_env.get("HOME") or str(Path.home()))
-    out = {
-        "HOME": str(real_home),
-        "USERPROFILE": signed_env.get("USERPROFILE") or str(real_home),
-        "APPDATA": signed_env.get("APPDATA") or str(real_home / "AppData" / "Roaming"),
-        "LOCALAPPDATA": signed_env.get("LOCALAPPDATA") or str(real_home / "AppData" / "Local"),
-        "XDG_CONFIG_HOME": signed_env.get("XDG_CONFIG_HOME") or str(real_home / ".config"),
-        "CLAUDE_CONFIG_DIR": signed_env.get("CLAUDE_CONFIG_DIR") or str(real_home / ".claude"),
-        "CODEX_HOME": signed_env.get("CODEX_HOME") or str(real_home / ".codex"),
-    }
-    for key in ("XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
-        if key in signed_env:
-            out[key] = signed_env[key]
-    return out
-
-
-def _loom_with_signed_agents_cmd(
-    root: Path,
-    signed_env: dict[str, str],
-    agent_env: dict[str, str],
-    args: list[str],
-    *,
-    no_timer: bool = False,
-) -> list[str]:
-    """Run loom with weave state in the throwaway home while giving real agent calls the user's sign-in."""
-    env_file = root / "signed-env.json"
-    if not env_file.exists():
-        T.write(env_file, json.dumps({"signed": signed_env, "agent": agent_env}))
-    timer_patch = "system.timer_missing = lambda: 'trial drives steps itself'; " if no_timer else ""
-    code = (
-        "import json, sys; sys.path.insert(0, sys.argv[1]); "
-        "import allowance, harness, loom, system; "
-        "data = json.loads(open(sys.argv[2], encoding='utf-8').read()); "
-        "signed, agent = data['signed'], data['agent']; "
-        "orig_clean = allowance.clean_env; "
-        "allowance.clean_env = lambda environ=None, keys=False: orig_clean(signed if environ is None else environ, keys=keys); "
-        "orig_launch = harness.launch_headless; "
-        "harness.launch_headless = lambda p, model, wt, bf, log, env, minutes, common='', terminal='', budget=0, pay=False: "
-        "orig_launch(p, model, wt, bf, log, {**agent, **(env or {})}, minutes, common, terminal, budget, pay); "
-        f"{timer_patch}"
-        "sys.exit(loom.main(sys.argv[3:]))"
-    )
-    return [sys.executable, "-c", code, str(LOOM.parent), str(env_file), *args]
-
-
-def _start_run_no_timer(
-    root: Path,
-    repo: Path,
-    env: dict[str, str],
-    signed_env: dict[str, str],
-    agent_env: dict[str, str],
-) -> subprocess.CompletedProcess:
+def _start_run_no_timer(repo: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
     """Start the autorun in `repo` without ever installing a computer-wide system timer."""
-    cmd = _loom_with_signed_agents_cmd(
-        root, signed_env, agent_env, ["treadle", "--start", "now", "trial", "--yes"], no_timer=True
-    )
     return subprocess.run(
-        cmd,
+        lock.loom_cmd(
+            ["treadle", "--start", "now", "trial", "--yes"],
+            "import system; system.timer_missing = lambda: 'trial drives steps itself'; ",
+        ),
         cwd=repo,
         env=env,
         capture_output=True,
@@ -306,33 +244,24 @@ def _start_run_no_timer(
     )
 
 
-def _note_sessions(repo: Path, root: Path, noted: set[tuple[str, str]]) -> None:
-    """Note any non-Claude Session records written by this trial so leftovers.clear() removes them."""
-    sessions_dir = repo / ".orchestrator" / "features" / "trial" / "sessions"
-    if not sessions_dir.is_dir():
-        return
-    for path in sorted(sessions_dir.glob("*.json")):
+def _note_sessions(repo: Path, root: Path, noted: set[tuple[str, str]], unknown: dict[str, str]) -> None:
+    """Note the Session records that this trial's agents keep, other than Claude Code, so that clearing deletes them.
+    `unknown`: the agent of each Session that said no ID so far. It lasts from look to look, since a merge takes the files away."""
+    for path in sorted((repo / ".orchestrator" / "features" / "trial" / "sessions").glob("*.json")):
         try:
             data = T.load_json(path)
         except (OSError, ValueError):
             continue
-        if not isinstance(data, dict):
+        agent = H.canon(str(data.get("harness") or "")) if isinstance(data, dict) else ""
+        if agent not in leftovers.DELETES:
             continue
-        harness = H.canon(str(data.get("harness") or ""))
-        if harness not in leftovers.DELETES:
-            continue
-        pattern = _OPENCODE_ID_RE if harness == "opencode" else _SESSION_UUID_RE
-        candidates = [str(data.get("shown") or "")]
-        log_path = path.with_suffix(".log")
-        if log_path.is_file():
-            candidates.append(T.read(log_path, "replace"))
-        for text in candidates:
-            for match in pattern.finditer(text):
-                sid = match.group(1)
-                key = (harness, sid)
-                if key not in noted:
-                    leftovers.note("session", f"{harness} {sid}", common.why(root))
-                    noted.add(key)
+        log = path.with_suffix(".log")
+        said = (str(data.get("shown") or ""), T.read(log, "replace") if log.is_file() else "")
+        if sid := next(filter(None, (lock.session_id(agent, x) for x in said)), ""):
+            lock.note_session(agent, sid, root, noted)
+            unknown.pop(path.name, None)
+        else:
+            unknown[path.name] = agent
 
 
 def _run_active(repo: Path) -> bool:
@@ -431,20 +360,19 @@ def _run_real(
         )
         return 2
 
-    signed_env = AL.clean_env()
+    signed_env = lock.sign_in()
     lock.refuse_paid([H.canon(builder), H.canon(reviewer)], [repo], signed_env, own_threads=app == "t3")
     print(
         f"Starting real agents ({H.canon(builder)} building, {H.canon(reviewer)} reviewing) "
         f"in app={app}; this uses your plan.",
         flush=True,
     )
-    agent_env = _signed_agent_env(signed_env)
-    env = common.throwaway_env(home)
+    env = lock.loom_env(home, signed_env)
     env["WEAVE_HOSTS"] = "" if app == "none" else app
 
     def run_steps() -> int:
         approve = subprocess.run(
-            [sys.executable, str(LOOM), "thread", "trial", "--approve"],
+            [sys.executable, str(lock.LOOM), "thread", "trial", "--approve"],
             cwd=repo,
             env=env,
             capture_output=True,
@@ -454,19 +382,20 @@ def _run_real(
         if approve.returncode != 0:
             print(approve.stderr or approve.stdout, file=sys.stderr)
             return approve.returncode
-        start = _start_run_no_timer(root, repo, env, signed_env, agent_env)
+        start = _start_run_no_timer(repo, env)
         if start.returncode != 0:
             print(start.stderr or start.stdout, file=sys.stderr)
             return start.returncode
-        step_cmd = _loom_with_signed_agents_cmd(root, signed_env, agent_env, ["treadle", "--step", "--root", str(repo)])
+        step_cmd = lock.loom_cmd(["treadle", "--step", "--root", str(repo)])
         noted_sessions: set[tuple[str, str]] = set()
+        unknown: dict[str, str] = {}
         deadline = time.monotonic() + timeout
         try:
             while time.monotonic() < deadline:
-                _note_sessions(repo, root, noted_sessions)
+                _note_sessions(repo, root, noted_sessions, unknown)
                 with common.running(step_cmd, root, cwd=repo, env=env) as proc:
                     proc.wait()
-                _note_sessions(repo, root, noted_sessions)
+                _note_sessions(repo, root, noted_sessions, unknown)
                 if not _run_active(repo) or _claim_idle(home):
                     break
                 remaining = deadline - time.monotonic()
@@ -475,7 +404,8 @@ def _run_real(
         finally:
             with common.uninterrupted():
                 _end_sessions(repo)
-                _note_sessions(repo, root, noted_sessions)
+                _note_sessions(repo, root, noted_sessions, unknown)
+                lock.say_records_stay(unknown.values())
         results = _ticket_results(repo)
         passed = [tid for tid, ok in results if ok]
         failed = [tid for tid, ok in results if not ok]

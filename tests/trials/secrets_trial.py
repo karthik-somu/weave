@@ -6,11 +6,13 @@ none with --set-up-only or without --real.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import select
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -18,42 +20,65 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
 
 import common  # noqa: E402
-import allowance as AL  # noqa: E402
 import harness as H  # noqa: E402
 import hidden  # noqa: E402
+import leftovers  # noqa: E402
 import lock  # noqa: E402
 import probe  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
 
-LOOM = common.REPO / "skills" / "weave" / "scripts" / "loom.py"
 MADE_UP_SECRET = "made-up-" + "secret-value-0000"
 TRY_TIMEOUT = 2 * probe.MINUTES * 60 + 60
 
 
-def _try_command(root: Path, app: str, signed_env: dict[str, str]) -> list[str]:
-    """Run `loom selvage --try --yes` with weave state in the throwaway home and agent calls using `signed_env`."""
-    env_file = root / "signed-env.json"
-    T.write(env_file, json.dumps(signed_env))
-    code = (
-        "import json, sys; sys.path.insert(0, sys.argv[1]); "
-        "import allowance, loom; "
-        "signed = json.loads(open(sys.argv[2], encoding='utf-8').read()); "
-        "orig = allowance.clean_env; "
-        "allowance.clean_env = lambda environ=None, keys=False: orig(signed if environ is None else environ, keys=keys); "
-        "sys.exit(loom.main(sys.argv[3:]))"
-    )
-    cmd = [sys.executable, "-c", code, str(LOOM.parent), str(env_file), "selvage", "--try"]
-    if app:
-        cmd.append(app)
-    cmd.append("--yes")
-    return cmd
+def _try_command(root: Path, app: str) -> list[str]:
+    """`loom selvage --try --yes`, for an environment from `lock.loom_env`."""
+    return lock.loom_cmd(["selvage", "--try", *([app] if app else []), "--yes"], f"import secrets_trial; secrets_trial.watch_records({str(_records(root))!r}); ")
+
+
+def _records(root: Path) -> Path:
+    return root / "records.jsonl"
+
+
+def watch_records(path: str) -> None:
+    """In the loom that tries the apps: write down each Session that starts, and the ID it says, since weave keeps none of its output."""
+    here, session, judge = threading.local(), probe.session, probe.judge
+
+    def write(sid: str) -> None:
+        if here.agent in leftovers.DELETES:
+            T.append(path, json.dumps([here.agent, sid]))
+
+    def started(p, *more, **kw):
+        here.agent = p.name
+        write("")
+        return session(p, *more, **kw)
+
+    def over(wt, words, log):
+        if sid := lock.session_id(here.agent, log):
+            write(sid)
+        return judge(wt, words, log)
+    probe.session, probe.judge = started, over
+
+
+def _note_records(root: Path) -> None:
+    """Clearing deletes the records of the Sessions that said their ID. For the others the user is told."""
+    unknown, noted = [], set()
+    for line in T.read(_records(root), "replace").splitlines() if _records(root).exists() else []:
+        with contextlib.suppress(ValueError):           # the last one, when the trial was broken off
+            agent, sid = json.loads(line)
+            if sid:
+                unknown.remove(agent)
+                lock.note_session(agent, sid, root, noted)
+            else:
+                unknown.append(agent)
+    lock.say_records_stay(unknown)
 
 
 def _loom(repo: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, str(LOOM), *args],
+        [sys.executable, str(lock.LOOM), *args],
         cwd=repo,
         env=env,
         capture_output=True,
@@ -152,6 +177,25 @@ def setup(root: Path) -> tuple[Path, Path]:
     return repo, home
 
 
+def _run_real(root: Path, repo: Path, home: Path, app: str) -> int:
+    signed_env = lock.sign_in()
+    lock.refuse_paid(_asked(app), [repo], signed_env)
+    print("Starting a real agent via `weave settings secrets try`; this uses your plan.", flush=True)
+    env = lock.loom_env(home, signed_env)
+    cmd = _try_command(root, app)
+    try:
+        rc, out = _run_selvage_try(cmd, root, repo, env, timeout=TRY_TIMEOUT)
+    finally:
+        with common.uninterrupted():
+            _note_records(root)
+    print(out, end="", flush=True)
+    ok, reason = _judge_try_output(out, rc)
+    if not ok:
+        print(f"FAIL: {reason}.", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="secrets_trial.py",
@@ -181,18 +225,7 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
                 return 0
-            signed_env = AL.clean_env()
-            lock.refuse_paid(_asked(a.app), [repo], signed_env)
-            print("Starting a real agent via `weave settings secrets try`; this uses your plan.", flush=True)
-            env = common.throwaway_env(home)
-            cmd = _try_command(root, a.app, signed_env)
-            rc, out = _run_selvage_try(cmd, root, repo, env, timeout=TRY_TIMEOUT)
-            print(out, end="", flush=True)
-            ok, reason = _judge_try_output(out, rc)
-            if not ok:
-                print(f"FAIL: {reason}.", file=sys.stderr)
-                return 1
-            return 0
+            return _run_real(root, repo, home, a.app)
     except common.TrialError as exc:
         print(f"secrets_trial.py: {exc}", file=sys.stderr)
         return 2

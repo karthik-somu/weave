@@ -13,6 +13,12 @@ Every script supports `--help` (which says what it uses of your plan) and `--set
 | `limit.py` | reading a real plan limit; never uses up a limit unless `--use-it-up` and `--real` are both given | none by default; short window with `--use-it-up --real` | `python3 tests/trials/limit.py --agent claude-code` |
 | `phone_trial.py` | sending news and reading replies through the local Telegram stand-in | none | `python3 tests/trials/phone_trial.py` |
 
+## Before a real agent starts
+
+`autorun.py`, `secrets_trial.py` and `limit.py` run real agents in your own sign-in. Each first reads your real settings with weave's guard (`guard.why_not`) and starts no agent when one of them might cost money: a key or `apiKeyHelper` for Claude Code, paid credits or another provider for Antigravity, another provider or address for Codex. A settings file that can't be read, and an agent that weave can't check, end the script too, and so does paid use that you allowed for other work. Nothing in your settings is changed, and no key is shown. With `--app t3`, weave's spending lock has to be on in your Claude Code settings when Claude Code takes part, since T3 Code starts it without weave's own settings. `limit.py` also stops as soon as paid credits show or the plan limit can't be read.
+
+The agents get only what tells them where your sign-in is, and what any program needs, such as `PATH`. No other variable of yours reaches them, and no environment is written to a file.
+
 ## App records and cleanup
 
 `autorun.py --real` never installs the computer-wide `com.weave.queue` timer; it drives `treadle --step` directly until the run ends or times out, and ends any detached Sessions when the trial finishes or breaks off.
@@ -23,6 +29,7 @@ Every script supports `--help` (which says what it uses of your plan) and `--set
 How each app and agent handles Session records (`skills/weave/scripts/leftovers.py`):
 
 - **Claude Code:** `lock.py` and `limit.py` pass `--no-session-persistence` so no record is written. `autorun.py` and `secrets_trial.py` run Sessions started by weave (without `--no-session-persistence`); any record written for a throwaway folder is removed automatically by `leftovers.clear()`.
-- **Codex:** `limit.py --use-it-up` passes `--ephemeral` so no Session record is kept; `autorun.py` notes any reported Codex Session ID so `leftovers.clear()` deletes it with `codex delete --force`.
-- **Antigravity and OpenCode:** `autorun.py` and `limit.py` note any reported Session ID so `leftovers.clear()` deletes it (`agy conversations clean --yes`, `opencode session delete`). When `limit.py --use-it-up` runs Antigravity and it does not print a Session ID, `limit.py` warns that its conversation records may stay until removed with `agy conversations clean`.
+- **Codex:** `limit.py --use-it-up` passes `--ephemeral` so no Session record is kept; `autorun.py` and `secrets_trial.py` note the Session ID that Codex reports, so `leftovers.clear()` deletes the record with `codex delete --force`.
+- **Antigravity:** `autorun.py`, `secrets_trial.py` and `limit.py` note the Session ID that it reports, so `leftovers.clear()` deletes the record with `agy conversations clean --yes`.
+- **Codex or Antigravity without a reported ID:** the record **stays**, in any of these scripts. The script then ends with a note that names the agent and the command that removes it (`codex delete` or `agy conversations clean`). A Session that runs as a T3 Code thread, or that is broken off early, reports none.
 - **T3 Code, Orca and herdr:** keep Session or thread records that **cannot be removed by a command** when run against a shared app instance. If a trial runs against your live app instead of an isolated data folder, `weave settings leftovers` lists those Sessions so you can delete them in the app yourself and take them off the list.

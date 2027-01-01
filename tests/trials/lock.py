@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,11 +22,20 @@ sys.path[:0] = [str(HERE)]
 import common  # noqa: E402
 import allowance as AL  # noqa: E402
 import guard as G  # noqa: E402
+import hidden  # noqa: E402
+import leftovers  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
 
+LOOM = common.REPO / "skills" / "weave" / "scripts" / "loom.py"
 MADE_UP_KEY = "sk-made-up-" + "trial-lock-0000"
+# What a real agent gets of the user's environment: what tells it where the user's sign-in is, and what any program needs
+SIGN_IN = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME")
+PLAIN = ("PATH", "SHELL", "USER", "LOGNAME", "USERNAME", "LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TMP", "TEMP", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
+         "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "HOMEDRIVE", "HOMEPATH",
+         "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE")
+PASSED = "WEAVE_TRIAL_SIGN_IN"        # from a script to the loom it starts, in memory only
 
 
 @contextlib.contextmanager
@@ -82,6 +92,66 @@ def refuse_paid(agents: list[str], folders: list[Path], env: dict[str, str], *, 
             why = f"its settings can't be read ({type(exc).__name__})"
         if why:
             raise common.TrialError(f"not started, {agent}: {why}")
+
+
+# ---------------------------------------------------------------- the environment of a real agent, and of the loom that starts it
+
+def _plain(name: str) -> bool:
+    return name.upper() in PLAIN or name.upper().startswith("LC_")
+
+
+def sign_in() -> dict[str, str]:
+    """The environment of a real agent: no key, no token and nothing else of the user's."""
+    env = {k: v for k, v in AL.clean_env().items() if k.upper() in SIGN_IN or _plain(k)}
+    return env if system.WINDOWS else {"HOME": str(Path.home()), **env}
+
+
+def loom_env(home: Path, signed: dict[str, str]) -> dict[str, str]:
+    """The environment of a loom that keeps its own files in `home` and starts agents in the user's sign-in. A name that the user
+    hasn't set isn't set here either, since an agent looks elsewhere for its sign-in with it."""
+    env = {k: v for k, v in common.throwaway_env(home).items() if _plain(k) or k in signed or k == "T3CODE_HOME"}
+    return {**env, PASSED: json.dumps({k: v for k, v in signed.items() if k.upper() in SIGN_IN})}
+
+
+def signed_in() -> None:
+    """In that loom: the agents it reads or starts get the sign-in that it was passed."""
+    import harness
+    passed = json.loads(os.environ.pop(PASSED))
+    clean, launch = AL.clean_env, harness.launch_headless
+    AL.clean_env = lambda environ=None, keys=False: clean({**os.environ, **passed} if environ is None else environ, keys=keys)
+    harness.launch_headless = lambda p, model, wt, brief, log, env, *more, **kw: launch(p, model, wt, brief, log, {**passed, **(env or {})}, *more, **kw)
+
+
+def loom_cmd(args: list[str], first: str = "") -> list[str]:
+    """loom with `args`, for `loom_env`. `first`: Python that runs before it."""
+    code = f"import sys; sys.path[:0] = sys.argv[1:3]; import lock; lock.signed_in(); {first}import loom; sys.exit(loom.main(sys.argv[3:]))"
+    return [sys.executable, "-c", code, str(LOOM.parent), str(HERE), *args]
+
+
+# ---------------------------------------------------------------- what an agent's own app keeps of a Session
+
+_UUID_SAID = re.compile(r"(?:(?:conversation|session|thread)[_ -]?id|conversation)\W+([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", re.I)
+_OPENCODE_SAID = re.compile(r"\b(ses_\w+)\b")
+
+
+def session_id(agent: str, said: str) -> str:
+    """The ID that a Session says of itself, or ''. Only the first: one further on may be another Session's, which has to stay."""
+    m = (_OPENCODE_SAID if agent == "opencode" else _UUID_SAID).search(said)
+    return m[1] if m else ""
+
+
+def note_session(agent: str, sid: str, root: Path, noted: set[tuple[str, str]]) -> None:
+    """Clearing the workspace then deletes the record of this Session too."""
+    if (agent, sid) not in noted:
+        leftovers.note("session", f"{agent} {sid}", common.why(root))
+        noted.add((agent, sid))
+
+
+def say_records_stay(agents) -> None:
+    """For the agents with a Session whose ID isn't known, so that nothing can delete its record."""
+    for agent in sorted(set(agents)):
+        command = " ".join(x for x in leftovers.DELETES[agent][1] if not x.startswith("-"))
+        print(f"Note: {hidden.title(agent)} did not report a Session ID; its Session records may stay (remove them with `{command}`).", flush=True)
 
 
 # ---------------------------------------------------------------- the trial of the lock itself

@@ -5,11 +5,12 @@ Uses the plan: none by default (reads the plan limit only); with --use-it-up and
 from __future__ import annotations
 
 import argparse
-import re
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
@@ -17,17 +18,10 @@ sys.path[:0] = [str(HERE)]
 import common  # noqa: E402
 import allowance as AL  # noqa: E402
 import harness as H  # noqa: E402
-import leftovers  # noqa: E402
 import lock  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
-
-_SESSION_UUID_RE = re.compile(
-    r"(?:conversation[_ -]?id|conversationId|session[_ -]?id|sessionId|conversation)\W+"
-    r"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})",
-    re.I,
-)
 
 
 def setup(root: Path) -> tuple[Path, Path]:
@@ -36,6 +30,12 @@ def setup(root: Path) -> tuple[Path, Path]:
     home.mkdir(parents=True, exist_ok=True)
     repo = projects.project(root / "app")
     return repo, home
+
+
+def _read(agent: str) -> AL.Reading:
+    """The plan limit, read in the environment that the agent gets, so it is that account's."""
+    with mock.patch.dict(os.environ, lock.sign_in(), clear=True):
+        return AL.read(agent)
 
 
 def _show_reading(reading: AL.Reading) -> None:
@@ -61,18 +61,6 @@ def _agent_cmd(agent: str, exe: str, index: int) -> list[str] | None:
     return None
 
 
-def _note_antigravity_sessions(output: str, root: Path, noted: set[str]) -> bool:
-    """Note any Antigravity Session IDs printed in `output` for leftovers cleanup. Returns True if any ID was found."""
-    found = False
-    for match in _SESSION_UUID_RE.finditer(output or ""):
-        sid = match.group(1)
-        found = True
-        if sid not in noted:
-            leftovers.note("session", f"antigravity {sid}", common.why(root))
-            noted.add(sid)
-    return found
-
-
 def _limit_reached(reading: AL.Reading) -> bool:
     short = reading.quick()
     return bool(reading.refused or (short and short.used >= 100.0))
@@ -87,11 +75,10 @@ def _use_it_up(root: Path, repo: Path, agent: str, max_calls: int) -> int:
     if not exe:
         print(f"limit.py: `{known.get('bin') or agent}` is not on PATH", file=sys.stderr)
         return 2
-    # The same signed-in account that AL.read() checks, with paid API keys stripped.
-    env = AL.clean_env()
+    env = lock.sign_in()
     lock.refuse_paid([agent], [repo], env)
     print(f"Starting a real {agent} agent to use up the short window; this uses your plan.", flush=True)
-    reading = AL.read(agent)
+    reading = _read(agent)
     _show_reading(reading)
     if reading.error or reading.charges:
         print(f"limit.py: refusing to run {agent}: {reading.error or reading.charges}", file=sys.stderr)
@@ -99,12 +86,13 @@ def _use_it_up(root: Path, repo: Path, agent: str, max_calls: int) -> int:
     if _limit_reached(reading):
         print("Plan limit reached after 0 calls.", flush=True)
         return 0
-    noted_sessions: set[str] = set()
-    unnoted_agy = False
+    noted: set[tuple[str, str]] = set()
+    unknown = 0         # calls that kept a record and said no ID
     try:
         for i in range(1, max_calls + 1):
             cmd = _agent_cmd(agent, exe, i)
             assert cmd is not None
+            unknown += agent == "antigravity"       # the others keep no record of these calls
             try:
                 with common.running(system.program(cmd), root, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT) as p:
                     out, _ = p.communicate(timeout=120)
@@ -112,9 +100,10 @@ def _use_it_up(root: Path, repo: Path, agent: str, max_calls: int) -> int:
             except subprocess.TimeoutExpired:
                 print(f"limit.py: {agent} call {i} timed out", file=sys.stderr)
                 return 1
-            if agent == "antigravity" and not _note_antigravity_sessions(out or "", root, noted_sessions):
-                unnoted_agy = True
-            reading = AL.read(agent)
+            if agent == "antigravity" and (sid := lock.session_id(agent, out or "")):
+                lock.note_session(agent, sid, root, noted)
+                unknown -= 1
+            reading = _read(agent)
             _show_reading(reading)
             if _limit_reached(reading):
                 print(f"Plan limit reached after {i} calls.", flush=True)
@@ -129,12 +118,8 @@ def _use_it_up(root: Path, repo: Path, agent: str, max_calls: int) -> int:
         print(f"Plan limit was not reached after {max_calls} calls.", file=sys.stderr)
         return 1
     finally:
-        if unnoted_agy:
-            print(
-                "Note: Antigravity did not report a Session ID; its conversation records may stay "
-                "(remove them with `agy conversations clean`).",
-                flush=True,
-            )
+        if unknown:
+            lock.say_records_stay([agent])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -163,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
             if a.set_up_only:
                 return 0
             if not a.use_it_up:
-                reading = AL.read(agent)
+                reading = _read(agent)
                 _show_reading(reading)
                 return 0
             if not a.real:
