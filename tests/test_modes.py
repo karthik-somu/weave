@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +13,8 @@ from quick import home
 from test_loom import LOOM, L, LoomTestCase, sh
 from test_workspace import WorkspaceCase
 
-import welcome as W  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import names  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import welcome as W  # noqa: E402
 
 WELCOME = LOOM.parent.parent / "reference" / "welcome"
 SKILLS = LOOM.parent.parent.parent
@@ -196,7 +198,17 @@ class WelcomeTextTests(unittest.TestCase):
     def test_commands_flags_and_keys_are_real(self):
         verbs = set(re.findall(r"^  ([a-z]+)\b", L.HELP, re.M)) | {"help"}
         cfg = L.DEFAULT_CONFIG
+        checked = 0
         for name, text in self.texts().items():
+            for words in re.findall(r"`weave ([^`]+)`", text):
+                checked += 1
+                call = names.read(shlex.split(words))
+                self.assertEqual(call.code, 0, f"{name}: `weave {words}`: {call.say}")
+                if call.argv:       # loom's own parser knows the command and each flag
+                    try:
+                        L.build_parser().parse_args(call.argv)
+                    except SystemExit:
+                        self.fail(f"{name}: `weave {words}` does not parse as `loom {' '.join(call.argv)}`")
             for span in re.findall(r"`([^`]+)`", text):
                 if (m := re.match(r"loom ([a-z]+)(.*)", span)):
                     self.assertIn(m[1], verbs, f"{name}: `{span}` is not in `loom help`")
@@ -208,6 +220,7 @@ class WelcomeTextTests(unittest.TestCase):
                 self.assertRegex(block[1], rf"(?m)^#?\s*{key}\s*=", f"{name}: [{sec}] {key}")
             for skill in re.findall(r"\{\{(weave|weave_run|unravel|weave_help|weave_pause|weave_move)\}\}", text):
                 self.assertTrue((SKILLS / skill.replace("_", "-") / "SKILL.md").exists(), skill)
+        self.assertTrue(checked, "no `weave …` command was found to check")
 
     def facts(self, home="codex"):
         return W.facts(home, ["claude-code", "codex", "goose"], [("herdr", "running")], "high", "file:///README.md", [])

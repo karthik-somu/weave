@@ -141,7 +141,7 @@ Up to v0.33 weave was typed as `loom` with other words. Those go on working: `lo
 | `loom treadle` | `weave autorun` |
 | `loom tie`, `loom rethread --resume` | `weave pause`, `weave resume` |
 | `loom spool`, `loom lend` | `weave copies`, `weave copies lend` |
-| `loom frame`, `loom heddle` | `weave computers`, `weave computers this` |
+| `loom frame <name>`, `loom heddle` | `weave computers <name>`, `weave computers this` |
 | `loom guard`, `loom selvage`, `loom limits` | `weave settings spending`, `weave settings secrets`, `weave settings limits` |
 | `loom warp --token-mode`, `loom host`, `loom bind --base-merge` | `weave settings detail`, `weave settings apps`, `weave settings merging` |
 | `loom warp`, `loom warp --repo`, `loom workspace`, `loom adopt` | `weave settings project`, `weave settings repos` |
@@ -219,7 +219,7 @@ From then on `/weave-run` sends Tickets there by itself.
 
 **2. Without weave on it: through herdr alone (v0.21, ADR-0023).** Add the computer with `hc machine add <ssh target>`, then `weave computers <name>`. weave pushes the Ticket's branch to a bare clone there (`~/.weave/clones/`), starts the agent in an `hc` terminal, and fetches the commits back. This is as before v0.31, and isn't used in an autorun.
 - **What goes there:** the Ticket's, Feature's and base branches, and redacted copies of the weave files its brief names. No untracked project file goes unless you list it in that computer's `copy`.
-- **A Windows PC** needs herdr, [Git for Windows](https://git-scm.com/download/win) and an agent; `weave computers` says what is missing and installs nothing.
+- **A Windows PC** needs herdr, [Git for Windows](https://git-scm.com/download/win) and an agent; `weave computers <name>` says what is missing and installs nothing.
 - **A worker that drops off** shows as *unreachable*: its Session keeps running there, and only `run.session_timeout` pauses the Ticket.
 
 **Both ways**
@@ -506,10 +506,10 @@ Weave tries to keep model context small. Recurring work is done by `weave`, whic
 | `proof.propose` | *mode*: `"offer"` / `"size-m"` | `"size-m"` proposes a Proof on every Size M Ticket while planning; you can drop any |
 | `machines.screenshots` | *mode*: `3` / `10` | The most evidence screenshots a computer-use Ticket brings back |
 | `machine.main.cap` · `labels` | the computer's limit · `[]` | This project's Sessions at once on this computer, once any `[machine.*]` table exists. It can only lower that limit (`weave settings limits`). Label it `computer-use` only if GUI work may take over this screen |
-| `machine.<name>.hc` · `cap` · `harnesses` | written by `weave computers` | Its name in `hc machine ls`, Sessions at once there, and the agents found. A line you write yourself wins. A Helper takes as many as its own computer's limit; `cap` can lower that |
-| `machine.<name>.helper` | written by `weave computers --pair` | `true`: weave runs there too and does the work (v0.31). The pairing code is never in this file |
+| `machine.<name>.hc` · `cap` · `harnesses` | written by `weave computers <name>` | Its name in `hc machine ls`, Sessions at once there, and the agents found. A line you write yourself wins. A Helper takes as many as its own computer's limit; `cap` can lower that |
+| `machine.<name>.helper` | written by `weave computers <name> --pair` | `true`: weave runs there too and does the work (v0.31). The pairing code is never in this file |
 | `machine.<name>.labels` · `harness.<h>.computer_use` | unset | Yours; weave never sets them. `["computer-use"]` and `true` let GUI work go there |
-| `machine.<name>.os` · `sh` | written by `weave computers` | Only for a Windows PC: `"windows"`, and where Git's `sh.exe` is |
+| `machine.<name>.os` · `sh` | written by `weave computers <name>` | Only for a Windows PC: `"windows"`, and where Git's `sh.exe` is |
 | `machine.<name>.copy` · `ssh` | `[]` · from hc | Untracked, git-ignored files to send there, such as `[".env.test"]`; the SSH target, if hc doesn't give one |
 | `placement.<role>` · `placement.needs.<value>` | unset | Your rules: a computer, `"main"` or `"workers"` (any Mac or Linux worker; waits for one, never falls back here) |
 | `gates.plan_approval` | `true` | You approve the Tickets before any work starts |
@@ -583,7 +583,7 @@ On a repo that has a Weave map but no `config.toml` yet, you choose the detail w
 
 ## Stop using weave
 
-Weave only adds files. It never repoints an existing issue tracker, so Matt Pocock's skills keep working on their own. To remove weave from the computer, see [Install](#install). To remove it from a repo:
+Weave only adds files. It never repoints an existing issue tracker, so Matt Pocock's skills keep working on their own. To remove weave from the computer, see [About the install](#about-the-install). To remove it from a repo:
 
 1. If an autorun goes on, `weave autorun stop` ends it and removes its timer.
 2. Delete `.orchestrator/`. Branches named `weave/*` and worktrees in `../<repo>.weave/` can go too, once merged or abandoned.
