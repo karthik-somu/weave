@@ -147,7 +147,7 @@ class JoinTests(RejoinCase):
         cfg.write_text(cfg.read_text().replace('autonomy = "supervised"', 'autonomy = "autonomous"'))
         self.pause()
         before, theirs = tree(self.repo), tree(self.there)
-        self.assertIn("--rejoin", self.loom("spool", "--to", "mini"))
+        self.assertIn("copies join", self.loom("spool", "--to", "mini"))
         plan = self.loom("spool", "--to", "mini", "--rejoin")
         self.assertEqual((before, theirs), (tree(self.repo), tree(self.there)))
         for x in ("finished: auth/03", "not finished: mail/01", "notes/only.md", "autonomy", "by setting name: .env"):
@@ -437,7 +437,7 @@ class BreakTests(RejoinCase):
         for args in (("rethread", "--resume"), ("shuttle", "auth/02"), ("spool", "--to", "mini", "--rejoin"), ("spool",)):
             said = self.loom(*args, ok=False)
             self.assertIn("Don't work here yet", said)
-            self.assertIn("--to mini --rejoin --go", said)
+            self.assertIn("copies join --to mini --go", said)
         self.loom("pattern")
         (self.repo / "later.txt").write_text("later\n")
         sh("git add later.txt && git commit -qm later", self.repo)
@@ -486,7 +486,7 @@ class BreakTests(RejoinCase):
         self.rejoin()
         self.dies(KILL, 4, "--undo-rejoin", answers="y\n")
         self.assertFalse(self.wt_of(self.repo, "auth/03").exists())
-        self.assertIn("--undo-rejoin", self.loom("rethread", "--resume", ok=False))
+        self.assertIn("copies undo", self.loom("rethread", "--resume", ok=False))
         self.assertIn("Don't work here yet", self.loom("spool", "--to", "mini", "--rejoin", ok=False))
         self.unlock(self.there)
         self.assertIn("the undo that broke off is finished now", self.rejoin())
@@ -655,7 +655,7 @@ class BreakTests(RejoinCase):
         self.assertIn("takes no other choices", self.loom("spool", "--to", "mini", "--rejoin", "--in-place", ok=False))
         shutil.rmtree(self.there / ".orchestrator/moves")
         self.assertIn("no Split record of one Move", self.rejoin(ok=False))
-        self.assertNotIn("--rejoin", self.loom("spool", "--to", "mini"))
+        self.assertNotIn("copies join", self.loom("spool", "--to", "mini"))
 
 
 class DirtySuiteTests(RejoinCase):
@@ -1081,7 +1081,7 @@ class HubTests(HubRejoin):
         self.pause()
         before, theirs = tree(self.repo), tree(self.there)
         out = self.rejoin("i\n\n")
-        for x in ("Feature pay → pay-2 in api", "Hub task money → money-2", "tasks/launch.md"):
+        for x in ("Feature pay → pay-2 in api", "group task money → money-2", "tasks/launch.md"):
             self.assertIn(x, out)
         self.assertEqual({c: self.states(self.repo / c) for c in ("api", "web")},
                          {"api": {"auth/01": "INTEGRATED", "auth/02": "INTEGRATED", "pay/01": "PLANNED", "pay-2/01": "PLANNED"},
@@ -1413,7 +1413,7 @@ class OldHubTests(HubRejoin):
         self.do(self.there, "auth/02", {"src/2.txt": "there\n"})
         self.at(self.there, "workspace", "records", "--apply")
         self.pause()
-        self.assertIn("workspace records --apply` in this copy", self.rejoin(ok=False))
+        self.assertIn("settings repos records --apply` in this copy", self.rejoin(ok=False))
         self.loom("workspace", "records", "--apply")
         self.pause(self.repo)
         out = self.rejoin("\n" * 8)

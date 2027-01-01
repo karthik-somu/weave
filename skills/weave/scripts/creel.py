@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import allowance as AL
 import areas
 import breaking
 import changes as CH
@@ -298,23 +299,23 @@ def ticket_rows(rec, api, tix: dict, held: dict[str, str]) -> list[dict]:
         new = [t.id for t in left if t.id in late] if f in ok else []
         if left and (f not in ok or new):
             what = f"Approve {', '.join(new)}, added or changed since your last yes to '{f}'" if new else f"Approve the plan of '{f}' ({hubs.many(len(left), 'Ticket')})"
-            out.append(row("you", "plan", f, what, "waits for your yes", f"loom thread {CH.feature_of(f)} --approve"))
+            out.append(row("you", "plan", f, what, "waits for your yes", f"weave review plan {CH.feature_of(f)} --approve"))
     for t in tix.values():
         owes = t.get("provisional")
         if owes and t.state in ("VERIFIED", "INTEGRATED") and ("review" in owes or "sign-off" in owes):
-            out.append(row("you", "review", t.id, f"Review {t.id}: {t.title}", f"merged as Provisional; owes {owes}", f"loom inspect {t.id} --human pass|fail"))
+            out.append(row("you", "review", t.id, f"Review {t.id}: {t.title}", f"waiting for your review; owes {owes}", f"weave review accept {t.id} (or reject)"))
         if t.state in U.FINAL:
             continue
         now = t.state.lower().replace("_", " ")
         if t.state == "BLOCKED":
             asks = U.parked(t)
-            now = f"parked: {asks[1]}" if asks else f"blocked: {t.get('snag') or 'see events'}"
+            now = f"waiting for your answer: {asks[1]}" if asks else f"blocked: {t.get('snag') or 'see events'}"
             if asks and asks[0] != "away":
-                out.append(row("you", "question", t.id, f"Answer {t.id} ({asks[0]}): {asks[1]}", "the Ticket waits for it", f"loom snag {t.id} --answer F"))
+                out.append(row("you", "question", t.id, f"Answer {t.id} ({asks[0]}): {asks[1]}", "the Ticket waits for it", f"weave review answer {t.id} F"))
             elif not asks:
-                out.append(row("you", "question", t.id, f"Say how to go on with {t.id}: {t.title}", now, f"loom snag {t.id} --clear"))
+                out.append(row("you", "question", t.id, f"Say how to go on with {t.id}: {t.title}", now, f"weave block {t.id} --clear"))
         elif t.state == "AWAITING_VERIFICATION" and (why := api.decide(rec, t, rec.round(t))).startswith(("needs human review", "needs sign-off")):
-            out.append(row("you", "review", t.id, f"Review {t.id}: {t.title}", why.split(" →")[0], f"loom inspect {t.id} --human pass|fail"))
+            out.append(row("you", "review", t.id, f"Review {t.id}: {t.title}", why.split(" →")[0], f"weave review accept {t.id} (or reject)"))
         elif t.id in held:
             now = f"waits: {held[t.id]}"
         out.append(row("both" if "you-look" in t.needs else "agent", "ticket", t.id, t.title, now))
@@ -327,7 +328,7 @@ def task_rows(rec) -> list[dict]:
         n = now_of(rec, t, memo)
         if t.closed or n.over or n.live and not n.you:      # with nothing left for the user, its Tickets stand for it
             continue
-        do, ids = f"loom creel {t.id} --done", ", ".join(n.live)
+        do, ids = f"weave tasks done {t.id}", ", ".join(n.live)
         if n.part:
             first = [i for i in t.behind if i in n.live]
             out.append(row("you", "task", t.id, n.part, f"your part of “{t.title}”" + (f"; {', '.join(first)} wait{'s' if len(first) == 1 else ''} for it" if first else ""), do, t.by))
@@ -345,13 +346,13 @@ def rows(rec, api, tix: dict | None = None) -> list[dict]:
     tix = tickets_of(rec) if tix is None else tix
     out = task_rows(rec) + ticket_rows(rec, api, tix, waits(rec))
     for d in api.waiting(rec) if areas.has_any(rec.root) else ():
-        out.append(row("you", "decision", d["id"], f"Decide {d['id']}: {d['title']}", "to be retired" if d["retire"] else "proposed", f"loom weft --accept {d['id']} (or --leave)"))
+        out.append(row("you", "decision", d["id"], f"Decide {d['id']}: {d['title']}", "to be retired" if d["retire"] else "proposed", f"weave review decisions --accept {d['id']} (or --leave)"))
     for m in unmerged(rec, tix):
         where = f" in {m['repo']}" if m["repo"] else ""
         out.append(row("you", "merge", m["feature"], f"Merge '{m['feature']}' into {m['base']}{where}", m["url"] or f"finished on {m['branch']}",
                        "merge its pull request" if m["url"] else "open its pull request, then merge it"))
     for s in breaking.suggestions(rec):
-        out.append(row("you", "suggestion", s["id"], f"Decide on a suggested Ticket: {s['title']}", f"found while reviewing {s['ticket']}", f"loom thread --suggested {s['id']}"))
+        out.append(row("you", "suggestion", s["id"], f"Decide on a suggested Ticket: {s['title']}", f"found while reviewing {s['ticket']}", f"weave review found {s['id']}"))
     return sorted(out, key=lambda r: OWNERS.index(r["owner"]))
 
 
@@ -424,13 +425,13 @@ def is_person() -> bool:
 def for_you(loom, api, *args: str) -> None:
     if not is_person():
         raise api.LoomError("only the user does this, in a terminal of their own, and nothing was changed. Give them this command: "
-                            + system.there(loom.root, system.loom(loom.script, "creel", *args)))
+                            + system.there(loom.root, system.loom(loom.script, "tasks", *args)))
 
 
 def find(loom, api, tid: str) -> Task:
     t = next((t for t in tasks(loom) if t.id == tid.upper()), None)
     if not t:
-        raise api.LoomError(f"no task {tid} here; `loom creel` lists them")
+        raise api.LoomError(f"no task {tid} here; `weave tasks` lists them")
     if t.closed:
         raise api.LoomError(f"{t.id} is closed ({t.closed})")
     return t
@@ -442,7 +443,7 @@ def named(loom, api, ids: list[str]) -> list[str]:
     for x in (y for i in ids for y in i.split(",") if y):
         rec, tid = loom.whose(x)
         if rec.root != loom.root and not loom.split:
-            raise api.LoomError(f"{x} is in another repo; a task that spans repos goes on the Hub's list")
+            raise api.LoomError(f"{x} is in another repo; a task that spans repos goes on the list of the group of repos")
         t = rec.ticket(tid)
         if t.state in U.FINAL:
             raise api.LoomError(f"{x} is {t.state} already, so nothing would be left to do for it")
@@ -458,10 +459,10 @@ def change(loom, api, a) -> str:
     if a.drop:
         t.closed = f"{today}, you dropped it"
         write(t)
-        return f"{t.id} is off the list" + (f". Its Tickets stay: {', '.join(n.live)} (`loom cut` cancels one)" if n.live else "")
+        return f"{t.id} is off the list" + (f". Its Tickets stay: {', '.join(n.live)} (`weave review cancel` cancels one)" if n.live else "")
     if a.done:
         if not n.you:
-            raise api.LoomError(f"nothing in {t.id} is left for you. It closes when its Ticket is merged; --drop takes it off the list")
+            raise api.LoomError(f"nothing in {t.id} is left for you. It closes when its Ticket is merged; `weave tasks drop` takes it off the list")
         if t.owner == "you" and not n.live:
             t.closed = f"{today}, you closed it"
         else:
@@ -474,7 +475,7 @@ def change(loom, api, a) -> str:
         if n.live:
             raise api.LoomError(f"{t.id} has Tickets already: {', '.join(n.live)}")
         if not (why := one_line(loom.clean(a.keep))):
-            raise api.LoomError("say why it stays as it is: --keep \"WHY\"")
+            raise api.LoomError("say why it stays as it is: weave tasks keep TASK \"WHY\"")
         t.kept = why
         write(t)
         return f"{t.id} stays as it was: {why}"
@@ -501,7 +502,7 @@ def change(loom, api, a) -> str:
 def add(loom, api, a) -> str:
     text = one_line(loom.clean(a.add))
     if not text:
-        raise api.LoomError("say what is to be done: loom creel --add \"TEXT\"")
+        raise api.LoomError("say what is to be done: weave tasks add \"TEXT\"")
     by = "you" if a.asked or is_person() else "agent"
     loom.ensure_gitignore()                  # before the first file is there
     have = tasks(loom)
@@ -526,7 +527,7 @@ def set_in_git(loom, api, on: bool) -> str:
 
 
 def command(loom, a, api) -> None:
-    """`loom creel`: the Task list, and the changes to the tasks that were added to it."""
+    """`weave tasks`: the Task list, and the changes to the tasks that were added to it."""
     loom.require_role("orchestrator")
     loom.require_warped()
     does = [k for k in ("add", "done", "drop", "keep", "tickets", "plan", "merged", "in_git") if getattr(a, k) not in (None, False)]
@@ -534,16 +535,16 @@ def command(loom, a, api) -> None:
         raise api.LoomError("one at a time: " + ", ".join(f"--{k.replace('_', '-')}" for k in does))
     what = does[0] if does else ""
     if what in ("done", "drop", "keep", "tickets") and not a.id:
-        raise api.LoomError(f"name the task: loom creel T1 --{what}")
+        raise api.LoomError("name the task: weave tasks " + {"tickets": "T1 --tickets ID...", "keep": "keep T1 WHY"}.get(what, f"{what} T1"))
     if (a.owner or a.asked) and what != "add" or (a.yours is not None or a.behind is not None) and what != "tickets":
-        raise api.LoomError("--for and --asked go with --add; --yours and --behind go with --tickets")
+        raise api.LoomError("--for and --asked go with `weave tasks add`; --yours and --behind go with --tickets")
     if what in ("done", "drop"):
-        for_you(loom, api, a.id, f"--{what}")
+        for_you(loom, api, what, a.id)
     if what == "in_git":
-        for_you(loom, api, "--in-git", a.in_git)
+        for_you(loom, api, "in-git", a.in_git)
         print(set_in_git(loom, api, a.in_git == "on"))
     elif what == "merged":
-        for_you(loom, api, "--merged", a.merged)
+        for_you(loom, api, "merged", a.merged)
         if a.merged not in {m["feature"] for m in unmerged(loom, tickets_of(loom))}:
             raise api.LoomError(f"'{a.merged}' isn't waiting to be merged here")
         with loom.lock():
@@ -588,8 +589,9 @@ def show(loom, api, a) -> None:
     out = [f"Task list of {loom.root.name}: {counts(mine)}", *(lines(mine) or ["  nothing to do"])]
     for k in kids:
         out += ["", f"{k['name']}: {counts(k['tasks'])}", *(lines(k["tasks"]) or ["  nothing to do"])]
+    out = AL.explained(out)
     if any(r["kind"] == "task" and r["owner"] != "agent" for r in mine):
-        out += ["", "Only you close a task of yours, in a terminal of your own: " + system.there(loom.root, system.loom(loom.script, "creel", "T1", "--done"))]
+        out += ["", "Only you close a task of yours, in a terminal of your own: " + system.there(loom.root, system.loom(loom.script, "tasks", "done", "T1"))]
     print("\n".join(loom.clean(x) for x in out))
 
 

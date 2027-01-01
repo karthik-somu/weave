@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import test_loom  # noqa: F401  (puts the scripts folder on sys.path)
 import loom as L
 import spool_far as F
 from test_hubs import HubCase
@@ -94,7 +95,7 @@ class SuggestTests(LendCase):
         out = self.loom("lend", "--suggest").strip()
         self.assertEqual(len(out.splitlines()), 1, out)
         self.assertIn("Test cop", out)
-        self.assertIn("spool", out)
+        self.assertIn("copies test", out)
 
     def test_only_one_change_says_so_in_one_line(self):
         self.loom("cut", "shop/01", "--reason", "not needed")
@@ -125,7 +126,7 @@ class SuggestTests(LendCase):
         self.assertIn("mini", out)
         self.assertIn("80%", out)
         self.assertIn("faster", out.lower())
-        self.assertTrue(out.strip().splitlines()[-1].strip().endswith("loom lend --suggest --yes"), out)
+        self.assertTrue(out.strip().splitlines()[-1].strip().endswith("weave copies lend --suggest --yes"), out)
         # Asked the copy once with op_strength (plus initial look)
         ops = self.ssh_log.read_text().splitlines()
         self.assertEqual([x for x in ops if x != "look"], ["strength"], ops)         # Windows takes two looks
@@ -254,6 +255,40 @@ class SuggestTests(LendCase):
         by_change = {a.change.mark: a.copy.name for a in plan.assigns}
         self.assertEqual(by_change["auth"], "mini")
         self.assertEqual(by_change["shop"], "busy-beefy")
+
+    def test_same_ranking(self):
+        import share_out
+
+        self.ticket("shop", 2, "Checkout", owns="src/checkout.py")
+        self.ticket("pay", 1, "Pay", owns="src/pay.py")
+        self.ticket("pay", 2, "Refund", owns="src/refund.py")
+        self.ticket("pay", 3, "Invoice", owns="src/invoice.py")
+        self.loom("thread", "shop", "--approve")
+        self.loom("thread", "pay", "--approve")
+        sh("git add -A && git commit -qm more", self.repo)
+        self.make()
+        self.add_copy("big", to="big")
+        fake = {
+            "mini": {"system": "Darwin", "cpus": 4, "memory_gb": 8, "limit": 2, "busy": 0, "allowances": {}},
+            "big": {"system": "Darwin", "cpus": 16, "memory_gb": 64, "limit": 6, "busy": 0, "allowances": {}},
+        }
+
+        def suggested(order):
+            with mock.patch.dict(os.environ, dict(self.env, WEAVE_ROLE="orchestrator")):
+                with mock.patch.object(share_out, "probe", side_effect=lambda e: fake[e["name"]]), \
+                     mock.patch.object(share_out, "local_system", return_value="Darwin"), \
+                     mock.patch.object(share_out.fastest, "ranking", return_value=order):
+                    return share_out.suggest(L.Loom(self.repo))
+
+        plan = suggested([])
+        largest = plan.assigns[0]
+        self.assertEqual(largest.copy.name, "big")                       # unranked: the strongest free copy
+        plan = suggested(["mini", "big"])
+        self.assertEqual({a.change.mark: a.copy.name for a in plan.assigns}[largest.change.mark], "mini")
+        self.assertIn("first in your ranking", share_out.render(plan))
+        fake["mini"]["busy"] = 2                                         # the first is busy: the next one gets the work
+        plan = suggested(["mini", "big"])
+        self.assertEqual({a.change.mark: a.copy.name for a in plan.assigns}[largest.change.mark], "big")
 
     def test_machine_pin_sends_change_only_to_that_copy(self):
         import share_out

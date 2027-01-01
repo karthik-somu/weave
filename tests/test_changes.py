@@ -454,9 +454,13 @@ class RunChangeTests(QueueCase):
         self.assertIn("Nothing has changed", out := self.loom("treadle", "--add", "pay"))
         self.assertIn("pay/01", out)
         self.assertNotIn("pay/01", CH.U.active(self.lm())["tickets"])
-        self.steps(2)
-        self.assertEqual(self.order(), ["auth/01"])
+        self.does(claude=["wait"] * 9, codex=["wait"] * 9)          # the run can't be over before the next one joins
+        self.loom("treadle", "--step")
+        self.assertEqual((self.state("auth/01")["state"], self.state("pay/01")["state"]), ("IN_PROGRESS", "READY"))
         self.assertIn("They are in the Queue", self.loom("treadle", "--add", "pay", "--yes"))
+        self.does()
+        (self.ctl / "go").touch()
+        self.sessions_over()
         self.steps(20)
         self.assertEqual(self.state("pay/01")["state"], "INTEGRATED")
 
@@ -480,7 +484,7 @@ class RunChangeTests(QueueCase):
 
     def test_nothing_joins_when_no_run_goes_on(self):
         self.plan("Login form")
-        self.assertIn("no Unattended run goes on", self.loom("treadle", "--add", "auth", "--yes", ok=False))
+        self.assertIn("no autorun goes on", self.loom("treadle", "--add", "auth", "--yes", ok=False))
 
 
 # test_treadle's stand-in for `gh`, which also says how each pull request ended

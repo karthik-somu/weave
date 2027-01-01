@@ -108,6 +108,11 @@ class OneListTests(ListCase):
         self.assertEqual([(r["owner"], r["kind"]) for r in self.rows()], [("you", "question"), ("agent", "ticket")])
         self.assertIn("which colour?", self.loom("creel"))
 
+    def test_status_md_sets_a_tasks_command_in_backticks(self):
+        self.ticket("auth", 1, "Login form")
+        self.loom("tapestry")
+        self.assertIn("`weave review plan auth --approve`", (self.repo / ".orchestrator/STATUS.md").read_text())
+
     def test_a_ticket_the_user_looks_at_too_is_shared(self):
         self.ticket("auth", 1, "Login form")
         t = next((self.repo / ".orchestrator/features/auth/issues").glob("01-*"))
@@ -123,7 +128,7 @@ class ClosingTests(ListCase):
         for flag in ("--done", "--drop"):
             out = self.loom("creel", "T1", flag, ok=False)
             self.assertIn("only the user", out)
-            self.assertIn(f"creel T1 {flag}", out)
+            self.assertIn(f"tasks {flag[2:]} T1", out)
         self.assertIn("only the user", self.as_user("creel", "T1", "--done", ok=False, CLAUDE_CODE_SESSION_ID="s1"))    # a terminal inside an agent's Session
         self.assertIn("orchestrator", self.loom("creel", "T1", "--done", role="implementer", ok=False))
         self.assertEqual(self.todo()[0].read_text(), before)
@@ -215,7 +220,7 @@ class ClosingTests(ListCase):
         self.loom("creel", "--add", "One")
         for args, why in ((("T9", "--keep", "x"), "no task T9"), (("--done",), "name the task"), (("T1", "--keep", " "), "say why"),
                           (("T1", "--tickets", "no/01"), "no/01"), (("--add", " "), "say what"), (("T1", "--keep", "a", "--drop"), "one at a time"),
-                          (("T1", "--for", "agent"), "go with --add")):
+                          (("T1", "--for", "agent"), "go with `weave tasks add`")):
             self.assertIn(why, self.loom("creel", *args, ok=False), args)
 
 
@@ -340,7 +345,7 @@ class HubTests(Lists, HubCase):
         self.do(self.infra, "edge/01", {"stacks/edge/new.yml": "a: 1\n"})
         self.assertIn("**Closed:**", self.todo(self.hub)[0].read_text())
         self.loom("creel", "--add", "x", cwd=self.plan)
-        self.assertIn("goes on the Hub's list", self.loom("creel", "T1", "--tickets", "infra:edge/01", cwd=self.plan, ok=False))
+        self.assertIn("goes on the list of the group of repos", self.loom("creel", "T1", "--tickets", "infra:edge/01", cwd=self.plan, ok=False))
 
 
 class ProvisionalTests(PauseCase):

@@ -312,7 +312,7 @@ def may_cost(harness: str, program: str, folders: list[Path] | tuple = (), envir
     now, r = time.time(), AL.last(harness)
     if not r or now - r.at > LOOK:
         AL.note(r := read(harness, program, now))
-    return f"it might cost money: {r.charges}. Switch that off, or allow it: `loom guard --paid {harness}`" if r.charges else ""
+    return f"it might cost money: {r.charges}. Switch that off, or allow it: `weave settings spending allow {harness}`" if r.charges else ""
 
 
 def antigravity_settings() -> Path:
@@ -355,8 +355,8 @@ def why_not(harness: str, folders: list[Path] | tuple = (), environ: dict | None
     """Why a Session of this Harness might cost money though the user hasn't allowed it, or ''."""
     if allowed(harness) or not (places := found(harness, folders, environ)):
         return ""
-    fix = " or put the lock on (`loom guard --on`)" if any(x.endswith("in the environment") for x in places) and harness == "claude-code" else ""
-    return f"it might cost money: {'; '.join(places[:4])}. Clear that{fix}, or allow it: `loom guard --paid {harness}`"
+    fix = " or put the lock on (`weave settings spending on`)" if any(x.endswith("in the environment") for x in places) and harness == "claude-code" else ""
+    return f"it might cost money: {'; '.join(places[:4])}. Clear that{fix}, or allow it: `weave settings spending allow {harness}`"
 
 
 # ---------------------------------------------------------------- `loom guard`: works outside a project too
@@ -368,7 +368,7 @@ LIMIT_AT = {"claude-code": "claude.ai > Settings > Usage, and for a key at platf
 
 def lines(names: list[str], known: dict) -> list[str]:
     """What each guard does on this computer now. `names`: the Harnesses that are installed here."""
-    out = []
+    out, app = [], f"app ({AL.PLAIN['app']})"
     if "claude-code" in names:
         try:
             st = lock_state()
@@ -376,9 +376,9 @@ def lines(names: list[str], known: dict) -> list[str]:
             st, out = "", [f"lock: {exc}"]
         if st:
             out.append({"on": f"lock: on, in {settings_path()}" + (": full access is off; keys aren't blanked, since paid use is allowed" if allowed("claude-code") else
-                                                                      ": Claude Code uses no key and no full access, in any app"),
-                        "part": f"lock: only partly there in {settings_path()} → loom guard --on puts it right",
-                        "off": "lock: off, so a stray key could be used in any app, and an app may start Claude Code with full access → loom guard --on"}[st])
+                                                                      f": Claude Code uses no key and no full access, in any {app}"),
+                        "part": f"lock: only partly there in {settings_path()} → `weave settings spending on` puts it right",
+                        "off": f"lock: off, so a stray key could be used in any {app}, and an app may start Claude Code with full access → weave settings spending on"}[st])
     for n in names:
         if n not in CHECKED:
             continue
@@ -388,7 +388,7 @@ def lines(names: list[str], known: dict) -> list[str]:
         out.append("CODEX_API_KEY is in the environment: weave leaves it out of the background Sessions it starts")
     if rest := [n for n in names if n not in CHECKED]:
         out.append(f"weave can't check {', '.join(rest)}: {'it' if len(rest) == 1 else 'they'} may use a key or credits of {'its' if len(rest) == 1 else 'their'} own, "
-                   "so none is used unattended. Look at their settings yourself")
+                   "so none is used with nobody there. Look at their settings yourself")
     return out
 
 
@@ -413,13 +413,13 @@ def there(name: str, d: dict | None) -> str:
     parts += [f"paid use of {', '.join(d['paid'])} allowed"] if d.get("paid") else ["paid use off"]
     parts += [f"a key or paid credits found for {', '.join(d['found'])}"] if d.get("found") else []
     parts += [f"weave can't check {', '.join(d['unchecked'])}"] if d.get("unchecked") else []
-    return f"guards on {name}: {'; '.join(parts)}" + (f" → on {name}: loom guard --on" if d.get("lock") in ("off", "part") else "")
+    return f"guards on {name}: {'; '.join(parts)}" + (f" → on {name}: weave settings spending on" if d.get("lock") in ("off", "part") else "")
 
 
 def command(a, names: list[str], known: dict, busy: str = "") -> None:
     """`busy`: the Unattended run that goes on here, when there is one."""
     loosens = a.off or a.paid
-    if loosens and (why := refuse_here() or (f"an Unattended run goes on ({busy}); end it first" if busy else "")):
+    if loosens and (why := refuse_here() or (f"an autorun goes on ({busy}); end it first" if busy else "")):
         raise GuardError(why)
     if a.on or a.off:
         plan = lock_plan(bool(a.on))
@@ -431,26 +431,26 @@ def command(a, names: list[str], known: dict, busy: str = "") -> None:
             print("\n".join(f"  {x}" for x in plan))
             if a.on:
                 print("Then Claude Code uses the subscription whatever key is around, and no app can start it with full access. That also stops you "
-                      "choosing full access by hand, until `loom guard --off`. A program Claude Code starts, such as your tests, sees those names empty. "
+                      "choosing full access by hand, until `weave settings spending off`. A program Claude Code starts, such as your tests, sees those names empty. "
                       "Your other settings stay as they are"
                       + (f", and a copy of the file as it is now goes to {backup_path()}." if settings_path().exists() and not load().get("lock") else "."))
                 if x := project_line(Path.cwd()):
                     print(x + ".")
-            return print(f"Nothing has changed. On the user's yes: loom guard --{'on' if a.on else 'off'} --yes")
+            return print(f"Nothing has changed. On the user's yes: weave settings spending {'on' if a.on else 'off'} --yes")
         done = lock(bool(a.on))
         return print("\n".join([f"The lock is {'on' if a.on else 'off'}, in {settings_path()}:", *(f"  {x}" for x in done)]))
     if a.paid or a.unpaid:
         name = a.paid or a.unpaid
         if name not in known:
-            raise GuardError(f"no Harness called {name}; there are {', '.join(known)}")
+            raise GuardError(f"no agent called {name}; there are {', '.join(known)}")
         if allowed(name) == bool(a.paid):
             return print(f"nothing to change: paid use of {name} is {'allowed' if a.paid else 'off'} already")
         if a.paid and not a.yes:
             print(f"To allow {name} to cost money on this computer: weave then starts Sessions of it with whatever sign-in, key or credits it has. "
-                  "weave never stores a key, and full access stays off. In a run, and in terminals that weave opens, the subscription goes first. Anywhere else Claude Code uses a key it finds before the subscription. An Unattended run spends nothing until it gets "
-                  "an amount of its own (`loom treadle --start … --spend USD`).")
+                  "weave never stores a key, and full access stays off. In a run, and in terminals that weave opens, the subscription goes first. Anywhere else Claude Code uses a key it finds before the subscription. An autorun (weave works through approved work with nobody there) spends nothing until it gets "
+                  "an amount of its own (`weave autorun now … --spend USD`).")
             print(f"Set a limit with the provider too, since only that one holds in every app: {LIMIT_AT.get(name, 'in its own account settings')}.")
-            return print(f"Nothing has changed. Only when the user asked for this in the conversation: loom guard --paid {name} --yes")
+            return print(f"Nothing has changed. Only when the user asked for this in the conversation: weave settings spending allow {name} --yes")
         allow(name, bool(a.paid))
         return print(f"Paid use of {name} is {'allowed' if a.paid else 'off'} on this computer." + (f" Set a limit with the provider too: {LIMIT_AT.get(name, 'in its own account settings')}." if a.paid else ""))
-    print("\n".join(lines(names, known)) or "no Harness is installed here")
+    print("\n".join(lines(names, known)) or "no agent is installed here")

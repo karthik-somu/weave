@@ -148,7 +148,7 @@ def full(who: str, here: int) -> str:
     if here + others < cap:
         return ""
     return (f"this computer's limit ({cap} Session{'' if cap == 1 else 's'} at once"
-            + (f", {others} of them in other projects" if others else "") + "; `loom limits`)")
+            + (f", {others} of them in other projects" if others else "") + "; `weave settings limits`)")
 
 
 def _holder_path() -> Path:
@@ -184,10 +184,32 @@ def _say(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
+def took(kind: str, seconds: float, ok: bool, computer: str = "") -> None:
+    """Note a time for `learn.py`. Whatever is wrong with its file, the work goes on."""
+    with contextlib.suppress(Exception):
+        import learn            # it uses modules that use this one
+        learn.took(kind, seconds, ok, computer)
+
+
+def ran(cmd: str, seconds: float, ok: bool, of: int) -> None:
+    """One of a project's `of` full test commands ran here. Within a `suite_turn`, which notes the time of them all."""
+    if (t := getattr(_local, "turn", None)) is not None:
+        t["cmds"].add(cmd)
+        t["seconds"] += seconds
+        t["ok"] = t["ok"] and ok
+        t["of"] = of
+
+
+def _note_turn(t: dict) -> None:
+    """Once for each turn. Only some of the commands, all passed: that was no full run, and a failed one says nothing of the time."""
+    if t["cmds"] and (len(t["cmds"]) >= t["of"] or not t["ok"]):
+        took("full", t["seconds"], t["ok"])
+
+
 @contextlib.contextmanager
 def suite_turn(wait: bool = True, what: str = "", say: Callable[[str], None] | None = None):
     """Hold this computer's full-test lock so two full test runs never overlap.
-    Survives a crashed holder through OS file locking; says once when it waits, and for what."""
+    Survives a crashed holder through OS file locking; says once when it waits, and for what. Afterwards it notes how long they took."""
     if getattr(_local, "depth", 0) > 0:
         _local.depth += 1
         try:
@@ -198,6 +220,7 @@ def suite_turn(wait: bool = True, what: str = "", say: Callable[[str], None] | N
     d = lock_dir()
     d.mkdir(parents=True, exist_ok=True)
     fh = open(d / "suite.lock", "a+", encoding="utf-8")
+    turn = {"cmds": set(), "seconds": 0.0, "ok": True, "of": 0}
     try:
         held = system.lock(fh, wait=False)
         if not held:
@@ -208,14 +231,18 @@ def suite_turn(wait: bool = True, what: str = "", say: Callable[[str], None] | N
             (say or _say)(f"waiting for another full test run to finish{f' ({who})' if who else ''}")
             held = system.lock(fh, wait=True)
         _write_holder(what)
-        _local.depth = 1
+        _local.depth, _local.turn = 1, turn
         try:
             yield True
+        except BaseException:
+            turn["ok"] = False
+            raise
         finally:
-            _local.depth = 0
+            _local.depth, _local.turn = 0, None
             _clear_holder()
     finally:
         fh.close()
+        _note_turn(turn)
 
 
 def describe() -> list[str]:
@@ -240,6 +267,6 @@ def command(a) -> None:
         elif re.fullmatch(r"\d+", raw) and int(raw) >= 1:
             set_sessions(int(raw))
         else:
-            raise LimitsError(f"--sessions takes a whole number (1 or more) or auto, not {a.sessions!r}")
+            raise LimitsError(f"`weave settings limits sessions` takes a whole number (1 or more) or auto, not {a.sessions!r}")
     for line in describe():
         print(line)

@@ -27,7 +27,7 @@ def scratch() -> Path:
     global _tmp
     if _tmp is None:
         _tmp = Path(tempfile.mkdtemp(prefix="weave-tests-"))
-        atexit.register(shutil.rmtree, _tmp, ignore_errors=True)
+        atexit.register(system.rmtree, _tmp, True)     # git's files are read-only, which Windows doesn't remove as they are
     return _tmp
 
 
@@ -45,6 +45,12 @@ def no_background_git() -> None:
     os.environ["GIT_CONFIG_COUNT"] = str(n + 2)
 
 
+def no_agent_above() -> None:
+    """The tests give the same result whoever runs them. A test that needs what a coding agent or T3 Code sets, sets it."""
+    for k in [k for k in os.environ if k.startswith(("CLAUDECODE", "CLAUDE_CODE_", "T3CODE_"))]:
+        del os.environ[k]
+
+
 def t3_in_auto() -> None:
     """T3 Code's own settings, as weave asks for them. Never the ones of whoever runs the tests."""
     f = scratch() / "t3" / "userdata" / "settings.json"
@@ -53,6 +59,7 @@ def t3_in_auto() -> None:
     os.environ["T3CODE_HOME"] = str(f.parent.parent)
 
 
+no_agent_above()
 t3_in_auto()
 
 
@@ -123,6 +130,15 @@ def shell_path(*dirs) -> str:
 def told_by_sh(d: Path) -> str:
     """A folder as `pwd` and `$HOME` give it in `sh`. In Git's the folder for temporary files, where the tests are, can be `/tmp`."""
     return sh(f"cygpath -u {system.quote(d)}", Path(d).anchor).strip() if system.WINDOWS else str(d)
+
+
+def in_sh(d: Path) -> str:
+    """A pattern for a folder as any program of Git's sh may tell it: which one they call `/tmp` is settled by the first that runs."""
+    names = {told_by_sh(d), shell_path(d) if system.WINDOWS else str(d)}
+    if system.WINDOWS:                  # a test's own folder for temporary files is two below the one of the whole run
+        here = Path(tempfile.gettempdir()).resolve()
+        names |= {"/tmp/" + slash(Path(d).resolve().relative_to(t)) for t in (here, *here.parents[:2]) if Path(d).resolve().is_relative_to(t)}
+    return "(?:" + "|".join(map(re.escape, sorted(names))) + ")"
 
 
 def fake_bin(d: Path, name: str, body: str = "exit 0") -> Path:

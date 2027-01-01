@@ -3,7 +3,7 @@ No model runs here: `claude`, `codex`, `hc`, `gh` and this computer's scheduler 
 Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
-import datetime as dt
+import ast
 import json
 import os
 import plistlib
@@ -23,13 +23,14 @@ from test_hubs import HubCase
 from test_loom import sh
 from test_pause_runtime import Case
 
-import harness as H  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import allowance as AL  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import harness as H  # noqa: E402
+import names  # noqa: E402
 import system  # noqa: E402
 import treadle as Q  # noqa: E402
 
-WEEK = dt.datetime.now() + dt.timedelta(days=5)      # from today, or these tests would stop working on a date
-USAGE = ("Current session: {short}% used · resets in 3h 0m\nCurrent week (all models): {week}% used · resets "
-         + f"{'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[WEEK.month - 1]} {WEEK.day}, {WEEK.year} at 2pm\n")
+# As a span: with a date and an hour, the time of day decided which of the two agents a run takes first
+USAGE = "Current session: {short}% used · resets in 3h 0m\nCurrent week (all models): {week}% used · resets in 4d 22h\n"
 
 # Stands for a Harness: answers /usage, a judgement, or works one brief as its role would. `ctl` holds what it should do.
 AGENT = r'''
@@ -236,6 +237,128 @@ class QueueCase(Fakes, Case):
         self.loom("thread", feature, "--approve")
 
 
+
+# ---------------------------------------------------------------- what a person reads (v0.34, section 5)
+
+OWNED = "treadle unattended allowance shown breaking pulls creel limits guard hidden blocks probe errand selvage".split()
+# (module, part of the text): why it may still name what it names
+MAY_NAME = {
+    ("unattended", "loom {}"): "the Ticket's `Planned with` field, which older versions read",
+}
+MAY_SAY = {
+    ("unattended", r"^Parked \("): "reads the Ticket's `Snag` field, which older versions write and read",
+    ("unattended", "Parked ({}): {} (was {})"): "writes that field",
+    ("unattended", "parked: {}"): "the reason of the event that news.py reads",
+    ("allowance", "allowances.json"): "a file's name",
+}
+OLD_WORDS = re.compile(r"\b(harness(es)?|hosts?|hubs?|unattended|provisional|parked|allowances?)\b", re.I)
+KEYS = {"harness", "host", "hub", "provisional", "Provisional", "--harness", "WEAVE_HARNESS", "WEAVE_UNATTENDED", "unattended.md"}     # names inside the code
+PROSE = set("adds can can't couldn't doesn't finds hasn't installs knows is hides leaves merges never only opens record runs starts then works".split())
+
+
+def printed(module: str) -> list[tuple[int, str]]:
+    """(line, text) of every string of a module but docstrings and what the brief functions make; `{}` stands for a value."""
+    tree = ast.parse((Path(names.__file__).parent / f"{module}.py").read_text(encoding="utf-8"))
+    out = []
+
+    def walk(n):
+        if isinstance(n, ast.FunctionDef) and (n.name in ("brief", "brief_lines") or n.name.endswith("_brief")):
+            return
+        if isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant):
+            return                                                    # a docstring
+        if isinstance(n, ast.JoinedStr):
+            out.append((n.lineno, "".join(x.value if isinstance(x, ast.Constant) else "{}" for x in n.values)))
+            for x in n.values:
+                if isinstance(x, ast.FormattedValue):
+                    walk(x.value)
+            return
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            out.append((n.lineno, n.value))
+        if isinstance(n, ast.Call) and ast.unparse(n.func) == "system.loom":      # a command that is put together for the user
+            out.extend((n.lineno, f"loom {a.value}") for a in n.args[1:2] if isinstance(a, ast.Constant))
+        for c in ast.iter_child_nodes(n):
+            walk(c)
+    walk(tree)
+    return out
+
+
+def not_in_table(text: str) -> list[str]:
+    """Each `weave …` of a text that the table of names.py doesn't have."""
+    rows = [r for r in names.rows() if r.words and r.layer != names.CHAT]
+    commands, bad = [r for r in rows if not r.option], []
+    for m in re.finditer(r"(?<![\w/.-])weave +(?=[a-z])", text):
+        words = re.split(r"[`;,()\n]| {2,}", text[m.end():])[0].split()
+        first = words[0].rstrip(".:")
+        if first not in {r.words.split()[0] for r in commands}:
+            if first not in PROSE:
+                bad.append(f"weave {first}")
+            continue
+        row = max((r for r in commands if words[:len(r.words.split())] == r.words.split()), key=lambda r: len(r.words.split()), default=None)
+        if not row:
+            bad.append("weave " + " ".join(words[:3]))
+            continue
+        rest = words[len(row.words.split()):]
+        options = {r.words.split()[-1] for r in rows if r.option and r.words.rpartition(" ")[0] == row.words}
+        if "`" in text[:m.start()][-1:] and rest and rest[0].isalpha() and rest[0].islower() and not names.takes_a_word(row):
+            bad.append(f"weave {row.words} {rest[0]}")
+        if "{}" not in rest:                                  # a value may name the command the option belongs to
+            bad += [f"weave {row.words} {x}" for x in rest if x.startswith("--") and x.rstrip(".:") not in options]
+    return bad
+
+
+class WordsTests(unittest.TestCase):
+    def test_named_commands_exist(self):
+        old = "|".join(map(re.escape, sorted(names.OLD - {"help", "update", "unravel"})))
+        new_options = {r.words.split()[-1] for r in names.rows() if r.option}
+        gone = {r.old.split()[-1] for r in names.TABLE if r.option} | {w for r in names.TABLE for w in r.old.split()[1:] if w.startswith("--")}
+        bad, used = [], set()
+        for module in OWNED:
+            for line, text in printed(module):
+                found = [m[0] for m in re.finditer(rf"\bloom(?:\.py)? +(?:(?:{old})\b|\{{\}})", text)]
+                if " " in text:                                       # not an argument handed to a program
+                    found += [x for x in re.findall(r"(?<![\w-])--[a-z][a-z-]*", text) if x in gone - new_options]
+                if found and (why := [k for k in MAY_NAME if k[0] == module and k[1] in text]):
+                    used |= set(why)
+                    found = []
+                bad += [f"{module}.py:{line} {x} in {text!r}" for x in [*found, *not_in_table(text)]]
+        self.assertEqual(bad, [])
+        self.assertEqual(set(MAY_NAME) - used, set(), "an exception that nothing needs any more")
+
+    def test_texts_use_the_new_words(self):
+        bad, used = [], set()
+        for module in OWNED:
+            for line, text in printed(module):
+                if text in KEYS or not OLD_WORDS.search(text):
+                    continue
+                if why := [k for k in MAY_SAY if k[0] == module and k[1] in text]:
+                    used |= set(why)
+                    continue
+                bad.append(f"{module}.py:{line} {text!r}")
+        self.assertEqual(bad, [])
+        self.assertEqual(set(MAY_SAY) - used, set(), "an exception that nothing needs any more")
+        # the first use of a new word in an answer has its explanation beside it, and only the first
+        got = AL.explained(["autorun over", "`weave autorun stop` ends the autorun; /weave-autorun starts one", "x's plan limit, and the plan limit"])
+        self.assertEqual(got, ["autorun (weave works through approved work with nobody there) over",
+                               "`weave autorun stop` ends the autorun; /weave-autorun starts one",
+                               "x's plan limit (what is left of your subscription until it resets), and the plan limit"])
+        self.assertEqual(AL.explained(got), got)
+        self.assertEqual(AL.explained(["Fix the app", "the agent's log"]), ["Fix the app", "the agent's log"])
+
+
+class AnswerTests(QueueCase):
+    def once(self, out: str, *words: str):
+        for w in words:
+            self.assertEqual(out.count(AL.PLAIN[w]), 1, f"{w}:\n{out}")
+
+    def test_an_answer_explains_each_new_word_once(self):
+        self.plan("Login form")
+        self.once(self.loom("treadle", "--start", "now"), "autorun", "plan limit", "agent")
+        self.start()
+        self.once(self.loom("treadle"), "autorun", "plan limit", "agent")
+        self.steps()
+        self.once(self.loom("treadle"), "autorun")
+
+
 class RunTests(QueueCase):
     def test_a_queue_runs_from_build_to_merge_with_nobody_there(self):
         self.plan("Login form", "Session cookie", blocked={2: "01"})
@@ -266,7 +389,7 @@ class RunTests(QueueCase):
         self.assertIn("Nothing has started", self.loom("treadle", "--start", "now"))        # an example holds no secret
         (self.repo / ".env").write_text("API_KEY=madeup-1234567890\n")
         out = self.loom("treadle", "--start", "now", "--yes", ok=False)
-        for x in ("nobody there", ".env", "loom selvage --on --yes", "loom selvage --try --yes"):
+        for x in ("nobody there", ".env", "weave settings secrets on --yes", "weave settings secrets try --yes"):
             self.assertIn(x, out)
         self.assertNotIn("no subscription", out)
         self.assertNotIn("madeup", out)
@@ -279,7 +402,7 @@ class RunTests(QueueCase):
         (home / ".weave" / "secrets").mkdir(parents=True, exist_ok=True)
         (home / ".weave" / "secrets" / "x.json").write_text(json.dumps({"root": root, "repos": {}, "files": [".env"], "vars": [], "out": [], "commands": [], "setup": [], "on": True}))
         out = self.loom("treadle", "--start", "now", "--yes", ok=False)
-        self.assertIn("loom selvage --approve", out)
+        self.assertIn("weave settings secrets tests", out)
         self.assertFalse(self.timer())
 
     def test_computer_use_waits_for_a_person(self):
@@ -442,13 +565,13 @@ class RunTests(QueueCase):
 class GuardTests(QueueCase):
     def test_a_timer_the_system_dropped_is_shown_and_started_again(self):
         self.plan("Login form")
-        self.assertIn("no Unattended run", self.loom("treadle", "--timer", ok=False))
+        self.assertIn("no autorun", self.loom("treadle", "--timer", ok=False))
         fake_scheduler(self.bin, self.ctl)
         self.start()
         self.assertIn("timer: running, every 10 minutes", self.loom("treadle"))
         self.assertIn("runs already", self.loom("treadle", "--timer"))
         (self.ctl / "loaded").unlink()
-        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: loom treadle --timer", self.loom("treadle"))
+        self.assertIn("timer: installed but not running, so nothing starts by itself. To start it: weave autorun timer", self.loom("treadle"))
         self.assertIn("The run's timer runs again", self.loom("treadle", "--timer"))
         self.assertIn("timer: running", self.loom("treadle"))
         self.assertIn("its timer is gone", self.loom("treadle", "--stop"))
@@ -487,7 +610,7 @@ class GuardTests(QueueCase):
         self.assertIn("The run is over", self.loom("treadle", "--stop"))
         (self.ctl / "go").touch()
         self.sessions_over()
-        self.assertIn("no Unattended run", self.loom("treadle", "--step"))
+        self.assertIn("no autorun", self.loom("treadle", "--step"))
         self.assertEqual({c["role"] for c in self.calls()}, {"implementer"})
         self.loom("collect")
         self.assertEqual(self.state("auth/01")["state"], "AWAITING_VERIFICATION")
@@ -533,7 +656,7 @@ class GuardTests(QueueCase):
         self.assertIn("builds = 2", (self.repo / ".orchestrator/config.toml").read_text())
         self.loom("treadle", "--rule", "prefer.code=codex,claude-code", "--yes")
         self.assertIn("prefer.code = codex then claude-code", self.loom("treadle"))
-        self.assertIn("no Harness profile for nope", self.loom("treadle", "--rule", "prefer.code=nope", ok=False))
+        self.assertIn("no agent profile for nope", self.loom("treadle", "--rule", "prefer.code=nope", ok=False))
         self.step()
         self.assertEqual(self.calls()[0]["name"], "codex")
 
@@ -570,7 +693,7 @@ class GuardTests(QueueCase):
             A.note(A.Reading("codex", charges="credits", at=now - 9999))
             turn.readings = {}
             with mock.patch.object(A, "read", side_effect=lambda n, *_: A.Reading(n, error="no answer")):
-                self.assertIn("not used unattended: credits", turn.out("codex", "mid"))     # what it said before still counts
+                self.assertIn("not used in an autorun: credits", turn.out("codex", "mid"))     # what it said before still counts
         self.assertIn("weave can't check whether it costs money", turn.out("cursor", "x"))
 
 
@@ -602,7 +725,7 @@ class PaidTests(QueueCase):
         self.usage()
         (self.ctl / "codex").write_text("5")
         self.plan("Login form")
-        self.assertIn("no Harness called nobody", self.loom("treadle", "--start", "now", "--only", "nobody", ok=False))
+        self.assertIn("no agent called nobody", self.loom("treadle", "--start", "now", "--only", "nobody", ok=False))
         out = self.loom("treadle", "--start", "now", "--only", "codex")
         self.assertIn("It uses only codex", out)
         self.assertIn("--only codex --yes", out)
@@ -637,7 +760,7 @@ class PaidTests(QueueCase):
         self.plan("Login form")
         self.assertIn("paid use isn't allowed", self.loom("treadle", "--start", "now", "--spend", "5", "--yes", ok=False))
         self.assertIn("at least 0.5", self.loom("treadle", "--start", "now", "--spend", "0", "--yes", ok=False))
-        self.assertIn("go with --start", self.loom("treadle", "--spend", "5", ok=False))
+        self.assertIn("go with `weave autorun now`", self.loom("treadle", "--spend", "5", ok=False))
 
     def test_the_subscription_goes_first_and_the_amount_ends_it(self):
         self.plan("Login form", "Footer")

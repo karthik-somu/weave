@@ -24,6 +24,7 @@ import copies as C
 import helper
 import live
 import mark
+import shown
 import spool as S
 import spool_far as F
 import wtsetup
@@ -48,7 +49,7 @@ def entry(loom, name: str) -> dict:
     if got := next((c for c in listed(loom) if c["name"] == name), None):
         return got
     have = names(c["name"] for c in listed(loom))
-    raise SpoolError(f"there is no Test copy called {name}" + (f"; there are {have}" if have else "") + ". `loom spool --copies` lists them")
+    raise SpoolError(f"there is no Test copy called {name}" + (f"; there are {have}" if have else "") + ". `weave copies` lists them")
 
 
 def keep(loom, e: dict | None, gone: str = "") -> None:
@@ -212,11 +213,11 @@ def make(loom, a, api) -> None:
     if not NAME.fullmatch(name):
         raise SpoolError("a copy's name has small letters, digits and `-` only")
     if any(c["name"] == name for c in listed(loom)):
-        raise SpoolError(f"there is already a Test copy called {name}. Bring it up to date with `loom spool --refresh {name}`, or give this one a `--name`")
+        raise SpoolError(f"there is already a Test copy called {name}. Bring it up to date with `weave copies refresh {name}`, or give this one a `--name`")
     if not folder:
         parent = mine().get("folders", {}).get(target)
         if not parent:
-            raise SpoolError(f"weave doesn't know where Test copies go on {target}. Ask the user for a folder, then: loom spool --folder {target}:FOLDER")
+            raise SpoolError(f"weave doesn't know where Test copies go on {target}. Ask the user for a folder, then: weave copies folder {target}:FOLDER")
         folder = f"{parent}/{loom.root.name}"
     e = {"name": name, "id": C.new_id(), "to": target, "folder": folder, "at": today()}
     here, go = prepared(loom, e, a.secrets)
@@ -235,14 +236,14 @@ def make(loom, a, api) -> None:
             raise SpoolError("before it can be made:\n" + "\n".join(f"  - {x}" for x in stops))
         if not a.go:
             say("Work here goes on meanwhile. To make it:")
-            return say("  " + S.loom_cmd(loom, "spool", "--to", a.to, "--test", *(["--name", a.name] if a.name else []), *(["--secrets"] if a.secrets else []), "--go"))
+            return say("  " + S.loom_cmd(loom, "copies", "test", "--to", a.to, *(["--name", a.name] if a.name else []), *(["--secrets"] if a.secrets else []), "--go"))
         put(loom, here, ssh, d, e, "", go)
     say(f"done: the Test copy {name} is on {target}, in {d['folder']}, checked. Work goes on here, in the Live copy")
     for x in staying(here, go):
         say(x)
     say("Keep the Live copy on the computer you mainly use, so that it is never out of reach")
     if here.skipped:
-        say(f"Install its packages there before you test ({names(map(S.far_label, here.skipped))} stayed here): `loom spool --set-up` in {d['folder']} runs the project's own setup steps")
+        say(f"Install its packages there before you test ({names(map(S.far_label, here.skipped))} stayed here): `weave copies set-up` in {d['folder']} runs the project's own setup steps")
 
 
 def prepared(loom, e: dict, ask_more: bool):
@@ -330,11 +331,11 @@ def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
     if e.get("lost") and st["copy"].get("id") == e["id"] and st["copy"]["kind"] == C.LIVE:       # it was out of reach when this copy became live
         ssh.call("turn", folder=e["folder"], wts=e["wts"], ends=[], move={"id": e["base"], "role": "old", "locked": True, "at": today(), "to": F.platform.node(), "folder": e["live"], "wts": e["wts"], "volumes": []},
                  copy={**{k: v for k, v in st["copy"].items() if k != "mark"}, "kind": C.TEST, "refreshed": e["refreshed"], "secrets": True, "live": {"name": F.platform.node(), "to": "", "folder": e["live"]}})
-        say(f"{e['name']} is back. It is a Test copy now. To bring in what was only done there: `loom spool --bring {e['name']}`")
+        say(f"{e['name']} is back. It is a Test copy now. To bring in what was only done there: `weave copies bring {e['name']}`")
         st = look()
     if st["copy"].get("id") != e["id"]:
         raise SpoolError(f"{e['folder']} on {e['to']} isn't the Test copy {e['name']} any more, so weave leaves it alone. "
-                         f"To take it off the list: loom spool --remove {e['name']} --gone")
+                         f"To take it off the list: weave copies remove {e['name']} --gone")
     if st["changed"] is None:
         return st, ["weave can't tell what was changed there"]
     files = [S.far_label(k) for k in st["files"]]
@@ -343,7 +344,7 @@ def looked_at(ssh, e: dict) -> tuple[dict, list[str]]:
 
 def not_lent(e: dict) -> None:
     if n := e.get("loan"):
-        raise SpoolError(f"'{n['mark']}' is lent to {e['name']}. Bring it back first (loom lend --back {e['name']}), or take it back (loom lend --take {e['name']})")
+        raise SpoolError(f"'{n['mark']}' is lent to {e['name']}. Bring it back first (weave copies lend --back {e['name']}), or take it back (weave copies lend --take {e['name']})")
 
 
 def work_there(ssh, e: dict) -> dict:
@@ -383,7 +384,7 @@ def remove(loom, a, api) -> None:
     with contextlib.closing(reach(e, a.to)) as ssh:
         _, changed = looked_at(ssh, e)
         tops = F.the_tops(str(loom.root), e["wts"])
-        changed += [S.far_label(k) for k, h in ssh.call("own", folder=e["folder"], wts=e["wts"])["files"].items()
+        changed += [S.far_label(k) for k, h in ssh.call("own", id=e["base"], folder=e["folder"], wts=e["wts"])["files"].items()
                     if S.far_label(k) not in changed and not (h and os.path.isfile(F.at(tops, k)) and F.digest(F.at(tops, k)) == h)]
         if changed:
             say(f"changed in {e['name']} since {e['refreshed']}, and only there: {names(changed, 12)}")
@@ -420,7 +421,7 @@ def keep_up(loom, api) -> list[str]:
                 continue
             except (SpoolError, F.Far, OSError) as exc:
                 out.append(f"the Test copy {c['name']} wasn't refreshed: {str(exc).splitlines()[0]}")
-        out.append(f"the Test copy {c['name']} is from {c['refreshed']}: `loom spool --refresh {c['name']}` brings it up to date")
+        out.append(f"the Test copy {c['name']} is from {c['refreshed']}: `weave copies refresh {c['name']}` brings it up to date")
     return out
 
 
@@ -460,13 +461,25 @@ def choices(loom, a) -> bool:
 
 def show(loom) -> None:
     rows = listed(loom)
-    say("This is the Live copy." if rows else "This project has no Test copies. `loom spool --to COMPUTER --test` plans one")
+    say("This is the Live copy." if rows else "This project has no Test copies. `weave copies test --to COMPUTER` plans one")
     for c in rows:
         say(f"  {c['name']}: on {place(c)}, in {c['folder']}, refreshed {c['refreshed']}"
             + (f", holds {many(len(c['secrets']), 'secret file')}: no agent works there" if c.get("secrets") else ""))
+        if n := c.get("loan"):
+            say(f"    builds '{n['mark']}', which is lent to it" + {"": "", shown.BACKGROUND: ". Its run works in the background there, so no app shows it"}.get(
+                n.get("app", ""), f". To see its Sessions, look in {shown.TITLES.get(n.get('app'))}"))
 
 
 # ---------------------------------------------------------------- the command
+
+def same_weave(ssh, e: dict, version: str, script: str) -> str:
+    """This computer's own `script` for a copy beside this one, else "": then weave there has to be the same version."""
+    if e["to"] == S.HERE:
+        return str(Path(__file__).with_name(script))
+    if version not in (have := ssh.call("versions")["weave"]):
+        raise SpoolError(f"{e['to']} has weave {', '.join(sorted(have)) or '(none)'} and this computer has {version}; make them the same")
+    return ""
+
 
 def run(loom, a, api) -> None:
     """Have tests run in a Test copy. Without secrets there: the project's own. With secrets: only what the user approved, by command."""
@@ -492,12 +505,9 @@ def run(loom, a, api) -> None:
         ssh.find()
         if ssh.call("state", id=e["base"], folder=e["folder"], wts=e["wts"])["copy"].get("id") != e["id"]:
             raise SpoolError(f"{e['folder']} on {e['to']} isn't the Test copy {e['name']} any more")
-        have = ssh.call("versions")["weave"]
-        own_ = str(Path(__file__).with_name("errand.py")) if e["to"] == S.HERE else ""
-        if not own_ and api.version not in have:
-            raise SpoolError(f"{e['to']} has weave {', '.join(sorted(have)) or '(none)'} and this computer has {api.version}; make them the same")
+        own_ = same_weave(ssh, e, api.version, "errand.py")
         say(f"testing in {e['name']}, as it was refreshed on {e['refreshed']} …")
-        got = ssh.call("run", folder=e["folder"], commands=cmds, timeout=RUN_TIME, version=api.version, errand=own_)["results"]
+        got = ssh.call("run", id=e["base"], folder=e["folder"], wts=e["wts"], commands=cmds, timeout=RUN_TIME, version=api.version, errand=own_)["results"]
     for (at, c), r in zip(cmds, got):
         say(f"  {'✓' if r['rc'] == 0 else '✗'} {c}" + (f"  ({at})" if at != "." else "") + ("" if r["rc"] == 0 else f"  (exit {r['rc']})"))
         if r["rc"] or a.command or len(cmds) == 1:

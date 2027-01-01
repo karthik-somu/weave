@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 import math
@@ -30,9 +31,11 @@ import creel
 import guard as G
 import harness as H
 import hidden
+import leftovers
 import lend
 import hubs
 import machines as MA
+import news
 import pulls
 import runtime
 import shown
@@ -54,6 +57,9 @@ LEAST = 0.5                # dollars: a paid Session isn't started with less
 FRESH = 240                 # seconds a reading of an Allowance is good for
 ROUNDS = 30                 # passes over the record in one start, far more than any real step needs
 JUDGE_SECONDS = 300
+BACKUP_WAIT = 60      # seconds a step, a pause or the end waits for a backup; a longer one goes on by itself
+BACKUP_BUSY = 3600    # seconds a pause's or an end's backup waits for one that is being made
+LOOK = 25                   # seconds between two looks for an answer: with one that hangs in between, still within a minute
 
 
 # ---------------------------------------------------------------- one queue per computer
@@ -227,18 +233,18 @@ class Turn:
             return f"its limit is reached until {AL.clock(r[name][0])}"
         r = self.reading(name)
         if r.charges and not self.run.get("spend"):
-            return f"not used unattended: {r.charges}" + (", and this run was given no amount" if G.allowed(name) else "")
+            return f"not used in an autorun: {r.charges}" + (", and this run was given no amount" if G.allowed(name) else "")
         if r.charges and not G.allowed(name):
-            return f"not used unattended: {r.charges}"
+            return f"not used in an autorun: {r.charges}"
         if r.charges and not self.share():      # it could run on into the credits
             return f"not used any more: {r.charges}, and this run's ${self.run['spend']:g} are used up"
         if r.error:
             if not AL.last(name):
                 self.dry.add(name)      # it has no subscription, as far as weave can tell
-            return f"not used unattended: what is left of its Allowance isn't known ({r.error})"
+            return f"not used in an autorun: what is left of its plan limit isn't known ({r.error})"
         why, until = AL.spent(r, self.at, model, self.rules["reserve"])
         if why:
-            self.waits[f"{name}'s Allowance"] = until
+            self.waits[f"{name}'s plan limit"] = until
             self.dry.add(name)
             return why + (f" until {AL.clock(until)}" if until else "")
         if self.run["mode"] == "week" and (start := self.starts_at(name)) and start > self.at:
@@ -637,6 +643,7 @@ class Turn:
                     self.say(f"{rec.mark(f['slug'])}: {step}")
                     continue
                 late.add(f["slug"])
+                self.clear_up()              # before its last pull request opens
                 try:
                     news = CH.freshen(rec, f["slug"])
                     lines, waits, did = pulls.feature(rec, self.api, f, self.rules["pull_requests"])
@@ -655,20 +662,56 @@ class Turn:
                     CH.look_again(self, rec)
         return moved
 
+    def clear_up(self) -> None:
+        """Remove what the build noted on this computer for its tests (v0.34, section 6), and say what went and what stayed. Only what
+        was noted in the worktrees of the run's finished Tickets: one still at work may be using its own. Never stops the run."""
+        try:
+            done = []                       # the worktrees, and with each its copies, named `<it>--<what for>`
+            for rec in self.records:
+                tix = self.queued(rec).values()
+                open_ = {t.change for t in tix if t.state not in U.FINAL}
+                done += [rec.ticket_worktree(t).resolve() for t in tix if t.state in U.FINAL]
+                done += [rec.integration_worktree(t.change, rec.repo_of(t)).resolve() for t in tix if t.change not in open_]
+
+            def mine(ran_in: Path) -> bool:
+                return any(ran_in.is_relative_to(wt.parent) and (parts := ran_in.relative_to(wt.parent).parts)
+                           and (parts[0] == wt.name or parts[0].startswith(wt.name + "--")) for wt in done)
+
+            gone, stayed = leftovers.clear_from(mine, self.began())
+            said = {x for e in self.loom.events()[0] if e.get("ev") == "cleared" for x in e["data"]["lines"]}
+            lines = [f"removed after the tests: {x}" for x in gone] + [f"weave couldn't remove {what}: {why}" for what, why in stayed]
+            if lines := [x for x in lines if x not in said]:
+                for x in lines:
+                    self.say(x)
+                with self.loom.lock():
+                    self.loom.event("cleared", None, lines=lines)
+        except Exception as exc:                # noqa: BLE001  whatever goes wrong here, the pull request still opens
+            self.say(f"weave couldn't clear what the tests left: {exc}. `weave settings leftovers` shows it")
+
+    def began(self) -> float:
+        """When the first autorun with one of these Tickets started: a build may take several."""
+        mine = set(self.run["tickets"])
+        at = min((e["ts"] for e in self.loom.events()[0] if e.get("ev") == "queue-start" and mine & set((e.get("data") or {}).get("tickets") or ())), default=self.run["at"])
+        return moment_of(at) - 2
+
     def left(self) -> list:
         return [(rec, t) for rec in self.records for t in self.queued(rec).values() if t.state not in U.FINAL]
+
+
+def moment_of(ts: str) -> float:
+    return dt.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc).timestamp()
 
 
 def unfit(name: str, run: dict, folders: tuple = (), exe: str = "") -> str:
     """Why a Harness is never used in this run, whatever its Allowance says, or ''."""
     if name not in H.UNATTENDED:
-        return f"weave can't check whether it costs money ({G.UNSURE[name]}), so it isn't used unattended" if name in G.UNSURE else \
-            "weave knows no automatic mode for it, so it isn't used unattended"
+        return f"weave can't check whether it costs money ({G.UNSURE[name]}), so it isn't used in an autorun" if name in G.UNSURE else \
+            "weave knows no automatic mode for it, so it isn't used in an autorun"
     if places := G.found(name, folders, {}):         # weave leaves the variables out, so only files count
         if not G.allowed(name):
             return G.why_not(name, folders, {})
         if name not in G.MEASURED:
-            return f"not used unattended: weave can't measure what a Session of it costs ({places[0]})"
+            return f"not used in an autorun: weave can't measure what a Session of it costs ({places[0]})"
     return hidden.why_not(name, list(folders), exe or G.AL.CAN_READ.get(name, ""))
 
 
@@ -837,17 +880,243 @@ def orchestrator_active(loom) -> str:
     return ""
 
 
+# ---------------------------------------------------------------- the user's phone (v0.34)
+# A step reads what was written to the bot before it takes its lock. All else is done by a program of its own, `watch`, which holds no
+# lock that a step, a build or a check waits for: the scheduler starts no step while the one before still runs.
+# The two modules are loaded where they are used, since every command loads this file (names.py: weave works without phone.py).
+
+def reaches_phone(loom) -> bool:
+    """Without a set-up this looks at one file in the home folder and no more."""
+    import phone
+    import phone_orders as PO
+    return bool(phone._bot(phone._state())) and PO.account() is not None and not phone.why_not(loom)
+
+
+@contextlib.contextmanager
+def spared(loom):
+    """What goes wrong with the phone never stops a step."""
+    try:
+        yield
+    except Exception as exc:        # noqa: BLE001
+        print(loom.clean(f"the phone was left out this time: {type(exc).__name__}: {exc}"))
+
+
+def take_orders(loom, api, now=time.time) -> None:
+    import phone_orders as PO
+    if reaches_phone(loom) and U.active(loom) and not other_project(loom) and (why := PO.take(loom, api, now=now)):
+        print(f"nothing was read from your phone: {why}")
+
+
+def asking(loom) -> dict:
+    """The questions that an answer is looked for now: {number: Ticket}."""
+    import phone_orders as PO
+    return PO.questions(loom) if U.active(loom) and not other_project(loom) else {}
+
+
+def _mine(loom, name: str) -> str:
+    """The name of this project's own file beside the bot's token."""
+    return name.format(hashlib.sha256(str(loom.root).encode()).hexdigest()[:16])
+
+
+def news_now(loom, now: float, most: int) -> tuple[list[str], dict]:
+    """(at most so many messages that are due, the state once they are sent). What is told comes from the record, so nothing that
+    happened while no program of weave's ran is missed."""
+    import phone
+    import phone_orders as PO
+    run, project = U.state(loom), loom.root.name
+    events, settled = [], []
+    for rec in loom.every_record():
+        tix = rec.tickets()
+        settled += [(project, rec.mark(i)) for i, t in tix.items() if t.state != "BLOCKED"]
+        for e in rec.events()[0] if run else []:
+            if e["ts"] >= run["at"] and e.get("ev") in ("transition", "queue-end"):
+                t = tix.get(e.get("ticket") or "")
+                events.append({**e, "ticket": rec.mark(t.id) if t else "", "title": t.title if t else ""})
+    c = claimed()
+    if U.active(loom) and c.get("root") == str(loom.root):      # what a step only tells this computer
+        if c.get("idle") and not c.get("asks"):
+            events.append({"kind": "needs_you", "id": f"idle {run['at']} " + hashlib.sha256(json.dumps(c.get("needs")).encode()).hexdigest()[:16]})
+        if c.get("faults", 0) >= FAULTS:
+            events.append({"kind": "stopped", "id": f"faults {run['at']}"})
+    try:
+        had = T.load_json(phone._folder() / _mine(loom, "news-{}.json"))
+    except T.BAD_FILE:
+        had = {}
+    choices = phone.choices()
+    return news.decide(events, now, state=had, short=choices["phone.short"], quiet=choices["phone.quiet"], settled=settled, project=project,
+                       questions={n: (project, i) for n, i in PO.questions(loom).items()}, most=most)
+
+
+def tell(loom, now: float) -> None:
+    """Send the news that is due. What doesn't arrive is kept for the next time."""
+    import phone
+    import phone_orders as PO
+    more = True
+    while more:
+        texts, state = news_now(loom, now, 1)
+        if texts and ((to := PO.account()) is None or phone.send(to, texts[0], phone.ADDRESS)):
+            texts, state = news_now(loom, now, 0)
+        workspace.put(phone._folder() / _mine(loom, "news-{}.json"), json.dumps(state) + "\n")
+        more = bool(texts)
+
+
+def phone_waits(loom, now: float) -> bool:
+    """Whether there is an answer to look for, or news that isn't told yet."""
+    return reaches_phone(loom) and bool(asking(loom) or news_now(loom, now, 0)[1]["pending"])
+
+
+def nudge() -> bool:
+    """Start the next step now, if none is at work. Whether it was started, or there is no timer that could."""
+    with alone() as free:
+        pass
+    if free and system.timer_there():
+        system.timer_start()
+    return free
+
+
+def watch(loom, api, now=time.time, sleep=time.sleep) -> None:
+    """Look for answers while a question waits and the run goes on, and tell the news when it is due, which can be after the run's end and
+    the quiet hours. One program does this for a project. It asks no model."""
+    import phone_orders as PO
+    more = reaches_phone(loom)
+    while more:
+        try:
+            with PO._lock(_mine(loom, ".watch-{}.lock"), False):
+                owed = False                        # an answer or a resume has freed work that no step has seen yet
+                while True:
+                    workspace.forget()
+                    hidden.forget()
+                    loom = type(loom)(root=loom.root)
+                    if not reaches_phone(loom):
+                        return
+                    if had := asking(loom):
+                        held = loom.paused()
+                        PO.take(loom, api, now=now)
+                        owed |= bool(set(had) - set(PO.questions(loom)) or held and not loom.paused())
+                    owed = owed and bool(U.active(loom)) and not nudge()
+                    tell(loom, now())
+                    if not owed and not phone_waits(loom, now()):
+                        break
+                    sleep(LOOK)
+        except PO._Busy:
+            return
+        more = phone_waits(loom, now())             # a step may have left something after the last look, and found this one at work
+
+
+def start_watch(loom) -> None:
+    with open(home() / "queue.log", "ab") as log:
+        system.start([sys.executable, str(Path(__file__).resolve()), str(loom.root)], apart=True, cwd=Path.home(), stdin=subprocess.DEVNULL,
+                     stdout=log, stderr=subprocess.STDOUT)
+
+
+def after_step(loom) -> None:
+    with spared(loom):
+        if phone_waits(loom, time.time()):
+            start_watch(loom)
+
+
+# ---------------------------------------------------------------- the backup (v0.34): a script of its own, with no model
+
+def backup_argv(loom, occasion: str) -> list[str]:
+    return [sys.executable, str(Path(__file__).resolve()), str(loom.root), "backup", occasion]
+
+
+def back_up(loom, occasion: str) -> None:
+    """Make a backup at "end", "pause" or "work", and wait for it no longer than `BACKUP_WAIT`. Whatever goes wrong is
+    said, and never stops what called this. Nothing here looks at the place, which may never answer: the process started
+    here does, and backup_when says there whether a backup is due."""
+    try:
+        import backup_when as W
+        loom = loom.top
+        if not loom.c("backup", "place", "") or copies.test_copy(loom):
+            return
+        log = W._state_dir() / f"{W._project_key(loom.root)}.log"     # of this project, so it says only its own
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "ab") as out:
+            before = out.tell()
+            p = system.start(backup_argv(loom, occasion), apart=True, cwd=Path.home(), stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT)
+        try:
+            p.wait(BACKUP_WAIT)
+        except subprocess.TimeoutExpired:
+            return print("The backup is still being made. It goes on by itself.")
+        with open(log, "rb") as fh:
+            fh.seek(before)
+            if said := fh.read().decode("utf-8", "replace").strip():
+                print(loom.clean(said))
+    except Exception as exc:
+        print(f"The backup couldn't be started: {exc}")
+
+
+def backup_places() -> Path:
+    """The places that hold a backup from this computer, which `weave update --remove` names."""
+    return Path.home() / ".weave" / "backup" / "places.json"
+
+
+def remember_place(place: str) -> None:
+    p = backup_places()
+    try:
+        have = T.load_json(p) if p.exists() else []
+    except T.BAD_FILE:
+        have = []
+    if isinstance(have, list) and place not in have:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        T.write(p, json.dumps([*have, place]) + "\n")
+
+
+def my_backups(loom, place: str) -> list:
+    """This project's backups in a place, the newest first. The list of one on another computer isn't on this disk, where
+    backup_when looks for the project's key, so the key is compared in what that computer sends."""
+    import backup_far as BF
+    import backup_when as W
+    key, far = W._project_key(loom.root), BF._elsewhere(place)
+    if not far:
+        return [b for b in BF.listed(place) if W._belongs_to_project(b, key, loom.root.name)]
+    with BF._reached(far[0], "the backups there couldn't be listed") as there:
+        return [BF._shown(Path(where), m) for where, m in there.ask("list", folder=far[1]) if m["key"] == key]
+
+
+def backup_now(loom, occasion: str) -> None:
+    """What `back_up` starts: the backup itself, in a folder or on another computer."""
+    import backup_far as BF
+    import backup_when as W
+    place = str(loom.c("backup", "place", "")).strip()
+    if not place or copies.test_copy(loom):
+        return
+    end = time.time() + BACKUP_BUSY
+    while True:
+        got = W.run(loom, occasion, place=place, make=lambda lm, _: BF.make(lm, place), listed=lambda _: my_backups(loom, place),
+                    drop=lambda _, b: BF.drop(place, b))
+        # one that started earlier can't hold what changed since: a pause and an end wait for it, and then make their own
+        if got.status != "busy" or occasion == W.WORK or time.time() > end:
+            break
+        time.sleep(5)
+    if got.status in ("made", "unchanged"):
+        remember_place(place)
+    if got.note:
+        print(got.note)
+
+
+# ---------------------------------------------------------------- a step, and the end of a run
+
 def finish(loom, reason: str, last: list[str]) -> None:
     """The run is over: say so once, and take the timer away."""
     with loom.lock():
         loom.event("queue-end", None, reason=reason)
         loom.rebuild(promote=False)
     lines = U.return_lines(loom)
-    print("\n".join([*last, f"the run is over: {reason}", *lines]))
+    events = loom.events()[0]
+    began = max((i for i, e in enumerate(events) if e.get("ev") == "queue-start"), default=0)
+    cleared = [x for e in events[began:] if e.get("ev") == "cleared" for x in e["data"]["lines"]]
+    print("\n".join([*last, f"the run is over: {reason}", *lines, *(x for x in cleared if x not in last)]))
     n = U.waiting(loom)
     system.notify("weave: the run is over", f"{loom.root.name}: {reason}. " + (f"{n} thing{'s wait' if n != 1 else ' waits'} for you." if n else "Nothing waits for you."))
-    claim_path().unlink(missing_ok=True)
-    system.timer_remove()
+    ours = back_up_at_the_end(loom)
+    if ours:
+        claim_path().unlink(missing_ok=True)
+    after_step(loom)                # before the timer goes, since that can end this program
+    if ours:
+        system.timer_remove()
     import spool                    # it uses this module
     for line in spool.switch.keep_up(loom, spool.switch.api_of()):
         print(line)
@@ -860,8 +1129,18 @@ def stop(loom, reason: str) -> bool:
     with loom.lock():
         loom.event("queue-end", None, reason=reason)
         loom.rebuild(promote=False)
-    give_back(loom)
+    if back_up_at_the_end(loom):
+        give_back(loom)
     return True
+
+
+def back_up_at_the_end(loom) -> bool:
+    """The backup at a run's end, with the queue still claimed. False when another run was started meanwhile, here or in
+    another project: the claim and the timer are that run's now."""
+    run = lambda: (claimed().get("root"), claimed().get("since"))  # noqa: E731
+    had = run()
+    back_up(loom, "end")
+    return run() == had
 
 
 def give_back(loom) -> None:
@@ -875,13 +1154,24 @@ def step(loom, api) -> None:
     """One start of the Queue script."""
     loom = loom.top
     os.environ["GIT_OPTIONAL_LOCKS"] = "0"        # a look at a worktree never locks it, so a Session's commit there can't fail on that
+    with spared(loom):
+        take_orders(loom, api)
+    try:
+        work(loom, api)
+    finally:
+        if U.active(loom):
+            back_up(loom, "work")
+            after_step(loom)
+
+
+def work(loom, api) -> None:
     with alone() as mine:
         if not mine:
             return print("another start of the Queue script is still at work")
         print(f"[{dt.datetime.now():%Y-%m-%d %H:%M}] {loom.root.name}")
         run = U.active(loom)
         if not run or (other_project(loom)):
-            print("no Unattended run goes on here" if not run else "another project has this computer's queue")
+            print("no autorun goes on here" if not run else "another project has this computer's queue")
             if not run:
                 if Path(claimed().get("root") or loom.root) == loom.root:
                     claim_path().unlink(missing_ok=True)
@@ -918,7 +1208,7 @@ def gone(root: Path) -> None:
     """The timer's project isn't where it was. Say so once, and take the timer away, unless a whole disk is missing."""
     c = claimed()
     if root.parent.exists():
-        system.notify("weave: the run is over", f"{root.name} was moved or deleted, so its timer is gone. In its new place: loom treadle --stop, then --start.")
+        system.notify("weave: the run is over", f"{root.name} was moved or deleted, so its timer is gone. In its new place: `weave autorun stop`, then `weave autorun now`.")
         print(f"{root} is gone: the timer is removed")
         if Path(c.get("root") or root) == root:
             claim_path().unlink(missing_ok=True)
@@ -1000,9 +1290,9 @@ def usable(loom, now: float, spend: float = 0, only: str = "") -> tuple[list[str
             AL.note(r)
             pays = spend and G.allowed(name) and name in G.MEASURED
             if r.charges and not pays:
-                why.append(f"{name}: not used unattended: {r.charges}")
+                why.append(f"{name}: not used in an autorun: {r.charges}")
             elif r.error and not (pays and G.found(name, [loom.root], {})):
-                why.append(f"{name}: not used unattended: what is left of its Allowance isn't known ({r.error})")
+                why.append(f"{name}: not used in an autorun: what is left of its plan limit isn't known ({r.error})")
             else:
                 good.append(name)
     return good, why, seen
@@ -1017,16 +1307,17 @@ def moment(text: str) -> float:
 
 
 def begin(loom, api, a) -> None:
+    import share_out                # not at the top: far_tests, which it needs, can't load as early as this file does
     now = time.time()
     if r := U.active(loom):
-        raise api.LoomError(f"a run already goes on here since {r['at'][:16].replace('T', ' ')} UTC; `loom treadle` shows it, `loom treadle --stop` ends it")
+        raise api.LoomError(f"a run already goes on here since {r['at'][:16].replace('T', ' ')} UTC; `weave autorun` shows it, `weave autorun stop` ends it")
     if other := other_project(loom):
         raise api.LoomError(f"{other} has this computer's queue, and only one project runs at a time, since the limits belong to your account. "
-                            f"To end that run: {system.there(other, 'loom treadle --stop')}")
+                            f"To end that run: {system.there(other, 'weave autorun stop')}")
     if p := loom.paused():
         raise api.LoomError(f"{api.pause_line(p)} `/weave-run` resumes it first")
     spool.refuse_if_carried(loom)
-    tickets, out_of, feats, cmds = {}, [], [], []
+    tickets, out_of, feats, cmds, work = {}, [], [], [], []
     for rec in loom.every_record():
         ok, no_yes = rec.approved_features(), rec.waits_for_yes()
         tix = rec.tickets()
@@ -1037,36 +1328,46 @@ def begin(loom, api, a) -> None:
         tickets |= {rec.mark(i): t.scope for i, t in open_.items() if i not in kept}
         out_of += [f"{rec.mark(i)}: {why}" for i, why in kept.items()]
         cmds += [c for i, t in open_.items() if i not in kept for c in (*t.verify, *rec.suite_of(rec.repo_of(t)))]
+        work += [(rec, t) for i, t in open_.items() if i not in kept]
         feats += sorted({rec.mark(t.feature) for i, t in open_.items() if i not in kept})
     if not tickets:
         raise api.LoomError("no approved Ticket can go into the Queue" + (":\n  " + "\n  ".join(out_of) if out_of else "; plan one with /weave"))
     if open_to := hidden.readable(loom.root):
         raise api.LoomError(f"nothing works here with nobody there yet: agents could read this project's secrets ({', '.join(open_to[:3])}{' and more' if len(open_to) > 3 else ''}).\n"
                             "To hide them, in your own terminal:\n"
-                            "  loom selvage --on           shows what would change\n"
-                            "  loom selvage --on --yes     does it\n"
-                            "  loom selvage --try --yes    checks that each app keeps to it\n"
-                            "Then start again. A file that holds no secret: loom selvage --on --leave NAME --yes")
+                            "  weave settings secrets on           shows what would change\n"
+                            "  weave settings secrets on --yes     does it\n"
+                            "  weave settings secrets try --yes    checks that each app keeps to it\n"
+                            "Then start again. A file that holds no secret: weave settings secrets on --leave NAME --yes")
     if (d := hidden.on(loom.root)) and (new := [c for c in dict.fromkeys(cmds) if c not in d["commands"]]):
         raise api.LoomError("this project's secrets are hidden, so nobody runs a check outside the agents that you didn't approve. Not approved yet:\n  "
-                            + "\n  ".join(new) + "\nIn your own terminal: loom selvage --approve, then start again")
+                            + "\n  ".join(new) + "\nIn your own terminal: weave settings secrets tests, then start again")
     if a.spend and copies.test_copy(loom):
         raise api.LoomError("a run in a Test copy uses no paid credits: `--spend` works only in the Live copy")
     if a.spend is not None and not (math.isfinite(a.spend) and a.spend >= LEAST):
         raise api.LoomError(f"--spend takes an amount in dollars, at least {LEAST:g}")
     if a.spend and not (paid := [n for n in G.MEASURED if G.allowed(n)]):
-        raise api.LoomError(f"paid use isn't allowed on this computer for {', '.join(G.MEASURED)}, the only one whose cost weave can measure: `loom guard --paid {G.MEASURED[0]}` first")
+        raise api.LoomError(f"paid use isn't allowed on this computer for {', '.join(G.MEASURED)}, the only one whose cost weave can measure: `weave settings spending allow {G.MEASURED[0]}` first")
+    try:
+        on = share_out.choices(loom, a.on, work)
+    except spool.SpoolError as exc:
+        raise api.LoomError(f"{exc}. Nothing has started") from None
     if a.only and a.only not in loom.profiles:
-        raise api.LoomError(f"no Harness called {a.only}; there are {', '.join(loom.profiles)}")
+        raise api.LoomError(f"no agent called {a.only}; there are {', '.join(loom.profiles)}")
+    app = shown.started_from(loom.harness) if not a.app else "" if a.app == shown.BACKGROUND else a.app
+    if a.app and app:
+        wrong, todo = shown.unready(app, loom.root)
+        if wrong:
+            raise api.LoomError(f"nothing has started: {wrong}. {todo}, then start again. To work without an app: `--in background`")
     good, why, seen = usable(loom, now, a.spend or 0, a.only)
     if not good:
-        raise api.LoomError("no subscription can be used unattended:\n  " + "\n  ".join(why))
+        raise api.LoomError("no subscription can be used in an autorun:\n  " + "\n  ".join(why))
     rules = U.configured(loom) | ({"only": a.only} if a.only else {})
     until = 0.0
     starts = {n: at for n in good if (at := latest(seen[n], rules, now)) is not None}
     if a.start == "week":
         if not starts:
-            raise api.LoomError("none of your subscriptions says when its week resets, so there is no end of the week to save this for; use --start now")
+            raise api.LoomError("none of your subscriptions says when its week resets, so there is no end of the week to save this for; use `weave autorun now`")
         until = max(seen[n].long().resets for n in starts)
     try:
         until = moment(a.until) if a.until else until
@@ -1075,6 +1376,7 @@ def begin(loom, api, a) -> None:
     if until and until <= now:
         raise api.LoomError("the end time has passed already")
     print(f"{len(tickets)} Ticket{'s' if len(tickets) != 1 else ''} for the Queue: {', '.join(tickets)}")
+    print("This is an autorun.")
     for x in out_of:
         print(f"  kept out: {x}")
     for n in good:
@@ -1095,36 +1397,41 @@ def begin(loom, api, a) -> None:
         print("It spends no money. Check in each subscription's own settings that paid extra usage is off: loom sees it only once some was bought.")
     print(f"It begins {'now' if a.start == 'now' else 'at the latest useful start of each subscription'} and ends when the Queue is done"
           + (f", or on {AL.clock(until)}" if until else "") + ".")
-    app = shown.started_from(loom.harness)
-    if app:
-        print(f"Its Sessions show in {shown.TITLES[app]}, where you start it, and in the same app on your other computers. Where that can't be, they run in the "
-              "background: `loom watch` shows one live." if app != "claude" else
-              "Its Claude Code Sessions show in `claude agents` on this computer. Every other one runs in the background: `loom watch` shows one live.")
+    if app and a.app:
+        print(f"You named {shown.TITLES[app]} for its Sessions. If that closes meanwhile, the next ones run in the background: `weave status watch` shows one live.")
+        for n in good:
+            print(f"  {shown.each(app, n, bool(a.spend), loom.root)}")
+    elif app:
+        print(f"Its Sessions show in {shown.TITLES[app]}, where you start it, and in the same app ({AL.PLAIN['app']}) on your other computers. Where that can't be, they run in the "
+              "background: `weave status watch` shows one live." if app != "claude" else
+              "Its Claude Code Sessions show in `claude agents` on this computer. Every other one runs in the background: `weave status watch` shows one live.")
         for n in good:
             if x := shown.why_not(app, n, bool(a.spend), builds=True):
                 print(f"  {n} builds in the background for now: {x}")
     else:
-        print("Its Sessions run in the background: `loom watch` shows one live.")
+        print("Its Sessions run in the background: `weave status watch` shows one live.")
     print("The computer must stay awake, a laptop with its lid open. " + system.power())
     if x := system.timer_note():
         print(x)
     print("\n".join(U.rule_lines(rules)))
+    print("\n".join(share_out.breakdown(loom, work, on, a.start)))
+    chosen = "".join(f" --on {system.quote(f'{k}={share_out.word(v)}')}" for k, v in on.items())
     said, ready = B.attack_lines(loom, tickets)
     print("\n".join(said) if said else "", end="\n" if said else "")
     if not ready:
         more = "".join(f" {f}" for f in a.features)
         if a.yes:
-            raise api.LoomError(f"nothing has started: run `loom treadle --attack{more}` first and show the user what it finds. [gates] {B.GATE} = false switches it off")
-        return print(f"\nNothing has started. Next: loom treadle --attack{more}. Show the user what it finds, then run this again")
+            raise api.LoomError(f"nothing has started: run `weave autorun challenge{more}` first and show the user what it finds. [gates] {B.GATE} = false switches it off")
+        return print(f"\nNothing has started. Next: weave autorun challenge{more}. Show the user what it finds, then run this again")
     if no_timer := system.timer_missing():
         print(f"weave installs no timer, since {no_timer}. Have a scheduler of your own, such as cron, run this every {EVERY // 60} minutes: "
               + system.join(step_argv(loom)))
     if not a.yes:
         creel.before_a_run(loom, tickets)
-        return print(f"\nNothing has started. On the user's yes: loom treadle --start {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
-                     + "".join(f" {f}" for f in a.features) + " --yes")
+        return print(f"\n{lend.ON_YES} weave autorun {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --in {a.app}" if a.app else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
+                     + chosen + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():
-        loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}))
+        loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}), **({"on": on} if on else {}))
         loom.rebuild(promote=False)
     for rec in loom.every_record():        # the Session that planned this hands the repos over
         m = hubs.me(rec)
@@ -1137,14 +1444,33 @@ def begin(loom, api, a) -> None:
             loom.event("queue-end", None, reason="its timer couldn't be installed")
         claim_path().unlink(missing_ok=True)
         raise api.LoomError(f"nothing started: the timer couldn't be installed ({why_not})")
+    if on:
+        print(f"Your choices are kept with the run: {share_out.said(on)}.")
     print("\nThe run has begun." + (f" Its timer is {system.timer_name()} and removes itself at the end; its log is {home() / 'queue.log'}." if not no_timer else "")
-          + " `loom treadle` shows how it goes, `loom treadle --stop` ends it, and /weave-pause holds it.")
+          + " `weave autorun` shows how it goes, `weave autorun stop` ends it, and /weave-pause holds it.")
+
+
+def where(loom, run: dict) -> list[str]:
+    """Where this run's Sessions show, and why some went to the background: as their own files say it, which git ignores."""
+    if "app" not in run:
+        return []
+    if not run["app"]:
+        return ["Its Sessions run in the background: `weave status watch` shows one live."]
+    away = {}
+    for rec in loom.every_record():
+        for f in (rec.orch / "features").glob("*/sessions/*.json"):
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                s, tid = T.load_json(f), rec.mark(f"{f.parent.parent.name}/{f.name.split('-')[0]}")
+                if s.get("why") and not s.get("show") and tid in run["tickets"] and (s.get("started") or "")[:19] >= run["at"][:19]:
+                    away[s["why"]] = max(away.get(s["why"], ("",)), (s["started"], tid, s.get("role", "")))
+    return [f"Its Sessions show in {shown.TITLES[run['app']]}" + (", but not all of them:" if away else ".")] + \
+        [f"  {tid} ({role}) ran in the background, or still does: {why}" for why, (_, tid, role) in sorted(away.items(), key=lambda x: x[1])]
 
 
 def show(loom, api) -> None:
     run = U.active(loom)
     if not run:
-        print("no Unattended run goes on here")
+        print("no autorun goes on here")
         if other := other_project(loom):
             print(f"{other} has this computer's queue")
         for x in U.return_lines(loom):
@@ -1154,11 +1480,13 @@ def show(loom, api) -> None:
     for rec in loom.every_record():
         for i, t in rec.tickets().items():
             if rec.mark(i) in run["tickets"]:
-                rows[rec.mark(i)] = f"{t.state.lower().replace('_', ' ')}" + (" · Provisional" if t.get("provisional") else "") + (" · changed since your yes" if not U.covers(rec, t) else "")
-    print(f"Unattended run since {run['at'][:16].replace('T', ' ')} UTC · {run['mode']}" + (f" · ends {AL.clock(run['until'])}" if run["until"] else ""))
+                rows[rec.mark(i)] = f"{t.state.lower().replace('_', ' ')}" + (" · waiting for your review" if t.get("provisional") else "") + (" · changed since your yes" if not U.covers(rec, t) else "")
+    print(f"autorun since {run['at'][:16].replace('T', ' ')} UTC · {run['mode']}" + (f" · ends {AL.clock(run['until'])}" if run["until"] else ""))
     if run.get("spend"):
         cost, held, _ = Turn.spent(argparse.Namespace(loom=loom, run=run))
         print(f"paid use: ${cost:.2f} of ${run['spend']:g} spent" + (f", ${held:.2f} held for Sessions at work" if held else ""))
+    for x in where(loom, run):
+        print(loom.clean(x))
     for i in run["tickets"]:
         print(f"  {i}: {rows.get(i, 'its file is gone')}")
     c = claimed()
@@ -1169,12 +1497,15 @@ def show(loom, api) -> None:
         for x in c.get("needs") or []:
             print(f"  for you: {x}")
         if c.get("asks"):
-            print(f"  only your answers are left: {', '.join(c['asks'])}. Each question, and the command that answers it, is in `loom rethread`")
+            print(f"  only your answers are left: {', '.join(c['asks'])}. Each question, and the command that answers it, is in `weave recover`")
         if c.get("working"):
             print(f"  at work: {', '.join(c['working'])}")
-    print("timer: " + system.timer_said("queue", f"{EVERY // 60} minutes", "loom treadle --timer"))
+    print("timer: " + system.timer_said("queue", f"{EVERY // 60} minutes", "weave autorun timer"))
     if p := loom.paused():
         print(f"{api.pause_line(p)} The Queue script does nothing until `/weave-run` resumes.")
+    if run.get("on"):
+        import share_out
+        print(f"your choices: {share_out.said(run['on'])}")
     print("\n".join(U.rule_lines(run["rules"])))
     try:
         now = U.configured(loom)
@@ -1182,13 +1513,13 @@ def show(loom, api) -> None:
         return print(f"config.toml: {exc}")
     for k in sorted(set(now) | set(run["rules"])):
         if k != "prefer" and now.get(k) != run["rules"].get(k) or k == "prefer" and (now.get(k) or {}) != (run["rules"].get(k) or {}):
-            print(f"config.toml says something else for {k}; the run keeps the rule you approved until `loom treadle --rule {k}=… --yes`")
+            print(f"config.toml says something else for {k}; the run keeps the rule you approved until `weave autorun rule {k}=… --yes`")
 
 
 def timer(loom, api) -> None:
-    """`loom treadle --timer`: the run goes on here, but the system dropped its timer."""
+    """`weave autorun timer`: the run goes on here, but the system dropped its timer."""
     if not U.active(loom):
-        raise api.LoomError("no Unattended run goes on here, so it needs no timer")
+        raise api.LoomError("no autorun goes on here, so it needs no timer")
     if other := other_project(loom):
         raise api.LoomError(f"{other} has this computer's queue")
     if system.timer_state() == "running":
@@ -1206,16 +1537,16 @@ def rule(loom, api, a) -> None:
     except ValueError as exc:
         raise api.LoomError(str(exc)) from None
     if not sep:
-        raise api.LoomError("write it as --rule key=value")
+        raise api.LoomError("write it as `weave autorun rule KEY=VALUE`")
     run = U.active(loom)
     rules = run["rules"] if run else U.configured(loom)
     kind = key[7:] if key.startswith("prefer.") else ""
     old = (rules.get("prefer") or {}).get(kind, []) if kind else rules[key]
     if kind and (bad := [x for x in value if H.canon(x) not in loom.profiles]):
-        raise api.LoomError(f"no Harness profile for {', '.join(bad)}; there are {', '.join(loom.profiles)}")
+        raise api.LoomError(f"no agent profile for {', '.join(bad)}; there are {', '.join(loom.profiles)}")
     print(f"{key}: {U.shown(old)} → {U.shown(value)}" + (" · from the Queue script's next start" if run else ""))
     if not a.yes:
-        return print(f"Nothing has changed. On the user's yes: loom treadle --rule {system.quote(a.rule)} --yes")
+        return print(f"Nothing has changed. On the user's yes: weave autorun rule {system.quote(a.rule)} --yes")
     with loom.lock():
         p = loom.orch / "config.toml"
         name = kind or key
@@ -1230,11 +1561,18 @@ def rule(loom, api, a) -> None:
 
 
 def command(loom, a, api) -> None:
+    with AL.explaining():
+        run_command(loom, a, api)
+
+
+def run_command(loom, a, api) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
     loom = loom.top
     if (a.stop or a.yes and (a.start or a.rule or a.add)) and (why := G.refuse_here()):
         raise api.LoomError(why)
+    if (a.on or a.app or a.copy) and not a.start:           # before all else: `stop --copy` would end the run here
+        raise api.LoomError("`--on`, `--in` and `--copy`: these go with `weave autorun now` or `weave autorun week`")
     if a.step:
         try:
             step(loom, api)
@@ -1247,7 +1585,7 @@ def command(loom, a, api) -> None:
         return None
     if a.stop:
         if not stop(loom, "you stopped it"):
-            raise api.LoomError("no Unattended run goes on here")
+            raise api.LoomError("no autorun goes on here")
         return print("The run is over and its timer is gone. Sessions that run now finish; /weave-run collects them.")
     if a.timer:
         return timer(loom, api)
@@ -1256,14 +1594,25 @@ def command(loom, a, api) -> None:
     if a.add:
         return CH.add(loom, api, a)
     if a.next:
-        raise api.LoomError("--next goes with --add")
+        raise api.LoomError("`--next` goes with `weave autorun add`")
     if a.attack:
         return B.attack(loom, api, a.features)
     if a.start:
+        if a.copy:
+            return lend.start_there(loom, a, api.LOOM_VERSION)
         try:
             return begin(loom, api, a)
         except ValueError as exc:
             raise api.LoomError(f"config.toml [queue]: {exc}") from None
     if a.features or a.until or a.yes or a.only or a.spend is not None:
-        raise api.LoomError("these go with --start now or --start week")
+        raise api.LoomError("these go with `weave autorun now` or `weave autorun week`")
     show(loom, api)
+
+
+if __name__ == "__main__":      # what `start_watch` starts: python3 treadle.py PROJECT. `back_up`: PROJECT backup OCCASION
+    import loom as api
+    api.T.std()
+    if sys.argv[2:3] == ["backup"]:
+        api.treadle.backup_now(api.Loom(root=Path(sys.argv[1])).top, sys.argv[3])
+    else:
+        api.treadle.watch(api.Loom(root=Path(sys.argv[1])), api)

@@ -78,6 +78,8 @@ class Outpost:
     # -- what it said
     def state(self, fresh: bool = False) -> dict:
         """Its last sign of life, asked again at most every few seconds; {} when it never gave one. `trouble`: why it can't be asked."""
+        if not self.d:                  # in config.toml, and never paired from here
+            return {}
         f = cache(self.keys.pair) / "state.json"
         d = mail.load(f)
         now = time.time()
@@ -109,22 +111,22 @@ class Outpost:
     def down(self) -> str:
         """Why it can't take work now, in one sentence, or ''."""
         if not self.d:
-            return f"{self.m.name} isn't paired from this computer (`loom frame {self.m.name} --pair --through …`)"
+            return f"{self.m.name} isn't paired from this computer (`weave computers {self.m.name} --pair --through …`)"
         s = self.state()
         if self.d.get("off") or s.get("off"):
-            return f"{self.m.name}'s Helper is turned off (`loom heddle --on` there)"
+            return f"{self.m.name}'s Helper is turned off (`weave computers this on` there)"
         if s.get("at") and self.quiet() < (QUIET_SLOW if self.d["way"] == "github" else QUIET):
             return ""
         why = f": {s['trouble']}" if s.get("trouble") else ""
         if not s.get("at"):
-            return f"{self.m.name} hasn't answered yet; run `loom heddle --join` there{why}"
+            return f"{self.m.name} hasn't answered yet; run `weave computers this join` there{why}"
         return f"{self.m.name} was last heard of at {time.strftime('%Y-%m-%d %H:%M', time.localtime(s['at']))}{why}"
 
     def cant(self, repo) -> str:
         """Why it can't take a Ticket of this repo, though it is there, or ''."""
         name, s = MA.clone_name(repo.path), self.state()
         mine, there = (self.d.get("projects") or {}).get(name), (s.get("projects") or {}).get(name) or {}
-        go = f"`loom frame {self.m.name} --go` asks you to"
+        go = f"`weave computers {self.m.name} --go` asks you to"
         if not mine:
             return f"{self.m.name} doesn't have this project yet; {go} copy it there"
         if (cmds := standing(self.loom, repo)) != (mine["commands"], mine["setup"]):
@@ -216,7 +218,7 @@ class Unsure(mail.MailError):
 
 
 def how_elsewhere(tid: str) -> str:
-    return f"Only if the user says yes to starting it elsewhere: `echo elsewhere | loom snag {tid} --answer -` (what the other computer makes of it then no longer counts)"
+    return f"Only if the user says yes to starting it elsewhere: `echo elsewhere | weave review answer {tid} -` (what the other computer makes of it then no longer counts)"
 
 
 def stamp(text: str) -> float:
@@ -271,7 +273,7 @@ def commits_for(post: Outpost, repo, refs: dict[str, str]) -> dict:
     mine = (post.d.get("projects") or {}).get(name) or {}
     if new := refuse_secrets(repo.path, list(refs.values()), has, mine.get("fine") or [], post.m.name):
         raise OutpostError(f"{', '.join(new[:3])} looks like a key and is new since you approved this project for {post.m.name}. "
-                           f"Nothing was sent; `loom frame {post.m.name} --go` asks you about it")
+                           f"Nothing was sent; `weave computers {post.m.name} --go` asks you about it")
     return mail.pack_for(repo.path, refs, has)
 
 
@@ -348,7 +350,7 @@ def check(loom, api, m: MA.Machine, cmds: list[str], wt: Path, repo, sha: str, w
 # ---------------------------------------------------------------- the commands: `loom frame <name> --pair | --go | --off`
 
 def pair(loom, api, a) -> None:
-    spool.need_terminal(f"loom frame {a.machine} --pair")
+    spool.need_terminal(f"weave computers {a.machine} --pair")
     name = a.machine
     way, _, place = (a.through or "").partition(":")
     if way not in WAYS or (way == "folder" and not place) or (way == "github" and place):
@@ -382,9 +384,9 @@ def pair(loom, api, a) -> None:
                                    **({"os": ('"windows"', "it takes only Tickets chosen for it (ADR-0033)"), "sh": (api.json.dumps(m.sh), "Git for Windows, for its Unix tools")} if m.windows else {})})
     there = {"folder": "<the same folder, as that computer sees it>", "github": f"github:{getattr(box, 'slug', '')}", "herdr": "herdr"}[way]
     print(f"The pairing code for {name}, shown only now:\n\n    {d['code']}\n")
-    print(f"On {name}, in a terminal of your own:\n  1. install weave, if it isn't there (its README says how)\n  2. loom heddle --join {there}\n"
+    print(f"On {name}, in a terminal of your own:\n  1. install weave, if it isn't there (its README says how)\n  2. weave computers this join {there}\n"
           "  3. type the code\nWhoever has the code can give that computer work, so send it to nobody.\n"
-          f"Then, here: `loom frame {name}`")
+          f"Then, here: `weave computers {name}`")
 
 
 def set_machine(loom, api, name: str, values: dict[str, tuple[str, str]]) -> None:
@@ -409,14 +411,14 @@ def frame(loom, api, m: MA.Machine) -> None:
     ver = ", ".join(f"{h} {v}".strip() for h, v in tools.items())
     set_machine(loom, api, m.name, {"harnesses": (api.json.dumps(list(tools)), ver or "none found"),
                                     **({"os": ('"windows"', "it takes only Tickets chosen for it (ADR-0033)")} if s.get("os") == "windows" else {})})
-    print(f"{m.name}: its Helper answers · {s.get('system')} · weave {s.get('version')} · Harnesses: {ver or 'none found (install one there and sign in)'}")
+    print(f"{m.name}: its Helper answers · {s.get('system')} · weave {s.get('version')} · agents (the AI that does the work, such as Claude Code, Codex or Antigravity): {ver or 'none found (install one there and sign in)'}")
     if s.get("version") != api.LOOM_VERSION:
-        print(f"note: this computer has weave {api.LOOM_VERSION}; give both the same version (`loom update` there or here)")
+        print(f"note: this computer has weave {api.LOOM_VERSION}; give both the same version (`weave update` there or here)")
     where = H.HOSTS[s["app"]]["title"] if s.get("app") else ""
     is_open = [H.HOSTS[x]["title"] for x in s.get("apps") or [] if x in H.HOSTS]
     print(f"its Sessions start in {where or 'the first app that is open'} · open there now: {', '.join(is_open) or 'none of T3 Code, Orca and herdr'}")
     print("the first Session in herdr there asks whether to trust the project's folder: answer it once, in herdr")
-    print("Sessions of an Unattended run there show in the app you start the run from, when it is open there; else they run in the background")
+    print("Sessions of an autorun (weave works through approved work with nobody there) there show in the app you start the run from, when it is open there; else they run in the background")
     for name, why in (s.get("refused") or {}).items():
         print(f"note: it refused {name}: {why}")
     for name, why in (s.get("left") or {}).items():
@@ -429,7 +431,7 @@ def frame(loom, api, m: MA.Machine) -> None:
 
 def go(loom, api, m: MA.Machine) -> None:
     """The user's yes to copy this project there, and to the commands that may run there."""
-    spool.need_terminal(f"loom frame {m.name} --go")
+    spool.need_terminal(f"weave computers {m.name} --go")
     post = m.post
     if why := post.down():
         raise OutpostError(f"{why}. Nothing was sent")
@@ -464,7 +466,7 @@ def go(loom, api, m: MA.Machine) -> None:
                 del post.d["projects"][name]
             raise OutpostError(f"{label} wasn't sent: {exc}") from None
         post.save()
-        print(f"{label}: sent. It is ready there in a minute or two, and `loom frame {m.name}` says so; until then its Tickets run here")
+        print(f"{label}: sent. It is ready there in a minute or two, and `weave computers {m.name}` says so; until then its Tickets run here")
 
 
 def local_files(repo: Path) -> list[str]:
@@ -484,8 +486,8 @@ def off(loom, m: MA.Machine) -> None:
         post.send("off")
         print(f"{m.name}: turned off; its Helper stops at its next look, within a minute or so once it is reachable")
     except mail.MailError as exc:
-        print(f"{m.name}: gets no more work from here, but it couldn't be told ({exc}). `loom heddle --off` there turns it off")
-    print(f"To use it again: `loom heddle --on` there, then `loom frame {m.name} --on` here")
+        print(f"{m.name}: gets no more work from here, but it couldn't be told ({exc}). `weave computers this off` there turns it off")
+    print(f"To use it again: `weave computers this on` there, then `weave computers {m.name} --on` here")
 
 
 def on(m: MA.Machine) -> None:
@@ -493,4 +495,4 @@ def on(m: MA.Machine) -> None:
         raise OutpostError(f"{m.name} isn't paired from this computer")
     m.post.d["off"] = False
     m.post.save()
-    print(f"{m.name}: may get work again, once `loom heddle --on` was run there")
+    print(f"{m.name}: may get work again, once `weave computers this on` was run there")

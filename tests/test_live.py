@@ -91,7 +91,7 @@ class SwitchTests(LiveCase):
         d.mkdir(parents=True)
         (d / "0").write_text("x")
         F.save(str(self.repo / ".orchestrator/carried.json"), {"id": "old", "files": [{"n": 0, "path": "~/.made/up", "mode": 0o600, "answer": None}]})
-        self.assertIn("--unpack", self.switch("mini", ok=False))
+        self.assertIn("copies unpack", self.switch("mini", ok=False))
         self.assertEqual(self.kinds(), ("live", "test"))
 
     def test_a_session_with_a_terminal_isnt_the_user(self):

@@ -15,6 +15,7 @@ from unittest import mock
 from quick import isolated_path, fake_bin, sh, system
 from test_hidden import FAKE, Case as Base
 
+import allowance as AL  # noqa: E402
 import blocks as BL  # noqa: E402
 import creel  # noqa: E402
 import errand as E  # noqa: E402
@@ -22,6 +23,7 @@ import harness as H  # noqa: E402
 import helper  # noqa: E402
 import hidden as HI  # noqa: E402
 import loom as L  # noqa: E402
+import probe  # noqa: E402
 import selvage as S  # noqa: E402
 import shown  # noqa: E402
 import treadle  # noqa: E402
@@ -45,6 +47,7 @@ class Case(Base):
         self.enterContext(contextlib.chdir(self.root))
         self.person = self.enterContext(mock.patch.object(creel, "is_person", return_value=True))
         self.timer = self.enterContext(mock.patch.multiple(system, timer_install=mock.DEFAULT, timer_remove=mock.DEFAULT, timer_missing=mock.DEFAULT))
+        self.cost = self.enterContext(mock.patch.object(probe, "cost", return_value="a stand-in has no plan to try it on"))     # `--on` tries each app, and these can't be
         self.timer["timer_install"].return_value = self.timer["timer_missing"].return_value = ""
 
     def selvage(self, *args: str) -> str:
@@ -182,6 +185,45 @@ class SwitchTests(Case):
         self.assertEqual(HI.missing(d), [])
         self.assertIn(".env", self.selvage("--on", "--also", ".env").split("What changes")[0])
 
+    def typed(self, *args: str, answer: str = "y") -> tuple[str, mock.Mock]:
+        """What a person sees who types this at their terminal, and the question they were asked."""
+        out = io.StringIO()
+        HI.forget()
+        with contextlib.redirect_stdout(out), mock.patch("builtins.input", return_value=answer) as asked:
+            self.assertEqual(L.main([*args]), 0)
+        return out.getvalue(), asked
+
+    def test_on_also_tries_each_app(self):
+        (self.tmp / "started").mkdir()
+        for name in ("claude", "codex", "agy", "opencode"):
+            fake_bin(self.tmp / "bin", name, f'[ "$1" = --version ] || touch "{(self.tmp / "started" / name).as_posix()}"\necho "9.9.9"')
+        self.cost.return_value = ""
+        out, asked = self.typed("settings", "secrets", "on", answer="n")
+        asked.assert_called_once()
+        self.assertIn("One small Session of", out)
+        self.assertIn("Nothing was changed", out)
+        self.assertIsNone(HI.of(self.root))
+        self.assertEqual([*(self.tmp / "started").iterdir()], [])
+
+        out, asked = self.typed("settings", "secrets", "on")
+        asked.assert_called_once()
+        self.assertTrue(HI.on(self.root))
+        self.assertTrue((self.root / BL.LOCAL).exists())
+        able = {"codex", "agy"} | (set() if system.WINDOWS else {"claude"})
+        self.assertEqual({p.name for p in (self.tmp / "started").iterdir()}, able)
+        done = out.partition("Hidden from agents")[2]
+        for title in ("Claude Code", "Codex", "Antigravity"):
+            self.assertRegex(done, f"(?m)^{title}( 9.9.9 on |: not tried: )")
+        self.assertRegex(done, "(?m)^OpenCode: not tried: OpenCode can't keep")
+        self.assertNotIn("selvage --try", out)
+        self.assertNotIn(FAKE, out)
+
+    def test_leaving_the_last_one_out_is_asked_too(self):
+        out, asked = self.typed("settings", "secrets", "on", "--leave", ".env")
+        asked.assert_called_once()
+        self.assertEqual(HI.of(self.root)["out"], [".env"])
+        self.assertIn("doesn't ask about .env", out)
+
     def test_a_command_can_be_approved_later(self):
         self.selvage("--on", "--yes")
         self.assertIn("(new)", self.selvage("--approve", "--also", "make e2e"))
@@ -191,11 +233,14 @@ class SwitchTests(Case):
         self.assertEqual(HI.of(self.root)["commands"], [SUITE])
 
     def test_the_state_names_what_is_not_held(self):
-        self.assertIn("agents can read them", self.selvage())
+        out = self.selvage()
+        self.assertIn(f"agents ({AL.PLAIN['agent']}) can read them", out)
+        self.assertEqual([out.count(AL.PLAIN[w]) for w in ("agent", "app")], [1, 1], out)
         self.selvage("--on", "--yes")
         self.tried()
         self.tried("codex", ok=False, what={"shell": "read"})
         out = self.selvage()
+        self.assertEqual([out.count(AL.PLAIN[w]) for w in ("agent", "app")], [1, 1], out)
         self.assertIn("Claude Code can't" if system.WINDOWS else "Claude Code: its agent couldn't read a made-up secret here, with version 9.9.9", out)
         self.assertIn("an agent in Codex read a made-up secret", out)
         self.assertIn("Antigravity wasn't tried", out)
@@ -233,7 +278,7 @@ class LoomTests(Case):
         with mock.patch.multiple(E.hubs, session_var=lambda: None, harness_pid=lambda: None):
             rc, out, _ = self.loom.sh("echo hi > ran.txt", self.wt)
             self.assertEqual(rc, E.FAILED)
-            self.assertIn("loom selvage --approve", out)
+            self.assertIn("weave settings secrets tests", out)
             self.assertFalse((self.wt / "ran.txt").exists())
             self.assertEqual(self.loom.sh("echo ok > made.txt", self.wt, setup=True)[0], 0)      # setup is approved with the switch
             HI.save({**HI.of(self.root), "on": False})

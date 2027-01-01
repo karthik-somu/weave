@@ -1,6 +1,6 @@
-# In an Unattended run
+# In an autorun
 
-Nobody is there to answer you, and nothing you ask in your reply is read. Work the Ticket as your Instructions say, with these differences.
+An autorun is weave working through approved work with nobody there. Nobody is there to answer you, and nothing you ask in your reply is read. Work the Ticket as your Instructions say, with these differences.
 
 - **A choice that is easy to undo and inside the criteria:** take the sensible default and go on. List it in your `DONE` note under `## Defaults taken`, one bullet each: what you chose, and what else it could have been.
 - **Any other question:** commit, write the note as `NOT DONE` with the Checkpoint headings, and add one line of its own: `QUESTION: <the question in one sentence, with the options>`. Then stop.

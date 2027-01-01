@@ -192,6 +192,8 @@ def facts(loom, feats: list[dict], tix: dict, mp: dict | None) -> None:
         for c in CH.each([f]):
             if c["slug"] in lg.merged:
                 c["merged"] = True
+            if rests := sorted({x for (ck, _), ps in lg.rests.items() if ck == c["slug"] for x in ps}):
+                c["rests_on"] = rests
         f["page"] = {"title": page.title or _title(loom, k), "components": names, "confirmed": sure, "now": now, "ideas": page.ideas, "changes": rows,
                      **({"joined_to": to[k]} if k in to else {}), **({"joined": xs} if (xs := family(loom, k, to)[1:]) else {})}
 
@@ -294,7 +296,7 @@ def hints(loom, feature: str, tix: dict, comps: list[dict], fresh: bool) -> list
                        "Ask the user: is this part of it? If so, make it a Change there")
     if page.fields.get("Components") and (more := [c for c in names if c not in page.fields["Components"]]):
         out.append(f"this also changes {_list(more)}, which '{page.feature}' didn't use so far. On the user's yes: "
-                   f"loom motif {page.feature} --components \"{', '.join([*page.fields['Components'], *more])}\"")
+                   f"weave status features {page.feature} --components \"{', '.join([*page.fields['Components'], *more])}\"")
     for k, ts in CH.groups(tix).items():
         if CH.number(k) > 1 and not CH.over(ts) and not said(loom, k, ts):
             out.append(f"'{k}': nothing says what the Feature does after it, so its page would get the acceptance criteria. "
@@ -371,9 +373,9 @@ def show(loom, feature: str) -> None:
     p = f["page"] if f else {"title": _title(loom, feature), "components": [], "confirmed": False, "now": "", "ideas": [], "changes": []}
     print(f"{loom.mark(feature)}: {p['title']}")
     if p.get("joined_to"):
-        print(f"Part of '{p['joined_to']}' now: loom motif {p['joined_to']}")
+        print(f"Part of '{p['joined_to']}' now: weave status features {p['joined_to']}")
     if p["components"]:
-        print(f"Components: {_list(p['components'])}" + ("" if p["confirmed"] else f"  (suggested; on the user's yes: loom motif {feature} --components \"{', '.join(p['components'])}\")"))
+        print(f"Components: {_list(p['components'])}" + ("" if p["confirmed"] else f"  (suggested; on the user's yes: weave status features {feature} --components \"{', '.join(p['components'])}\")"))
     if p.get("joined"):
         print(f"Joined to it: {_list(p['joined'])}")
     print(f"\n{NOW}:\n{p['now'] or '  nothing yet: no Change of it is merged'}")
@@ -400,12 +402,12 @@ def overview(loom) -> None:
         print(f"    {len(rows)} Change{'s' if len(rows) != 1 else ''}" + (f" ({_list(going)})" if going else "")
               + (f" · {_list(names)}{'' if sure else ' (suggested)'}" if names else ""))
     for a, b, both in together(loom, tix, comps, to):
-        print(f"\nask: do '{loom.mark(a)}' and '{loom.mark(b)}' belong together? Both use {_list(both)}. Yes → loom motif {a} --join {b}; no → loom motif {a} --apart {b}")
+        print(f"\nask: do '{loom.mark(a)}' and '{loom.mark(b)}' belong together? Both use {_list(both)}. Yes → weave status features {a} --join {b}; no → weave status features {a} --apart {b}")
 
 
 def _feature(loom, api, name: str, new: bool = False) -> str:
     if not CH.KEY.fullmatch(name) or (not new and name != CH.UPKEEP and CH.feature_of(name) not in loom.features()):
-        raise api.LoomError(f"no Feature '{name}' (see: loom motif)")
+        raise api.LoomError(f"no Feature '{name}' (see: weave status features)")
     return name
 
 
@@ -422,7 +424,7 @@ def command(loom, api, a) -> None:
         return print(f"Work that belongs to no Feature, such as updates and clean-up, goes in '{CH.UPKEEP}'.")
     if not a.feature:
         if any(getattr(a, k) for k in WRITES):
-            raise api.LoomError("name the Feature first: loom motif <feature> …")
+            raise api.LoomError("name the Feature first: weave status features <feature> …")
         for rec in loom.every_record():
             overview(rec)
         return None
@@ -446,7 +448,7 @@ def _edit(loom, api, a, k: str) -> None:
             raise api.LoomError(f"'{k}' has no Tickets")
         return _became(loom, api, a, k, ts)
     if f in to:
-        raise api.LoomError(f"'{f}' is part of '{to[f]}' now: loom motif {to[f]} …")
+        raise api.LoomError(f"'{f}' is part of '{to[f]}' now: weave status features {to[f]} …")
     page = _open(loom, f)
     now = None
     if a.components:

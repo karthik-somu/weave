@@ -3,6 +3,67 @@
 
 Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
+## 2027-01-02
+
+- ADR-0099 Sessions on other computers show through the app's own remote feature, while weave keeps the checks and merging · proposed
+- ADR-0100 Plain names stand over the old ones, which go on working · proposed
+- ADR-0101 News and orders go through the user's own Telegram bot · proposed
+- ADR-0102 A backup holds what GitHub doesn't have · proposed
+- ADR-0103 weave removes only what it wrote down · proposed
+
+## 2027-01-01
+
+- ADR-0048 What past work shows is kept as numbers under hashes, apart from project paths · proposed
+- ADR-0049 What the cost estimate of a Ticket or Feature is, since weave records none · proposed
+- ADR-0050 A command has one plain name, turned into its old one before any guard looks · proposed
+- ADR-0051 One question at a terminal stands for the second run · proposed
+- ADR-0052 What weave made for a test is listed before it is made, and only the list decides what goes · proposed
+- ADR-0053 `weave settings` changes a guarded switch only through its own command · proposed
+- ADR-0054 `weave settings` changes a guarded switch behind the same guard as before · proposed · replaces ADR-0053
+- ADR-0055 A Telegram message carries the Ticket's title as approved, and no other project text · proposed
+- ADR-0056 A backup is a folder of contents under their fingerprints, and gets its name only when it is whole · proposed
+- ADR-0057 A backup on another computer is made here first, and checked there by backup.py's own code · proposed
+- ADR-0058 Backup schedule state lives under ~/.weave/backup and renewed check dates live in a checked.txt sidecar · proposed
+- ADR-0059 Which backups are the newest seven follows the order they were made, not their dates · proposed
+- ADR-0060 A restored copy keeps its worktrees inside its own folder · proposed
+- ADR-0061 Which backups are the newest seven follows the order they were made, also for ones made by hand · proposed · replaces ADR-0059
+- ADR-0062 Backup schedule state lives under ~/.weave/backup, with sidecar files beside a backup · proposed · replaces ADR-0058
+- ADR-0063 Backup schedule state lives under ~/.weave/backup, and a backup's sidecar files stand in when it can't be saved · proposed · replaces ADR-0062
+- ADR-0064 A restore runs no git hooks and refuses a link that leads into .git · proposed
+- ADR-0065 Every repo of a restored copy keeps its worktrees inside the copy · proposed · replaces ADR-0060
+- ADR-0066 A restore writes links last and checks them on the disk · proposed
+- ADR-0067 A model suggestion is carried out with `weave settings model AGENT OLD NEW` · proposed
+- ADR-0068 weave suggests only a model of the same agent · proposed
+- ADR-0069 A Feature's cost or estimate is unknown when any of its finished Tickets lacks it · proposed
+- ADR-0070 The installer puts `weave` and `loom` in ~/.local/bin, and only takes away programs that carry its own mark · proposed
+- ADR-0071 The Telegram token goes to the system's password store or a private file, and only straight to Telegram · proposed
+- ADR-0072 An install still succeeds when `weave` and `loom` can't be written · proposed
+- ADR-0073 The dashboard's Settings tab is built by Python into state.js and cleaned of secrets · proposed
+- ADR-0074 A trial script clears everything in its own workspace · proposed
+- ADR-0075 Which computer gets a kind of work · proposed
+- ADR-0076 New words are explained by code, except "agent" and "app" · proposed
+- ADR-0077 A line that weave itself reads keeps the old command name · superseded by ADR-0097
+- ADR-0078 An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders · proposed
+- ADR-0079 /weave-map full states its estimate as a rough range in the skill · proposed
+- ADR-0081 A challenge or proof the user asks for changes no Ticket · proposed
+- ADR-0082 A program beside the step looks for answers and tells the news · proposed
+- ADR-0083 The choices about phone messages belong to the computer, not to the project · proposed
+- ADR-0084 The test runner tells what a run left by what that run made, never by name or age · proposed
+- ADR-0085 A full test run on another computer counts only when weave itself received a pass of the same tree and parents · proposed
+- ADR-0086 A pull request names the system that the full tests ran on, never the computer · proposed
+- ADR-0087 The end of a build clears only what was noted from its own finished worktrees · proposed
+- ADR-0088 A folder made for weave's own trial goes with the uncommitted work in it · proposed
+- ADR-0089 What the user changes with --on is kept with the run and followed by it alone · proposed
+- ADR-0090 A trial with a real agent is refused when it might cost money, also where paid use is allowed · proposed
+- ADR-0091 A run on a Test copy is started from the Live copy, and shows in the app the user works in · proposed
+- ADR-0092 An app that the user names for a run is strict at the start and lenient during the run · proposed
+- ADR-0093 weave doesn't say whether T3 Code is connected to another computer · proposed
+- ADR-0094 GitHub runs the full tests on a Mac whenever it runs them on Windows · proposed
+- ADR-0095 A backup runs as a process of its own, waited for at most a minute · proposed
+- ADR-0096 Stored fields keep their old words and are reworded only where shown · proposed
+- ADR-0097 weave reads its own second run by the place of each word, in the new names · proposed · replaces ADR-0077
+- ADR-0098 An autorun keeps this computer's queue until its last backup is done · proposed
+
 ## 2026-12-31
 
 - ADR-0045 A Feature lasts, and each round of work on it is a Change · accepted

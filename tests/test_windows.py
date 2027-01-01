@@ -87,8 +87,8 @@ class PlaceTests(unittest.TestCase):
 
     def test_no_computer_use_there_even_when_labelled_and_pinned(self):
         self.assertIsNone(self.at(needs=["computer-use"]))
-        self.assertIn("no Harness has computer use", self.place(needs=["computer-use"], pin="pc").text())
-        self.assertIn("no Harness has computer use", self.place(needs=["computer-use", "windows"]).text())
+        self.assertIn("no agent has computer use", self.place(needs=["computer-use"], pin="pc").text())
+        self.assertIn("no agent has computer use", self.place(needs=["computer-use", "windows"]).text())
 
 
 class Case(TM.Case):
@@ -176,7 +176,7 @@ class CarryTests(Case):
         real = MA.must
         def bad(m_, *argv, **kw):
             if kw.get("stdin"):
-                kw["stdin"] = kw["stdin"][:-1] + b"!"
+                kw["stdin"] = kw["stdin"][:-1] + bytes([kw["stdin"][-1] ^ 1])
             return real(m_, *argv, **kw)
         with mock.patch.object(MA, "must", bad), self.assertRaisesRegex(MA.MachineError, "arrived changed"):
             MA.send_commits(self.repo, m, c, {"refs/heads/main": head})
@@ -185,7 +185,7 @@ class CarryTests(Case):
         whole = MA.exec_
         def cut(m_, *argv, **kw):
             r = whole(m_, *argv, **kw)
-            return MA.Ran(r.code, r.out[:-1] + b"!", r.err) if any("head -c" in a for a in argv) else r
+            return MA.Ran(r.code, r.out[:-1] + bytes([r.out[-1] ^ 1]), r.err) if any("head -c" in a for a in argv) else r
         other = self.base / "other"
         sh(f"git init -q '{other}'", self.base)
         with mock.patch.object(MA, "exec_", cut), self.assertRaisesRegex(MA.MachineError, "arrived changed"):
@@ -413,7 +413,7 @@ class FrameTests(Case):
 
     def test_frame_recognises_a_pc(self):
         out = self.loom("frame", "pc")
-        self.assertIn("pc: connected · Windows · Harnesses: claude-code", out)
+        self.assertIn("pc: connected · Windows · agents: claude-code", out)
         self.assertIn("No other work goes there", out)
         self.assertNotIn("ssh", out)
         self.assertNotIn("GUI", out)

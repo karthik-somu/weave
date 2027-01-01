@@ -113,7 +113,7 @@ class ChooseTests(unittest.TestCase):
         c = H.choose(only, self.cfg, "claude-code", tier="standard", size="S", role="reviewer", reading=0,
                      avoid_harness="claude-code", avoid_model="sonnet")
         self.assertEqual(c.profile.name, "claude-code")  # never blocks
-        self.assertTrue(any("no other Harness" in w for w in c.why))
+        self.assertTrue(any("no other agent" in w for w in c.why))
 
     def test_unknown_context_skips_all_but_home(self):
         del self.cfg["harness"]["codex"]["context"]
@@ -597,7 +597,7 @@ class RoutingRepoTests(LoomTestCase):
 
     def profiles(self, text: str):
         p = self.repo / ".orchestrator" / "config.toml"
-        p.write_text(re.sub(r"(?ms)^# Harness profiles.*", "", p.read_text()) + "\n" + textwrap.dedent(text))
+        p.write_text(re.sub(r"(?ms)^# Agent profiles.*", "", p.read_text()) + "\n" + textwrap.dedent(text))
 
     def test_warp_writes_profiles_for_installed_harnesses(self):
         shutil.rmtree(self.repo / ".orchestrator")
@@ -607,27 +607,27 @@ class RoutingRepoTests(LoomTestCase):
         self.assertIn("[harness.codex]", cfg)
         self.assertIn("context = 272000  # loom: codex default", cfg)
         self.assertNotIn("[models.", cfg)
-        self.assertIn("harness claude-code (home)", out)
+        self.assertIn("agent   claude-code (home)", out)
 
     def test_rethread_migrates_old_models_tables_once(self):
         p = self.repo / ".orchestrator" / "config.toml"
-        text = re.sub(r"(?ms)^# Harness profiles.*", "", p.read_text())
+        text = re.sub(r"(?ms)^# Agent profiles.*", "", p.read_text())
         p.write_text(text + '\n[models.claude-code]\ndeep = "opus"\nstandard = "sonnet"\nfast = "haiku"\n')
         out = self.loom("rethread")
         new = p.read_text()
         self.assertIn("# [models.claude-code]", new)
         self.assertIn('models = { deep = "opus", standard = "sonnet", fast = "haiku" }', new)
-        self.assertIn("Harness profiles added for claude-code", out)
-        self.assertNotIn("Harness profiles added", self.loom("rethread"))
+        self.assertIn("agent profiles added for claude-code", out)
+        self.assertNotIn("agent profiles added", self.loom("rethread"))
 
     def test_rethread_adds_a_profile_for_a_harness_installed_later(self):
         fake_bin(self.bin, "opencode")
         self.assertIn("opencode is installed but has no profile", self.loom("host"))
         out = self.loom("rethread")
-        self.assertIn("Harness profiles added for opencode", out)
+        self.assertIn("agent profiles added for opencode", out)
         self.assertIn("[harness.opencode]", (self.repo / ".orchestrator" / "config.toml").read_text())
         self.assertNotIn("has no profile", self.loom("host"))
-        self.assertNotIn("Harness profiles added", self.loom("rethread"))
+        self.assertNotIn("agent profiles added", self.loom("rethread"))
 
     def test_a_codex_profile_keeps_only_models_codex_lists(self):
         home = Path(self.env["CODEX_HOME"]); home.mkdir(parents=True, exist_ok=True)
@@ -669,7 +669,7 @@ class RoutingRepoTests(LoomTestCase):
             ''')
         self.ticket("auth", 1, "Login form")
         out = self.loom("thread", "auth", ok=False)
-        self.assertIn("fits no Harness", out)
+        self.assertIn("fits no agent", out)
         self.assertIn("claude-code: no model for the standard tier", out)
 
     def open_in(self, **env):
@@ -698,22 +698,23 @@ class RoutingRepoTests(LoomTestCase):
     def test_a_harness_installed_later_is_offered_and_warp_adds_its_profile(self):
         cfg = self.repo / ".orchestrator/config.toml"
         self.loom("warp")
-        self.assertNotIn("new Harness installed", self.loom("pattern"))
+        self.assertNotIn("new agent installed", self.loom("pattern"))
         fake_bin(bin_of(self.env), "pi")
-        self.assertIn("new Harness installed: pi", self.loom("pattern"))
+        self.assertIn("new agent installed: pi", self.loom("pattern"))
+        self.assertIn("`weave settings project` adds a profile", self.loom("pattern"))
         self.assertNotIn("[harness.pi]", cfg.read_text())   # only offered: reading state changes nothing
         cfg.write_text(cfg.read_text() + "\n# my own line\n")
-        self.assertIn("Harness profiles added for pi", self.loom("warp"))
+        self.assertIn("agent profiles added for pi", self.loom("warp"))
         self.assertIn("[harness.pi]", cfg.read_text())
         self.assertIn("# my own line", cfg.read_text())
         self.assertNotIn("profiles added", self.loom("warp"))
 
     def test_a_pinned_home_says_it_does_not_follow_you(self):
         self.open_in(CURSOR_AGENT="1")
-        self.assertNotIn("pins the Home Harness", self.loom("pattern"))
+        self.assertNotIn("pins the home agent", self.loom("pattern"))
         self.set_config('home = "auto"', 'home = "codex"')
         for cmd in ("pattern", "host"):
-            self.assertIn("pins the Home Harness to codex, but this Session runs in cursor", self.loom(cmd))
+            self.assertIn("pins the home agent to codex, but this Session runs in cursor", self.loom(cmd))
 
     def test_a_new_folder_says_how_to_start(self):
         with tempfile.TemporaryDirectory() as d:
@@ -1047,7 +1048,7 @@ class OldHarnessLineTests(LoomTestCase):
         status = self.repo / ".orchestrator" / "STATUS.md"
         status.unlink(missing_ok=True)
         self.assertNotIn("not rebuilt", self.loom("warp"))
-        self.assertIn("`loom rethread` adds a profile", self.loom("pattern"))
+        self.assertIn("`weave recover` adds a profile", self.loom("pattern"))
         self.assertTrue(status.exists())
 
     def test_rethread_moves_the_old_line_to_run_home_once(self):

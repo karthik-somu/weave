@@ -569,7 +569,8 @@ class DepcruiseTests(unittest.TestCase):
 
     def fake(self, modules: list) -> Path:
         (d := self.root / "node_modules/.bin").mkdir(parents=True, exist_ok=True)
-        log = self.root.parent / (self.root.name + "-args.txt")
+        log = self.root.parent / (self.root.name + "-args.txt")      # beside the repo, so that the scan doesn't read it
+        self.addCleanup(log.unlink, missing_ok=True)
         payload = json.dumps({"modules": modules}).replace("'", "'\\''")
         fake_bin(d, "depcruise", f"printf '%s\\n' \"$*\" > '{log}'\ncat \"$2\" >> '{log}'\nprintf '%s' '{payload}'")
         return log

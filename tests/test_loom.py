@@ -1,6 +1,10 @@
 """Tests for loom. Run: python3 -m unittest discover -s tests -v"""
 from __future__ import annotations
 
+import argparse
+import ast
+import contextlib
+import io
 import json
 import os
 import re
@@ -585,7 +589,7 @@ class ProofTests(LoomTestCase):
         self.loom("inspect", "auth/01", "--review", "pass")
         self.loom("bind", "auth/01")
         nxt = self.loom("pattern")
-        self.assertIn("loom inspect --feature auth", nxt)
+        self.assertIn("weave check --feature auth", nxt)
         self.assertNotIn("open a PR", nxt)
         out = self.loom("inspect", "--feature", "auth")
         self.assertIn("✓ auth/01: " + self.PROOF, out)
@@ -1554,6 +1558,199 @@ class MendTests(LoomTestCase):
         self.assertIn("`src/api/routes.py:5`: the cited line changed", out)
         self.assertEqual(g.read_text(), before)  # untouched, still out of date, until a model reads it
         self.assertIn("out of date", self.loom("unravel", "stale", cwd=r))
+
+
+OWNED_PLAIN_MODULES = (
+    "loom.py", "status.py", "harness.py", "models.py", "runtime.py", "external.py",
+    "areas.py", "weft.py", "migrate.py", "motif.py", "changes.py", "ply.py",
+    "unravel.py", "mend.py", "draft.py",
+)
+
+# Short exception list for old command names in non-brief strings, with a reason for each.
+ALLOWED_OLD_COMMANDS = {
+    ("areas.py", "`loom mend` writes this file."): "the head of a generated CHANGELOG.md, compared byte for byte, also by older versions",
+}
+
+# Short exception list for the seven old words in non-brief strings where the word is technical syntax, a file/key name, or a non-printed reference.
+ALLOWED_OLD_WORDS = {
+    ("loom.py", 'hosts = ["'): "TOML config key name in config.toml",
+    ("loom.py", "{harness}"): "a hole in the config template, not a word",
+    ("loom.py", "(the hub's own files, at "): "agent brief helper line",
+    ("loom.py", 'ssh = "user@host"'): "SSH hostname placeholder, not a weave app",
+    ("loom.py", "[harness."): "TOML config table name in config.toml",
+    ("loom.py", "harness ="): "TOML config key name in config.toml migration",
+    ("loom.py", "harnesses = "): "TOML config key name in [machine.*]",
+    ("loom.py", ".harness.<name>]"): "TOML config table name in [machine.*]",
+    ("loom.py", "old top-level `harness`"): "migration message naming the old config.toml key",
+    ("loom.py", "old `harness` and [models.*]"): "migration message naming the old config.toml key",
+    ("loom.py", "[harness.*]"): "TOML config table name in config.toml",
+    ("loom.py", "\\s*harness\\s*="): "regex matching old config.toml key",
+    ("loom.py", "brief/hub"): "internal brief folder path",
+    ("loom.py", "**Harness:**"): "Ticket markdown field name parsed by loom",
+    ("loom.py", "- Repo: hub"): "agent brief helper line",
+    ("loom.py", "Weave state stays in the hub"): "agent brief helper line",
+    ("loom.py", "- Harness: "): "agent brief helper line",
+    ("loom.py", "if your Harness doesn't show"): "agent brief helper line",
+    ("loom.py", "files of the Hub, which isn't on this computer"): "agent brief helper line",
+    ("loom.py", "- Hub files your Ticket names:"): "agent brief helper line",
+    ("status.py", "Host ports"): "Docker network host port column, not a weave app",
+    ("runtime.py", "both publish host port "): "Docker network host port, not a weave app",
+    ("harness.py", "usage: harness.py herdr-launch"): "script filename harness.py",
+    ("draft.py", "  hub  (this folder)"): "repo identifier `hub` in workspace outline",
+    ("draft.py", " (hub)"): "repo identifier `hub` in mermaid frame label",
+    ("loom.py", "top-level `harness`"): "a comment naming the old config.toml key",
+    ("areas.py", "(not in this repo or hub)"): "a line of a generated INDEX.md, compared byte for byte, also by older versions",
+}
+
+PLAIN_WORD_EXPLANATIONS = (
+    ("agent", "the AI that does the work, such as Claude Code, Codex or Antigravity"),
+    ("app", "the window you see agents work in, such as T3 Code, Orca or herdr"),
+    ("group of repos", "one folder over several git repos that belong together"),
+    ("autorun", "weave works through approved work with nobody there"),
+    ("waiting for your review", "merged into the Feature branch already, and you can still reject it"),
+    ("waiting for your answer", "stopped at a question only you can answer; the rest goes on"),
+    ("plan limit", "what is left of your subscription until it resets"),
+)
+
+
+def _non_brief_strings(path: Path) -> list[tuple[int, str, str]]:
+    """Every non-docstring string literal in `path` outside `brief`, `brief_lines`, and `*_brief`."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    out: list[tuple[int, str, str]] = []
+
+    def is_brief(name: str) -> bool:
+        return name in ("brief", "brief_lines") or name.endswith("_brief")
+
+    def skip_doc(body):
+        if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) and isinstance(body[0].value.value, str):
+            return body[1:]
+        return body
+
+    class Visitor(ast.NodeVisitor):
+        def __init__(self):
+            self.stack: list[str] = []
+
+        def visit_Module(self, node):
+            for s in skip_doc(node.body):
+                self.visit(s)
+
+        def visit_ClassDef(self, node):
+            for s in skip_doc(node.body):
+                self.visit(s)
+
+        def visit_FunctionDef(self, node):
+            self.stack.append(node.name)
+            if not is_brief(node.name):
+                for s in skip_doc(node.body):
+                    self.visit(s)
+            self.stack.pop()
+
+        visit_AsyncFunctionDef = visit_FunctionDef
+
+        def visit_Constant(self, node):
+            if isinstance(node.value, str):
+                out.append((node.lineno, ".".join(self.stack) or "<module>", node.value))
+
+    Visitor().visit(tree)
+    return out
+
+
+class PlainWordsTests(LoomTestCase):
+    def test_named_commands_exist(self):
+        import names as NM
+
+        scripts_dir = Path(L.__file__).resolve().parent
+        renamed = {r.old.split()[0] for r in NM.TABLE if r.old and r.words and r.old.split()[0] != r.words.split()[0]}
+        named = renamed | {r.words.split()[0] for r in NM.TABLE if r.words and r.layer != NM.CHAT}
+        # `loom` before any command, also one whose own name stayed, such as `loom collect`; `weave` before a name that changed
+        old_re = re.compile(rf"\bloom(?:\.py)?\s+(?:{'|'.join(sorted(named))})\b|\bweave\s+(?:{'|'.join(sorted(renamed))})\b")
+        table_cmds = {r.words for r in NM.rows() if r.words and not r.option and r.layer != NM.CHAT}
+        table_cmds |= {"unravel"}  # top-level prefix for unravel subcommands
+        weave_cmd_re = re.compile(r"(?:`|→\s*|:\s*|&&\s*|\brun\s+)weave\s+([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*){0,2})")
+        prose_after_weave = {"was", "in", "can", "is", "has", "does", "may", "will", "won", "didn", "doesn", "uses", "plans", "knows", "ended", "snapshot"}
+
+        bad_old: list[str] = []
+        bad_new: list[str] = []
+        for mod in OWNED_PLAIN_MODULES:
+            for lineno, fn, text in _non_brief_strings(scripts_dir / mod):
+                if mod == "loom.py" and text == L.HELP:      # never printed: v0.33's list of commands, which other tests read
+                    continue
+                if m := old_re.search(text):
+                    if not any(f == mod and sub in text for (f, sub) in ALLOWED_OLD_COMMANDS):
+                        bad_old.append(f"{mod}:{lineno} ({fn}): {m.group(0)!r} in {text[:120]!r}")
+                for m in weave_cmd_re.finditer(text):
+                    words = m.group(1).split()
+                    if words[0] in prose_after_weave:
+                        continue
+                    matched = [w for n in (3, 2, 1) if len(words) >= n and (w := " ".join(words[:n])) in table_cmds]
+                    if not matched:
+                        bad_new.append(f"{mod}:{lineno} ({fn}): unknown `weave {m.group(1)}` in {text[:120]!r}")
+
+        self.assertEqual(bad_old, [], "Old command names found outside brief functions:\n" + "\n".join(bad_old[:30]))
+        self.assertEqual(bad_new, [], "Unknown `weave ...` commands found:\n" + "\n".join(bad_new[:30]))
+
+    def test_texts_use_the_new_words(self):
+        scripts_dir = Path(L.__file__).resolve().parent
+        old_word_re = re.compile(r"\b(harness(?:es)?|host(?:s)?|hub(?:s)?|unattended\s+run(?:s)?|provisional|parked|allowance(?:s)?)\b", re.I)
+
+        bad: list[str] = []
+        for mod in OWNED_PLAIN_MODULES:
+            for lineno, fn, text in _non_brief_strings(scripts_dir / mod):
+                if mod == "loom.py" and text == L.HELP:      # never printed: v0.33's list of commands, which other tests read
+                    continue
+                if re.fullmatch(r"[\w.-]+", text):          # a key or a file's name; "host " is a piece of a sentence
+                    continue
+                if m := old_word_re.search(text):
+                    rest = text           # only the excused words themselves are excused, not the whole string round them
+                    for f, sub in ALLOWED_OLD_WORDS:
+                        if f == mod:
+                            rest = rest.replace(sub, " ")
+                    for m in old_word_re.finditer(rest):
+                        bad.append(f"{mod}:{lineno} ({fn}): {m.group(0)!r} in {rest[max(0, m.start() - 60):m.end() + 60]!r}")
+
+        self.assertEqual(bad, [], "Old words found in printed strings:\n" + "\n".join(bad[:30]))
+
+        # Live answer: `weave settings apps` mentions app and agent, and explains each once.
+        self.env["WEAVE_HOSTS"] = "herdr"          # one app to list, installed or not
+        out = self.loom("host")
+        self.assertNotRegex(out, r"(?m)\b(Harness|Host)\b|^\s*(harness|host) ")
+        self.assertEqual(out.count("the window you see agents work in, such as T3 Code, Orca or herdr"), 1, out)
+        self.assertEqual(out.count("the AI that does the work, such as Claude Code, Codex or Antigravity"), 1, out)
+
+        # Every one of the seven new words gets its short explanation once in a multi-line answer.
+        for word, explanation in PLAIN_WORD_EXPLANATIONS:
+            sample = f"First line with {word}.\nSecond line with {word} again."
+            explained = L.explain_words(sample)
+            self.assertEqual(explained.count(explanation), 1, f"{word}: {explained!r}")
+
+    def test_every_answer_with_room_explains_its_new_words(self):
+        def answer(loom, a):
+            print("First line.\nan agent in an app")
+            if a.fails:
+                sys.exit(1)
+
+        def said(cmd, fails=False, **more):
+            out = io.StringIO()
+            with mock.patch.dict(L.COMMANDS, {cmd: answer}), contextlib.redirect_stdout(out):
+                try:
+                    L.run_command(None, argparse.Namespace(cmd=cmd, fails=fails, **more))
+                    self.assertFalse(fails)
+                except SystemExit as exc:
+                    self.assertEqual((fails, exc.code), (True, 1))
+            return out.getvalue()
+
+        meaning = dict(PLAIN_WORD_EXPLANATIONS)
+        for cmd in ("pattern", "host", "warp", "frame", "braid", "workspace", "adopt", "tie", "rethread", "thread", "lead", "draft", "collect", "wait"):
+            for fails in (False, True):          # a list of what is wrong is an answer too
+                with self.subTest(cmd=cmd, fails=fails):
+                    out = said(cmd, fails)
+                    self.assertEqual((out.count(meaning["agent"]), out.count(meaning["app"])), (1, 1), out)
+        self.assertNotIn(meaning["agent"], said("pattern", json=True))
+        for brief in ("cited", "nodes"):         # these print what an agent reads as its brief
+            self.assertNotIn(meaning["agent"], said("draft", **{brief: True}))
+
+    def test_a_path_is_not_a_new_word(self):
+        self.assertEqual(L.explain_words("changed:\n  app/routes.py, agents/x.md"), "changed:\n  app/routes.py, agents/x.md")
 
 
 if __name__ == "__main__":

@@ -388,7 +388,7 @@ class MoveTests(SpoolCase):
 
     def test_two_at_once(self):
         with mock.patch.dict(os.environ, quick.home(self.base)), S.only_one(mock.Mock(orch=self.repo / ".orchestrator")):
-            self.assertIn("another `loom spool --go`", self.go(ok=False))
+            self.assertIn("another `weave copies move --go`", self.go(ok=False))
 
     def test_a_break_after_the_check_only_locks_on_the_rerun(self):
         for how in ("before", "after"):
@@ -723,7 +723,7 @@ class CarriedTests(SpoolCase):
         (self.far / ".aws/credentials").write_text("older")
         (self.far / ".aws/same").write_text("same")
         out = self.go("--also", str(self.base / ".aws"))
-        self.assertIn("--unpack", out)
+        self.assertIn("copies unpack", out)
         self.assertFalse((self.repo / ".orchestrator/carried").exists())
         c = self.there / ".orchestrator/carried"
         self.assertMode(c, 0o700)
@@ -734,7 +734,7 @@ class CarriedTests(SpoolCase):
         self.assertEqual(sh("git status --porcelain -- .orchestrator/carried", self.there), "")
         self.far_loom("rethread", "--resume")
         c.chmod(0)         # as when `loom selvage` keeps an agent's loom out of the folder
-        self.assertIn("--unpack", self.far_loom("shuttle", "auth/01", ok=False))
+        self.assertIn("copies unpack", self.far_loom("shuttle", "auth/01", ok=False))
         c.chmod(0o700)
         self.assertIn("wait to be put back", self.far_loom("pattern"))
         # config: new → yes. credentials: different → replace. no: new → no. same: nothing to ask. Then: delete the declined one? no
@@ -930,7 +930,7 @@ class OtherSystemTests(SpoolCase):
         self.assertTrue(self.locked())
         self.assertIn("the project: install: failed (exit 3)", out)
         self.assertNotIn("oops", out)
-        self.assertRegex(out, r"spool --set-up")
+        self.assertRegex(out, r"copies set-up")
         said = self.there / ".orchestrator/moves/set-up.txt"
         self.assertIn("oops", said.read_text())
         self.assertMode(said, 0o600)
@@ -1021,3 +1021,131 @@ class WindowsViewTests(unittest.TestCase):
                 F.join(str(repo), str(wt), "x")
                 self.assertEqual((wt / ".git").read_text(), f"gitdir: {quick.slash(repo / '.git' / 'worktrees' / 'x')}\n")
                 self.assertEqual((repo / ".git/worktrees/x/gitdir").read_text(), "../../../../w/.git\n")     # a relative one is right already
+
+
+# ---------------------------------------------------------------- the words a person reads (v0.34)
+
+import ast  # noqa: E402
+
+import names as N  # noqa: E402
+import share_out  # noqa: E402
+import workspace  # noqa: E402
+import leads  # noqa: E402
+import machines  # noqa: E402
+
+OWNED = ("spool", "spool_far", "switch", "live", "lend", "share_out", "copies", "mark", "rejoin", "rejoin_build", "rejoin_diff",
+         "machines", "helper", "outpost", "mail", "hubs", "leads", "workspace", "rehome")
+KEPT: tuple = ()
+COMMANDS = ("loom_cmd", "outside_cmd", "let_go", "there", "loom")
+
+
+def printed(module: str):
+    """(line, text) for each string in a module that a person may read: not docstrings, and not the texts of briefs."""
+    tree = ast.parse(Path(S.__file__).with_name(f"{module}.py").read_text(encoding="utf-8"))
+    skip: set[int] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and n.body and isinstance(n.body[0], ast.Expr):
+            skip.add(id(n.body[0].value))
+        if isinstance(n, ast.FunctionDef) and (n.name in ("brief", "brief_lines") or n.name.endswith("_brief")):
+            skip |= {id(k) for k in ast.walk(n)}
+    for n in ast.walk(tree):
+        if id(n) in skip:
+            continue
+        if isinstance(n, ast.JoinedStr):
+            skip |= {id(v) for v in n.values}
+            yield n.lineno, "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in n.values)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+            yield n.lineno, n.value
+
+
+def typed(parts: list) -> list[list[str]]:
+    """The words these parts of a call can put together: one list for each side of an `a if b else c`. What isn't written out is left out."""
+    out = [[]]
+    for p in parts:
+        if isinstance(p, ast.Constant):
+            more = [[p.value]] if isinstance(p.value, str) else [[]]
+        elif isinstance(p, ast.Starred):
+            more = typed([p.value])
+        elif isinstance(p, ast.IfExp):
+            more = typed([p.body]) + typed([p.orelse])
+        elif isinstance(p, (ast.List, ast.ListComp)):
+            more = typed(p.elts if isinstance(p, ast.List) else [p.elt])
+        else:
+            more = [[]]
+        out = [a + b for a in out for b in more]
+    return out
+
+
+def built(module: str):
+    """(line, words) for each command put together from parts, such as `loom_cmd(loom, "spool", "--live")`."""
+    tree = ast.parse(Path(S.__file__).with_name(f"{module}.py").read_text(encoding="utf-8"))
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) in COMMANDS:
+            for words in typed(n.args):
+                if words:
+                    yield n.lineno, words
+        elif isinstance(n, ast.List) and n.elts and isinstance(n.elts[0], ast.Constant) and n.elts[0].value in N.OLD:
+            yield from ((n.lineno, words) for words in typed([n]))
+
+
+class PlainWordsTests(unittest.TestCase):
+    def test_named_commands_exist(self):
+        olds = "|".join(sorted(map(re.escape, N.OLD - {"help", "update", "unravel"}), key=len, reverse=True))
+        old_name = re.compile(rf"\bloom (?:(?:{olds})\b(?!\.py)|\{{)")
+        new_words = {r.words.split()[0] for r in N.rows() if r.words and r.layer != N.CHAT}
+        kept = {(m, t) for m, t, _ in KEPT}
+        wrong, used = [], set()
+        for m in OWNED:
+            for line, text in printed(m):
+                if old_name.search(text):
+                    used.add((m, text))
+                    if (m, text) not in kept:
+                        wrong.append(f"{m}:{line} old name: {text!r}")
+                for quoted, bare in re.findall(r"`weave ([^`]+)`|\bweave ([a-z-]+[^`.;:,()\n]*)", text):
+                    words = (quoted or bare).split()
+                    if quoted or words[0] in new_words and words[0] not in ("review", "status", "map", "pause", "resume", "update", "help"):
+                        if not self._exists(words):
+                            wrong.append(f"{m}:{line} no such command: weave {' '.join(words)}")
+            for line, words in built(m):
+                if words[0] in N.OLD:
+                    said = " ".join(words)
+                    used.add((m, said))
+                    if (m, said) not in kept:
+                        wrong.append(f"{m}:{line} old name: {said}")
+                elif not self._exists(words):
+                    wrong.append(f"{m}:{line} no such command: {' '.join(words)}")
+        self.assertEqual(wrong, [])
+        self.assertEqual(kept - used, set(), "an exception that is no longer needed")
+
+    def _exists(self, words: list[str]) -> bool:
+        """Is this a command of the table, with no word after it where it takes none?"""
+        rows = [r for r in N.rows() if r.words and r.layer != N.CHAT]
+        row = max((r for r in rows if not r.option and words[:len(r.words.split())] == r.words.split()), key=lambda r: len(r.words.split()), default=None)
+        if words[0] == "{}":
+            return True
+        if not row:
+            return False
+        rest = words[len(row.words.split()):]
+        if rest and not rest[0].startswith(("-", "{")) and not N.takes_a_word(row):
+            return False
+        return True
+
+    def test_texts_use_the_new_words(self):
+        old = re.compile(r"\bHarness(?:es)?\b|\bHosts?\b|\bHubs?\b|(?<![\"/])\bhubs?\b(?![\"/])|\b[Uu]nattended (?:run|Session)s?\b|\bProvisional\b|\bParked\b|\bAllowances?\b")
+        wrong = [f"{m}:{line} {text!r}" for m in OWNED for line, text in printed(m) if " " in text and old.search(text)]
+        self.assertEqual(wrong, [])
+
+        meaning = {"group of repos": "one folder over several git repos that belong together",
+                   "plan limit": "what is left of your subscription until it resets",
+                   "agent": "the AI that does the work, such as Claude Code, Codex or Antigravity"}
+        split = share_out.render(share_out.Plan(local_allowances={"codex": {"windows": []}}), now=0)
+        grouped = "\n".join(workspace.plan_text({"hub": "/x/shop", "in_place": True, "repairs": [], "hub_is_repo": False,
+                                                 "gitignore": ["/api/"], "repos": [{"name": "api"}], "pins": {}, "adopts": ["api"], "notes": [], "moves": []}))
+        none = machines.no_harness(machines.Machine("mini"), [], False)
+        for answer, word in ((split, "plan limit"), (grouped, "group of repos"), (none, "agent")):
+            self.assertIn(word, answer.lower())
+            self.assertEqual(answer.count(meaning[word]), 1, answer)
+        for m in OWNED:
+            for line, text in printed(m):
+                for said in meaning.values():
+                    self.assertLessEqual(text.count(said), 1, f"{m}:{line}")

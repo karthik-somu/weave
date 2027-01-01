@@ -423,7 +423,7 @@ def hygiene_lines(found: list[dict], each: int = 0) -> list[str]:
         show = fs[:each] if each and len(fs) > each else fs
         out += [f"hygiene: {check} · {f['file']}{':' + str(f['line']) if f['line'] else ''} · {f['what']}" for f in show]
         if len(show) < len(fs):
-            out.append(f"hygiene: {check} · {len(fs) - len(show)} more (all in the dashboard and `loom pattern --json`)")
+            out.append(f"hygiene: {check} · {len(fs) - len(show)} more (all in the dashboard and `weave status --json`)")
     return out
 
 
@@ -504,7 +504,7 @@ def progress_restamp(text: str, **attrs: str) -> str:
 def progress_drift(root: Path, p: dict) -> dict:
     """Stale when a stamped source changed after the stamped commit (committed or not). Git only, no model."""
     if not p["commit"]:
-        return {"stale": True, "reason": "never stamped by `loom draft --progress`", "changed": []}
+        return {"stale": True, "reason": "never stamped by `weave map draw --progress`", "changed": []}
     import workspace  # sibling module: one commit per repo in a workspace
     if not workspace.commit_ok(root, p["commit"]):
         return {"stale": True, "reason": f"stamped at {p['commit']}, which is no longer in history", "changed": []}

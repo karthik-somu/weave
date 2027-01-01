@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import errno
 import json
 import os
 import re
@@ -176,7 +177,7 @@ def carried_waiting(loom) -> list[dict]:
 def refuse_if_carried(loom) -> None:
     if (w := carried_waiting(loom)):
         raise SpoolError(f"{many(len(w), 'secret file')} came along with this project and must be put back, or declined, before "
-                         f"a Session starts. The user runs this in their own terminal: {loom_cmd(loom, 'spool', '--unpack')}")
+                         f"a Session starts. The user runs this in their own terminal: {loom_cmd(loom, 'copies', 'unpack')}")
 
 
 # ---------------------------------------------------------------- the Move note
@@ -224,6 +225,18 @@ def split_target(to: str) -> tuple[str, str]:
     if not target or target.startswith("-") or re.search(r"[\s;&|<>$`'\"\\]", target):
         raise SpoolError("`--to` takes what ssh accepts, such as `mini` or `me@mini`, then `:FOLDER` if you want another folder")
     return target, folder
+
+
+@contextlib.contextmanager
+def _it_may_hang_up():
+    """The program that is written to may have ended: Windows calls that an invalid argument, every other system a broken pipe."""
+    try:
+        yield
+    except BrokenPipeError:
+        pass
+    except OSError as exc:
+        if not (system.WINDOWS and exc.errno == errno.EINVAL):
+            raise
 
 
 class Ssh:
@@ -281,9 +294,9 @@ class Ssh:
                 raise SpoolError("ssh isn't installed on this computer") from None
             try:
                 if feed:
-                    with contextlib.suppress(BrokenPipeError):
+                    with _it_may_hang_up():
                         feed(p.stdin)
-                    with contextlib.suppress(BrokenPipeError):
+                    with _it_may_hang_up():
                         p.stdin.close()
                 out = p.stdout.read().decode("utf-8", "replace")
             except BaseException:
@@ -765,7 +778,7 @@ def settle_sessions(loom, api) -> None:
     """Every record's Sessions: a Move takes the whole Hub (ADR-0035)."""
     if loom.split and (now := leads.running(loom, ask=True)):
         raise SpoolError(f"the Lead of {', '.join(x.place for x, _ in now)} is still at work, so nothing was copied. Ask it to stop "
-                         "(`loom lead <place> --leave`), or close its Session, then run this again")
+                         "(`weave lead <place> --leave`), or close its Session, then run this again")
     for rec in loom.every_record():
         settle_record(rec, api)
 
@@ -1057,7 +1070,7 @@ def plan_same(loom, api) -> None:
     """`loom spool` alone: another app on this computer."""
     if w := carried_waiting(loom):
         say(f"{many(len(w), 'secret file')} from the old computer: {names(e['path'] for e in w)}. The user puts them back in their own terminal:")
-        say(f"  {loom_cmd(loom, 'spool', '--unpack')}")
+        say(f"  {loom_cmd(loom, 'copies', 'unpack')}")
     say("Moving to another app on this computer: nothing is copied, paused or locked.")
     rows = api.all_sessions(loom)
     stuck = [x for x in rows if x["route"] in ("native", "sequential", "acp", "manual", "")]
@@ -1141,8 +1154,8 @@ def plan_far(loom, a, api) -> None:
             f"replaces. Suggested here: `--{how}`")
         if got := rejoin.offer(loom, here, d):
             say(f"both copies changed since the Move they came from (here: {names(got[1])}; there: {names(got[2])}). Both choices above leave one side's work out. "
-                f"To join them instead, look at the plan first: {loom_cmd(loom, 'spool', '--to', a.to, '--rejoin')}")
-    args = ["spool", "--to", a.to, *(["--volumes"] if a.volumes and not here.other else []), *[x for p in a.also for x in ("--also", p)], *([f"--{how}"] if how else []), "--go"]
+                f"To join them instead, look at the plan first: {loom_cmd(loom, 'copies', 'join', '--to', a.to)}")
+    args = ["copies", "join" if how == "rejoin" else "move", "--to", a.to, *(["--volumes"] if a.volumes and not here.other else []), *[x for p in a.also for x in ("--also", p)], *([f"--{how}"] if how and how != "rejoin" else []), "--go"]
     say("the user runs this in their own terminal, once everything above is settled:")
     say(f"  {loom_cmd(loom, *args)}")
 
@@ -1202,8 +1215,9 @@ def differ(a: dict, b: dict) -> list[str]:
     return sorted(k for k in set(a) | set(b) if not same(a.get(k), b.get(k)))
 
 
-def with_extras(man: dict, extras: list[dict], mid: str) -> tuple[dict, dict[str, str]]:
-    """The listing plus Carried secrets, which go straight into the new copy: this computer never holds a second one."""
+def with_extras(man: dict, extras: list[dict], mid: str, tmp: str) -> tuple[dict, dict[str, str]]:
+    """The listing plus Carried secrets, which go straight into the new copy: this computer never holds a second one.
+    `tmp`: a folder of the caller's for the list of their names, there until all is sent."""
     if not extras:
         return man, {}
     man, where = dict(man), {}
@@ -1216,12 +1230,12 @@ def with_extras(man: dict, extras: list[dict], mid: str) -> tuple[dict, dict[str
         rows.append({"n": i, "path": x["path"], "mode": x["mode"], "answer": None})
     for p in (base, f"{base}/files"):
         man[p] = {"p": p, "k": "d", "m": 0o700, "s": 0, "t": now, "l": "", "h": ""}
-    fd, tmp = tempfile.mkstemp()       # names only
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+    listed = os.path.join(tmp, "carried.json")       # names only
+    with open(listed, "w", encoding="utf-8", newline="\n") as fh:
         json.dump({"id": mid, "files": rows}, fh)
     p = f"{base}.json"
-    man[p] = {"p": p, "k": "f", "m": 0o600, "s": os.path.getsize(tmp), "t": now, "l": "", "h": F.digest(tmp)}
-    where[p] = tmp
+    man[p] = {"p": p, "k": "f", "m": 0o600, "s": os.path.getsize(listed), "t": now, "l": "", "h": F.digest(listed)}
+    where[p] = listed
     return man, where
 
 
@@ -1231,7 +1245,7 @@ def only_one(loom):
     held = open(system.lock_file(loom.orch), "ab") if system.WINDOWS else os.open(loom.orch, os.O_RDONLY)      # Windows opens no folder
     try:
         if not system.lock(held, wait=False):
-            raise SpoolError("another `loom spool --go` is running for this project")
+            raise SpoolError("another `weave copies move --go` is running for this project")
         yield
     finally:
         held.close() if system.WINDOWS else os.close(held)
@@ -1379,7 +1393,8 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
     old = switch.own(loom)
     known = [*switch.live.moved(switch.listed(loom), ssh.target, ""), switch.as_test(loom, here, old, mid)]
     switch.mark.make(loom, copy, old, quiet=True)
-    got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed, known=known)
+    with tempfile.TemporaryDirectory(prefix="weave-move-") as tmp:
+        got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed, known=known, tmp=tmp)
     # only now is this the old copy
     lock(loom, here, mid, to, folder, names_, got["ends"], copy)
     ssh.call("unblock", folder=folder, blocked=F.op_blocked({"folder": str(loom.root)}, None)["blocked"])
@@ -1394,11 +1409,12 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
 
 
 def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict, extras: list[dict] = (), no_snap: set[str] = frozenset(),
-            vols: dict | None = None, placed_=lambda before, finish: None, whole: bool | None = None, ends: list[str] | None = None, known: list | None = None, tidy: str = "") -> dict:
+            vols: dict | None = None, placed_=lambda before, finish: None, whole: bool | None = None, ends: list[str] | None = None, known: list | None = None, tidy: str = "", tmp: str = "") -> dict:
     """Put this project's files there, checked one by one, and say in that copy what it is (`copy`). Until the last step nothing there
     is replaced, and a break leaves both copies as they were. For a Test copy the work here goes on, so later changes are no fault.
     `whole`: it takes everything, to become the Live copy. `ends`: the Split record is written already, for these two folders.
-    `known`: the Test copies the new copy knows of. `tidy`: the Split record of what is replaced, which goes if it had no work of its own."""
+    `known`: the Test copies the new copy knows of. `tidy`: the Split record of what is replaced, which goes if it had no work of its own.
+    `tmp`: a folder for what `extras` needs on the way; without extras none is used."""
     copy.setdefault("family", switch.own(loom)["family"])
     folder, tops, live = d["folder"], d["tops"], copy["kind"] == copies.LIVE if whole is None else whole
     staging = F.staging_of(folder, mid)
@@ -1412,7 +1428,7 @@ def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict,
         say(f"  {many(len(got['files']), 'file')} from the last try are already there")
     sent = {k: [*v, man.get(k, {}).get("m")] for k, v in got["files"].items()}
     dirs = set(got["dirs"])
-    full, where = with_extras(man, extras, mid)
+    full, where = with_extras(man, extras, mid, tmp)
     say(f"copying {many(sum(1 for e in full.values() if e['k'] == 'f'), 'file')}, {size(sum(e['s'] for e in full.values()))} …")
     send(ssh, here, staging, full, sent, dirs, where)
     for _ in range(ROUNDS - 1):
@@ -1497,7 +1513,7 @@ def lock(loom, here: Here, mid: str, to: str, folder: str, volumes: list[str], e
 
 
 def hide_there(name: str) -> str:
-    return f"secret files went along, and hiding them from agents is set on each computer: in {name}, `loom selvage` shows whether it is on. Until it is, no Unattended run starts there"
+    return f"secret files went along, and hiding them from agents is set on each computer: in {name}, `weave settings secrets` shows whether it is on. Until it is, no autorun (weave works through approved work with nobody there) starts there"
 
 
 def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried: int, weave: str, python: str, behind: list[str]) -> None:
@@ -1520,11 +1536,11 @@ def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried:
     n = 1
     if carried:
         say(f"  {n}. In a terminal there, put your {many(carried, 'secret file')} back:")
-        say(f"     {there('spool', '--unpack')}")
+        say(f"     {there('copies', 'unpack')}")
         n += 1
     if not ready:
         say(f"  {n}. Finish the setup, whose output is in {folder}/.orchestrator/moves/set-up.txt there. This runs its steps again:")
-        say(f"     {there('spool', '--set-up')}")
+        say(f"     {there('copies', 'set-up')}")
         n += 1
     if here.skipped and not here.other:
         say(f"  {n}. Install what was skipped: {names(map(far_label, here.skipped))}")
@@ -1539,7 +1555,7 @@ def closing(loom, here: Here, ssh: Ssh, folder: str, before: list[str], carried:
     for b in before:
         say(f"  The copy that was there is now {b}. It holds secrets; delete it when you're sure")
     say("\nThis folder is a Test copy now: weave takes no work here, and git's push is blocked. An editor isn't stopped, so go on working there.")
-    say(f"Once the new copy works, `{loom_cmd(loom, 'spool')}` shows how to delete this one.")
+    say(f"Once the new copy works, `{loom_cmd(loom, 'copies', 'move')}` shows how to delete this one.")
 
 
 # ---------------------------------------------------------------- in a Test copy
@@ -1550,7 +1566,7 @@ def show_test_copy(loom, c: dict) -> None:
     say(f"This is a Test copy, last refreshed on {c.get('refreshed', '?')}. The Live copy is on {copies.where(c)}, and work goes on there.")
     if c.get("secrets", True):
         say("It holds secrets, or may, so no agent works in it.")
-    say(f"To make this the Live copy: {outside_cmd(loom, 'spool', '--live')}")
+    say(f"To make this the Live copy: {outside_cmd(loom, 'copies', 'live')}")
     say("To delete it, once nothing here is missing in the Live copy. You run these yourself:")
     say("  1. Here: " + system.deleting([t for t in Here(loom).tops if os.path.isdir(t)]))
     if vols := F.load(str(move_file(loom))).get("volumes"):
@@ -1609,7 +1625,7 @@ def set_up(loom, api) -> None:
 # ---------------------------------------------------------------- Carried secrets
 
 def unpack(loom) -> None:
-    need_terminal("loom spool --unpack")
+    need_terminal("weave copies unpack")
     d = carried_dir(loom)
     lst = F.load(str(carried_list(loom)))
     if not lst.get("files"):
@@ -1705,10 +1721,10 @@ def act(loom, a, api) -> None:
         if not a.to:
             raise SpoolError("`--rejoin` needs `--to COMPUTER[:FOLDER]`: the computer that holds the other copy")
         if a.how or a.volumes or a.also:
-            raise SpoolError("a Rejoin takes no other choices: `loom spool --to COMPUTER --rejoin`. Databases and outside files stay as they are")
+            raise SpoolError("a Rejoin takes no other choices: `weave copies join --to COMPUTER`. Databases and outside files stay as they are")
         if not a.go:
             return rejoin.plan(loom, a, api)
-        need_terminal("loom spool --rejoin --go")
+        need_terminal("weave copies join --go")
         with only_one(loom):
             return rejoin.go(loom, a, api)
     if a.set_up:
@@ -1716,7 +1732,7 @@ def act(loom, a, api) -> None:
     if c := copies.test_copy(loom):
         if a.go or a.note:
             raise SpoolError(f"this is a Test copy: the newer work is on {copies.where(c)}, so moving from here would replace it with older work. "
-                             f"Run the Move there, or make this the Live copy first: {outside_cmd(loom, 'spool', '--live')}")
+                             f"Run the Move there, or make this the Live copy first: {outside_cmd(loom, 'copies', 'live')}")
         return show_test_copy(loom, c)
     if a.note:
         return save_note(loom, a)
@@ -1728,7 +1744,7 @@ def act(loom, a, api) -> None:
         return plan_same(loom, api)
     if not a.go:
         return plan_far(loom, a, api)
-    need_terminal("loom spool --go")
+    need_terminal("weave copies move --go")
     with only_one(loom):
         go(loom, a, api)
 

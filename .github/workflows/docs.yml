@@ -1,6 +1,6 @@
 name: Docs
 
-# The one test that reads weave's own docs: ADR ids are unique and no mention of one is stale.
+# The tests that read weave's own docs: ADR ids are unique and no mention of one is stale, and the guide holds.
 # Keep this list the same as the ones in tests.yml and tests/passed.py.
 on:
   push:
@@ -28,3 +28,5 @@ jobs:
           python-version: "3.15"
       - name: Check ADR ids and mentions
         run: python3 -m unittest discover -s tests -p test_areas.py -k OwnRepoTests -v
+      - name: Check the guide
+        run: python3 -m unittest discover -s tests -p test_guide.py -v

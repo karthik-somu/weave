@@ -141,5 +141,5 @@ def check(loom) -> None:
     F.set_copy(str(top.root), [str(r.path) for r in top.repos()], {**{k: v for k, v in c.items() if k != "mark"}, "kind": C.TEST, "secrets": bool(held),
                "refreshed": c.get("at", ""), "live": {"name": "another computer", "to": "", "folder": "?"}, "others": known})
     raise SpoolError("another copy of this project has become the Live copy while this computer didn't hear of it, so this one is a Test copy now and nothing was "
-                     "pushed. Nothing here is lost: in the Live copy, `loom spool --bring " + c.get("name", "first") + "` brings in what was only done here. "
-                     "If that is the copy you lost, run `loom spool --live --lost` here once more, now that the repo can be reached")
+                     "pushed. Nothing here is lost: in the Live copy, `weave copies bring " + c.get("name", "first") + "` brings in what was only done here. "
+                     "If that is the copy you lost, run `weave copies live --lost` here once more, now that the repo can be reached")

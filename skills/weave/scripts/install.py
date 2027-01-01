@@ -4,7 +4,8 @@
     python install.py [--clone] [--only SKILL] [SKILLS-FOLDER...]      what install.sh and install.ps1 run
 
 A release for one system unpacks to a folder with `skills/` in it. Its one copy goes to `~/.weave/app`, and each Harness's
-skills folder gets a link to every skill there (a junction on Windows, which needs no special right). `--clone` links to
+skills folder gets a link to every skill there (a junction on Windows, which needs no special right). Two small programs,
+`weave` and `loom`, go in ~/.local/bin and start the copy's loom.py (v0.34). `--clone` links to
 the checkout this file is in and copies nothing: for working on weave itself. It asks nothing, installs nothing else and
 never looks for a newer version by itself. `loom update` and `loom uninstall` are at the end."""
 from __future__ import annotations
@@ -14,6 +15,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,15 +32,18 @@ except ModuleNotFoundError as exc:
 import textio as T
 
 REPO = "karthik-somu/weave"
-SKILLS = ("weave", "weave-run", "weave-pause", "weave-move", "unravel", "weave-help")
+SKILLS = ("weave", "weave-run", "weave-autorun", "weave-pause", "weave-move", "unravel", "weave-map", "weave-settings", "weave-help")
 GONE = ("weave-status",)       # replaced by /unravel and /weave-run in v0.5.0
 RECORD = "install.json"        # in the copy: its version, and where its links are
 PARTS = {"mac": ("on_unix.py", "on_mac.py"), "linux": ("on_unix.py", "on_linux.py"), "windows": ("on_windows.py",)}
 # What weave keeps in ~/.weave beside the copy. Anything else there is another computer's work (ADR-0023) and stays.
-STATE = ("allowances.json", "base-merge.json", "bin", "busy", "computer-id", "copies.json", "errands", "limits.json", "locks", "helper", "helper-timer.json", "mail", "outposts", "paired.json", "queue-timer.json", "queue.json", "queue.lock",
+STATE = ("allowances.json", "backup", "backup-staging", "base-merge.json", "bin", "busy", "computer-id", "copies.json", "errands", "fastest.json", "full-runs", "learn", "leftovers", "limits.json", "locks",
+         "helper", "helper-timer.json", "mail", "outposts", "paired.json", "phone", "queue-timer.json", "queue.json", "queue.lock",
          "queue.log", "secrets", "secrets-timer.json", "welcome.html", "welcomed")
 TIMERS = ("queue", "helper", "secrets")
-CALLS = """First command, in the Harness you use (open a repo there first):
+PROGRAMS = ("weave", "loom")   # typed in a terminal, each starts loom.py (v0.34)
+MARK = "weave's installer made this; it starts: "      # how a program of weave's is told from anyone else's
+CALLS = """First command, in the agent you use (open a repo there first):
   Claude Code    /weave <objective>     (reads ~/.claude/skills)
   Codex          $weave <objective>     (type $ to mention a skill; reads ~/.agents/skills)
   OpenCode       @weave <objective>     (mention the skill by name; reads ~/.agents/skills)
@@ -168,6 +173,170 @@ def take_links(links, keep: dict[str, list[str]] = {}) -> list[Path]:
     return out
 
 
+# ---------------------------------------------------------------- the programs `weave` and `loom`
+
+def bin_dir() -> Path:
+    return Path.home() / ".local" / "bin"
+
+
+def program_files(name: str) -> list[Path]:
+    """On Windows, one for PowerShell and cmd and one for Git's sh, which agents use."""
+    return [bin_dir() / f"{name}.cmd", bin_dir() / name] if system.WINDOWS else [bin_dir() / name]
+
+
+def program_bytes(p: Path, to: Path) -> bytes:
+    """A few lines that start `to` with the words given, and end with its exit code."""
+    if p.suffix != ".cmd":
+        return f"#!/bin/sh\n# {MARK}{system.slash(to)}\nexec {system.python()} {shlex.quote(system.slash(to))} \"$@\"\n".encode("utf-8", "surrogateescape")
+    at = str(to)
+    with contextlib.suppress(ValueError):      # from the program's own folder, so that a user name with other letters isn't in it
+        at = "%~dp0" + os.path.relpath(to, p.parent).replace("%", "%%")
+    # `weave update --remove` deletes this file while cmd runs it, and cmd reads a file line by line. So the last line leaves the
+    # file first (a goto to no label, as npm's starters do) and then starts loom, whose exit code is then cmd's.
+    lines = ["@echo off", f"rem {MARK}{to}", f'goto #_undefined_# 2>NUL || title %COMSPEC% & {system.python()} "{at}" %*', ""]
+    return "\r\n".join(lines).encode("oem", "replace")      # cmd reads its files in this code page
+
+
+def leads(p: Path) -> Path | None:
+    """The loom.py that a program of weave's starts; None for anything that weave didn't make, or that can't be read."""
+    try:
+        if p.is_symlink() or not p.is_file():
+            return None
+        with p.open("rb") as f:
+            head = f.read(2000)
+    except OSError:
+        return None
+    said = head.decode("oem" if p.suffix == ".cmd" and system.WINDOWS else "utf-8", "surrogateescape").partition(MARK)[2]
+    return Path(said.splitlines()[0]) if said.strip() else None
+
+
+def ours(p: str | Path) -> bool:
+    """Is what `p` leads to a program of weave's? The user's own link to one is, though weave never changes such a link."""
+    return leads(Path(os.path.realpath(p))) is not None
+
+
+def others(name: str) -> list[Path]:
+    """Every program on PATH that goes by `name` and isn't weave's."""
+    ends = [*os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";"), ".ps1", ""] if system.WINDOWS else [""]
+    found = (Path(d) / f"{name}{e}" for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d) for e in ends)
+    # os.path.isfile, because before Python 3.14 Path.is_file raises on a folder that may not be entered
+    return [p for p in found if os.path.isfile(p) and os.access(p, os.X_OK) and not ours(p)]
+
+
+def programs_into_copy() -> list[Path]:
+    """Weave's own programs that start the copy, or nothing any more. One that starts a clone stays, as a link to it does."""
+    return [p for name in PROGRAMS for p in program_files(name) if (to := leads(p)) and (system.inside(to, app()) or not to.exists())]
+
+
+def place_programs(top: Path, again: bool = False) -> list[str]:
+    """`again`: an update, which takes over no program that starts a clone by now."""
+    to, said, made, failed, why = top / "skills" / "weave" / "scripts" / "loom.py", [], [], [], ""
+    for name in PROGRAMS:
+        try:
+            files = program_files(name)
+            theirs = [p for p in files if os.path.lexists(p) and leads(p) is None]
+            elsewhere = [p for p in others(name) if p not in theirs]
+            if name == "weave" and (theirs or elsewhere):
+                for p in files:
+                    if leads(p):
+                        p.unlink()
+                said.append(f"Another program called weave is at {[*elsewhere, *theirs][0]}. It stays as it is, and weave sets up only `loom`")
+                continue
+            if theirs:
+                said.append(f"{theirs[0]} stays: weave didn't make it, so there is no `{name}` command")
+                continue
+            if again and (clone := next((t for p in files if (t := leads(p)) and t.exists() and not system.inside(t, app())), None)):
+                said.append(f"skipped {files[0]}: it starts {clone}")
+                continue
+            for p in files:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(program_bytes(p, to))
+                p.chmod(0o755)
+            made.append(name)
+            if elsewhere:
+                said.append(f"Another program called {name} is at {elsewhere[0]}. The folder that comes first on PATH wins")
+        except OSError as exc:      # the copy is in place by now, so this is no reason to report a failed install
+            failed.append(name)
+            why = exc.strerror or str(exc)
+    if failed:
+        said.append(f"weave is in place, but the command{'s' if failed[1:] else ''} {' and '.join(failed)} couldn't be made in {bin_dir()}: {why}")
+    if made:
+        said.insert(0, f"{bin_dir()}: the command{'s' if made[1:] else ''} {' and '.join(made)}")
+    return said
+
+
+# ---------------------------------------------------------------- PATH
+
+def same_folder(a: str, b: Path) -> bool:
+    try:
+        return os.path.normcase(os.path.realpath(os.path.expandvars(a))) == os.path.normcase(os.path.realpath(b))
+    except OSError:         # Windows lets nobody through some links on PATH: such a folder is not this one
+        return False
+
+
+def on_path(path: str) -> bool:
+    return any(os.path.isabs(os.path.expandvars(d)) and same_folder(d, bin_dir()) for d in path.split(os.pathsep))
+
+
+def path_line() -> tuple[Path | None, str]:
+    """The file that the user's shell reads and the line to add to it. Windows keeps PATH in no file: there it is None and the
+    line is for PowerShell."""
+    if system.WINDOWS:
+        return None, "[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + \";$HOME\\.local\\bin\", 'User')"
+    home, shell = Path.home(), Path(os.environ.get("SHELL", "")).name
+    line = 'export PATH="$HOME/.local/bin:$PATH"'
+    if shell == "zsh":
+        return Path(os.environ.get("ZDOTDIR") or home) / ".zshrc", line
+    if shell == "fish":
+        return Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "fish" / "config.fish", 'fish_add_path "$HOME/.local/bin"'
+    if shell == "bash" and system.NAME == "linux":
+        return home / ".bashrc", line
+    if shell == "bash":        # a new .bash_profile would stop bash from reading the .profile that is there
+        return next((home / f for f in (".bash_profile", ".bash_login", ".profile") if (home / f).exists()), home / ".bash_profile"), line
+    return home / ".profile", line
+
+
+def users_path(add: Path | None = None) -> str:
+    """Windows only: the user's own PATH, with `add` put at its end."""
+    import ctypes
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_READ | (winreg.KEY_SET_VALUE if add else 0)) as k:
+        try:
+            old, kind = winreg.QueryValueEx(k, "Path")
+        except FileNotFoundError:
+            old, kind = "", winreg.REG_EXPAND_SZ
+        if add:
+            winreg.SetValueEx(k, "Path", 0, kind, ";".join([*filter(None, old.split(";")), str(add)]))
+            ctypes.windll.user32.SendMessageTimeoutW(0xFFFF, 0x1A, 0, "Environment", 2, 5000, None)     # tell what runs already
+    return old
+
+
+def offer_path() -> None:
+    """When the programs' folder isn't on PATH: the line to add, and where. It is added only on a person's yes at a terminal."""
+    if on_path(os.environ.get("PATH", "")):
+        return
+    file, line = path_line()
+    if system.WINDOWS:
+        there = on_path(users_path())
+    else:
+        there = file.is_file() and line in T.read(file, errors="replace").splitlines()
+    where = file or "your user's PATH"
+    if there:
+        return print(f"\n{bin_dir()} is in {where} already: open a new terminal, and `weave` and `loom` are found")
+    how = f"add this line to {file}" if file else "run this line in PowerShell, which adds it to your user's PATH"
+    print(f"\n{bin_dir()} isn't on your PATH, so a terminal doesn't find the commands there yet. To fix that, {how}:\n  {line}")
+    import creel
+    import names
+    if not creel.is_person() or not names.clear_yes("Add it now?"):
+        return
+    if file:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        T.append(file, line)
+    else:
+        users_path(bin_dir())
+    print(f"Added to {where}. Open a new terminal to use it")
+
+
 # ---------------------------------------------------------------- this computer
 
 def busy() -> str:
@@ -184,10 +353,10 @@ def busy() -> str:
 
 def refuse_if_busy(what: str) -> None:
     if root := busy():
-        raise InstallError(f"an Unattended run goes on in {root}, so weave isn't {what} now. Wait until it is done, or end it there with `loom treadle --stop`")
+        raise InstallError(f"an autorun goes on in {root}, so weave isn't {what} now. Wait until it is done, or end it there with `weave autorun stop`")
     import helper
     if what_for := helper.at_work():
-        raise InstallError(f"this computer's Helper has {what_for} for your main computer, so weave isn't {what} now. Wait until it is done, or turn it off with `loom heddle --off`")
+        raise InstallError(f"this computer's Helper has {what_for} for your main computer, so weave isn't {what} now. Wait until it is done, or turn it off with `weave computers this off`")
 
 
 def missing() -> list[str]:
@@ -260,6 +429,7 @@ def install(source: Path, only: list[str], dests: list[Path], again: bool = Fals
     swap(new)
     said = place_links(app(), links, again)
     said += [f"removed {p}" for p in take_links(links, links)]
+    said += place_programs(app(), again)
     before = f" (was {was['version']})" if was.get("version") not in (None, version(app())) else ""
     said.insert(0, f"weave {version(app())}{before} for {'Linux (WSL)' if system.is_wsl() else system.TITLE}, {size(app())}, in {app()}")
     said += [f"The skills no longer link to {c}. Delete that folder yourself if you don't work on weave there" for c in clones]
@@ -319,25 +489,38 @@ def update(file: str) -> None:
             raise InstallError("the update didn't go through; the reason is above")
 
 
+def backups_stay() -> str:
+    """What `uninstall` says about the backups this computer made, which it never touches. '' when it made none."""
+    try:
+        places = T.load_json(base() / "backup" / "places.json")
+    except T.BAD_FILE:
+        return ""
+    return f"Backups of your projects stay where they are, in {', '.join(map(str, places))}." if isinstance(places, list) and places else ""
+
+
 def uninstall(go: bool) -> None:
     """`loom uninstall`: what it would remove, or with --go remove it."""
     was = record()
     if not was:
-        raise InstallError(f"there is no installed copy of weave here: this one runs from a clone, {here()}. Delete the links in your skills folders, then the clone")
+        raise InstallError(f"there is no installed copy of weave here: this one runs from a clone, {here()}. Delete the links in your skills folders, "
+                           f"`weave` and `loom` in {bin_dir()}, then the clone")
     dests = [*was["links"], *map(str, default_dests())]
     links = sorted({str(p) for x in dests if Path(x).is_dir() for p in Path(x).iterdir() if (t := target(p)) and system.inside(t, app())})
+    programs = programs_into_copy()
     state = [base() / x for x in STATE if os.path.lexists(base() / x)]
     rest = sorted(p.name for p in base().iterdir() if p.name not in {*STATE, "app", "app.new", "app.old"})
     stays = f"{base()} stays, with work other computers sent here: {', '.join(rest)}" if rest else ""
     import blocks
     import hidden
+    import phone
     held = [d for d in hidden.projects() if d.get("put")]
+    backups = backups_stay()
     if not go:
-        print("\n".join(["this removes weave from this computer:", f"  {app()} (weave {was['version']})", *(f"  {x}" for x in links),
-                         *(f"  {p}" for p in state), *(f"  the timer {system.timer_name(w)}" for w in TIMERS if system.timer_there(w)),
+        print("\n".join(["this removes weave from this computer:", f"  {app()} (weave {was['version']})", *(f"  {x}" for x in [*links, *programs]),
+                         *(f"  {p}" + (", with the token of your Telegram bot" if p.name == "phone" else "") for p in state), *(f"  the timer {system.timer_name(w)}" for w in TIMERS if system.timer_there(w)),
                          *(f"  weave's settings in {d['root']}, so agents can read its secrets again" for d in held),
-                         "Your projects keep their .orchestrator/ folders.", *([stays] if stays else []),
-                         f"To do it, run it yourself: {loom_line('uninstall', '--go')}"]))
+                         "Your projects keep their .orchestrator/ folders.", *filter(None, [backups, stays]),
+                         f"To do it, run it yourself: {loom_line('update', '--remove', '--go')}"]))
         return
     refuse_if_busy("removed")
     for which in TIMERS:
@@ -348,7 +531,13 @@ def uninstall(go: bool) -> None:
     for d in held:
         blocks.take(d)
     os.chdir(Path.home())          # no folder that anything is in can be removed on Windows
+    kept = [x for x in [phone.leave()] if x]
     take_links(dests)
+    for p in programs:            # by now the timers are gone, so one that stays doesn't stop the rest
+        try:
+            p.unlink()
+        except OSError as exc:
+            kept.append(f"{p} couldn't be removed ({exc.strerror or exc}). Delete it yourself")
     for p in [base() / "app.new", base() / "app.old", app(), *state]:
         if p.is_dir():
             system.rmtree(p)
@@ -356,13 +545,13 @@ def uninstall(go: bool) -> None:
             p.unlink()
     if not rest:
         base().rmdir()
-    print("weave is removed from this computer. Your projects keep their .orchestrator/ folders." + (f"\n{stays}" if stays else ""))
+    print("weave is removed from this computer. Your projects keep their .orchestrator/ folders." + "".join(f"\n{x}" for x in [*kept, *filter(None, [backups, stays])]))
 
 
 def main(argv: list[str] | None = None) -> int:
     T.std()
     ap = argparse.ArgumentParser(prog="install", description="Install weave for this computer.")
-    ap.add_argument("dests", nargs="*", metavar="SKILLS-FOLDER", help="only these folders (default: every Harness's that is here)")
+    ap.add_argument("dests", nargs="*", metavar="SKILLS-FOLDER", help="only these folders (default: every agent's that is here)")
     ap.add_argument("--only", action="append", default=[], metavar="SKILL", help="only this skill, such as unravel")
     ap.add_argument("--clone", action="store_true", help="link to this checkout instead of copying it")
     ap.add_argument("--again", action="store_true", help=argparse.SUPPRESS)
@@ -373,17 +562,24 @@ def main(argv: list[str] | None = None) -> int:
             if wrong := [s for s in a.only if not (here() / "skills" / s).is_dir()]:
                 raise InstallError(f"no skill '{wrong[0]}' in {here() / 'skills'}")
             said = [f"weave {version(here())} for {system.TITLE}, linked to {here()}",
-                    *place_links(here(), {str(d): a.only or list(SKILLS) for d in dests or default_dests()})]
+                    *place_links(here(), {str(d): a.only or list(SKILLS) for d in dests or default_dests()}), *place_programs(here())]
         else:
             said = install(here(), a.only, dests, a.again)
     except (InstallError, *T.BAD_FILE) as exc:
         print(f"install: {T.explain(exc) if isinstance(exc, T.BAD_FILE) else exc}", file=sys.stderr)
         return 1
     print("\n".join(said))
+    try:
+        if any(leads(p) for name in PROGRAMS for p in program_files(name)):      # without one, PATH gains nothing
+            offer_path()
+    except T.BAD_FILE as exc:
+        print(f"install: PATH wasn't changed: {T.explain(exc)}", file=sys.stderr)
     if not a.again:
         print(f"\n{CALLS}")
         if not a.clone:
-            print(f"\nTo update:  {loom_line('update')}\nTo remove:  {loom_line('uninstall')}")
+            name = next((n for n in PROGRAMS if (at := shutil.which(n)) and ours(at)), "")
+            update_, remove = (f"{name} update", f"{name} update --remove") if name else (loom_line("update"), loom_line("update", "--remove"))
+            print(f"\nTo update:  {update_}\nTo remove:  {remove}")
     for x in missing():               # last, where it is seen
         print(f"\n{x}. weave is in place, but needs Git to work, and doesn't install it")
     return 0

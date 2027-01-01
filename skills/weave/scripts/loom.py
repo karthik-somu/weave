@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import datetime as dt
 import fnmatch
 import functools
 import hashlib
+import importlib
 import io
 import json
 import os
@@ -66,6 +68,7 @@ import unattended as U  # noqa: E402  (sibling module: the record of an Unattend
 import pulls  # noqa: E402  (sibling module: pull requests, and the merge switch, ADR-0040)
 import changes as CH  # noqa: E402  (sibling module: the Changes of a Feature, one at a time in a repo, ADR-0045)
 import motif  # noqa: E402  (sibling module: Features that last, and their pages, ADR-0045)
+import share_out  # noqa: E402  (sibling module: what runs where, before and in an autorun, v0.34)
 import treadle  # noqa: E402  (sibling module: the Queue script and its timer, ADR-0038)
 import system  # noqa: E402  (sibling module: what differs between a Mac, Windows and Linux, ADR-0041)
 import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is said about a file loom can't use)
@@ -75,6 +78,8 @@ import creel  # noqa: E402  (sibling module: the Task list, v0.32)
 import hidden  # noqa: E402  (sibling module: what agents may not read, ADR-0016)
 import errand  # noqa: E402  (sibling module: tests that need secrets, outside the agent, ADR-0016)
 import selvage  # noqa: E402  (sibling module: the switch that hides a project's secrets, ADR-0016)
+import far_tests  # noqa: E402  (sibling module: a full test run on another computer counts, v0.34)
+import names as NM  # noqa: E402  (sibling module: the plain name of every command, v0.34)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
 REFERENCE = SKILL_DIR / "reference"
@@ -104,7 +109,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.33.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.34.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json", "copy.json", "copies.json", "COPY.md", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json", "todo.lock", "merged.json"]
@@ -182,7 +187,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   spool --undo-rejoin          go back to this copy as it was before the Rejoin (the user, in a terminal)
   treadle                      the Unattended run: its Queue, rules, timer and last step (ADR-0037 to ADR-0040)
   treadle --attack [features…] one Session of another agent looks for what would make the run fail, before the user says yes
-  treadle --start now|week [features…] [--until TIME] [--only HARNESS] [--spend USD]   what a run would do, or with --yes start it: a script works the
+  treadle --start now|week [features…] [--until TIME] [--only HARNESS] [--spend USD] [--on WHAT=COMPUTER] [--in t3|orca|herdr|background] [--copy COPY]   what a run would do, or with --yes start it: a script works the
                                Queue and a timer keeps it going; week: at the latest useful start of each subscription
   treadle --add FEATURE|ID... [--next]   approved Tickets join the run that goes on, at the end or next; with --yes
   treadle --rule KEY=VALUE     the exact change to a rule, or with --yes make it
@@ -563,14 +568,14 @@ autonomy = "supervised"   # "supervised" | "autonomous" (autonomous skips plan +
 # How many tokens weave spends for detail (ADR-0021). "low": each paid pass is offered with its estimate.
 # "high": more tokens for more detail: a full Weave map, /unravel guides, the cited-links and nodes passes,
 # Proofs on Size M Tickets (the commented keys below; each key you set wins). Gates are the same in both.
-token_mode = "{mode}"  # "low" | "high" (more detail); `loom warp --token-mode high` changes it
+token_mode = "{mode}"  # "low" | "high" (more detail); `weave settings detail high` changes it
 
 [gates]
 plan_approval = true          # human approves Tickets before first dispatch
 scope_change = true           # human approves changes to a Ticket's Owns / criteria mid-flight
-human_review_high_risk = true # Risk: high needs `loom inspect --human pass` before VERIFIED
+human_review_high_risk = true # Risk: high needs `weave review accept` before VERIFIED
 breaking_review = true        # Risk: high: the Reviewer also tries to break the work; and one Session attacks the plan of an
-                              # Unattended run before you approve it. false: neither, as before v0.30
+                              # autorun before you approve it. false: neither, as before v0.30
 max_rework = 2                # rework cycles before escalating to the human
 
 [run]
@@ -580,10 +585,10 @@ session_timeout = 240 # minutes with no change to a Session's note before loom c
 command_timeout = 900 # seconds per verification or setup command
 env = "inherit"       # what commands loom runs see: "inherit" (your whole shell environment) | "minimal" (basics + env_allow)
 env_allow = []        # with "minimal": extra variable names to pass on; * matches, e.g. ["DATABASE_URL", "AWS_*"]
-tier = "auto"         # auto | native | sequential | manual (how the Home Harness dispatches)
-home = "auto"         # the Harness the Orchestrator runs in: auto (WEAVE_HARNESS, then detected) | a [harness.*] name
-prefer = []           # tie-break order between Harnesses that fit equally, e.g. ["claude-code", "codex"]
-hosts = ["t3", "orca", "herdr", "hermes"]   # Hosts weave may use when running; the one you're inside goes first (hermes: kanban, Hermes only)
+tier = "auto"         # auto | native | sequential | manual (how the home agent dispatches)
+home = "auto"         # the agent the Orchestrator runs in: auto (WEAVE_HARNESS, then detected) | a [harness.*] name
+prefer = []           # tie-break order between agents that fit equally, e.g. ["claude-code", "codex"]
+hosts = ["t3", "orca", "herdr", "hermes"]   # apps weave may use when running; the one you're inside goes first (hermes: kanban, Hermes only)
 # room = {{ XS = 12000, S = 40000, M = 100000 }}  # tokens of free room each Size needs
 
 [git]
@@ -606,7 +611,7 @@ formal = "off"    # "ask": offer formal verification for high-risk Tickets durin
 # propose = "offer" # "offer": list Proof offers with costs | "size-m": propose one on every Size M Ticket (high mode)
 
 [fibre]
-# pack = "~/weave-skill-pack"  # a Skill pack (`loom fibre --pack DIR`); when set it always wins
+# pack = "~/weave-skill-pack"  # a Skill pack (`weave get-skill --pack DIR`); when set it always wins
 offline = false                 # true: never try the network; use the pack, cache, local copies or stand-ins
 
 [dashboard]
@@ -629,9 +634,9 @@ ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top o
 # cited_links_pass = "offer" # "offer": ask with the estimate | "run": run it, printing the estimate (high mode)
 # nodes_pass = "offer"       # the same for the Terraform/Helm/Kubernetes pass, when the objective is about where things run
 
-# [queue]                    # the rules of an Unattended run (ADR-0037, ADR-0039); `loom treadle --rule` changes one after showing it
+# [queue]                    # the rules of an autorun (ADR-0037, ADR-0039); `weave autorun rule` changes one after showing it
 # builds = 3                 # build Sessions at once, all repos together
-# reserve = 0                # percent of every Allowance kept back for your own chats
+# reserve = 0                # percent of every plan limit kept back for your own chats
 # margin_hours = 3           # hours before the latest useful start that work saved for the end of the week begins
 # min_free_gb = 10           # GB of free disk space below which nothing new starts
 # pull_requests = true       # one pull request per Ticket where the repo is on GitHub
@@ -642,8 +647,8 @@ ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top o
 # [machines]
 # screenshots = 3  # the most evidence screenshots a computer-use Ticket brings back (high mode: 10)
 
-# Machines: other computers. One with weave on it works through a Helper (ADR-0043): `loom frame <name> --pair --through …`.
-# One that herdr reaches needs no weave there (ADR-0023): you add it with `hc machine add`. Then `loom frame <name>`
+# Machines: other computers. One with weave on it works through a Helper (ADR-0043): `weave computers <name> --pair --through …`.
+# One that herdr reaches needs no weave there (ADR-0023): you add it with `hc machine add`. Then `weave computers <name>`
 # writes its [machine.<name>] table; labels and computer_use are yours to set. With no [machine.*] table, none of this runs.
 # [machine.main]            # the computer running /weave-run
 # cap = 2                   # Sessions at once here
@@ -655,7 +660,7 @@ ai_patterns = []       # extra regexes marking a commit as AI-assisted, on top o
 [runtime]
 isolate = true    # each worktree gets its own Compose project (ADR-0025); false: stacks as before v0.20
 
-[hygiene]             # free checks on trackers and docs/agents/, printed by `loom pattern` (ADR-0027); they never fix
+[hygiene]             # free checks on trackers and docs/agents/, printed by `weave status` (ADR-0027); they never fix
 claim_days = 7        # a claimed ticket with no commit for this many days is stale
 statuses = []         # extra Status words that are fine in this repo
 off = []              # checks to skip: "duplicate-number", "map-gap", "unknown-status", "stale-claim", "dead-path"
@@ -670,7 +675,7 @@ area_lines = 400      # one Area's README lines
 [pipeline]
 decision = "ask"  # "ask": /weave proposes a final Pipeline Feature when the repo has no CI · "planned" · "later" · "declined"
 
-# Harness profiles (ADR-0018): one table per installed Harness. loom fills lines marked `# loom:` and keeps
+# Agent profiles (ADR-0018): one table per installed agent. loom fills lines marked `# loom:` and keeps
 # them fresh on `warp` / `rethread`; a line you write yourself (without that mark) always wins.
 {harness}"""
 
@@ -691,8 +696,8 @@ Token mode for this repo: low (default), or high to spend more tokens for more d
   high: the map is drawn at full detail (2-3x the mapping tokens) and /unravel gives a guide; the cited-links
         and nodes passes run and Proofs are proposed on Size M Tickets, each printing its estimate;
         it asks only above 5x confirm_above. Gates are the same in both modes.
-Answer: `loom warp --token-mode high`, or nothing for low. More: the welcome's Token modes section (`loom welcome modes`)."""
-MODE_NOTE = "Token mode: low. `loom warp --token-mode high` spends more tokens for more detail."
+Answer: `weave settings detail high`, or nothing for low. More: the welcome's Token modes section (`weave help --open modes`)."""
+MODE_NOTE = "Token mode: low. `weave settings detail high` spends more tokens for more detail."
 
 
 class Loom:
@@ -707,12 +712,12 @@ class Loom:
             r = run(["git", "rev-parse", "--git-common-dir"], self.cwd, check=False)
             if r.returncode != 0:
                 raise LoomError("not inside a git repository; weave needs git. In a new folder, ask the user, then "
-                                "run `git init`, make a first commit, and run `loom warp`")
+                                "run `git init`, make a first commit, and run `weave settings project`")
             common = (self.cwd / r.stdout.strip()).resolve()
             self.root = common.parent
             if not (self.root / ".orchestrator").exists() and (above := workspace.enclosing_hub(self.root)):
                 if workspace.own_records(above):   # each repo has its own record there (ADR-0035)
-                    raise LoomError(f"{self.root.name} has no record of its own yet; run `loom warp` in its Hub ({above}) first")
+                    raise LoomError(f"{self.root.name} has no record of its own yet; run `weave settings project` in the folder over its group of repos ({above}) first")
                 self.root = above   # inside an ADR-0011 hub's child repo: weave state is the hub's
         self.orch = self.root / ".orchestrator"
         self.role = os.environ.get("WEAVE_ROLE", "orchestrator")
@@ -724,6 +729,7 @@ class Loom:
         self._secrets: list[tuple[str, str]] | None = None
         self._redactor: redact.Redactor | None = None
         self._cf: dict[str, dict] = {}
+        self.checked: list[float] = []      # seconds of each command run here that is none of the full tests
         self._hc: dict | None = None            # {"lines": …}: `hc machine ls`, asked once per command or poll
         self._posts: dict[str, outpost.Outpost] = {}      # a Machine's name → its Helper, as this computer knows it (ADR-0043)
         self.waiting: dict[str, str] = {}       # Tickets the last frontier held back for a Machine, and why
@@ -895,7 +901,7 @@ class Loom:
         if self.token_mode == "low" and all(self.c(s, k, None) is None for s, k in MODE_DEFAULTS):
             unset = self.warped and "token_mode" not in self.cfg
             return ("Token mode: low" + (" (not set yet)" if unset else "")
-                    + " · `loom warp --token-mode high` spends more tokens for more detail")
+                    + " · `weave settings detail high` spends more tokens for more detail")
         return (f"Token mode: {self.token_mode}{' (more detail)' if self.token_mode == 'high' else ''} · /unravel with no level: {self.effective('unravel', 'default_level')}"
                 f" · map detail: {self.detail()}"
                 f" · cited-links pass: {self.effective('lenses', 'cited_links_pass')}"
@@ -936,8 +942,8 @@ class Loom:
         here = H.detected()
         if not here or here == self.harness or os.environ.get("WEAVE_HARNESS"):
             return ""
-        return (f"note: config.toml pins the Home Harness to {self.harness}, but this Session runs in {here}; "
-                'set `home = "auto"` under [run] to follow whichever Harness you open')
+        return (f"note: config.toml pins the home agent to {self.harness}, but this Session runs in {here}; "
+                'set `home = "auto"` under [run] to follow whichever agent you open')
 
     @property
     def routable(self) -> bool:
@@ -1092,8 +1098,8 @@ class Loom:
         """Why a Ticket that needs computer use can't run on this computer (ADR-0041); with Machines, `place` says it."""
         if MA.SCREEN not in (t.get("needs") or []) or self.machines:
             return ""
-        return "" if system.NAME == "mac" else (f"it needs computer use, which no Harness that weave can start has on {system.TITLE}. "
-                                                "Do it by hand, or add a Mac as a Machine (`loom frame <name>`)")
+        return "" if system.NAME == "mac" else (f"it needs computer use, which no agent that weave can start has on {system.TITLE}. "
+                                                "Do it by hand, or add a Mac as a Machine (`weave computers <name>`)")
 
     def screen_lock(self, m: MA.Machine) -> Path:
         return self.top.orch / "claims" / f"machine-{m.name}.lock"
@@ -1105,9 +1111,10 @@ class Loom:
         return ""
 
     def place(self, t: "Ticket", role: str, avoid: tuple[str, str] = ("", ""), extra: dict[str, int] | None = None,
-              screens: set[str] = frozenset(), planning: bool = False) -> MA.Place:
+              screens: set[str] = frozenset(), planning: bool = False, autorun: bool = False) -> MA.Place:
         """Where one Session of `t` runs: a pin, then [placement], then the defaults. `extra` and `screens`: what this
-        frontier has already given out. `planning`: ignore what is busy or offline right now."""
+        frontier has already given out. `planning`: ignore what is busy or offline right now. `autorun`: as an
+        Unattended run would, which has no `hc` machine."""
         load: dict[str, int] = dict(extra or {})
         if not planning:
             for x in self.working(skip=(t.id, role)):
@@ -1136,7 +1143,11 @@ class Loom:
         last = s.get("machine", "")   # resume where its files are: a worker it ran on, or here if work is uncommitted here
         if last == MA.MAIN and (planning or t.state not in {"PAUSED", "REWORK"} or not unsaved(self, t)):
             last = ""
-        return MA.place(self.machines, rules, role, t.needs, t.get("machine").strip("` "), free,
+        pin = share_out.pinned(self, t, role) or t.get("machine").strip("` ")
+        ms = self.machines
+        if autorun:
+            ms = {n: m for n, m in ms.items() if m.main or m.helper}
+        return MA.place(ms, rules, role, t.needs, pin, free,
                         lambda m, screen: self.choose(t, role, avoid, m, screen), lambda m: load.get(m.name, 0),
                         avoid[0] if role == "reviewer" else "", last)
 
@@ -1147,7 +1158,7 @@ class Loom:
 
     def require_warped(self) -> None:
         if not (self.orch / "config.toml").exists():
-            raise LoomError("no .orchestrator/ here; run `loom warp` first")
+            raise LoomError("no .orchestrator/ here; run `weave settings project` first")
 
     @property
     def map_path(self) -> Path:
@@ -1165,7 +1176,7 @@ class Loom:
 
     def require_orch(self) -> None:
         if not self.warped and not self.map_path.exists():
-            raise LoomError("no .orchestrator/ here; run `loom warp` (or start a Weave map with `loom draft --new`)")
+            raise LoomError("no .orchestrator/ here; run `weave settings project` (or start a Weave map with `weave map draw --new`)")
 
     def ensure_gitignore(self) -> None:
         gi = self.orch / ".gitignore"
@@ -1493,7 +1504,7 @@ class Loom:
 
     def how_yes(self, feature: str) -> str:
         return (f"Show it to the user; they approve it with the Coordinator, or in a terminal of their own: "
-                + system.there(self.root, system.loom(self.script, "thread", feature, "--approve")))
+                + system.there(self.root, system.loom(self.script, "review", "plan", feature, "--approve")))
 
     def refuse_without_yes(self, t: Ticket) -> None:
         if (changed := self.waits_for_yes({t.id: t}).get(t.id)) is not None:
@@ -1564,10 +1575,23 @@ class Loom:
             return
         if to not in TRANSITIONS.get(frm, set()):
             raise LoomError(f"{t.id}: {frm} → {to} is not a legal transition")
+        if frm == "IN_PROGRESS":
+            self.note_build(t, to)
         t.set_field("State", to)
         self.event("transition", t.id, frm=frm, to=to, reason=reason, **data)
         if to == "VERIFIED" and (U.covers(self, t) or t.get("provisional")):
             U.settle(self, sys.modules[__name__], t)
+
+    def note_build(self, t: Ticket, to: str) -> None:
+        """How long its build took, for `learn.py`. One that was stopped, or went on with an earlier one, says nothing of the time."""
+        with contextlib.suppress(Exception):        # a time that can't be told stops nothing
+            c = self.claim(t.id) or {}
+            if c.get("role") != "implementer":
+                return
+            began = next(e for e in reversed(self.events()[0]) if e.get("ev") == "transition" and e.get("ticket") == t.id
+                         and (e.get("data") or {}).get("to") == "IN_PROGRESS")
+            limits.took("build", (now() - parse_iso(began["ts"])).total_seconds(),
+                        to == "AWAITING_VERIFICATION" and began["data"].get("frm") == "READY", c.get("machine") or "")
 
     # -- claims
     def claim_path(self, tid: str) -> Path:
@@ -1627,13 +1651,13 @@ class Loom:
             self.setup_worktree(path, repo)  # an earlier attempt may have been cut off before it finished
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        cwd = repo.path
+        cwd, began = repo.path, time.monotonic()
         if self.branch_exists(branch, repo):
             git(cwd, "worktree", "add", str(path), branch)
         else:
             git(cwd, "worktree", "add", "-b", branch, str(path), start or "HEAD")
         try:
-            self.setup_worktree(path, repo)
+            self.setup_worktree(path, repo, began)
         except BaseException:  # never leave a half-set-up worktree behind; its branch keeps any commits
             self.drop_worktree(path, repo)
             raise
@@ -1655,21 +1679,31 @@ class Loom:
         system.rmtree(path, ignore_errors=True)
         git(repo.path, "worktree", "prune", check=False)
 
-    def setup_worktree(self, wt: Path, repo: Repo) -> None:
-        """Copy what .worktreeinclude lists and run t3.json's worktree scripts, unless that is done (ADR-0016)."""
+    def setup_worktree(self, wt: Path, repo: Repo, began: float | None = None) -> None:
+        """Make a worktree ready, and note how long that took; with `began`, from when it was first made."""
+        since, did, ok = began or time.monotonic(), True, False
+        try:
+            did, ok = self._set_up(wt, repo) or began is not None, True
+        finally:
+            if did:
+                limits.took("setup", time.monotonic() - since, ok)
+
+    def _set_up(self, wt: Path, repo: Repo) -> bool:
+        """Copy what .worktreeinclude lists and run t3.json's worktree scripts, unless that is done (ADR-0016). Whether it did."""
         if not self.rset(repo, "worktree", "setup", True):
-            return
+            return False
         say = lambda msg: print(self.clean(msg), file=sys.stderr)  # noqa: E731
         base = self.base_of(repo)
         try:
             plan = wtsetup.load(repo.path, base, say)
             if not plan or wtsetup.is_ready(wt):
-                return
+                return False
             files = wtsetup.included(repo.path, plan)
             if d := hidden.on(repo.path):        # only the private copy that tests run in gets those
                 files = [f for f in files if f not in errand.hidden_in(d, errand.repo_of(d, repo.path))]
             self.warn_secret_files(repo, wtsetup.secret_names(files))
             wtsetup.apply(plan, files, repo.path, base, wt, lambda cmd: self.sh(cmd, wt, repo, setup=True)[:2], say)
+            return True
         except (wtsetup.SetupError, hidden.HiddenError) as exc:
             raise LoomError(self.clean(
                 f"worktree setup failed in {wt}: {exc}\nFix it and run the same loom command again "
@@ -1767,7 +1801,7 @@ class Loom:
             self.event("volumes-left", record, project=name, volumes=vols)
         out = [f"stopped Compose project {name}" + (f" (not cleanly: {why})" if why else "")]
         if vols:
-            out.append(f"kept its volumes {', '.join(vols)}; `loom bind --remove-volumes {name}` removes them once you say yes")
+            out.append(f"kept its volumes {', '.join(vols)}; `weave merge --remove-volumes {name}` removes them once you say yes")
         return out
 
     def volumes_left(self) -> list[dict]:
@@ -1822,10 +1856,20 @@ class Loom:
         if p:
             raise LoomError(f"{pause_line(p)} `/weave-run` resumes.")
         if self.hub and (p := self.hub.paused()):
-            raise LoomError(f"The whole Hub is paused. {pause_line(p)} `/weave-run` in the Hub ({self.hub.root}) resumes.")
+            raise LoomError(f"The whole group of repos is paused. {pause_line(p)} `/weave-run` in the folder over the group ({self.hub.root}) resumes.")
 
     def sh(self, cmd: str, cwd: Path, repo: Repo | None = None, setup: bool = False) -> tuple[int, str, list[str]]:
         """Run one of the project's commands: exit code (-1: timed out), redacted output, what was redacted."""
+        began = time.monotonic()
+        got = self._sh(cmd, cwd, repo, setup)
+        took = time.monotonic() - began
+        if not setup and cmd in (suite := self.suite_of(repo)):
+            limits.ran(cmd, took, got[0] == 0, len(set(suite)))
+        elif not setup:
+            self.checked.append(took)
+        return got
+
+    def _sh(self, cmd: str, cwd: Path, repo: Repo | None, setup: bool) -> tuple[int, str, list[str]]:
         timeout = self.c("run", "command_timeout", 900)
         env = self.cmd_env(repo, cwd)
         if d := hidden.on(cwd):          # agents may not read its secrets, so neither may what they start (ADR-0016)
@@ -1881,7 +1925,7 @@ class Loom:
         r = self.repo_named(t.repo) if t.repo else None
         if not r:
             raise LoomError(f"{t.id}: **Repo:** must name one of {', '.join(x.name for x in self.repos())}"
-                            f" (it says '{t.repo}'); fix it and run `loom thread {t.feature}`")
+                            f" (it says '{t.repo}'); fix it and run `weave review plan {t.feature}`")
         return r
 
     def repo_for_path(self, path: str) -> Repo:
@@ -1988,10 +2032,10 @@ class Loom:
         if journey and not self.journey_repo(f["slug"], fts):
             return f"human: name the repo the journey runs in → **Journey repo:** in {f['slug']}'s {CH.spec(self, f['slug']).name}"
         if journey and not rec.get("journey_start"):
-            return f"verify: Feature journey → loom inspect --feature {f['slug']} --brief (dispatch the Prover)"
+            return f"verify: Feature journey → weave check --feature {f['slug']} --brief (dispatch the Prover)"
         head = self.feature_head(f["slug"], self.feature_proof_repos(f["slug"], fts))
         if rec.get("commit") != head:
-            return f"verify: re-run every Proof on {f['branch']} (free) → loom inspect --feature {f['slug']}"
+            return f"verify: re-run every Proof on {f['branch']} (free) → weave check --feature {f['slug']}"
         if not rec.get("pass"):
             return (f"human: Proofs fail on {f['branch']}; see "
                     f"{self.feature_record_path(f['slug']).relative_to(self.root).as_posix()}")
@@ -2023,7 +2067,7 @@ class Loom:
 
     def rec_dir(self, kind: str, feature: str, num: str | None = None) -> Path:
         """A Feature's records live in its own folder (ADR-0014): features/<slug>/<kind>/<NN>.
-        A repo still on the old layout (.orchestrator/<kind>/<slug>/) keeps using it until `loom rethread` moves it."""
+        A repo still on the old layout (.orchestrator/<kind>/<slug>/) keeps using it until `weave recover` moves it."""
         new, old = self.orch / "features" / feature / kind, self.orch / kind / feature
         d = old if old.is_dir() and not new.is_dir() else new
         return d / num if num else d
@@ -2111,7 +2155,7 @@ class Loom:
                 "risk": t.risk, "tier": t.tier, "attempts": t.attempts, "types": t.types,
                 "sign_off": self.sign_off(t),
                 "verify": t.verify, "criteria": t.criteria,
-                "test_contract": t.has_test_contract, "snag": t.get("snag"),
+                "test_contract": t.has_test_contract, "snag": t.get("snag"), **({"said": U.said(t.get("snag"))} if t.get("snag") else {}),
                 "tests_by": t.get("tests by"),
                 "claim": c, "claim_live": self.claim_live(c),
                 "last_checkpoint": cps[-1].relative_to(self.root).as_posix() if cps else None,
@@ -2306,7 +2350,7 @@ class Loom:
             mine = lambda k: loan["record"] == self.name and k == loan["change"]  # noqa: E731
             tix, feats = {i: t for i, t in tix.items() if mine(CH.of(t))}, [f for f in CH.each(feats) if mine(f["slug"])]
             if feats and all(f["done"] for f in feats):
-                return [f"finished: '{loan['mark']}' waits for the Live copy, which brings it back with `loom lend --back`"]
+                return [f"finished: '{loan['mark']}' waits for the Live copy, which brings it back with `weave copies lend --back`"]
             if not tix:
                 return [f"plan '{loan['mark']}', which was lent to this copy: /weave"]
         elif c:
@@ -2315,11 +2359,11 @@ class Loom:
         merged = CH.Log(self, tix).merged if any(f["done"] for f in CH.each(feats)) else {}
         for f in CH.each(feats):
             if not f["approved"] and self.gate("plan_approval") and f["tickets"]:
-                nxt.append(f"human: approve plan for '{f['slug']}' → loom thread {f['slug']} --approve")
+                nxt.append(f"human: approve plan for '{f['slug']}' → weave review plan {f['slug']} --approve")
             if f.get("added"):
-                nxt.append(f"human: approve {', '.join(f['added'])}, added or changed after the approval of '{f['slug']}' → loom thread {f['slug']} --approve")
+                nxt.append(f"human: approve {', '.join(f['added'])}, added or changed after the approval of '{f['slug']}' → weave review plan {f['slug']} --approve")
             if f.get("provisional"):
-                nxt.append(f"human: review {', '.join(f['provisional'])}, merged into {f['branch']} as Provisional → STATUS.md lists what each needs")
+                nxt.append(f"human: review {', '.join(f['provisional'])}, merged into {f['branch']} as waiting for your review → STATUS.md lists what each needs")
             if f["done"] and f.get("proof_step"):
                 nxt.append(f["proof_step"])
             elif f["slug"] in merged:
@@ -2333,40 +2377,40 @@ class Loom:
         nxt += [f"human: {q}" for q in CH.questions(self, tix)]
         for t in tix.values():
             if t.get("note") and t["note"]["final"]:
-                nxt.append(f"collect: {t['id']}'s {t['note']['role']} has finished its note → loom collect {t['id']}")
+                nxt.append(f"collect: {t['id']}'s {t['note']['role']} has finished its note → weave collect {t['id']}")
             elif t["state"] == "IN_PROGRESS" and t["claim_live"]:
                 nxt.append(f"wait: {t['id']} in progress ({t['claim']['agent']}"
                            + (f", {t['note']['status']}" if t.get("note") else f", started {ago(t['claim']['started'])}") + ")")
             elif t["state"] == "IN_PROGRESS" and not t["claim_live"]:
-                nxt.append(f"recover: {t['id']} has no live Claim → loom rethread")
+                nxt.append(f"recover: {t['id']} has no live Claim → weave recover")
             elif t["state"] == "AWAITING_VERIFICATION":
-                nxt.append(f"verify: loom inspect {t['id']}")
+                nxt.append(f"verify: weave check {t['id']}")
             elif t["state"] == "VERIFIED":
-                nxt.append(f"integrate: loom bind {t['id']}")
+                nxt.append(f"integrate: weave merge {t['id']}")
             elif t["state"] == "BLOCKED":
-                nxt.append(f"human: {t['id']} blocked: {t['snag'] or 'see events'}")
+                nxt.append(f"human: {t['id']} blocked: {t.get('said') or 'see events'}")
         if ids := [x["id"] for x in B.suggestions(self)]:
-            nxt.append(f"human: suggested Tickets {', '.join(ids)}, faults found while reviewing → loom thread --suggested")
+            nxt.append(f"human: suggested Tickets {', '.join(ids)}, faults found while reviewing → weave review found")
         for tid in self.frontier(tix):
-            nxt.append(f"dispatch: loom shuttle {tid}")
+            nxt.append(f"dispatch: weave dispatch {tid}")
         nxt += [f"waiting{' for a Machine' if self.machines else ''}: {tid}: {why}" for tid, why in self.waiting.items()]
         if mp and mp["drift"]["stale"]:
-            nxt.append(f"weave map: stale ({mp['drift']['reason']}) → loom mend (free)")
+            nxt.append(f"weave map: stale ({mp['drift']['reason']}) → weave refresh (free)")
         elif not mp and self.warped:
             nxt.append(f"weave map: none yet → draw it per {MAPPER}")
         if prog and prog["drift"]["stale"]:
-            nxt.append(f"progress: stale ({prog['drift']['reason']}) → loom mend (free)")
+            nxt.append(f"progress: stale ({prog['drift']['reason']}) → weave refresh (free)")
         if mp and self.map_path.exists():
             with contextlib.suppress(LoomError, OSError, ValueError):
                 todo = cited_pending(self)
                 if todo["components"]:
                     nxt.append(f"cited links: {len(todo['components'])} Components could get links code can't see, "
-                               f"about {todo['tokens'] // 1000}k tokens → loom draft --cited ({self.pass_how('cited_links_pass', todo['tokens'])})")
+                               f"about {todo['tokens'] // 1000}k tokens → weave map draw --cited ({self.pass_how('cited_links_pass', todo['tokens'])})")
             with contextlib.suppress(LoomError, OSError, ValueError):
                 todo = deploy_pending(self, draft.parse(T.read(self.map_path)))
                 if todo["files"]:
                     nxt.append(f"nodes: {len(todo['files'])} Terraform, Helm or Kubernetes files could add Nodes, "
-                               f"about {todo['tokens'] // 1000}k tokens → loom draft --nodes ({self.pass_how('nodes_pass', todo['tokens'])})")
+                               f"about {todo['tokens'] // 1000}k tokens → weave map draw --nodes ({self.pass_how('nodes_pass', todo['tokens'])})")
         return nxt
 
 
@@ -2467,7 +2511,7 @@ def links_md(c: dict, data: dict, m: dict, owned: list[str]) -> str:
     tests = sorted({t for f in owned for t in data["tests"].get(f, [])})
     imp = data["impact"].get(name)
     line = lambda label, xs: f"- **{label}:** " + (", ".join(xs) if xs else "none found")  # noqa: E731
-    out = ["<!-- generated by loom from code (`loom draft`, `loom mend`); edit the other sections, not this -->", "",
+    out = ["<!-- generated by loom from code (`weave map draw`, `weave refresh`); edit the other sections, not this -->", "",
            line("Paths", [f"`{p}`" for p in c["paths"]]),
            line("Uses", uses + [f"{x} (Weave map)" for x in mapped_out if x.split(" (")[0] not in {u.split(" (")[0] for u in uses}]),
            line("Used by", used + [f"{x} (Weave map)" for x in mapped_in if x.split(" (")[0] not in {u.split(" (")[0] for u in used}]),
@@ -2480,7 +2524,7 @@ def links_md(c: dict, data: dict, m: dict, owned: list[str]) -> str:
         if defines:
             out.append(line("Defines", defines[:12] + ([f"+{len(defines) - 12} more"] if len(defines) > 12 else [])))
     if imp:
-        out.append(f"- **If it changes:** {lenses.summary(imp)} (`loom unravel impact \"{name}\"` names them)")
+        out.append(f"- **If it changes:** {lenses.summary(imp)} (`weave unravel impact \"{name}\"` names them)")
     return "\n".join(out)
 
 
@@ -2631,11 +2675,11 @@ def workspace_note(loom: Loom) -> str:
         return ""
     kids = ", ".join(f"`{r.name}` → `{r.prefix}`" for r in loom.repos()[1:])
     if loom.split:
-        return (f"\nThis folder is a weave Hub over child repos ({kids}). Each is its own git repo with its own Tickets and Weave map "
-                "in its own `.orchestrator/`: plan and run a repo's work in that repo's folder. The Hub holds only its own Tickets, "
-                "and its Hub tasks (`loom braid`), which say what each repo does of a larger piece of work.")
-    return (f"\nThis folder is a weave hub over child repos ({kids}), each its own git repo with no weave files. "
-            "Weave paths are hub-relative (`<child folder>/<path>`); a Ticket's `**Repo:**` names the one repo it changes.")
+        return (f"\nThis folder is a weave group of repos over child repos ({kids}). Each is its own git repo with its own Tickets and Weave map "
+                "in its own `.orchestrator/`: plan and run a repo's work in that repo's folder. This folder holds only its own Tickets, "
+                "and its tasks across repos (`weave across-repos`), which say what each repo does of a larger piece of work.")
+    return (f"\nThis folder is a weave group of repos over child repos ({kids}), each its own git repo with no weave files. "
+            "Weave paths are relative to this folder (`<child folder>/<path>`); a Ticket's `**Repo:**` names the one repo it changes.")
 
 
 AGENT_SKILLS_BLOCK = """## Agent skills
@@ -2699,7 +2743,7 @@ def record_answers(loom: Loom, given: list[str] | None) -> dict[str, str]:
     for x in given or []:
         name, _, how = x.partition("=")
         if name not in names or how not in RECORD_ANSWERS:
-            raise LoomError(f"--records takes NAME=commit or NAME=private, with a repo of this Hub ({', '.join(sorted(names))}), not '{x}'")
+            raise LoomError(f"--records takes NAME=commit or NAME=private, with a repo of this group of repos ({', '.join(sorted(names))}), not '{x}'")
         out[name] = how
     return out
 
@@ -2741,7 +2785,7 @@ def child_records(loom: Loom, given: list[str] | None) -> list[str]:
                 hubs.keep_out_of_git(r)
             continue
         if not how and (why := hubs.exposure(r)):
-            out.append(record_question(loom, r, why, "loom warp"))
+            out.append(record_question(loom, r, why, "weave settings project"))
             continue
         if how:
             save_answer(loom, r.name, how)
@@ -2782,7 +2826,7 @@ def set_workspace_repos(loom: Loom, pairs: list[str]) -> None:
     for pair in pairs:
         name, sep, folder = pair.partition("=")
         if not sep or not name.strip() or not folder.strip():
-            raise LoomError(f"--repo takes NAME=FOLDER (a child repo's folder inside this hub), not '{pair}'")
+            raise LoomError(f"--repo takes NAME=FOLDER (a child repo's folder inside this group of repos), not '{pair}'")
         have[name.strip()] = folder.strip().rstrip("/")
     workspace._children(loom.root, {"repos": have})  # refuse a bad child before anything is written
     line ="repos = { " + ", ".join(f"{json.dumps(k)} = {json.dumps(v)}" for k, v in have.items()) + " }"
@@ -2791,7 +2835,7 @@ def set_workspace_repos(loom: Loom, pairs: list[str]) -> None:
         text = re.sub(r"^repos\s*=.*$", lambda _: line, text, count=1, flags=re.M) if re.search(r"^repos\s*=", text, re.M) else \
             re.sub(r"^\[workspace\]\s*$", "[workspace]\n" + line, text, count=1, flags=re.M)
     else:
-        text = text.rstrip() + "\n\n# this repo is a Hub over child repos (name = folder inside it)\n[workspace]\n" + line + "\n"
+        text = text.rstrip() + "\n\n# this folder is a group of repos over child repos (name = folder inside it)\n[workspace]\n" + line + "\n"
     if own and not loom.split:
         text = re.sub(r"^\[workspace\][ \t]*$", '[workspace]\nrecords = "own"   # each repo keeps its own Tickets in its own .orchestrator/ (ADR-0035)',
                       text, count=1, flags=re.M)
@@ -2809,7 +2853,7 @@ def warp_workspace(loom: Loom, given: list[str] | None = None) -> list[str]:
             raise LoomError(f"repo '{r.name}' ({r.path}) has no commits yet; make an initial commit there first")
         if not re.search(rf"^\[workspace\.{re.escape(r.name)}\]", T.read(cfg), re.M):
             base = git(r.path, "rev-parse", "--abbrev-ref", "HEAD")
-            workspace.put(cfg, T.read(cfg).rstrip() + f"\n\n# {r.name}'s own settings; everything else comes from the hub\n[workspace.{r.name}]\n"
+            workspace.put(cfg, T.read(cfg).rstrip() + f"\n\n# {r.name}'s own settings; everything else comes from the group of repos\n[workspace.{r.name}]\n"
                            f"base = {json.dumps(base)}   # its feature branches start here and its PRs target it\n"
                            f"suite = {json.dumps(detect_suite(r.path))}\n"
                            f"# worktree_dir = \"../{r.path.name}.weave\"  # relative to {r.prefix}\n"
@@ -2828,7 +2872,7 @@ def warp_workspace(loom: Loom, given: list[str] | None = None) -> list[str]:
                 add.append(f"/{rel.as_posix()}/")
     if add:
         T.write(gi, "\n".join(lines + ["# weave worktrees of child repos (ADR-0011)"] + add) + "\n")
-        notes.append(f"gitignored {', '.join(add)} in the hub")
+        notes.append(f"gitignored {', '.join(add)} in the folder over the group")
     return notes
 
 
@@ -2876,9 +2920,9 @@ def cmd_warp(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     if run(["git", "rev-parse", "--verify", "HEAD"], loom.root, False).returncode != 0:
         raise LoomError("the repo has no commits yet; make an initial commit first (an empty one will do: "
-                        "`git commit --allow-empty -m \"Initial commit\"`), then `loom warp`")
+                        "`git commit --allow-empty -m \"Initial commit\"`), then `weave settings project`")
     if loom.hub and (a.repo or a.records or a.decisions):
-        raise LoomError(f"this repo is part of a Hub; run that in the Hub ({loom.hub.root})")
+        raise LoomError(f"this repo is part of a group of repos; run that in the folder over it ({loom.hub.root})")
     created, mode_notes, ask = [], [], False
     with loom.lock():
         for d in ("features", "claims"):
@@ -2917,11 +2961,11 @@ def cmd_warp(loom: Loom, a) -> None:
             outside = [(loom.root / x).resolve() for x in outside if loom.root.resolve() not in (loom.root / x).resolve().parents]
             if outside and all((x / ".git").exists() for x in outside):   # ADR-0026: recommend, don't only refuse
                 plan = workspace.move_plan(outside, loom.root)
-                raise LoomError("a child repo must be a folder inside the hub (ADR-0011). Recommended, as a plan "
+                raise LoomError("a child repo must be a folder inside the group's folder (ADR-0011). Recommended, as a plan "
                                 "the user runs or approves:\n" + "\n".join(workspace.plan_text(plan)))
             set_workspace_repos(loom, a.repo)
         if a.records and not loom.split:
-            raise LoomError("--records is for a Hub whose repos each keep their own record (ADR-0035)")
+            raise LoomError("--records is for a group of repos whose repos each keep their own record (ADR-0035)")
         ws_notes = warp_workspace(loom, a.records) if loom.ws else []
         for name in a.decisions or []:
             ws_notes += decisions_repo(loom, name)
@@ -2933,14 +2977,14 @@ def cmd_warp(loom: Loom, a) -> None:
     with contextlib.suppress(G.GuardError):
         if "claude-code" in loom.profiles and loom.profiles["claude-code"].installed and G.lock_state() != "on":
             print("offer once: weave's lock keeps Claude Code to the subscription and out of full access, in every app here. Show the user what "
-                  "`loom guard --on` prints; nothing changes without their yes")
-    print(f"warped {loom.root}" + (" (a Hub; each repo keeps its own record)" if loom.split else
-                                    " (a workspace hub; child repos get no weave files)" if loom.ws else ""))
+                  "`weave settings spending on` prints; nothing changes without their yes")
+    print(f"warped {loom.root}" + (" (a group of repos; each repo keeps its own record)" if loom.split else
+                                    " (a group of repos; child repos get no weave files)" if loom.ws else ""))
     for r in loom.repos()[1:] if loom.ws else []:
         print(f"  repo    {r.name} → {r.prefix}  base {loom.base_of(r)} · suite {loom.suite_of(r) or '(none detected)'}")
     for n in ws_notes:
         print(f"  {n}")
-    print(f"  harness {loom.harness} (home) · dispatch tier {loom.tier}")
+    print(f"  agent   {loom.harness} (home) · dispatch tier {loom.tier}")
     for line in harness_summary(loom):
         print(f"  {line}")
     print(f"  suite   {loom.c('verify', 'suite', []) or '(none detected: set [verify].suite in .orchestrator/config.toml)'}")
@@ -2995,7 +3039,7 @@ def cmd_thread(loom: Loom, a) -> None:
         mark_areas(loom, tix)
         ms = loom.machines
         if not ms and (asks := [t.id for t in tix.values() if t.needs or t.get("machine")]):
-            warnings.append(f"{', '.join(asks)}: **Needs:** and **Machine:** do nothing until a Machine is set up (`loom frame <name>`)")
+            warnings.append(f"{', '.join(asks)}: **Needs:** and **Machine:** do nothing until a Machine is set up (`weave computers <name>`)")
         warnings += [f"{t.id}: {why}" for t in tix.values() if (why := loom.no_screen({"needs": t.needs}))]
         for t in tix.values():
             if not t.get("state"):
@@ -3055,8 +3099,8 @@ def cmd_thread(loom: Loom, a) -> None:
                     warnings.append(f"{t.id} {pl.text()}")
                 elif not ch.profile:
                     pin = t.get("harness").strip("` ")
-                    p((f"Harness {pin} can't take it: " if pin else "fits no Harness: ")
-                      + "; ".join(ch.why) + ". Split it, or pin a Harness that fits with **Harness:**")
+                    p((f"agent {pin} can't take it: " if pin else "fits no agent: ")
+                      + "; ".join(ch.why) + ". Split it, or pin an agent that fits with **Harness:**")
                 else:
                     routes[t.id] = ch
         # cycle check
@@ -3094,7 +3138,7 @@ def cmd_thread(loom: Loom, a) -> None:
             from_tasks = creel.approved(loom, live) if loom.gate("plan_approval") else []
             loom.rebuild()
             if CH.running(loom):
-                print(f"  note: a run goes on. On the user's yes these can join it: loom treadle --add {feature}")
+                print(f"  note: a run goes on. On the user's yes these can join it: weave autorun add {feature}")
             print(f"approved '{feature}' ({len(tix)} Tickets)" + (f"; new in this yes: {'; '.join(new)}" if by and new else ""))
             print("".join(f"  task {x}\n" for x in from_tasks), end="")
         else:
@@ -3217,7 +3261,7 @@ def repo_problems(loom: Loom, t: Ticket) -> list[str]:
         for g in t.owns if loom.split else []:
             if not (r := loom.repo_for_path(g)).is_hub:
                 out.append(f"Owns `{g}` is in {r.name}, which keeps its own Tickets: plan it in {r.path}, and tie the parts together "
-                           "with a Hub task (`loom braid`)")
+                           "with a task across repos (`weave across-repos`)")
         return out
     if not loom.ws:
         return ["**Repo:** is set, but this .orchestrator/ has no [workspace]; remove the field"] if t.repo else []
@@ -3230,7 +3274,7 @@ def repo_problems(loom: Loom, t: Ticket) -> list[str]:
     homes = sorted({loom.repo_for_path(g).name for g in t.owns})
     if len(homes) > 1:
         return [f"Owns spans two repos ({', '.join(homes)}); split it into one Ticket per repo"]
-    where = r.prefix or "the hub's own files (outside every child folder)"
+    where = r.prefix or "the group folder's own files (outside every child folder)"
     return [f"Owns `{g}` is not under {where}" for g in t.owns if loom.repo_for_path(g) != r]
 
 
@@ -3246,30 +3290,30 @@ def cmd_pattern(loom: Loom, a) -> None:
     if loom.home_note:
         print(loom.home_note)
     if loom.warped and (new := unprofiled(loom)):
-        how = "warp" if H.tables(loom.cfg) else "rethread"   # warp adds to profiles; only rethread makes the first ones
-        print(f"new Harness installed: {', '.join(new)} (`loom {how}` adds a profile, so it can take Tickets)")
+        how = "settings project" if H.tables(loom.cfg) else "recover"   # the first adds to profiles; only `recover` makes the first ones
+        print(f"new agent installed: {', '.join(new)} (`weave {how}` adds a profile, so it can take Tickets)")
     if s.get("workspace"):
-        print("workspace · hub + " + ", ".join(f"{r['name']} ({r['prefix']}, base {r['base']})" for r in s["workspace"][1:]))
+        print("workspace · this folder + " + ", ".join(f"{r['name']} ({r['prefix']}, base {r['base']})" for r in s["workspace"][1:]))
     if not s["warped"]:
-        print("not set up for planning yet: run `loom warp` before planning a Feature")
+        print("not set up for planning yet: run `weave settings project` before planning a Feature")
     else:
         print(s["token_mode_line"])
     if (c := copies.test_copy(loom.top)):
         print(f"This is a Test copy, last refreshed on {c.get('refreshed', '?')}. The Live copy is on {copies.where(c)}.")
     elif copies.unsure(loom.top):
-        print("Two copies of this project accepted work, and weave doesn't know which one is the Live copy. The user says it once: loom spool --live")
+        print("Two copies of this project accepted work, and weave doesn't know which one is the Live copy. The user says it once: weave copies live")
     elif (p := loom.paused()):
         print(f"{pause_line(p)} `/weave-run` resumes.")
     elif loom.hub and (p := loom.hub.paused()):
-        print(f"The whole Hub is paused. {pause_line(p)} `/weave-run` in the Hub ({loom.hub.root}) resumes.")
+        print(f"The whole group of repos is paused. {pause_line(p)} `/weave-run` in the folder over the group ({loom.hub.root}) resumes.")
     for line in hub_lines(loom, s):
         print(line)
     for line in lend.lines(loom.top):
         print(line)
     if s["tasks"]:
-        print(f"tasks · {creel.counts(s['tasks'])} (loom creel)")
+        print(f"tasks · {creel.counts(s['tasks'])} (weave tasks)")
     if (n := len(spool.carried_waiting(loom.top))):
-        print(f"{n} secret file{'s' if n != 1 else ''} from the old computer wait to be put back; no Session starts before that (`loom spool` prints the command)")
+        print(f"{n} secret file{'s' if n != 1 else ''} from the old computer wait to be put back; no Session starts before that (`weave copies move` prints the command)")
     for m in s.get("machines") or []:
         print(machine_line(m))
     if not loom.ws:
@@ -3277,13 +3321,13 @@ def cmd_pattern(loom: Loom, a) -> None:
             sib = workspace.siblings(loom.root)
             if sib:
                 print(f"siblings: {', '.join(x['name'] for x in sib)} (repos this one points at; "
-                      "loom workspace plan shows the one-folder layout, ADR-0026)")
+                      "weave settings repos plan shows the one-folder layout, ADR-0026)")
     if s["map"]:
         m = s["map"]
         n_items = m["linked"] + len(m["unlinked"])
         if n_items:
             print(f"plan items · {m['linked']} of {n_items} linked to Components, {len(m['unlinked'])} not tied to code"
-                  f" (details: loom pattern --component \"<name>\")")
+                  f" (details: weave status --component \"<name>\")")
         print(f"weave map · {len(m['components'])} Components, {len(m['edges'])} edges · drawn at {m['commit'] or '?'}"
               + (f" · STALE: {m['drift']['reason']}" if m["drift"]["stale"] else ""))
         if s.get("lenses"):
@@ -3293,7 +3337,7 @@ def cmd_pattern(loom: Loom, a) -> None:
     if s["warped"]:
         pf = pipeline_facts(loom)
         if pf["offer"]:
-            print("pipeline · no CI yet; /weave offers a Pipeline Feature while planning (loom pipeline)")
+            print("pipeline · no CI yet; /weave offers a Pipeline Feature while planning (weave pipeline)")
     for f in CH.each(s["features"]):
         n = len(f["tickets"])
         print(f"\n{f['slug']}  {'approved' if f['approved'] else 'NOT APPROVED'}  "
@@ -3308,7 +3352,7 @@ def cmd_pattern(loom: Loom, a) -> None:
             if t.get("note"):
                 n = t["note"]
                 extra += (f"  · {n['role']} note: {n['status'] or '(empty)'} ({ago(n['changed'])})"
-                          + ("  → finished, not yet checked: loom collect" if n["final"] else ""))
+                          + ("  → finished, not yet checked: weave collect" if n["final"] else ""))
             if t["attempts"]:
                 extra += f"  rework×{t['attempts']}"
             print(f"  {tid:<14} {t['state']:<22} {t['size'] or '?':<2} {t['risk'] or '?':<6} {t['title'][:48]}{extra}")
@@ -3317,7 +3361,7 @@ def cmd_pattern(loom: Loom, a) -> None:
         og = [n for n, g in u["guides"].items() if g["stale"]]
         of = [f["title"] for f in u["flows"] if f["stale"]]
         print(f"unravel · {len(u['guides'])} Component guides ({len(og)} out of date), {len(u['flows'])} Flows ({len(of)} out of date)"
-              + (" · details: loom unravel stale" if og or of else ""))
+              + (" · details: weave unravel stale" if og or of else ""))
     if s["progress"]:
         pr = s["progress"]
         k = {st: sum(1 for x in pr["milestones"] if x["status"] == st) for st in external.MILESTONE_STATES}
@@ -3347,9 +3391,9 @@ def cmd_pattern(loom: Loom, a) -> None:
             fs = [x for x in s["decisions"] if x["check"] == c]
             print("\n".join(x["text"] for x in fs[:10]))
             if len(fs) > 10:
-                print(f"decisions: {c} · {len(fs) - 10} more (all in `loom pattern --json`)")
+                print(f"decisions: {c} · {len(fs) - 10} more (all in `weave status --json`)")
         if s["waiting_decisions"]:
-            print("waiting for you (`loom weft --accept <id>…`):")
+            print("waiting for you (`weave review decisions --accept <id>…`):")
             print("\n".join(f"  {x}" for x in waiting_lines(s["waiting_decisions"])))
         for x in migrate.idle_stubs(loom.root):
             print(f"move stub: nothing names {x} any more, so it is safe to delete")
@@ -3370,7 +3414,7 @@ def lens_line(ls: dict, m: dict) -> str:
             f"{len(found)} Outside services (+{len(ls['services']) - len(found)} possible), "
             f"{len(ls['comp_coupling'])} pairs that change together"
             + (f", {len(cx)} Cited links ({sum(x['status'] == 'stale' for x in cx)} stale)" if (cx := ls.get("cited")) else "")
-            + " · impact: loom unravel impact <Component|file>")
+            + " · impact: weave unravel impact <Component|file>")
 
 
 def outside_names(loom: Loom) -> set[str]:
@@ -3462,14 +3506,14 @@ def draft_progress(loom: Loom, a) -> None:
     with loom.lock():
         if a.new:
             if path.exists():
-                raise LoomError(f"{path} already exists; edit it and run `loom draft --progress`")
+                raise LoomError(f"{path} already exists; edit it and run `weave map draw --progress`")
             loom.orch.mkdir(parents=True, exist_ok=True)
             T.write(path, external.PROGRESS_TEMPLATE.format(repo=loom.root.name))
             loom.ensure_gitignore()
-            print(f"template {path}\n  fill it in, then run `loom draft --progress`")
+            print(f"template {path}\n  fill it in, then run `weave map draw --progress`")
             return
         if not path.exists():
-            raise LoomError(f"no PROGRESS.md yet; `loom draft --progress --new` writes a template at {path}")
+            raise LoomError(f"no PROGRESS.md yet; `weave map draw --progress --new` writes a template at {path}")
         text = T.read(path)
         p = external.progress_parse(text)
         errors, cited = external.progress_validate(p, loom.root)
@@ -3497,7 +3541,7 @@ def cmd_unravel(loom: Loom, a) -> None:
             facts = loom.unravel_facts([c["name"]])
             print(unravel.facts_text(facts[c["name"]], loom.detail(None, draft.parse(T.read(loom.map_path))["detail"])))
         if (n := len(loom.rebuild(promote=False)["hygiene"])):
-            print(f"hygiene: {n} findings in trackers and hub docs (`loom pattern` lists them)")
+            print(f"hygiene: {n} findings in trackers and shared docs (`weave status` lists them)")
         g = {n: x for n, x in ((loom.unravel_state(None) or {}).get("guides") or {}).items() if n in facts}
         for n, x in g.items():
             print(f"guide: {x['path']}" + (f"  (out of date: {', '.join(x['stale'])})" if x["stale"] else ""))
@@ -3529,7 +3573,7 @@ def cmd_unravel(loom: Loom, a) -> None:
         return
     if act == "new":
         if len(args) < 2 or args[0] not in ("guide", "flow"):
-            raise LoomError("usage: loom unravel new guide <Component> | new flow <title> [--component C]")
+            raise LoomError("usage: weave unravel new guide <Component> | new flow <title> [--component C]")
         loom.unravel_dir.mkdir(parents=True, exist_ok=True)
         loom.ensure_gitignore()
         if args[0] == "guide":
@@ -3537,7 +3581,7 @@ def cmd_unravel(loom: Loom, a) -> None:
             p = loom.guide_path(c["name"])
             old = T.read(p) if p.exists() else ""
             if old and unravel.stamp_of(old).get("level") != "links":
-                raise LoomError(f"{p} already exists; edit it and run `loom unravel check guide \"{c['name']}\"`")
+                raise LoomError(f"{p} already exists; edit it and run `weave unravel check guide \"{c['name']}\"`")
             level = a.level or "guide"
             body = unravel.GUIDE_TEMPLATE.format(name=c["name"], level=level,
                                                  detail_section=unravel.DETAIL_SECTION if level == "detail" else "")
@@ -3552,14 +3596,14 @@ def cmd_unravel(loom: Loom, a) -> None:
             comp = unravel.slug(loom.component(a.component)["name"]) if a.component else "none"
             p = loom.unravel_dir / "flows" / f"{unravel.slug(title)}.md"
             if p.exists():
-                raise LoomError(f"{p} already exists; edit it and run `loom unravel check flow {p.stem}`")
+                raise LoomError(f"{p} already exists; edit it and run `weave unravel check flow {p.stem}`")
             p.parent.mkdir(parents=True, exist_ok=True)
             T.write(p, unravel.FLOW_TEMPLATE.format(title=title, component=comp))
-        print(f"template {p}\n  fill it in, then run `loom unravel check {args[0]} ...`")
+        print(f"template {p}\n  fill it in, then run `weave unravel check {args[0]} ...`")
         return
     if act == "check":
         if len(args) < 2 or args[0] not in ("guide", "flow"):
-            raise LoomError("usage: loom unravel check guide <Component> | check flow <slug>")
+            raise LoomError("usage: weave unravel check guide <Component> | check flow <slug>")
         m = draft.parse(T.read(loom.map_path)) if loom.map_path.exists() else {"components": []}
         names = {c["name"] for c in m["components"]}
         files = set(draft.repo_files(loom.root))
@@ -3568,7 +3612,7 @@ def cmd_unravel(loom: Loom, a) -> None:
             c = loom.component(" ".join(args[1:]))
             p = loom.guide_path(c["name"])
             if not p.exists():
-                raise LoomError(f"no guide yet; `loom unravel new guide \"{c['name']}\"` writes a template")
+                raise LoomError(f"no guide yet; `weave unravel new guide \"{c['name']}\"` writes a template")
             text = T.read(p)
             g = unravel.parse_guide(text)
             errs = unravel.validate_guide(g, text, names, files, loom.root)
@@ -3607,7 +3651,7 @@ def cmd_unravel(loom: Loom, a) -> None:
         return
     if act == "impact":
         if not args:
-            raise LoomError("usage: loom unravel impact <Component> | <Decision id> | <file> [<file> ...]")
+            raise LoomError("usage: weave unravel impact <Component> | <Decision id> | <file> [<file> ...]")
         if len(args) == 1 and areas.ID_RE.fullmatch(args[0]):
             st = areas.load(loom.root)
             if (e := areas.find_id(st, args[0])):
@@ -3615,7 +3659,7 @@ def cmd_unravel(loom: Loom, a) -> None:
                 return print(areas.impact(st, e, draft.owners(m, st.files, loom.root)))
             if not loom.map_path.exists() or not (loom.root / args[0]).exists():
                 raise LoomError(f"no Decision {args[0]}" + (f"; Area codes here: {', '.join(sorted({a.code for a in st.areas}))}"
-                                                           if st else ": this repo has no Area yet (`loom draft --areas`)"))
+                                                           if st else ": this repo has no Area yet (`weave map draw --areas`)"))
         print(impact_text(loom, *impact_of(loom, args)))
         return
     if act == "stale":
@@ -3669,7 +3713,7 @@ def impact_text(loom: Loom, imp: dict, m: dict) -> str:
             names = [f"{i['name']}" + {"test": " (test)", "flow": " (journey)", "node": " (Node)"}.get(i["kind"], "")
                      for i in imp[key][:8]]
             out.append(f"  {label}: {', '.join(names)}" + (f" … +{len(imp[key]) - 8}" if len(imp[key]) > 8 else ""))
-    out.append("  why each is listed: the dashboard's Impact lens (loom tapestry --show)")
+    out.append("  why each is listed: the dashboard's Impact lens (weave map --if-new)")
     return "\n".join(out)
 
 
@@ -3700,10 +3744,11 @@ def cmd_checklist(loom: Loom, a) -> None:
     flows = (loom.unravel_state(None) or {}).get("flows", [])
     path = loom.orch / "features" / CH.feature_of(f) / "release-checklist.md"
     loom.ensure_gitignore()
-    T.write(path, lenses.checklist_md(title, imp, m, flows, a.base or "base", "+".join(heads)))
+    ran = far_tests.for_pull(loom, f)            # the user may put this file in a pull request
+    T.write(path, lenses.checklist_md(title, imp, m, flows, a.base or "base", "+".join(heads)) + (f"\n## Full tests\n\n{ran}\n" if ran else ""))
     if loom.warped:
         loom.event("checklist", None, feature=f, must=len(imp["must"]), should=len(imp["should"]), fyi=len(imp["fyi"]))
-    print(f"checklist {path}\n  {len(changed)} changed files · {lenses.summary(imp)}")
+    print("\n  ".join([f"checklist {path}", f"{len(changed)} changed files · {lenses.summary(imp)}", *far_tests.said(loom, f)]))
 
 
 CI_FILES = (".github/workflows", ".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "Jenkinsfile", "bitbucket-pipelines.yml")
@@ -3820,7 +3865,7 @@ def cmd_migrate(loom: Loom, a) -> None:
             raise LoomError(f"{repo.name} keeps its own Tickets, so run this there: cd {system.quote(repo.path)}")
         if a.tickets:
             if not path.exists():
-                raise LoomError(f"no move list yet: run `loom migrate {slug}` first")
+                raise LoomError(f"no move list yet: run `weave migrate {slug}` first")
             plan = migrate.parse_list(T.read(path), loom.root)
             issues = path.parent / "issues"
             if issues.exists() and any(issues.glob("*.md")):
@@ -3835,7 +3880,7 @@ def cmd_migrate(loom: Loom, a) -> None:
                 if not (path.parent / "spec.md").exists():
                     T.write(path.parent / "spec.md", migrate.spec_text(plan))
                 loom.event("migrate", None, feature=slug, tickets=len(made))
-            print("\n".join(f"wrote {slug}/{n}" for n in made) + f"\nnext: loom thread {slug}")
+            print("\n".join(f"wrote {slug}/{n}" for n in made) + f"\nnext: weave review plan {slug}")
             if (names := migrate.linked_repos(loom.root, plan)):
                 print(f"note: {', '.join(names)} links to files that move. Each keeps its own Tickets, so plan the fix there")
             return
@@ -3871,7 +3916,7 @@ def cmd_migrate(loom: Loom, a) -> None:
         print(f"  {m.old} → {m.new or '?'} · {m.why}" + (" · stub" if m.stub and m.new else ""))
     if stay:
         print(f"{len(stay)} marked `?`: read those, propose an Area for each, and end its reason with `(model)`; one left as `?` stays")
-    print(f"The list is {path.relative_to(loom.root).as_posix()}. Show it to the user, who may change any line. On a yes: loom migrate {slug} --tickets")
+    print(f"The list is {path.relative_to(loom.root).as_posix()}. Show it to the user, who may change any line. On a yes: weave migrate {slug} --tickets")
 
 
 def migrate_here(loom: Loom, a, path: Path) -> None:
@@ -3895,7 +3940,7 @@ def migrate_here(loom: Loom, a, path: Path) -> None:
         raise LoomError("run this in the Ticket's worktree, not in the main checkout")
     if a.move:
         if repo.prefix != plan.prefix:
-            raise LoomError(f"the move list is for {plan.prefix or 'the hub'}, not {repo.name}")
+            raise LoomError(f"the move list is for {plan.prefix or 'the group folder'}, not {repo.name}")
         print("\n".join(migrate.move(top, plan)))
     else:
         files = migrate.fix_links(top, repo, plan, urls)
@@ -3942,23 +3987,23 @@ def draft_offers(loom: Loom, a) -> None:
         return print("areas · nothing to offer: this repo is code, and the objective makes no product decisions")
     if coded and not mine and not any(re.search(r"(^|/)(adr|adrs|decisions)/", f) for f in files):
         return print("areas · offer: this plan makes decisions, and the repo has nowhere to keep them. Offer a root ADR Area (free):\n"
-                     f"  loom draft --areas {repo.prefix}docs/adr=ADR:feature --approve")
+                     f"  weave map draw --areas {repo.prefix}docs/adr=ADR:feature --approve")
     hot = migrate.over(found, cfg)
     if not mine and decides and not cfg.get("declined"):
         hot.setdefault("no Areas yet", (0, repo.prefix or "./"))
     if not hot:
         return print("areas · nothing to offer" + (f" (declined {cfg['declined']})" if cfg.get("declined") else ""))
     print("areas · offer, because " + "; ".join(f"{k.replace('_', ' ')}" + (f" is {v} in {w}" if v else "") for k, (v, w) in hot.items()))
-    print("  1. free: this Feature's folder becomes an Area (loom draft --areas <folder>=<CODE>:<kind> --approve)")
+    print("  1. free: this Feature's folder becomes an Area (weave map draw --areas <folder>=<CODE>:<kind> --approve)")
     if hot.keys() & {"doc_lines", "doc_sections"}:
         size = nodes.estimate(loom.root, [f for f in files if f.endswith(".md")], unravel.AGENT_OVERHEAD)
-        print(f"  2. as its own Feature, about {round(size, -3) // 1000}k tokens or more: migrate the rest (loom migrate"
+        print(f"  2. as its own Feature, about {round(size, -3) // 1000}k tokens or more: migrate the rest (weave migrate"
               + (f" --repo {repo.name}" if not repo.is_hub else "") + ")")
     if (big := [hot[k][1] for k in ("area_decisions", "area_lines") if k in hot]):
         size = nodes.estimate(loom.root, [f for f in files if f.startswith(big[0])], unravel.AGENT_OVERHEAD)
         print(f"  2. as its own Feature, about {round(size, -3) // 1000}k tokens: split {big[0]} into sub-Areas, each with a new code; "
               "moved Decisions keep their ids")
-    print("On a no: loom draft --offers" + (f" {system.quote(a.offers)}" if a.offers else "") + " --declined")
+    print("On a no: weave map draw --offers" + (f" {system.quote(a.offers)}" if a.offers else "") + " --declined")
 
 
 def decisions_repo(loom: Loom, name: str) -> list[str]:
@@ -3991,7 +4036,7 @@ def looks_like_decisions(loom: Loom) -> list[str]:
         files = [f for f in workspace.ls_files(loom.root) if f.startswith(r.prefix)]
         kinds = {draft.type_of_file(f) for f in files}
         if "kind" not in r.settings and "doc" in kinds and not kinds & {"code", "infra", "data"}:
-            out.append(f"{r.name} has no code. If it holds decisions, ask the user, then: loom warp --decisions {r.name} "
+            out.append(f"{r.name} has no code. If it holds decisions, ask the user, then: weave settings project --decisions {r.name} "
                        "(adds a map of Areas to its README, DECISIONS.md, CHANGELOG.md and INDEX.md)")
     return out
 
@@ -4012,7 +4057,7 @@ def draft_areas(loom: Loom, a) -> None:
         for p in found:
             print(f"  {p['path']}/  code {p['code']} · {p['kind']} · {'new folder' if p.get('new') else str(p['files']) + ' files'} · "
                   + (p["summary"] or (f"from the README's section “{p['heading']}”" if p.get("heading") else "no summary")))
-        return print("Show these to the user. On a yes: loom draft --areas "
+        return print("Show these to the user. On a yes: weave map draw --areas "
                      + " ".join(system.quote(f"{p['path']}={p['code']}:{p['kind']}") for p in found)
                      + " --approve\nLeave out a folder, or change its code or kind (feature, product, study), in that command.")
     with loom.lock():
@@ -4026,7 +4071,7 @@ def draft_areas(loom: Loom, a) -> None:
     for x in out:
         print(f"  {x}")
     if s["decisions"]:
-        print(f"  {len(s['decisions'])} findings (`loom pattern` lists them)")
+        print(f"  {len(s['decisions'])} findings (`weave status` lists them)")
 
 
 def cmd_mend(loom: Loom, a) -> None:
@@ -4102,18 +4147,18 @@ def cmd_mend(loom: Loom, a) -> None:
                 out.append("weave map: Context index refreshed")
             words = unlabeled_links(loom)
             if words:
-                left.append(f"weave map: {len(words)} links found by code need words (`loom draft --labels`)")
+                left.append(f"weave map: {len(words)} links found by code need words (`weave map draw --labels`)")
             with contextlib.suppress(LoomError, OSError, ValueError):
                 todo = cited_pending(loom, m)
                 offer = (f"optional: {len(todo['components'])} Components could get Cited links (links code can't see), "
-                         f"about {todo['tokens'] // 1000}k tokens for one fast-tier pass (`loom draft --cited`; ask first)"
+                         f"about {todo['tokens'] // 1000}k tokens for one fast-tier pass (`weave map draw --cited`; ask first)"
                          if todo["components"] else "")
             with contextlib.suppress(LoomError, OSError, ValueError):
                 todo = deploy_pending(loom, m, files)
                 if todo["files"]:
                     offer = "\n".join(x for x in (offer, f"optional: {len(todo['files'])} Terraform, Helm or Kubernetes files could "
                                                    f"add Nodes, about {todo['tokens'] // 1000}k tokens for one fast-tier pass "
-                                                   "(`loom draft --nodes`; ask first)") if x)
+                                                   "(`weave map draw --nodes`; ask first)") if x)
         if loom.warped and (out or left):
             loom.event("mend", None, changes=len(out), left=len(left))
         loom.rebuild(promote=False)
@@ -4459,7 +4504,7 @@ def deploy_line(dep: dict) -> str:
     envs = dep["envs"]
     return (f"deployment · {part('Nodes', f['nodes'])} · {part('Runs on rows', f['runs_on'])} · "
             + (f"environments: {', '.join(envs)}" if envs else "one environment")
-            + (" · loom mend re-reads them (free)" if f["nodes"]["behind"] or f["runs_on"]["behind"] else ""))
+            + (" · weave refresh re-reads them (free)" if f["nodes"]["behind"] or f["runs_on"]["behind"] else ""))
 
 
 def read_proposals(src: str) -> list[dict]:
@@ -4488,7 +4533,7 @@ def cmd_draft(loom: Loom, a) -> None:
         print("\n".join(["Links found by code with no row in the Edges table. Add each as a row going from the caller to",
                           "the callee, with a label saying what information moves (\"sends invoices to\", \"fetches orders from\");",
                           "a two-way exchange is two rows. An Outside service needs no Component row, just the edge.",
-                          "Then run `loom draft`."] + [f"  {w}" for w in words])
+                          "Then run `weave map draw`."] + [f"  {w}" for w in words])
               if words else "every link found by code already has a row in the Edges table")
         vague = draft.generic_labels(draft.parse(T.read(path))) if path.exists() else []
         if vague:
@@ -4542,14 +4587,14 @@ def cmd_draft(loom: Loom, a) -> None:
     with loom.lock():
         if a.new:
             if path.exists():
-                raise LoomError(f"{path} already exists; edit it and run `loom draft`")
+                raise LoomError(f"{path} already exists; edit it and run `weave map draw`")
             loom.orch.mkdir(parents=True, exist_ok=True)
             T.write(path, draft.template(loom.root.name, loom.detail(a.detail)))
             loom.ensure_gitignore()
-            print(f"template {path}\n  fill both tables, then run `loom draft`")
+            print(f"template {path}\n  fill both tables, then run `weave map draw`")
             return
         if not path.exists():
-            raise LoomError(f"no Weave map yet; `loom draft --new` writes a template at {path}")
+            raise LoomError(f"no Weave map yet; `weave map draw --new` writes a template at {path}")
         area_notes = refresh_areas(loom)
         text = T.read(path)
         m = draft.parse(text)
@@ -4617,17 +4662,17 @@ def cmd_draft(loom: Loom, a) -> None:
     vague = draft.generic_labels(m)
     if words or vague:
         print(f"  {len(words)} links found by code have no words yet, {len(vague)} Edges have a generic label "
-              "(`loom draft --labels` lists them for one fast-tier pass)")
+              "(`weave map draw --labels` lists them for one fast-tier pass)")
     with contextlib.suppress(LoomError, OSError, ValueError):
         todo = cited_pending(loom)
         if todo["components"]:
             print(f"  {len(todo['components'])} Components could get Cited links (links code can't see), about "
-                  f"{todo['tokens'] // 1000}k tokens for one fast-tier pass (`loom draft --cited`; ask first)")
+                  f"{todo['tokens'] // 1000}k tokens for one fast-tier pass (`weave map draw --cited`; ask first)")
     with contextlib.suppress(LoomError, OSError, ValueError):
         todo = deploy_pending(loom, m, files)
         if todo["files"]:
             print(f"  {len(todo['files'])} Terraform, Helm or Kubernetes files could add Nodes, about "
-                  f"{todo['tokens'] // 1000}k tokens for one fast-tier pass (`loom draft --nodes`; ask first)")
+                  f"{todo['tokens'] // 1000}k tokens for one fast-tier pass (`weave map draw --nodes`; ask first)")
 
 
 
@@ -4694,7 +4739,7 @@ def harness_tables(names: list[str], legacy: dict, offline: bool) -> str:
             lines.append(f"models = {toml_str({t: models[t] for t in H.TIERS if t in models})}{note}")
         else:
             lines.append('models = {}  # none: work only while you run weave in it, on its current model. To send it work from '
-                         'other Harnesses, list yours: { standard = "provider/model", fast = "provider/small-model" }')
+                         'other agents, list yours: { standard = "provider/model", fast = "provider/small-model" }')
         lines += [line for _, line in profile_lines(n, models, offline)]
         lines.append('# dispatch = "acp"  # only you set this: start Sessions here over ACP (approves every request)')
         blocks.append("\n".join(lines))
@@ -4759,12 +4804,12 @@ def migrate_config(loom: Loom) -> list[str]:
     if legacy:
         out.append("config: [models.*] tables commented out; their models now live in [harness.*] profiles")
     if names:
-        text = text.rstrip() + "\n\n# Harness profiles (ADR-0018): loom fills lines marked `# loom:`; yours always win.\n" \
+        text = text.rstrip() + "\n\n# Agent profiles (ADR-0018): loom fills lines marked `# loom:`; yours always win.\n" \
             + harness_tables(names, legacy, models_offline(loom))
-        out.append(f"config: Harness profiles added for {', '.join(names)}")
+        out.append(f"config: agent profiles added for {', '.join(names)}")
     if out:
         if (why := migration_problem(cfg, text)):   # never leave a config loom can't read, or one that says something else
-            return [f"config: left as it was, since loom couldn't move it to Harness profiles: {why}. "
+            return [f"config: left as it was, since loom couldn't move it to agent profiles: {why}. "
                     "Move the old `harness` and [models.*] settings to [run] home and [harness.*] yourself"]
         workspace.put(p, text)
         loom._cfg = None
@@ -4778,7 +4823,7 @@ def migration_problem(old: dict, text: str) -> str:
     except tomllib.TOMLDecodeError as exc:
         return f"the result isn't valid TOML ({exc})"
     if H.detect_home(new, {}) != H.detect_home(old, {}):
-        return "the Home Harness would change"
+        return "the home agent would change"
 
     def rest(c: dict) -> dict:   # everything the migration has no business changing
         run_ = {k: v for k, v in (c.get("run") or {}).items() if k != "home"}
@@ -4802,7 +4847,7 @@ def add_profiles(loom: Loom) -> list[str]:
         return []
     workspace.put(p, T.read(p).rstrip() + "\n\n" + harness_tables(missing, {}, models_offline(loom)))
     loom._cfg = None
-    return [f"config: Harness profiles added for {', '.join(missing)}"]
+    return [f"config: agent profiles added for {', '.join(missing)}"]
 
 
 def refresh_profiles(loom: Loom) -> list[str]:
@@ -4835,12 +4880,12 @@ def harness_summary(loom: Loom) -> list[str]:
             or (f"{p.current} for every tier (none listed)" if p.current else
                 "no models listed, so it gets work only while you run weave in it")
         state = "home" if n == loom.harness else ("installed" if p.installed else "not installed")
-        out.append(f"harness {n} ({state}) · window {p.window()} · {tiers}" + (" · dispatch acp" if p.dispatch == "acp" else ""))
+        out.append(f"agent {n} ({state}) · window {p.window()} · {tiers}" + (" · dispatch acp" if p.dispatch == "acp" else ""))
         if p.context and p.context * 2 // 3 - p.overhead < H.room_for("XS", loom.cfg):
             out.append(f"  warning: {n} is too small even for Size XS; it will get no work")
     for n in H.installed(loom.cfg):
         if n not in loom.profiles:
-            out.append(f"harness {n} is installed but has no profile: run `loom rethread` to add one")
+            out.append(f"agent {n} is installed but has no profile: run `weave recover` to add one")
     return out
 
 
@@ -4889,7 +4934,7 @@ def cmd_shuttle(loom: Loom, a) -> None:
             role = "test-author" if needs_test_author(loom, t) else "implementer"
             pl = loom.place(loom.ticket(tid), role, extra=given, screens=screens) if loom.machines else None
             ch = pl.choice if pl and pl.machine else loom.choose(loom.ticket(tid), role)
-            where = f"{ch.profile.name}" if ch.profile else "no Harness fits"
+            where = f"{ch.profile.name}" if ch.profile else "no agent fits"
             if pl and pl.machine:
                 where += f"\t{pl.text()}"
                 given[pl.machine.name] = given.get(pl.machine.name, 0) + 1
@@ -4923,7 +4968,7 @@ def cmd_shuttle(loom: Loom, a) -> None:
                             f"{outpost.how_elsewhere(t.id)}")
         if t.state == "IN_PROGRESS" and c and c.get("by") == "loom" and not again:
             raise LoomError(f"{t.id} is already dispatched to {c['agent']} (started {ago(c['started'])}). If that Session "
-                            f"never started, `loom shuttle {t.id} --force` dispatches it again")
+                            f"never started, `weave dispatch {t.id} --force` dispatches it again")
         if t.state not in DISPATCHABLE and not again:
             raise LoomError(f"{t.id} is {t.state}; only READY, PAUSED or REWORK Tickets can be dispatched")
         if loom.claim_live(c) and not again:
@@ -4937,7 +4982,7 @@ def cmd_shuttle(loom: Loom, a) -> None:
             raise LoomError(f"{t.id} can't start yet: {why}")
         if a.id and t.id not in ready and not a.force:
             raise LoomError(f"{t.id} is not on the frontier (dependencies, file overlap or concurrency); "
-                            f"see `loom shuttle --frontier`")
+                            f"see `weave dispatch --ready`")
         r = loom.repo_of(t)
         loom.ensure_feature_branch(t.change, r)
         for line in CH.catch_up(loom, t.change, r):
@@ -4948,7 +4993,7 @@ def cmd_shuttle(loom: Loom, a) -> None:
         avoid = loom.dispatched(t, ("implementer",)) if role == "test-author" else ("", "")
         d = plan_dispatch(loom, t, role, avoid)
         if not d.choice.profile and (loom.routable or t.get("harness")):
-            raise LoomError(f"{t.id} fits no Harness: " + "; ".join(d.choice.why))
+            raise LoomError(f"{t.id} fits no agent: " + "; ".join(d.choice.why))
         dispatches = sum(1 for e in loom.events()[0] if e.get("ev") == "shuttle" and e.get("ticket") == t.id)
         agent = f"{role}-{t.feature}-{t.num}-d{dispatches + 1}"
         text = brief(loom, t, role, agent, wt, d)
@@ -5054,8 +5099,8 @@ def session_files(loom: Loom, t: Ticket, agent: str) -> tuple[Path, Path]:
 
 def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Path, launch: bool = True, undo: str = "") -> str:
     """Print the brief for the Orchestrator (native, sequential, manual) or start the Session (Hosts, ACP, VS Code)."""
-    notes = [f"note: {n}" for n in d.notes] + [f"note: {w}" for w in d.choice.why if w.startswith(("no other Harness", "weave can't check"))]
-    who = f"{d.harness or 'any Harness'} · {d.model}"
+    notes = [f"note: {n}" for n in d.notes] + [f"note: {w}" for w in d.choice.why if w.startswith(("no other agent", "weave can't check"))]
+    who = f"{d.harness or 'any agent'} · {d.model}"
     if d.machine:
         return start_there(loom, t, d, agent, text, wt, notes, launch, undo)
     save_session(loom, t, agent, d)
@@ -5118,7 +5163,7 @@ def hand_over(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: Pat
     return "\n".join(notes + [
         f"Launched {d.role} {agent} for {t.id} in {title} · {who}{acp}.",
         f"Brief: {bf}" + (f" · log: {log}" if d.route in {"acp", "herdr", "vscode", "background"} else ""),
-        f"It writes its note in the worktree; `loom wait {t.id}` returns when it reports or stops, and collects it."])
+        f"It writes its note in the worktree; `weave wait {t.id}` returns when it reports or stops, and collects it."])
 
 
 def save_session(loom: Loom, t: Ticket, agent: str, d: Dispatch, ref: str = "", via: str = "", terminal: list[str] | None = None, **show: str) -> None:
@@ -5243,7 +5288,7 @@ def cmd_ply(loom: Loom, a) -> None:
     loom.require_warped()
     loom = loom.top   # from a Child repo, the fact goes into the Hub's file
     if not loom.ws:
-        raise LoomError(f"{ply.SHARED} is for a Hub with Child repos; here, put the fact in CLAUDE.md or AGENTS.md")
+        raise LoomError(f"{ply.SHARED} is for a group of repos with Child repos; here, put the fact in CLAUDE.md or AGENTS.md")
     p = loom.root / ply.SHARED
     if p.is_symlink() or (p.exists() and not p.is_file()):
         raise LoomError(f"{ply.SHARED} must be a plain file")
@@ -5251,7 +5296,7 @@ def cmd_ply(loom: Loom, a) -> None:
         old = p.read_bytes().decode() if p.exists() else None
         if not a.fact:
             print(f"{ply.SHARED}: " + (f"{ply.lines(old)} of {ply.SHARED_MAX} lines, {len(ply.facts(old))} fact(s) from weave"
-                                       if old is not None else "none yet; `loom ply \"<fact>\"` starts it"))
+                                       if old is not None else "none yet; `weave share-fact \"<fact>\"` starts it"))
             return
         fact = loom.clean(" ".join(a.fact))
         try:
@@ -5262,7 +5307,7 @@ def cmd_ply(loom: Loom, a) -> None:
         tmp.write_bytes(new.encode())
         os.replace(tmp, p)
         loom.event("ply", None, fact=fact)
-    print(f"added to {ply.SHARED} ({ply.lines(new)} of {ply.SHARED_MAX} lines); every brief from now on names it. Commit it in the Hub.")
+    print(f"added to {ply.SHARED} ({ply.lines(new)} of {ply.SHARED_MAX} lines); every brief from now on names it. Commit it in the folder over the group.")
 
 
 def area_lines(loom: Loom, t: Ticket) -> list[str]:
@@ -5542,27 +5587,27 @@ def collect_work(loom: Loom, t: Ticket, ended: bool = False) -> str:
     if kind == "working":
         body = (f"## Summary\nThe Session ended without a final note. Last status: {first or 'none'}.\n\n" + text)
         say = (f"{t.id} stopped without finishing: its Session ended without a final note"
-               + (f" (last status: {first})" if first else "") + f". `loom shuttle {t.id}` resumes it from its commits.")
+               + (f" (last status: {first})" if first else "") + f". `weave dispatch {t.id}` resumes it from its commits.")
         to, why = "PAUSED", "session ended without a note"
     elif kind == "not-done":
         body, to, why = text, "PAUSED", "worker stopped before finishing"
         write_record(loom, "checkpoints", t, "Checkpoint", text, by)
         ask = U.asked(text) if U.covers(loom, t) else None
-        say = f"{t.id} is Parked: its worker needs you ({ask[0]}): {ask[1]}" if ask else f"{t.id} paused: its worker stopped before finishing and left a checkpoint. `loom shuttle {t.id}` resumes it."
+        say = f"{t.id} is waiting for your answer: its worker needs you ({ask[0]}): {ask[1]}" if ask else f"{t.id} paused: its worker stopped before finishing and left a checkpoint. `weave dispatch {t.id}` resumes it."
     elif dirty:
         body, to, why = text, "PAUSED", "done but uncommitted"
         say = (f"{t.id} said it was done, but {len(dirty)} changed file(s) were not committed ({', '.join(dirty[:3])}), "
-               f"so it can't be checked. `loom shuttle {t.id}` resumes it from its note.")
+               f"so it can't be checked. `weave dispatch {t.id}` resumes it from its note.")
         write_record(loom, "checkpoints", t, "Checkpoint", f"## Problems\nSaid DONE with uncommitted work: "
                      f"{', '.join(dirty)}. Commit it (or remove it), then finish.\n\n{text}", by)
     elif wrong:
         body, to, why = text, "PAUSED", "its decisions block can't be recorded"
-        say = f"{t.id} said it was done, but its decisions block can't be recorded: {wrong}. `loom shuttle {t.id}` resumes it."
+        say = f"{t.id} said it was done, but its decisions block can't be recorded: {wrong}. `weave dispatch {t.id}` resumes it."
         write_record(loom, "checkpoints", t, "Checkpoint", f"## Problems\nThe ```decisions block can't be recorded: {wrong}. "
                      f"Correct it in the note, then finish.\n\n{text}", by)
     elif not commits and not (t.evidence and role == "implementer"):
         body, to, why = text, "PAUSED", "done but no commits"
-        say = f"{t.id} said it was done but made no commits, so there is nothing to check. `loom shuttle {t.id}` resumes it."
+        say = f"{t.id} said it was done but made no commits, so there is nothing to check. `weave dispatch {t.id}` resumes it."
         write_record(loom, "checkpoints", t, "Checkpoint", f"## Problems\nSaid DONE with no commits on the branch.\n\n{text}", by)
     else:
         body = text
@@ -5571,7 +5616,7 @@ def collect_work(loom: Loom, t: Ticket, ended: bool = False) -> str:
             say = f"{t.id}: its failing tests are written ({commits} commit(s)); it is ready for an Implementer."
         else:
             to, why = "AWAITING_VERIFICATION", "worker reports done"
-            say = f"{t.id} is done ({commits} commit(s){', evidence only' if t.evidence else ''}) and ready to be checked: loom inspect {t.id}"
+            say = f"{t.id} is done ({commits} commit(s){', evidence only' if t.evidence else ''}) and ready to be checked: weave check {t.id}"
             say += "".join(f"\n  {x}" for x in said)
     p = write_record(loom, "handovers", t, "Handover", body, by)
     if to == "READY":
@@ -5769,7 +5814,7 @@ def cmd_weft(loom: Loom, a) -> None:
     for x in out:
         print(f"  {x}")
     if any(not r["was"] and r["do"] != "open" for r in got.rows):
-        print("Show these to the user: only their yes accepts one (`loom weft --accept <id>…`).")
+        print("Show these to the user: only their yes accepts one (`weave review decisions --accept <id>…`).")
 
 
 def waiting_lines(rows: list[dict]) -> list[str]:
@@ -5785,7 +5830,7 @@ def weft_answer(loom: Loom, wanted: list[str], yes: bool, note: str) -> None:
             raise LoomError(f"'{x}' isn't a Decision id such as PRC-07")
         keys.append((m[1], int(m[2])))
     if not keys:
-        raise LoomError("name the Decisions, such as PRC-07 (`loom weft` lists the ones waiting)")
+        raise LoomError("name the Decisions, such as PRC-07 (`weave review decisions` lists the ones waiting)")
     said, touched = [], []
     with loom.lock():
         spots = places(loom)
@@ -5801,7 +5846,7 @@ def weft_answer(loom: Loom, wanted: list[str], yes: bool, note: str) -> None:
                                          and any(x is e for x, _ in undecided(loom, t, st))):
                         if ready and ready[3].ident != e.ident:
                             raise LoomError(f"{e.id} names two proposals (“{ready[3].title}” on {ready[0]}, “{e.title}” on {where}); "
-                                            "`loom bind` sends one back to be renumbered first")
+                                            "`weave merge` sends one back to be renumbered first")
                         ready = ready or (where, t, path, e)
             if not ready:
                 e = found[0] if found else None
@@ -5836,7 +5881,7 @@ def weft_answer(loom: Loom, wanted: list[str], yes: bool, note: str) -> None:
         for t in {x.id: x for x in touched}.values():
             if t.state == "AWAITING_VERIFICATION" and decide(loom, t, loom.round(t)) == "VERIFIED":
                 loom.move(t, "VERIFIED", "a person answered its Decisions")
-                said.append(f"{t.id} is VERIFIED: loom bind {t.id}")
+                said.append(f"{t.id} is VERIFIED: weave merge {t.id}")
         said += U.decided(loom, sys.modules[__name__])
         for f in sorted({t.change for t in loom.tickets().values() if t.state == "INTEGRATED"}):
             said += file_tickets(loom, f)
@@ -5899,7 +5944,7 @@ def collect_review(loom: Loom, t: Ticket, ended: bool = False) -> str:
     text = T.read(np, "replace")
     verdict = last_mark(text, "VERDICT")
     if not verdict:
-        return (f"{t.id}: its Reviewer ended without a verdict; dispatch another with `loom inspect {t.id} --brief`"
+        return (f"{t.id}: its Reviewer ended without a verdict; dispatch another with `weave check {t.id} --brief`"
                 if ended else f"{t.id}: the Reviewer is still writing")
     rnd = loom.round(t)
     agent = session_of(loom, t, "reviewer").get("agent") or f"reviewer-{t.feature}-{t.num}"
@@ -5918,7 +5963,7 @@ def collect_review(loom: Loom, t: Ticket, ended: bool = False) -> str:
     result = decide(loom, t, rnd)
     if result == "VERIFIED":
         loom.move(t, "VERIFIED", "machine checks and recorded verdicts passed")
-        return f"{t.id}: the Reviewer passed it, so it is VERIFIED: loom bind {t.id}{added}"
+        return f"{t.id}: the Reviewer passed it, so it is VERIFIED: weave merge {t.id}{added}"
     return f"{t.id}: the Reviewer's verdict is {verdict} → {result}{added}"
 
 
@@ -5929,8 +5974,8 @@ def refuse_review(loom: Loom, t: Ticket, np: Path, why: str) -> str:
     n = B.refused(loom, t)
     if n >= B.REFUSED and U.covers(loom, t):
         U.park(loom, t, "review", f"{n} reviews tried nothing to break this high-risk work; review it yourself, or say how to go on")
-        return f"{t.id} is Parked: {n} reviews tried nothing to break this high-risk work"
-    return (f"{t.id}: its review isn't accepted: {why}. Dispatch another with `loom inspect {t.id} --brief`"
+        return f"{t.id} is waiting for your answer: {n} reviews tried nothing to break this high-risk work"
+    return (f"{t.id}: its review isn't accepted: {why}. Dispatch another with `weave check {t.id} --brief`"
             + (f"; it is the {n}. one, so tell the user" if n >= B.REFUSED else ""))
 
 
@@ -5938,7 +5983,7 @@ def take_review(loom: Loom, t: Ticket, review: dict, got: dict) -> str:
     """Keep what a breaking review showed, and put faults outside the Ticket on the user's list. Call under the lock."""
     review.update({k: got[k] for k in ("verdict", "tried", "broken", "said") if k in got})
     ids = B.suggest(loom, t, got["outside"])
-    said = B.lines(review) + ([f"      {len(ids)} fault{'s' if len(ids) != 1 else ''} outside this Ticket, for the user to decide on: {', '.join(ids)} (loom thread --suggested)"] if ids else [])
+    said = B.lines(review) + ([f"      {len(ids)} fault{'s' if len(ids) != 1 else ''} outside this Ticket, for the user to decide on: {', '.join(ids)} (weave review found)"] if ids else [])
     return "".join(f"\n{x}" for x in said)
 
 
@@ -6029,10 +6074,11 @@ def cmd_inspect(loom: Loom, a) -> None:
     t = loom.ticket(a.id)
     if a.undo and not (a.human == "fail"):
         raise LoomError("--undo goes with --human fail: the user rejects the whole approach")
-    if a.human and t.get("provisional") and t.state in {"VERIFIED", "INTEGRATED"}:
+    later = a.undo and t.state == "INTEGRATED" and t.get("rejected").startswith("fixed by")      # it can still be taken out
+    if a.human and (t.get("provisional") or later) and t.state in {"VERIFIED", "INTEGRATED"}:
         return answer_provisional(loom, t, a)
     if t.state != "AWAITING_VERIFICATION" or a.undo:
-        raise LoomError(f"{t.id} is {t.state}" + ("; inspect needs AWAITING_VERIFICATION" if not a.undo else " and not Provisional, so there is nothing to take out"))
+        raise LoomError(f"{t.id} is {t.state}" + ("; inspect needs AWAITING_VERIFICATION" if not a.undo else " and not waiting for your review, so there is nothing to take out"))
     loom.refuse_without_yes(t)
     wt = loom.ticket_worktree(t)
     if a.brief:
@@ -6096,7 +6142,12 @@ def cmd_inspect(loom: Loom, a) -> None:
             # a test that showed a problem in an earlier round has to be in the work now, and pass
             held = B.earlier(loom, t)
             not_added = [f for f, _, code in held if not B.holds(wt, f, code)]
+            began = time.monotonic()
+            loom.checked.clear()
             checks = run_checks(loom, t, list(dict.fromkeys([*t.verify, *(c for f, c, _ in held if f not in not_added)])), wt, loom.repo_of(t))
+            far = next((c["on"] for c in checks if c.get("on")), "")
+            if far or loom.checked:                 # the full tests among them are noted as such
+                limits.took("check", time.monotonic() - began if far else sum(loom.checked), all(c["rc"] == 0 for c in checks), far)
             built = session_of(loom, t, "implementer")      # what failed for its Helper counts too, when it is this very commit
             if built.get("checks") and built.get("head") == git(wt, "rev-parse", "HEAD"):
                 checks += [c for c in built["checks"] if c["rc"] != 0]
@@ -6141,8 +6192,8 @@ def cmd_inspect(loom: Loom, a) -> None:
 def refuse_queued(loom: Loom, t: Ticket) -> None:
     """One of them starts Sessions for a Ticket: the Queue script while it is in the Queue, else the Orchestrator."""
     if loom.queue is None and U.covers(loom, t):
-        raise LoomError(f"{loom.mark(t.id)} is in the Queue of an Unattended run, so the Queue script starts its Sessions. "
-                        "`loom treadle` shows the run; `loom treadle --stop` ends it, if the user wants that")
+        raise LoomError(f"{loom.mark(t.id)} is in the Queue of an autorun, so the Queue script starts its Sessions. "
+                        "`weave autorun` shows the run; `weave autorun stop` ends it, if the user wants that")
 
 
 def answer_provisional(loom: Loom, t: Ticket, a) -> None:
@@ -6150,7 +6201,19 @@ def answer_provisional(loom: Loom, t: Ticket, a) -> None:
     note = loom.clean(read_note(a.note)) if a.note else ""
     if a.human == "fail" and not note.strip():
         raise LoomError("say what is wrong: --note F (or '-' for stdin); it becomes the fix Ticket's first criterion")
-    api, out = sys.modules[__name__], []
+    api, out, offer = sys.modules[__name__], [], ""
+    if a.human == "fail" and t.state == "INTEGRATED":      # merged already: say what would go with it, and ask
+        tix = loom.tickets()
+        on = sorted(i for i in U.behind(tix, {t.id}) if tix[i].state != "CANCELLED")
+        what = f"{t.id} is merged into the Feature branch already. Taking it back out also takes out what rests on it: {', '.join(on) or 'nothing'}."
+        if creel.is_person():
+            print(what)
+            if NM.clear_yes("Take it back out of the Feature branch?"):
+                a.undo = True
+            elif a.undo:
+                return print("Nothing was changed.")
+        elif not a.undo:
+            offer = f"{what} To take it back out, only on the user's yes: weave review reject {t.id} --note F --undo"
     with loom.lock():
         if a.human == "pass":
             out.append(U.accept(loom, api, t, note, loom.agent))
@@ -6158,7 +6221,7 @@ def answer_provisional(loom: Loom, t: Ticket, a) -> None:
         elif a.undo:
             out += U.undo(loom, api, t, note)
             if ks := CH.stop_above(loom, t.change, f"'{t.change}', from which the user took {t.id} out"):
-                out.append(f"stopped, since they rest on it: {', '.join(ks)}. What they ask: loom pattern")
+                out.append(f"stopped, since they rest on it: {', '.join(ks)}. What they ask: weave status")
         elif t.state == "VERIFIED":      # not merged yet: ordinary rework
             t.set_field("Provisional", None)
         else:
@@ -6175,7 +6238,7 @@ def answer_provisional(loom: Loom, t: Ticket, a) -> None:
             return cmd_darn(loom, a)
         finally:
             Path(a.note).unlink()
-    print("\n".join(out))
+    print("\n".join([*out, *([offer] if offer else [])]))
 
 
 PERF_RE = re.compile(r"\b(p50|p9\d|latency|throughput|faster|slower|speed-?up|regression)\b"
@@ -6209,45 +6272,45 @@ def reviewer_extras(loom: Loom, t: Ticket) -> list[str]:
 def decide(loom: Loom, t: Ticket, rnd: dict) -> str:
     m = rnd.get("machine")
     if not m:
-        return "needs machine checks: loom inspect " + t.id
+        return "needs machine checks: weave check " + t.id
     if not m["pass"]:
-        return "FAILED machine checks → loom darn " + t.id
+        return "FAILED machine checks → weave review rework " + t.id
     if loom.proofs_on(t):
         pr = rnd.get("proof")
         if not pr:
             if rnd.get("proof_start"):
-                return f"Prover dispatched; when it reports → loom inspect {t.id} --proof --note -"
+                return f"Prover dispatched; when it reports → weave check {t.id} --proof --note -"
             if loom.last_proof(t):
-                return f"needs the Proof re-run (free) → loom inspect {t.id} --proof"
-            return f"needs Prover → loom inspect {t.id} --proof --brief"
+                return f"needs the Proof re-run (free) → weave check {t.id} --proof"
+            return f"needs Prover → weave check {t.id} --proof --brief"
         if not pr["pass"]:
-            return (f"FAILED Proof → loom darn {t.id} (if the Proof itself is wrong, "
+            return (f"FAILED Proof → weave review rework {t.id} (if the Proof itself is wrong, "
                     f"show the user and ask; never loosen it yourself)")
     rv = rnd.get("review")
     if not rv:
-        return "needs Reviewer → loom inspect " + t.id + " --brief"
+        return "needs Reviewer → weave check " + t.id + " --brief"
     if rv["verdict"] != "pass":
-        return "FAILED review → loom darn " + t.id
+        return "FAILED review → weave review rework " + t.id
     later = U.covers(loom, t)     # in an Unattended run these come after the merge (ADR-0037); `owed` writes them down
     if t.risk == "high" and loom.gate("human_review_high_risk"):
         h = rnd.get("human")
         if not h and not later:
-            return "needs human review (Risk: high) → loom inspect " + t.id + " --human pass|fail"
+            return "needs human review (Risk: high) → weave review accept " + t.id + " (or weave review reject " + t.id + ")"
         if h and h["verdict"] != "pass":
-            return "FAILED human review → loom darn " + t.id
+            return "FAILED human review → weave review rework " + t.id
     if who := loom.sign_off(t):  # waits even under autonomy = "autonomous" (ADR-0020)
         h = rnd.get("human")
         if not h and not later:
-            return f"needs sign-off from {who} → loom inspect {t.id} --human pass|fail"
+            return f"needs sign-off from {who} → weave review accept {t.id} (or weave review reject {t.id})"
         if h and h["verdict"] != "pass":
-            return f"FAILED sign-off by {who} → loom darn " + t.id
+            return f"FAILED sign-off by {who} → weave review rework " + t.id
     if t.state == "AWAITING_VERIFICATION" and (st := ticket_state(loom, t)):   # only a person accepts, even under "autonomous" (ADR-0029)
         if (left := undecided(loom, t, st)) and not later:
             return (f"needs the user's answer on {len(left)} Decision{'s' if len(left) > 1 else ''} ("
                     + "; ".join(f"{e.id} {e.title}: {why}" for e, why in left)
-                    + f") → loom weft --accept {' '.join(e.id for e, _ in left)} (or --leave)")
+                    + f") → weave review decisions --accept {' '.join(e.id for e, _ in left)} (or --leave)")
         if (found := decision_findings(loom, t, st)[0]):   # an accepted Decision can make a tag stale after the machine checks
-            return f"FAILED Decision checks ({'; '.join(found[:3])}) → loom darn {t.id}"
+            return f"FAILED Decision checks ({'; '.join(found[:3])}) → weave review rework {t.id}"
     return "VERIFIED"
 
 
@@ -6335,7 +6398,7 @@ def cmd_darn(loom: Loom, a) -> None:
             loom.event("escalate", t.id, attempts=rnd_no)
         loom.rebuild()
     if U.parked(t):
-        print(f"{t.id} Parked: {rnd_no} failed rounds; the user decides how to go on. Notes {p.relative_to(loom.root).as_posix()}")
+        print(f"{t.id} is waiting for your answer after {rnd_no} failed rounds; the user decides how to go on. Notes {p.relative_to(loom.root).as_posix()}")
     elif once_more:
         print(f"{t.id} → REWORK: {rnd_no} failed rounds, so one more try on the strongest model; notes {p.relative_to(loom.root).as_posix()}")
     elif escalated:
@@ -6394,10 +6457,11 @@ def cmd_bind(loom: Loom, a) -> None:
             run(["git", "merge", "--abort"], iw, check=False)
             raise
         again = [c for c in U.recheck(loom, t) if c not in suite]    # a fix: what was built on the rejected work
-        turn = loom.suite_turn(repo, t.id, on=bool(repo_suite))
-        failed = None
-        with turn:
-            for cmd in [*suite, *again]:
+        ran = failed = None
+        if repo_suite:
+            ran, failed = share_out.full_suite(loom, repo, iw, repo_suite, t)
+        if not failed:
+            for cmd in [*([] if repo_suite else suite), *again]:
                 rc, out = (far[cmd]["rc"], far[cmd]["tail"]) if cmd in far else loom.sh(cmd, iw, repo)[:2]
                 if rc != 0:
                     failed = (cmd, out)
@@ -6416,6 +6480,7 @@ def cmd_bind(loom: Loom, a) -> None:
         r = run(["git", "commit", "--no-verify", "-m", msg], iw, check=False)
         if r.returncode != 0 and "nothing to commit" not in (r.stdout + r.stderr):
             raise LoomError(r.stderr or r.stdout)
+        far_tests.keep(loom, repo, git(iw, "rev-parse", "HEAD"), ran)
         sha = git(iw, "rev-parse", "--short", "HEAD")
         where = f" in {repo.name}" if loom.ws else ""
         loom.move(t, "INTEGRATED", f"merged into {loom.feature_branch(t.change)}{where} @ {sha}", commit=sha)
@@ -6430,6 +6495,8 @@ def cmd_bind(loom: Loom, a) -> None:
         after += file_tickets(loom, t.change)
         loom.rebuild()
     print(f"{t.id} INTEGRATED into {loom.feature_branch(t.change)}{where} @ {sha}")
+    if ran and ran.on != MA.MAIN:
+        print(f"  its full tests {far_tests.line(ran)}")
     for n in after:
         print(f"  {n}")
 
@@ -6596,7 +6663,7 @@ def cmd_rethread(loom: Loom, a) -> None:
             if (q := r.paused()):
                 print(f"  {r.name} has a pause of its own, still on: {pause_line(q)} `/weave-run` there resumes it")
         if loom.hub and (q := loom.hub.paused()):
-            print(f"  the whole Hub is still paused: {pause_line(q)} Nothing starts here until `/weave-run` in the Hub ({loom.hub.root})")
+            print(f"  the whole group of repos is still paused: {pause_line(q)} Nothing starts here until `/weave-run` in the folder over the group ({loom.hub.root})")
     report = []
     open_ids = [t.id for t in loom.tickets().values() if t.state in {"IN_PROGRESS", "AWAITING_VERIFICATION"}]
     gone = {tid for tid in open_ids if (c := loom.claim(tid)) and c.get("by") == "loom"
@@ -6610,7 +6677,7 @@ def cmd_rethread(loom: Loom, a) -> None:
         for t in loom.tickets().values():  # verdicts recorded by Reviewers and Provers in other Harnesses
             if t.state == "AWAITING_VERIFICATION" and decide(loom, t, loom.round(t)) == "VERIFIED":
                 loom.move(t, "VERIFIED", "machine checks and recorded verdicts passed")
-                report.append(f"  {t.id}: VERIFIED (its Reviewer recorded the verdict) → loom bind {t.id}")
+                report.append(f"  {t.id}: VERIFIED (its Reviewer recorded the verdict) → weave merge {t.id}")
         for t in loom.tickets().values():
             c = loom.claim(t.id)
             if t.state == "IN_PROGRESS" and not loom.claim_live(c):
@@ -6629,7 +6696,7 @@ def cmd_rethread(loom: Loom, a) -> None:
                               f"{'present' if facts['worktree'] else 'MISSING'}"
                               + (f", {facts['uncommitted']} uncommitted, {facts['commits']} commits"
                                  if facts["worktree"] else "")
-                              + f"; checkpoint {'yes' if cps else 'none'} → resume with loom shuttle {t.id}")
+                              + f"; checkpoint {'yes' if cps else 'none'} → resume with weave dispatch {t.id}")
             elif t.state in DISPATCHABLE - {"READY"} and not loom.ticket_worktree(t).exists() \
                     and not loom.branch_exists(loom.ticket_branch(t), loom.repo_of(t)):
                 report.append(f"  {t.id}: {t.state} but its branch is gone; the next dispatch starts fresh")
@@ -6653,7 +6720,7 @@ def cmd_host(loom: Loom, a) -> None:
     loom.require_orch()
     if a.name:
         if a.name != "orca" or not a.allow:
-            raise LoomError("only `loom host orca --allow` changes anything (after the user agreed)")
+            raise LoomError("only `weave settings apps orca --allow` changes anything (after the user agreed)")
         with loom.lock():
             try:
                 done = H.orca_allow(loom.root)
@@ -6667,7 +6734,7 @@ def cmd_host(loom: Loom, a) -> None:
     print(f"home: {loom.harness} · dispatch tier {loom.tier}")
     if loom.home_note:
         print(loom.home_note)
-    for line in harness_summary(loom) or ["no Harness profiles: run `loom rethread`"]:
+    for line in harness_summary(loom) or ["no agent profiles: run `weave recover`"]:
         print(f"  {line}")
     inner = H.inside_host()
     for h in H.host_order(loom.cfg):
@@ -6675,16 +6742,16 @@ def cmd_host(loom: Loom, a) -> None:
         state = "not installed" if not exe else ("running" if H.host_running(h) else "not running (loom never starts it)")
         extra = " · you are inside it" if h == inner else ""
         if h == "orca" and exe and not H.host_cfg(loom.cfg, "orca").get("allowed"):
-            extra += " · not set up: ask the user, then `loom host orca --allow`"
+            extra += " · not set up: ask the user, then `weave settings apps orca --allow`"
         if h == "orca" and exe:
             extra += (" · from inside Orca, dispatch starts orchestration workers (when Orca's experimental "
                       "orchestration is on), else `agent launch`")
         if h == "hermes" and exe:
-            extra += " · for the Hermes Harness only (kanban board)"
-        print(f"host {H.HOSTS[h]['title']}: {state}{extra}")
+            extra += " · for the Hermes agent only (kanban board)"
+        print(f"app {H.HOSTS[h]['title']}: {state}{extra}")
         if h == "t3" and (linked := H.t3_environments()):
             print(f"  linked in T3 Code: {', '.join(linked)}. T3 has no command that starts work in one, so weave can't use it (untested). "
-                  "`loom frame` adds a computer that herdr reaches")
+                  "`weave computers` adds a computer that herdr reaches")
     for line in G.lines(H.installed(loom.cfg), H.KNOWN):
         print(f"guard · {line}")
     for m in loom.machines.values():
@@ -6736,7 +6803,7 @@ def live_session(loom: Loom, t: Ticket) -> tuple[str, str, str]:
     return roles[0], "unknown", ""
 
 
-STILL_QUIET = 6         # looks in a row, half a minute, before `loom wait` believes that an agent in Orca is done
+STILL_QUIET = 6         # looks in a row, half a minute, before `weave wait` believes that an agent in Orca is done
 
 
 def cmd_wait(loom: Loom, a) -> None:
@@ -6788,8 +6855,8 @@ def cmd_wait(loom: Loom, a) -> None:
             quiet[t.id] = quiet.get(t.id, 0) + 1 if st == "stopped" and " in Orca is " in detail else 0
             if st == "stopped" and not stopped[t.id] and quiet[t.id] in (0, STILL_QUIET):
                 return done([f"{t.id}: its {role} stopped ({detail}). Its note says: "
-                             f"{note['status'] if note else 'nothing yet'}. Look at it in its Host; once it has "
-                             f"finished its note, `loom collect {t.id}` records it."])
+                             f"{note['status'] if note else 'nothing yet'}. Look at it in its app; once it has "
+                             f"finished its note, `weave collect {t.id}` records it."])
             stopped[t.id] = st == "stopped" and not quiet[t.id]
             for log, code, m in failed_sessions(loom, t):
                 if (str(log), m) not in failed_before[t.id]:
@@ -6800,11 +6867,11 @@ def cmd_wait(loom: Loom, a) -> None:
             if seen_claim.get(t.id) and not live and t.state == "IN_PROGRESS":
                 if c and c.get("by") == "loom":
                     return done(collect(loom, [t.id], ended={t.id}))
-                print(f"{t.id}: its Claim went stale (the Session ended without a Handover) → loom rethread")
+                print(f"{t.id}: its Claim went stale (the Session ended without a Handover) → weave recover")
                 return
             seen_claim[t.id] = seen_claim.get(t.id, False) or live
         if time.time() >= deadline:
-            print(f"no report after {int(a.timeout)}s from {', '.join(start)}; run `loom wait` again or check `loom pattern`")
+            print(f"no report after {int(a.timeout)}s from {', '.join(start)}; run `weave wait` again or check `weave status`")
             sys.exit(3)
         time.sleep(poll)
 
@@ -6953,7 +7020,7 @@ def look_after(loom: Loom, t: Ticket) -> list[str]:
                 t.reload()
                 U.park(loom, t, "away", f"{detail}. Its {role} may still be running there, so loom starts it nowhere else by itself. {outpost.how_elsewhere(t.id)}")
                 loom.rebuild()
-            return [f"{t.id} is Parked: {detail}. The rest goes on" + (", and so does this one once the computer is back" if st == "unreachable" else "")]
+            return [f"{t.id} is waiting for your answer: {detail}. The rest goes on" + (", and so does this one once the computer is back" if st == "unreachable" else "")]
     return []
 
 
@@ -7074,7 +7141,7 @@ def free_screens(loom: Loom) -> list[str]:
                 st, why = H.session_state("herdr", s["ref"]) if m.main else MA.session_state(m, s["ref"], loom.hc_lines())
                 why = "it is still working" if st == "working" else why if st == "unreachable" else MA.close(s["ref"])
         if why:
-            out.append(f"{m.name}'s screen stays locked by {tid}: its terminal {s['ref']} isn't closed ({why}); `loom rethread` tries again")
+            out.append(f"{m.name}'s screen stays locked by {tid}: its terminal {s['ref']} isn't closed ({why}); `weave recover` tries again")
             continue
         loom.screen_lock(m).unlink(missing_ok=True)
         out.append(f"{m.name}'s screen is free again")
@@ -7108,7 +7175,7 @@ def carry(loom: Loom, t: Ticket, d: Dispatch, text: str, wt: Path) -> tuple[str,
             with contextlib.suppress(UnicodeDecodeError):   # a logo goes as it is
                 data = loom.clean(data.decode()).encode()
             if len(data) > room:
-                print(f"note: {rel} (a Hub file {t.id} names) is too large to send to {d.machine.name}", file=sys.stderr)
+                print(f"note: {rel} (a file in the folder over the group that {t.id} names) is too large to send to {d.machine.name}", file=sys.stderr)
                 continue
             room -= len(data)
             files[f"brief/hub/{rel}"] = data
@@ -7284,7 +7351,7 @@ def start_there(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: P
                 f"Sent {d.role} {agent} of {t.id} to the Helper on {who} ({d.place.why}). It starts within a minute or two.",
                 f"Brief: {bf}",
                 f"{'Its Helper brings in the newest work, runs the checks and sends the result' if d.role == 'implementer' else 'Its Helper sends what it wrote'}; "
-                f"`loom wait {t.id}` returns then, and collects it."])
+                f"`weave wait {t.id}` returns then, and collects it."])
         argv = H.with_env(H.agent_argv(p, H.host_id("herdr", p), d.model, d.extra(loom)), loom.stack_env(wt, repo, m))
         if d.harness == "claude-code":        # what is allowed here says nothing about that computer
             argv = ["env", *(x for v in G.BILLS for x in ("-u", v)), *(argv[1:] if argv[0] == "env" else argv)]
@@ -7308,7 +7375,7 @@ def start_there(loom: Loom, t: Ticket, d: Dispatch, agent: str, text: str, wt: P
     return "\n".join(notes + [
         f"Launched {d.role} {agent} for {t.id} in herdr on {who} ({d.place.why}). Terminal: {ref}.",
         f"Brief: {bf} · log: {log}",
-        f"It writes its note in its worktree on {m.name}; `loom wait {t.id}` returns when it reports or stops, and collects it."])
+        f"It writes its note in its worktree on {m.name}; `weave wait {t.id}` returns when it reports or stops, and collects it."])
 
 
 def left_item(loom: Loom, t: Ticket, m: MA.Machine, rwt: str, refs: list[str]) -> dict:
@@ -7374,7 +7441,7 @@ def leave_machines(loom: Loom, t: Ticket) -> list[str]:
             out += clean_machine(loom, x)
         except MA.MachineError as exc:
             loom.event("machine-left", t.id, **x)
-            out.append(f"{m.name}: not cleaned up yet ({exc}); `loom rethread` tries again")
+            out.append(f"{m.name}: not cleaned up yet ({exc}); `weave recover` tries again")
     for m in loom.machines.values():
         if loom.screen_holder(m) == loom.mark(t.id):
             loom.screen_lock(m).unlink(missing_ok=True)
@@ -7444,7 +7511,7 @@ def cmd_frame(loom: Loom, a) -> None:
             return outpost.pair(loom, api, a)
         if m.helper or a.go or a.off or a.on:
             if not m.helper:
-                raise LoomError(f"{name} has no Helper yet: `loom frame {name} --pair --through folder:PATH|github|herdr`")
+                raise LoomError(f"{name} has no Helper yet: `weave computers {name} --pair --through folder:PATH|github|herdr`")
             return outpost.go(loom, api, m) if a.go else outpost.off(loom, m) if a.off else outpost.on(m) if a.on else outpost.frame(loom, api, m)
     except (outpost.OutpostError, mail.MailError) as exc:
         raise LoomError(str(exc)) from None
@@ -7478,7 +7545,7 @@ def cmd_frame(loom: Loom, a) -> None:
         loom._cfg = None
         loom.event("frame", None, machine=name, harnesses=have)
         loom.rebuild(promote=False)
-    print(f"{name}: connected{' · Windows' if m.windows else ''} · Harnesses: {ver or 'none found (install and sign in to one there, then run this again)'}")
+    print(f"{name}: connected{' · Windows' if m.windows else ''} · agents: {ver or 'none found (install and sign in to one there, then run this again)'}")
     print(f"wrote [machine.{name}] in {p.relative_to(loom.root).as_posix()}; a line you write yourself (without `{LOOM_MARK}`) wins")
     todo = []
     if not git_there:
@@ -7490,11 +7557,11 @@ def cmd_frame(loom: Loom, a) -> None:
         todo.append(f"hc gives no SSH target for {name} (added with --via?). loom moves code with git over SSH: if ssh reaches it, "
                     f"add `ssh = \"user@host\"` under [machine.{name}]; otherwise it can't take Tickets")
     elif not MA.ssh_ok(target):
-        todo.append(f"`ssh {target}` needs a password or fails without one: set up key login, so git can push there unattended")
-    todo.append(f"sign in to each Harness on {name} yourself; loom can't see whether you are")
+        todo.append(f"`ssh {target}` needs a password or fails without one: set up key login, so git can push there with nobody there")
+    todo.append(f"sign in to each agent on {name} yourself; loom can't see whether you are")
     if not m.windows:
         todo.append(f"for GUI work, set these yourself: `labels = [\"computer-use\"]` under [machine.{name}], and `computer_use = true` "
-                    f"under [machine.{name}.harness.<name>] for each Harness that may control its screen")
+                    f"under [machine.{name}.harness.<name>] for each agent that may control its screen")
     print("still yours to do:\n" + "\n".join(f"  - {x}" for x in todo))
 
 
@@ -7544,7 +7611,12 @@ def run_cmds(loom: Loom, cmds: list[str], cwd: Path, repo: Repo) -> list[dict]:
 
 def checker(loom: Loom, t: Ticket) -> MA.Machine | None:
     """The Windows worker that checks a Ticket that needs Windows (ADR-0033), or None: this machine checks it. The one
-    the Ticket names, then the one it ran on, then the first that is connected."""
+    the Ticket names, then the one it ran on, then the first that is connected. In a run for which the user chose another
+    computer for checks: that one."""
+    if m := share_out.check_there(loom, t):
+        if why := MA.offline(m, loom.hc_lines()):
+            raise LoomError(f"{t.id}: you chose {m.name} for its checks, and {why}. Nothing was recorded: run the same command once it is connected")
+        return m
     pcs = [m for m in loom.machines.values() if m.windows] if MA.WINDOWS in t.needs else []
     if not pcs:
         return None
@@ -7737,7 +7809,7 @@ def inspect_proof(loom: Loom, a) -> None:
     with loom.lock():
         rnd = loom.round(t)
         if not (rnd.get("machine") or {}).get("pass"):
-            raise LoomError(f"machine checks must pass first: loom inspect {t.id}")
+            raise LoomError(f"machine checks must pass first: weave check {t.id}")
         if a.brief:
             loom.refuse_new_session()   # a Prover brief starts a Session too
             d = plan_dispatch(loom, t, "prover", loom.dispatched(t) if loom.dispatched(t)[0] else
@@ -7761,7 +7833,7 @@ def inspect_proof(loom: Loom, a) -> None:
         prior = loom.last_proof(t)
         start = rnd.get("proof_start")
         if not start and not prior:
-            raise LoomError(f"no Proof tests yet: dispatch the Prover with `loom inspect {t.id} --proof --brief`")
+            raise LoomError(f"no Proof tests yet: dispatch the Prover with `weave check {t.id} --proof --brief`")
         if git(wt, "status", "--porcelain", check=False):
             raise LoomError(f"uncommitted changes in {wt}: the Prover must commit its Proof first")
         changed = []
@@ -7855,7 +7927,7 @@ def inspect_feature(loom: Loom, a) -> None:
                 raise LoomError(f"uncommitted changes in {iw}")
         cmds = [(t, t.proof) for t in tix.values() if t.state == "INTEGRATED" and loom.proofs_on(t)]
         if journey and "journey_start" not in rec:
-            raise LoomError(f"dispatch the journey Prover first: loom inspect --feature {slug} --brief")
+            raise LoomError(f"dispatch the journey Prover first: weave check --feature {slug} --brief")
         if not cmds and not journey:
             print(f"'{slug}' has no Proofs; nothing to re-run")
             return
@@ -7975,7 +8047,7 @@ def adopt_map(loom: Loom, src: Path, pre: str, name: str) -> str:
     text = mend.replace_table(text, "Components", mend.render_components(comps))
     text = mend.replace_table(text, "Edges", mend.render_edges(edges))
     T.write(dest, draft.restamp(text, commit="none", detail=detail))
-    return f"weave map: {len(m['components'])} Components with paths under `{pre}`; run `loom draft` to check and stamp it"
+    return f"weave map: {len(m['components'])} Components with paths under `{pre}`; run `weave map draw` to check and stamp it"
 
 
 def adopt_progress(loom: Loom, src: Path, pre: str, files: set[str]) -> str:
@@ -7995,7 +8067,7 @@ def adopt_progress(loom: Loom, src: Path, pre: str, files: set[str]) -> str:
         text = mend.replace_table(prefix_paths(T.read(src), pre, files), "Milestones",
                                   "\n".join(["| Milestone | Status | Source | Note |", "|---|---|---|---|"] + rows))
     T.write(dest, external.progress_restamp(text, commit="none", drawn="none", sources="none"))
-    return f"progress: {len(rows)} milestones; run `loom draft --progress` to check and stamp them"
+    return f"progress: {len(rows)} milestones; run `weave map draw --progress` to check and stamp them"
 
 
 def adopt_unravel(loom: Loom, src: Path, pre: str, files: set[str]) -> list[str]:
@@ -8003,7 +8075,7 @@ def adopt_unravel(loom: Loom, src: Path, pre: str, files: set[str]) -> list[str]
     for p in sorted(src.glob("*.md")) + sorted((src / "flows").glob("*.md")):
         dest = loom.unravel_dir / p.relative_to(src)
         if dest.exists():
-            out.append(f"unravel: kept the hub's own {dest.relative_to(loom.root).as_posix()}; the child's copy was not adopted")
+            out.append(f"unravel: kept the group folder's own {dest.relative_to(loom.root).as_posix()}; the child's copy was not adopted")
             continue
         text = prefix_paths(T.read(p), pre, files)
         kind = "flow" if p.parent.name == "flows" else "guide"
@@ -8011,7 +8083,7 @@ def adopt_unravel(loom: Loom, src: Path, pre: str, files: set[str]) -> list[str]
         attrs["cites"] = ",".join(pre + c for c in attrs.get("cites", "none").split(",") if c and c != "none") or "none"
         dest.parent.mkdir(parents=True, exist_ok=True)
         T.write(dest, unravel.restamp(text, kind, **attrs))
-        out.append(f"unravel: {kind} {p.stem}; run `loom unravel check {kind} ...` to re-check it")
+        out.append(f"unravel: {kind} {p.stem}; run `weave unravel check {kind} ...` to re-check it")
     return out
 
 
@@ -8057,12 +8129,12 @@ def cmd_adopt(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
     if loom.split:
-        raise LoomError("each repo of this Hub keeps its own record (ADR-0035), so there is nothing to adopt")
+        raise LoomError("each repo of this group of repos keeps its own record (ADR-0035), so there is nothing to adopt")
     if not loom.ws:
-        raise LoomError("adopt needs a hub: declare its child repos first with `loom warp --repo NAME=FOLDER`")
+        raise LoomError("adopt needs a group of repos: declare its child repos first with `weave settings repos add NAME=FOLDER`")
     r = loom.repo_named(a.repo)
     if not r or r.is_hub:
-        raise LoomError(f"'{a.repo}' is not a child repo of this hub (children: {', '.join(x.name for x in loom.repos()[1:])})")
+        raise LoomError(f"'{a.repo}' is not a child repo of this group of repos (children: {', '.join(x.name for x in loom.repos()[1:])})")
     src = r.path / ".orchestrator"
     if not src.is_dir():
         if a.clean:
@@ -8070,7 +8142,7 @@ def cmd_adopt(loom: Loom, a) -> None:
             return
         raise LoomError(f"{r.path} has no .orchestrator/ to adopt")
     if (src / "claims").is_dir() and any((src / "claims").iterdir()):
-        raise LoomError(f"{r.name} has Tickets with Claims in flight; let them hand over (or `loom rethread` there) first")
+        raise LoomError(f"{r.name} has Tickets with Claims in flight; let them hand over (or `weave recover` there) first")
     pre = r.prefix
     files = set(git(r.path, "ls-files", "--cached", "--others", "--exclude-standard").split("\n")) - {""}
     report = []
@@ -8078,7 +8150,7 @@ def cmd_adopt(loom: Loom, a) -> None:
         feats = sorted(p.name for p in (src / "features").iterdir() if p.is_dir()) if (src / "features").is_dir() else []
         clash = [f for f in feats if (loom.orch / "features" / f).exists()]
         if clash:
-            raise LoomError(f"the hub already has Feature {', '.join(clash)}; rename one of them before adopting")
+            raise LoomError(f"the group folder already has Feature {', '.join(clash)}; rename one of them before adopting")
         for f in feats:
             shutil.copytree(src / "features" / f, loom.orch / "features" / f)
             tix = loom.tickets(f)
@@ -8096,7 +8168,7 @@ def cmd_adopt(loom: Loom, a) -> None:
         if (src / "events.jsonl").exists():
             lines = [l for l in T.read(src / "events.jsonl", "replace").splitlines() if l.strip()]
             T.append(loom.orch / "events.jsonl", *lines)
-            report.append(f"events: {len(lines)} appended to the hub's history")
+            report.append(f"events: {len(lines)} appended to the group folder's history")
         old_map = next((x for x in (src / "weave-map.md", src / "MAP.md") if x.exists()), None)
         if old_map:
             report.append(adopt_map(loom, old_map, pre, r.name))
@@ -8108,7 +8180,7 @@ def cmd_adopt(loom: Loom, a) -> None:
         with contextlib.suppress(OSError, tomllib.TOMLDecodeError):
             old = T.load_toml(src / "config.toml")
             report.append(f"config: not copied; the child had base {old.get('git', {}).get('base', '?')} and suite "
-                          f"{old.get('verify', {}).get('suite', [])} (the hub's [workspace.{r.name}] has "
+                          f"{old.get('verify', {}).get('suite', [])} (the group folder's [workspace.{r.name}] has "
                           f"base {loom.base_of(r)}, suite {loom.suite_of(r)})")
         loom.ensure_gitignore()
         loom.event("adopt", None, repo=r.name, features=feats)
@@ -8120,7 +8192,7 @@ def cmd_adopt(loom: Loom, a) -> None:
         print(f"cleaned {r.path} (working-tree changes; commit them there on a branch, as that repo's PR flow expects):")
         print("\n".join(f"  - removed {x}" for x in cleaned))
     else:
-        print(f"the child's own copy is untouched: `loom adopt {r.name} --clean` takes weave's files out of it")
+        print(f"the child's own copy is untouched: `weave settings repos adopt {r.name} --clean` takes weave's files out of it")
 
 
 # ---------------------------------------------------------------- fibre (outside skills, ADR-0002)
@@ -8377,11 +8449,11 @@ def cmd_fibre(loom: Loom | None, a) -> None:
         print("  Follow this file inline. It is weave's short stand-in, not the original skill: "
               "say so in your handover or reply.")
     elif plugin:
-        print(f"  Follow this SKILL.md inline. Where it names another {plugin} skill, run `loom fibre "
+        print(f"  Follow this SKILL.md inline. Where it names another {plugin} skill, run `weave get-skill "
               f"{plugin}:<name>` and follow that too, except {', '.join(sorted(FIBRE_SKIP))}: skip those "
               "and write `Skipped: <skill>, weave owns orchestration` in your handover or reply.")
     else:
-        print("  Follow this SKILL.md inline. Where it says to call the Skill tool for X, run `loom fibre X` and follow that too.")
+        print("  Follow this SKILL.md inline. Where it says to call the Skill tool for X, run `weave get-skill X` and follow that too.")
     if a.cat:
         print("\n" + T.read(path))
 
@@ -8590,8 +8662,8 @@ def cmd_tie(loom: Loom, a) -> None:
     if not already:
         start_pause(loom, a.reason or "")
         print("paused: no new Sessions start until `/weave-run` resumes" + (f" ({a.reason})" if a.reason else "")
-              + (f". This covers the Hub and {', '.join(r.name for r in loom.every_record()[1:])}" if len(loom.every_record()) > 1 else "")
-              + (f". This covers {loom.name} only; `loom tie` in the Hub ({loom.hub.root}) pauses everything" if loom.hub else ""))
+              + (f". This covers the group's folder and {', '.join(r.name for r in loom.every_record()[1:])}" if len(loom.every_record()) > 1 else "")
+              + (f". This covers {loom.name} only; `weave pause` in the folder over the group ({loom.hub.root}) pauses everything" if loom.hub else ""))
     elif not a.checkpoint:
         print(f"{pause_line(already)} (already paused)")
     print("running Sessions (they keep going; their notes are collected on resume):" if sessions else
@@ -8618,13 +8690,13 @@ def cmd_tie(loom: Loom, a) -> None:
             if not why:
                 sent.append(x["id"])
         if not sendable:
-            print("no running Session's Host can deliver a message; nothing sent")
+            print("no running Session's app can deliver a message; nothing sent")
         if sent:
             with loom.lock():
                 loom.event("checkpoint-asked", None, tickets=sent)
     elif sendable:
         print(f"question: ask {'this Session' if len(sendable) == 1 else f'these {len(sendable)} Sessions'} to commit "
-              "and write a NOT DONE note now? On a yes: `loom tie --checkpoint`")
+              "and write a NOT DONE note now? On a yes: `weave pause --checkpoint`")
 
 
 def start_pause(loom: Loom, reason: str) -> None:
@@ -8632,6 +8704,7 @@ def start_pause(loom: Loom, reason: str) -> None:
     with loom.lock():
         loom.event("pause", None, reason=loom.clean(reason), tips=branch_tips(loom), dirty=dirty_counts(loom), sessions=sessions)
         loom.rebuild(promote=False)
+    treadle.back_up(loom, "pause")
 
 
 def session_closed(loom: Loom, x: dict) -> None:
@@ -8686,7 +8759,7 @@ def cmd_watch(loom: Loom, a) -> None:
         for x in open_sessions(r):
             title = f"{r.mark(x['id'])} {x['role']}"
             if x["route"] == "helper":
-                away.append(f"{title} runs on {x.get('machine')}: there, `loom heddle --watch`")
+                away.append(f"{title} runs on {x.get('machine')}: there, `weave computers this watch`")
             elif x["route"] == "background" and x["ref"]:
                 rows.append((title, Path(x["ref"]).with_suffix(".log")))
     for x in away:
@@ -8716,7 +8789,7 @@ def cmd_lend(loom: Loom, a) -> None:
 def cmd_spool(loom: Loom, a) -> None:
     """Move work in progress to another app or computer (v0.25, ADR-0031), or join two copies that both changed (v0.28, ADR-0032)."""
     if loom.hub:
-        raise LoomError(f"a Move always takes the whole Hub. Run it there: cd {system.quote(loom.hub.root)} && loom spool")
+        raise LoomError(f"a Move always takes the whole group of repos. Run it there: cd {system.quote(loom.hub.root)} && weave copies move")
     try:
         spool.run(loom, a, spool_api())
     except spool.Far as exc:
@@ -8759,7 +8832,7 @@ def hub_facts(loom: Loom) -> dict:
         k = kids.get(r.name)
         if not k:
             recs.append({"name": r.name, "path": r.prefix, "missing": True})
-            nxt.append(f"record: {r.name} has none yet → loom warp")
+            nxt.append(f"record: {r.name} has none yet → weave settings project")
             continue
         tix, ok = list(k.tickets().values()), k.approved_features()
         n = {s: sum(t.state == s for t in tix) for s in STATES}
@@ -8773,27 +8846,27 @@ def hub_facts(loom: Loom) -> dict:
                      "unapproved": waiting_plan, "added": [i for x in added.values() for i in x], "paused": pause_line(p) if p else "", "seats": seat_facts(k),
                      "running": [{"id": t.id, "title": t.title, "state": t.state} for t in tix if t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION")]})
         there = f"(cd {system.quote(r.path)})"
-        nxt += [f"human: {r.name}: approve plan for '{f}' → loom thread {f} --approve  {there}" for f in waiting_plan]
-        nxt += [f"human: {r.name}: approve {', '.join(x)}, added or changed after the approval of '{f}' → loom thread {f} --approve  {there}" for f, x in added.items()]
+        nxt += [f"human: {r.name}: approve plan for '{f}' → weave review plan {f} --approve  {there}" for f in waiting_plan]
+        nxt += [f"human: {r.name}: approve {', '.join(x)}, added or changed after the approval of '{f}' → weave review plan {f} --approve  {there}" for f, x in added.items()]
         todo = [t.id for t in tix if t.state in DISPATCHABLE | {"VERIFIED", "AWAITING_VERIFICATION"} and t.id not in no_yes and not hubs.waits(k, t.change)]
         if todo and not p:
             nxt.append(f"{r.name}: {len(todo)} Ticket{'s' if len(todo) != 1 else ''} can go on → /weave-run {there}")
     tasks = task_facts(loom)
     for t in tasks:
         if not t["closed"] and t["parts"] and all(p["done"] for p in t["parts"]):
-            nxt.append(f"human: every part of '{t['slug']}' is merged; close it → loom braid {t['slug']} --close")
-        nxt += [f"human: {p['repo']}: merge '{p['feature']}' into its base branch, by a pull request there (Hub task '{t['slug']}')"
+            nxt.append(f"human: every part of '{t['slug']}' is merged; close it → weave across-repos {t['slug']} --close")
+        nxt += [f"human: {p['repo']}: merge '{p['feature']}' into its base branch, by a pull request there (task across repos '{t['slug']}')"
                 for p in t["parts"] if not p["done"] and "not merged" in p["words"]]
     team = leads.facts(loom)
     for x in team["leads"]:
         if x["gone"]:
-            nxt.append(f"lead: {x['gone']}, so end its Lead → loom lead {x['place']} --close")
+            nxt.append(f"lead: {x['gone']}, so end its Lead → weave lead {x['place']} --close")
         elif x["status"] == leads.OPEN and not x["running"]:
-            nxt.append(f"human: open the Lead of {x['place']}; `loom lead {x['place']} --start` prints the command again")
+            nxt.append(f"human: open the Lead of {x['place']}; `weave lead {x['place']} --start` prints the command again")
         elif x["status"] == leads.STARTED and not x["running"]:
-            nxt.append(f"lead: the Lead of {x['place']} has stopped; start it again → loom lead {x['place']} --start")
+            nxt.append(f"lead: the Lead of {x['place']} has stopped; start it again → weave lead {x['place']} --start")
         elif x["status"] == leads.DONE:
-            nxt.append(f"lead: the Lead of {x['place']} says its work is done; check it, then → loom lead {x['place']} --close")
+            nxt.append(f"lead: the Lead of {x['place']} says its work is done; check it, then → weave lead {x['place']} --close")
     return {"records": recs, "hub_tasks": tasks, "hub_next": nxt, "seats": seat_facts(loom), "leads": team,
             "repo_tasks": creel.lists(loom, sys.modules[__name__])}
 
@@ -8819,9 +8892,9 @@ def hub_lines(loom: Loom, s: dict) -> list[str]:
     """For `loom pattern`: the Hub's repos and tasks, read just now."""
     out = []
     if (u := s.get("under")):
-        out.append(f"part of the Hub {u['name']} ({u['root']}) as {u['as']}: its settings and its limits on Sessions apply")
+        out.append(f"part of the group of repos {u['name']} ({u['root']}) as {u['as']}: its settings and its limits on Sessions apply")
         if (x := hubs.ignored_limits(loom.own_cfg)):
-            out.append(f"note: {', '.join(x)} in this repo's config does nothing; the Hub sets the limits on Sessions")
+            out.append(f"note: {', '.join(x)} in this repo's config does nothing; the group of repos sets the limits on Sessions")
     out += [f"this record is {seat_text(x)}" for x in s.get("seats") or []]
     for r in s.get("records") or []:
         out += ["repos (each keeps its own record; read just now):"] if r is s["records"][0] else []
@@ -8831,10 +8904,10 @@ def hub_lines(loom: Loom, s: dict) -> list[str]:
     out += [f"note: not in this clone: {', '.join(gone)}" for gone in [workspace.absent(loom.root)] if gone]
     out += leads.lines(s["leads"]) if s.get("leads") else []
     if (ts := s.get("hub_tasks")):
-        out.append("Hub tasks:")
+        out.append("Tasks across repos:")
         out += [x for t in ts if not t["closed"] for x in task_lines(t)]
         if (n := sum(bool(t["closed"]) for t in ts)):
-            out.append(f"  {n} closed (`loom braid` lists them)")
+            out.append(f"  {n} closed (`weave across-repos` lists them)")
     return out
 
 
@@ -8848,28 +8921,28 @@ def cmd_braid(loom: Loom, a) -> None:
     loom.require_warped()
     changes = any((a.title, a.about, a.part, a.after, a.check, a.no_checks, a.drop, a.merged, a.close))
     if not loom.split and not loom.hub:
-        raise LoomError("Hub tasks are for a Hub whose repos each keep their own record" +
-                        (" (`loom workspace records` shows how to move this one)" if loom.ws else "; a single repo needs only Features"))
+        raise LoomError("tasks across repos are for a group of repos whose repos each keep their own record" +
+                        (" (`weave settings repos records` shows how to move this one)" if loom.ws else "; a single repo needs only Features"))
     if loom.hub and changes:
-        raise LoomError(f"Hub tasks are changed in the Hub: cd {system.quote(loom.hub.root)}")
+        raise LoomError(f"tasks across repos are changed in the folder over the group: cd {system.quote(loom.hub.root)}")
     if not changes:
         ts = [t for t in task_facts(loom) if a.task in (None, t["slug"])]
         if a.task and not ts:
-            raise LoomError(f"no Hub task '{a.task}'")
+            raise LoomError(f"no task across repos '{a.task}'")
         for t in ts:
             print("\n".join(loom.clean(x) for x in task_lines(t)))
             if a.task:
                 print("\n".join(f"    check: {c}" for c in t["checks"]) or "    no checks across the repos")
-        return None if ts else print("no Hub tasks yet: loom braid <task> --part REPO=FEATURE --part REPO=FEATURE --after REPO=REPO")
+        return None if ts else print("no tasks across repos yet: weave across-repos <task> --part REPO=FEATURE --part REPO=FEATURE --after REPO=REPO")
     if not a.task or not hubs.SLUG_RE.fullmatch(a.task):
-        raise LoomError("name the Hub task with small letters, digits and '-': loom braid <task> --part REPO=FEATURE …")
+        raise LoomError("name the task across repos with small letters, digits and '-': weave across-repos <task> --part REPO=FEATURE …")
     with loom.lock():
         have = {t.slug: t for t in hubs.tasks(loom)}
         t = have.get(a.task) or hubs.Task(a.task, a.title or a.task)
         if t.closed:
-            raise LoomError(f"'{t.slug}' was closed on {t.closed}; start a new Hub task for more work")
+            raise LoomError(f"'{t.slug}' was closed on {t.closed}; start a new task across repos for more work")
         if a.task not in have and not a.part:
-            raise LoomError(f"no Hub task '{a.task}' yet; start it with its parts: --part REPO=FEATURE")
+            raise LoomError(f"no task across repos '{a.task}' yet; start it with its parts: --part REPO=FEATURE")
         t.title = loom.clean(a.title).strip() if a.title else t.title
         t.about = loom.clean(read_note(a.about)).strip() if a.about else t.about
         if re.search(r"^(#|\*\*Status:)", t.about, re.M):
@@ -8882,7 +8955,7 @@ def cmd_braid(loom: Loom, a) -> None:
         for x in a.part:
             repo, _, feature = x.partition("=")
             if repo not in names or not CH.KEY.fullmatch(feature):
-                raise LoomError(f"--part takes REPO=FEATURE, with a repo of this Hub ({', '.join(names)}) and a Feature's name, not '{x}'")
+                raise LoomError(f"--part takes REPO=FEATURE, with a repo of this group of repos ({', '.join(names)}) and a Feature's name, not '{x}'")
             if (p := t.part(repo)):
                 p.feature = feature
             else:
@@ -8914,7 +8987,7 @@ def cmd_braid(loom: Loom, a) -> None:
     if a.close:
         close_task(loom, t.slug)
     fact = next(x for x in task_facts(loom) if x["slug"] == t.slug)
-    print("\n".join(["Hub task" + (" closed" if a.close else "")] + task_lines(fact)))
+    print("\n".join(["Task across repos" + (" closed" if a.close else "")] + task_lines(fact)))
 
 
 def close_task(loom: Loom, slug: str) -> None:
@@ -8948,7 +9021,7 @@ def cmd_seat(loom: Loom, a) -> None:
     loom.require_role("orchestrator")
     loom.require_warped()
     if not loom.name:
-        raise LoomError("only the repos of a Hub with a record per repo have a managing Session")
+        raise LoomError("only the repos of a group of repos with a record per repo have a managing Session")
     st = areas.load(loom.root) if a.area else None
     if a.area and a.area not in {x.code for x in (st.areas if st else []) if not x.repo}:
         raise LoomError(f"no Area {a.area} in {loom.root.name}")
@@ -8975,11 +9048,11 @@ def cmd_lead(loom: Loom, a) -> None:
     loom.require_warped()
     hub = loom.top
     if not hub.split:
-        raise LoomError("Leads are for a Hub whose repos each keep their own record" +
-                        (" (`loom workspace records` shows how to move this one)" if loom.ws else "; here you run the work yourself"))
+        raise LoomError("Leads are for a group of repos whose repos each keep their own record" +
+                        (" (`weave settings repos records` shows how to move this one)" if loom.ws else "; here you run the work yourself"))
     if not a.place:
         out = leads.lines(leads.facts(hub))
-        return print("\n".join(out) if out else "no Leads. For larger work in one repo or Area: loom lead <REPO[/AREA]> --tickets N --about FILE")
+        return print("\n".join(out) if out else "no Leads. For larger work in one repo or Area: weave lead <REPO[/AREA]> --tickets N --about FILE")
     starts = a.start or a.join or a.about or a.tickets is not None
     x = leads.place(hub, a.place, recorded=not starts)
     rec = leads.rec_of(hub, x.repo)             # None when that repo is gone
@@ -8988,11 +9061,11 @@ def cmd_lead(loom: Loom, a) -> None:
             raise LoomError(leads.gone(hub, x) if not rec else f"the Lead of {x.place} runs this in its own folder: cd {system.quote(rec.root)}")
         return lead_joins(rec, x, a) if a.join else lead_leaves(rec, x, a)
     if loom is not hub:
-        raise LoomError(f"Leads are planned, started and closed in the Hub: cd {system.quote(hub.root)}")
+        raise LoomError(f"Leads are planned, started and closed in the folder over the group: cd {system.quote(hub.root)}")
     old = leads.known(hub, x)
     if a.about or a.tickets is not None:
         if old and old.status in (leads.OPEN, leads.STARTED, leads.DONE):
-            raise LoomError(f"{x.place} has a Lead already ({old.status}). Close it first: loom lead {x.place} --close")
+            raise LoomError(f"{x.place} has a Lead already ({old.status}). Close it first: weave lead {x.place} --close")
         if not a.about or not a.tickets or a.tickets < 1:
             raise LoomError("say what the Lead is for and how many Tickets you expect: --about FILE --tickets N")
         x.about, x.tickets, x.since = loom.clean(read_note(a.about)).strip(), a.tickets, iso()
@@ -9004,14 +9077,14 @@ def cmd_lead(loom: Loom, a) -> None:
             hub.rebuild()
         return print("\n".join(leads.offer(hub, x)))
     if not old:
-        raise LoomError(f"no Lead is planned for {x.place}: loom lead {x.place} --tickets N --about FILE")
+        raise LoomError(f"no Lead is planned for {x.place}: weave lead {x.place} --tickets N --about FILE")
     if a.start:
         return lead_starts(hub, rec, old, a)
     if a.close:
         with hub.dispatching():
             if any(y.key == x.key for y, _ in leads.running(hub, ask=True)) and not a.anyway:
-                raise LoomError(f"the Lead of {x.place} is still at work. Ask it to finish and run `loom lead {x.place} --leave`. If the user says its "
-                                f"Session is closed: loom lead {x.place} --close --anyway")
+                raise LoomError(f"the Lead of {x.place} is still at work. Ask it to finish and run `weave lead {x.place} --leave`. If the user says its "
+                                f"Session is closed: weave lead {x.place} --close --anyway")
             if rec and leads.governed(rec):        # what it added still needs a yes when it is gone
                 with rec.lock():
                     if late := sorted(rec.waits_for_yes()):
@@ -9041,10 +9114,10 @@ def lead_frees(hub: Loom, rec: Loom | None, x) -> None:
 def lead_starts(hub: Loom, rec: Loom, x, a) -> None:
     """The user said yes: a Session of its own in a running Host, or the command to open it."""
     if x.status == leads.CLOSED:
-        raise LoomError(f"the Lead of {x.place} was closed. Plan the new work first: loom lead {x.place} --tickets N --about FILE")
+        raise LoomError(f"the Lead of {x.place} was closed. Plan the new work first: weave lead {x.place} --tickets N --about FILE")
     if not a.anyway and x.status == leads.ASKED and not leads.cost(hub, x.tickets)["needed"]:
         raise LoomError(f"this work needs no Lead: {hubs.many(x.tickets, 'Ticket')} fit in one Session of the Coordinator. If the user wants one anyway: "
-                        f"loom lead {x.place} --start --anyway")
+                        f"weave lead {x.place} --start --anyway")
     hub.refuse_new_session()
     rec.refuse_if_paused()
     with hub.dispatching():
@@ -9087,7 +9160,7 @@ def lead_starts(hub: Loom, rec: Loom, x, a) -> None:
                 out.append(f"note: starting it in {H.HOSTS[host]['title']} failed: {exc}")
                 host = None
         if not host:
-            out += [f"No Lead runs yet. Give the user this to open it{'' if a.no_launch else ' (no Host such as herdr is running)' if not notes else ''}:", "",
+            out += [f"No Lead runs yet. Give the user this to open it{'' if a.no_launch else ' (no app such as herdr is running)' if not notes else ''}:", "",
                     *leads.command(hub, x, p, bf)]
         with hub.lock():
             hub.rebuild()
@@ -9098,7 +9171,7 @@ def lead_joins(rec: Loom, x, a) -> None:
     """The new Session's first command: from here on it is this place's Lead."""
     hub, was = rec.top, leads.known(rec.top, x)
     if not was or was.status not in (leads.OPEN, leads.STARTED):
-        raise LoomError(f"no Lead of {x.place} is waiting to begin; the Coordinator starts one after the user's yes (`loom lead {x.place} --start` in the Hub)")
+        raise LoomError(f"no Lead of {x.place} is waiting to begin; the Coordinator starts one after the user's yes (`weave lead {x.place} --start` in the folder over the group)")
     m = hubs.me(rec)
     if not m:
         raise LoomError("loom can't tell this Session apart from others here, so it can't be a Lead. The Coordinator runs this work itself")
@@ -9106,7 +9179,7 @@ def lead_joins(rec: Loom, x, a) -> None:
     rec.refuse_if_paused()
     with hub.dispatching():
         if (s := hubs.seat(hub)) and hubs.same(s, m):
-            raise LoomError("this Session is the Coordinator. A Lead is a Session of its own, opened with the command from `loom lead … --start`")
+            raise LoomError("this Session is the Coordinator. A Lead is a Session of its own, opened with the command from `weave lead … --start`")
         leads.may_run(hub, x)
         with rec.lock():
             if note := hubs.take(rec, x.area, False, iso()):
@@ -9120,7 +9193,7 @@ def lead_joins(rec: Loom, x, a) -> None:
             hub.rebuild()
     n = leads.note_file(rec, x.area)
     print(f"this Session is the Lead of {x.where}. What it is for: {leads.path_of(hub, x)}"
-          + (f"\nWhat the last Session here left: {n}" if n.exists() else "") + "\nNow: loom rethread, then loom pattern")
+          + (f"\nWhat the last Session here left: {n}" if n.exists() else "") + "\nNow: weave recover, then weave status")
 
 
 def lead_leaves(rec: Loom, x, a) -> None:
@@ -9144,7 +9217,7 @@ def lead_leaves(rec: Loom, x, a) -> None:
         return
     if a.done and (left := [t.id for t in rec.tickets().values() if t.state in ("IN_PROGRESS", "AWAITING_VERIFICATION", "VERIFIED")
                             and (not x.area or area_now(rec, t) == x.area)]):
-        raise LoomError(f"not done: {', '.join(left)} still under way. To stop here and let another Session go on: loom lead {x.place} --leave")
+        raise LoomError(f"not done: {', '.join(left)} still under way. To stop here and let another Session go on: weave lead {x.place} --leave")
     now = leads.known(hub, x)
     with hub.dispatching():
         with rec.lock():
@@ -9155,7 +9228,7 @@ def lead_leaves(rec: Loom, x, a) -> None:
                 leads.write(hub, now)
             hub.event("lead", None, place=x.place, did="done" if a.done else "left")
             hub.rebuild()
-    print(f"the Lead of {x.place} {'has finished; the Coordinator checks and closes it' if a.done else 'has stopped; `loom lead ' + x.place + ' --start` in the Hub starts it again'}")
+    print(f"the Lead of {x.place} {'has finished; the Coordinator checks and closes it' if a.done else 'has stopped; `weave lead ' + x.place + ' --start` in the folder over the group starts it again'}")
 
 
 WORK = {"shuttle", "collect", "wait", "inspect", "darn", "bind", "snag", "cut", "rethread"}   # what only the managing Session does
@@ -9350,15 +9423,15 @@ def cmd_workspace(loom: Loom, a) -> None:
             agents_block=agents_block, context_index=context_index, write_context_files=write_context_files, iso=iso, version=LOOM_VERSION,
             CONTEXT_MARK=CONTEXT_MARK))
     if loom.hub:
-        raise LoomError(f"this repo is already part of the Hub {loom.hub.root}")
+        raise LoomError(f"this repo is already part of the group of repos {loom.hub.root}")
     if loom.ws:
-        raise LoomError("this repo is already a hub; add a child with `loom warp --repo NAME=FOLDER`")
+        raise LoomError("this repo is already a group of repos; add a child with `weave settings repos add NAME=FOLDER`")
     paths = [Path(x).expanduser().resolve() for x in a.repos] or \
         [Path(x["path"]) for x in workspace.siblings(loom.root)]
     paths = [x for x in paths if x != loom.root]
     if not paths:
         print("no sibling repos found (compose build paths, file: or path dependencies into ../); "
-              "name them: loom workspace plan <folder>…")
+              "name them: weave settings repos plan <folder>…")
         return
     for x in paths:
         if not (x / ".git").exists():
@@ -9367,13 +9440,13 @@ def cmd_workspace(loom: Loom, a) -> None:
     plan = workspace.move_plan(repos, Path(a.parent) if a.parent else None)
     problems = layout_problems(repos)
     if not a.apply:
-        print(f"The repos {', '.join(r.name for r in repos)} belong in one folder, the hub, so a Feature can span them "
+        print(f"The repos {', '.join(r.name for r in repos)} belong in one folder, the folder over the group, so a Feature can span them "
               "(ADR-0026). The plan:")
         print("\n".join(workspace.plan_text(plan)))
         if problems:
             print("not now: " + "; ".join(problems))
         elif plan["hub"]:
-            print("To run it, after the user's yes: loom workspace plan "
+            print("To run it, after the user's yes: weave settings repos plan "
                   + " ".join(system.quote(x) for x in paths) + (f" --parent {system.quote(a.parent)}" if a.parent else "")
                   + " --apply")
         return
@@ -9397,7 +9470,7 @@ def cmd_workspace(loom: Loom, a) -> None:
             except OSError:
                 raise LoomError(f"not moving anything: a program or a terminal has {src} open. Close what works in it, your agent's app too, then "
                                 "run this in a PowerShell opened elsewhere: " + system.from_elsewhere(loom.root, system.loom(
-                                    LOOM_PATH, "workspace", "plan", *paths, *(["--parent", a.parent] if a.parent else []), "--apply"))) from None
+                                    LOOM_PATH, "settings", "repos", "plan", *paths, *(["--parent", a.parent] if a.parent else []), "--apply"))) from None
     hub.mkdir(parents=True, exist_ok=True)
     for src, dest in plan["moves"]:
         shutil.move(src, dest)
@@ -9425,7 +9498,7 @@ def cmd_workspace(loom: Loom, a) -> None:
         print(f"{hub} isn't a git repo yet. You make it one (loom never runs git init or creates a remote):")
         print("\n".join(workspace.plan_text(plan, after_moves=True)))
     if not plan["moves"] or (hub / ".git").exists():
-        print("note: Harness and IDE sessions opened on the old paths need reopening.")
+        print("note: agent and IDE sessions opened on the old paths need reopening.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -9476,7 +9549,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--undo", action="store_true", help="with --human fail: take the whole approach out, with what rests on it")
     p = sp.add_parser("darn"); p.add_argument("id"); p.add_argument("--note")
     p = sp.add_parser("bind"); p.add_argument("id", nargs="?"); p.add_argument("--base-merge", choices=("on", "off")); p.add_argument("--remove-volumes", metavar="PROJECT")
-    p = sp.add_parser("snag"); p.add_argument("id"); p.add_argument("--reason"); p.add_argument("--answer", metavar="FILE", help="the user's answer to a Parked Ticket ('-' for stdin)"); p.add_argument("--clear", action="store_true")
+    p = sp.add_parser("snag"); p.add_argument("id"); p.add_argument("--reason"); p.add_argument("--answer", metavar="FILE", help="the user's answer to a Ticket waiting for your answer ('-' for stdin)"); p.add_argument("--clear", action="store_true")
     p = sp.add_parser("cut"); p.add_argument("id"); p.add_argument("--reason", required=True)
     p = sp.add_parser("migrate"); p.add_argument("feature", nargs="?", default="decisions"); p.add_argument("--repo")
     p.add_argument("--areas", nargs="+", metavar="FOLDER=CODE:KIND")
@@ -9525,8 +9598,11 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--rule", metavar="KEY=VALUE"); g.add_argument("--step", action="store_true")
     p.add_argument("--root", metavar="DIR", help="with --step, which the timer runs: the project")
     p.add_argument("--until", metavar="TIME"); p.add_argument("--yes", action="store_true")
-    p.add_argument("--only", default="", metavar="HARNESS", help="with --start: the run uses this one alone")
+    p.add_argument("--only", default="", metavar="AGENT", help="with --start: the run uses this one alone")
     p.add_argument("--spend", type=float, metavar="USD", help="with --start: what the run may cost at most, once the subscriptions are used up")
+    p.add_argument("--on", action="append", default=[], metavar="WHAT=COMPUTER", help="with --start: another computer for a kind of work or a Change")
+    p.add_argument("--in", dest="app", choices=(*shown.APPS, shown.BACKGROUND), help="with --start: the app its Sessions show in")
+    p.add_argument("--copy", default="", metavar="COPY", help="with --start: in this Test copy, which holds a lent Change")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan", "records"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
     p.add_argument("--records", action="append", metavar="NAME=commit|private", help="with `records`: the user's answer for a public or shared repo")
@@ -9548,7 +9624,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sp.add_parser("guard")
     g = p.add_mutually_exclusive_group()
     g.add_argument("--on", action="store_true", help="the lock, in your own Claude Code settings"); g.add_argument("--off", action="store_true")
-    g.add_argument("--paid", metavar="HARNESS", help="only when the user asked for it in the conversation"); g.add_argument("--unpaid", metavar="HARNESS")
+    g.add_argument("--paid", metavar="AGENT", help="only when the user asked for it in the conversation"); g.add_argument("--unpaid", metavar="AGENT")
     p.add_argument("--yes", action="store_true")
     p = sp.add_parser("limits"); p.add_argument("--sessions", metavar="N|auto", help="Sessions at once on this computer (1 or more, or auto)")
     p = sp.add_parser("frame"); p.add_argument("machine")
@@ -9560,7 +9636,7 @@ def build_parser() -> argparse.ArgumentParser:
     g = p.add_mutually_exclusive_group()
     g.add_argument("--join", metavar="PLACE"); g.add_argument("--also", metavar="PLACE"); g.add_argument("--leave", action="store_true")
     g.add_argument("--off", action="store_true"); g.add_argument("--on", action="store_true"); g.add_argument("--step", action="store_true")
-    g.add_argument("--watch", nargs="?", const="", metavar="TICKET", help="show an unattended Session of this computer live")
+    g.add_argument("--watch", nargs="?", const="", metavar="TICKET", help="show an autorun's Session on this computer live")
     p.add_argument("--app", choices=helper.APPS)
     p = sp.add_parser("wait"); p.add_argument("ids", nargs="+"); p.add_argument("--timeout", type=float, default=4 * 3600)
     sp.add_parser("mend")
@@ -9595,15 +9671,118 @@ COMMANDS = {
 }
 
 
+def show_review(loom: Loom) -> None:
+    """`weave review`: what waits for the user, from the Task list. Tasks of their own are in `weave tasks`."""
+    out = []
+    for r in loom.every_record():
+        got = [x for x in creel.rows(r, sys.modules[__name__]) if x["owner"] != "agent" and x["kind"] != "task"]
+        out += ([f"{r.name or r.root.name}:"] if got and len(loom.every_record()) > 1 else []) + \
+            [y for x in got for y in (f"  {creel.line(x)}", *(f"      {z}" for z in (far_tests.said(r, x["id"]) if x["kind"] == "merge" else ())))]
+    print("\n".join(loom.clean(x) for x in ["Waiting for you:", *out]) if out else "Nothing waits for you.")
+
+
+def show_computers(loom: Loom) -> None:
+    """`weave computers`: each computer weave may use for this project."""
+    if others := [m for m in machine_facts(loom) if not m["here"]]:
+        print("\n".join(machine_line(m) for m in others))
+    else:
+        print("weave uses only this computer. To add another one: weave computers NAME --pair --through folder:PATH|github|herdr")
+
+
+def show_or_call(loom: Loom | None, row: NM.Row, words: list[str]) -> None:
+    """A command without an old name: a module's own (names.py says how), or one that only shows."""
+    if row.module:
+        if row.user and not creel.is_person():
+            raise LoomError(f"only the user does this, in a terminal of their own, and nothing was changed: weave {row.words}")
+        return importlib.import_module(row.module).command(loom, words)
+    if row.words == "settings":
+        return print(NM.about(NM.rows(), ["settings"]))
+    if not loom:
+        Loom()                           # says why there is no project here
+    loom.require_orch()
+    (show_review if row.words == "review" else show_computers)(loom)
+
+
 def main(argv: list[str] | None = None) -> int:
     T.std()
-    args = build_parser().parse_args(argv)
+    call = NM.read(sys.argv[1:] if argv is None else argv)       # from here on a command has its old name, which every guard knows
+    if call.say:
+        print(call.say, file=sys.stderr if call.code else sys.stdout)
+        return call.code
+    args = argparse.Namespace(cmd="") if call.row else build_parser().parse_args(call.argv)
     if args.cmd in (None, "help"):
-        print(HELP)
+        print(NM.short())
         return 0
+    typed = sys.argv[1:] if argv is None else argv
+    if call.argv == typed and creel.is_person() and (new := NM.mention(typed)):
+        print(new, file=sys.stderr)
+    if call.row or not NM.offers(call.argv) or not creel.is_person():
+        return carry_out(call, args, typed)
+    offer = NM.Offer(sys.stdout, call.argv)  # a person at a terminal: one question in place of a second run
+    second = copy.deepcopy(args)             # a command changes its own
+    try:
+        with contextlib.redirect_stdout(offer):
+            code = carry_out(call, args, typed)
+    finally:
+        question = offer.finish()
+    if code or not question:
+        return code
+    if not NM.clear_yes(question):
+        print("Nothing was changed.")
+        return 0
+    hidden.forget()                          # files may have changed since they were shown
+    workspace.forget()
+    setattr(second, offer.flag, True)
+    return carry_out(call, second, typed)
+
+
+# Answers a person reads, which close by saying what the new words in them mean. Not the ones that print a brief.
+EXPLAINED = ("pattern", "host", "warp", "frame", "braid", "workspace", "adopt", "tie", "rethread", "thread", "lead", "draft", "collect", "wait")
+explain_words = ST.explain_words
+
+
+class Heard:
+    """Standard output as it was, and a note of what went through it."""
+
+    def __init__(self, out):
+        self.out, self.said = out, []
+
+    def write(self, text: str) -> int:
+        self.said.append(text)
+        return self.out.write(text)
+
+    def __getattr__(self, name: str):
+        return getattr(self.out, name)
+
+
+def run_command(loom: Loom, args: argparse.Namespace) -> None:
+    brief = args.cmd == "draft" and (getattr(args, "cited", False) or getattr(args, "nodes", False))
+    if args.cmd not in EXPLAINED or brief or getattr(args, "json", False):
+        return COMMANDS[args.cmd](loom, args)
+    heard = Heard(sys.stdout)
+    try:
+        with contextlib.redirect_stdout(heard):
+            COMMANDS[args.cmd](loom, args)
+    except SystemExit:                       # it said what is wrong, in as many words
+        explain_heard(heard)
+        raise
+    explain_heard(heard)
+
+
+def explain_heard(heard: Heard) -> None:
+    if more := ST.meanings("".join(heard.said)):
+        print("\n" + "\n".join(more))
+
+
+def carry_out(call: NM.Call, args: argparse.Namespace, typed: list[str]) -> int:
+    """Run one command, and say what went wrong in a line. The exit code."""
     loom = None
     try:
-        if args.cmd == "fibre":
+        if call.row:                     # new in v0.34: there is no old command that a guard would know
+            with contextlib.suppress(LoomError):
+                loom = Loom()            # None outside a project
+            show_or_call(loom, call.row, typed)
+        elif args.cmd == "fibre":
             cmd_fibre(None, args)
         elif args.cmd == "compare":
             cmd_compare(args)
@@ -9637,14 +9816,14 @@ def main(argv: list[str] | None = None) -> int:
             rehome.refuse_if_moving(loom, args)
             leads.guard(loom, args, area_now)
             sit_down(loom, args)
-            COMMANDS[args.cmd](loom, args)
+            run_command(loom, args)
             if args.cmd in ("rethread", "shuttle", "bind"):
                 lend.look_in(loom.top)          # at most every ten minutes; finished Tickets come over, and a file that is free is added
             if loom.warped:
                 loom.note_sessions()
     except (LoomError, install.InstallError, WorkspaceError, MA.MachineError, spool.SpoolError, helper.HelperError, outpost.OutpostError,
-            mail.MailError, H.HarnessError, G.GuardError, hidden.HiddenError, limits.LimitsError, *T.BAD_FILE) as exc:
-        if isinstance(exc, BrokenPipeError):     # `loom pattern | head`: nobody reads any more
+            mail.MailError, NM.Problem, H.HarnessError, G.GuardError, hidden.HiddenError, limits.LimitsError, *T.BAD_FILE) as exc:
+        if isinstance(exc, BrokenPipeError):     # `weave status | head`: nobody reads any more
             os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
             return 1
         if os.environ.get("WEAVE_DEBUG"):

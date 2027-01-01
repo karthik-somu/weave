@@ -1,6 +1,6 @@
 """welcome: the pre-written Start here page (ADR-0022).
 
-The text lives in `reference/welcome/*.md`. loom fills `{{…}}` placeholders by plain string substitution
+The text lives in `reference/welcome/*.md`; `guide.md` is the short guide, which the README shows as well. loom fills `{{…}}` placeholders by plain string substitution
 from facts it already detects (installed Harnesses, Hosts, Machines from `hc machine ls`, the token mode)
 and turns the small Markdown subset those files use into HTML. No model reads or writes any of it.
 """
@@ -185,9 +185,10 @@ def sections(home: str, f: dict[str, str]) -> str:
                                                          wh=call(h, "weave-help")))
         return f"### {TITLES[h]} {{#harness-{h}}}\n\n{body.strip()}\n"
     yours = part(order[0]) if home in HARNESSES else \
-        f"weave has no section for {f['home']}. Pick the Harness you use: {nav}.\n"
+        f"weave has no section for {f['home']}. Pick the agent you use: {nav}.\n"
     rest = "\n".join(part(h) for h in (order[1:] if home in HARNESSES else HARNESSES))
-    md = shared.replace("<!-- harness:yours -->", yours).replace("<!-- harness:others -->", rest) \
+    md = shared.replace("<!-- guide -->", T.read(DIR / "guide.md").strip()) \
+        .replace("<!-- harness:yours -->", yours).replace("<!-- harness:others -->", rest) \
         .replace("<!-- harness:nav -->", nav)
     if (left := PLACEHOLDER.search(md)):
         raise KeyError(f"welcome placeholder {left[0]} left unfilled")

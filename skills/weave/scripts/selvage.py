@@ -1,7 +1,8 @@
 """selvage: `loom selvage`, the user's switch that keeps a project's secrets from agents (v0.33, ADR-0016).
 
 It shows what agents could read here and which apps are held to the list. Everything that changes something is the user's, in a
-terminal of their own: first it says what would happen, and `--yes` does it. Standard library only.
+terminal of their own: first it says what would happen, and their yes to loom's question, or `--yes`, does it (names.py, `Offer`).
+Hiding the secrets also tries each app, in the same step. Standard library only.
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import json
 import os
 from pathlib import Path
 
+import allowance as AL
 import blocks as BL
 import creel
 import errand
@@ -83,7 +85,7 @@ def _only_you(loom, words: str) -> None:
     if why := G.refuse_here(cwd=loom.root):
         raise HiddenError(why)
     if not creel.is_person():
-        raise HiddenError(f"only the user does this, in a terminal of their own and not in a coding agent: loom selvage {words} --yes")
+        raise HiddenError(f"only the user does this, in a terminal of their own and not in a coding agent: weave settings secrets {words} --yes")
 
 
 # ---------------------------------------------------------------- what is shown
@@ -92,11 +94,11 @@ def limits(d: dict, names: list[str]) -> list[str]:
     """What isn't held, whatever the switch says."""
     out = [x for n in names if n in HI.ABLE and not HI.cannot(n) and (x := HI.loose(n))]
     if cant := [n for n in names if HI.cannot(n)]:
-        out.append(f"{', '.join(map(HI.title, cant))} can't keep agents from a file here. weave starts no unattended Session of {'it' if len(cant) == 1 else 'them'} in a "
+        out.append(f"{', '.join(map(HI.title, cant))} can't keep agents from a file here. weave starts no Session of {'it' if len(cant) == 1 else 'them'} with nobody there in a "
                    "project with secrets; in one you start yourself, its agents can read them")
     if system.WINDOWS and "claude-code" in names:
         out.append("On Windows its settings still keep Claude Code's file tools from the files, but not its commands")
-    out += ["Hooks, MCP servers and plugins that you added to an app run outside its sandbox",
+    out += [f"Hooks, MCP servers and plugins that you added to an app ({AL.PLAIN['app']}) run outside its sandbox",
             "A test that an agent wrote runs with the secrets if its command is approved, and could send them away or print them in another form. Use test keys"]
     return out
 
@@ -104,15 +106,16 @@ def limits(d: dict, names: list[str]) -> list[str]:
 def show(loom) -> str:
     d, names = project(loom), _installed()
     s, out = _suggestion(d), []
+    agents = f"agents ({AL.PLAIN['agent']})"
     if d.get("was_at"):
-        out.append(f"This project was moved from {d['was_at']}, and its secrets were hidden there. Here they aren't yet → loom selvage --on, or --off to take weave's settings out")
+        out.append(f"This project was moved from {d['was_at']}, and its secrets were hidden there. Here they aren't yet → weave settings secrets on, or `weave settings secrets off` to take weave's settings out")
     if d["on"]:
-        out.append(f"Secrets of {Path(d['root']).name}: hidden from agents on this computer")
+        out.append(f"Secrets of {Path(d['root']).name}: hidden from {agents} on this computer")
         out += [f"  file: {f}" for f in d["files"]] + [f"  variable: {v}" for v in d["vars"]]
         if new := HI.missing(d):
-            out.append(f"  not on the list yet: {', '.join(new)} → loom selvage --on")
+            out.append(f"  not on the list yet: {', '.join(new)} → weave settings secrets on")
     elif s.files or s.vars:
-        out.append(f"Secrets of {Path(d['root']).name}: agents can read them → loom selvage --on, in your own terminal")
+        out.append(f"Secrets of {Path(d['root']).name}: {agents} can read them → weave settings secrets on, in your own terminal")
         out += [f"  file: {f}" for f in s.files] + [f"  variable: {v}" for v in s.vars]
     else:
         out.append(f"Nothing in {Path(d['root']).name} looks like a secret")
@@ -126,10 +129,10 @@ def show(loom) -> str:
             t = HI.trials().get(n) or {}
             out.append(f"{HI.title(n)}: " + (why or f"its agent couldn't read a made-up secret here, with version {t['version']}")
                        + (f". These settings let its commands past the block: {'; '.join(gaps)}" if gaps else "")
-                       + (". Part of weave's settings for it is missing → loom selvage --on" if there.get(n) == "part" else ""))
-        out += [f"may use the secrets, outside the agents: {c}" for c in d["commands"]] or ["no test may use the secrets → loom selvage --approve"]
+                       + (". Part of weave's settings for it is missing → weave settings secrets on" if there.get(n) == "part" else ""))
+        out += [f"may use the secrets, outside the agents: {c}" for c in d["commands"]] or ["no test may use the secrets → weave settings secrets tests"]
         if d["commands"]:
-            out.append("the program that runs them: " + system.timer_said(errand.TIMER, "minute", "loom selvage --on"))
+            out.append("the program that runs them: " + system.timer_said(errand.TIMER, "minute", "weave settings secrets on"))
     if d["on"] or s.files or s.vars:
         out += ["Not held:", *(f"  {x}" for x in limits(d, names))]
     return "\n".join(out)
@@ -162,12 +165,14 @@ def turn_on(loom, a) -> None:
     cmds, setup = _pick(d["commands"], cmds, [], leave), _pick([], setup, [], leave)
     if not files and not vars_:
         if d["on"]:
-            raise HiddenError("that leaves nothing to hide → loom selvage --off")
+            raise HiddenError("that leaves nothing to hide → weave settings secrets off")
         if a.leave and a.yes:
-            _only_you(loom, "--on --leave …")
+            _only_you(loom, "on --leave …")
             HI.save({**d, "files": [], "vars": [], "out": sorted({*leave})})
             return print(f"Nothing is hidden, and weave doesn't ask about {', '.join(a.leave)} here again.")
-        return print("Nothing here looks like a secret, so there is nothing to hide. A file or variable by another name: loom selvage --on --also NAME")
+        if a.leave and creel.is_person():
+            return print(f"Then nothing is hidden here, and weave doesn't ask about {', '.join(a.leave)} again.\nNothing has changed. To do it: weave settings secrets on --yes, with the same words")
+        return print("Nothing here looks like a secret, so there is nothing to hide. A file or variable by another name: weave settings secrets on --also NAME")
     apps = tuple(n for n in ("claude-code", "antigravity") if n in names)
     if not a.yes:
         print(f"To keep these from the agents in {root.name}, on this computer (names only; weave never stores a value):")
@@ -189,8 +194,10 @@ def turn_on(loom, a) -> None:
             print("\n".join(f"  {c}" for c in [*cmds, *(f"(setup) {c}" for c in setup)]))
         print("Not held:")
         print("\n".join(f"  {x}" for x in limits(d, names)))
-        return print("Nothing has changed. To leave a file, variable or command out: --leave NAME. To add one: --also NAME. To do it: loom selvage --on --yes")
-    _only_you(loom, "--on")
+        if creel.is_person() and (ps := _able(names)):            # without a person the text is that of v0.33
+            print(f"Then each app is tried at once. {_trial_said(ps)}")
+        return print("Nothing has changed. To leave a file, variable or command out: --leave NAME. To add one: --also NAME. To do it: weave settings secrets on --yes")
+    _only_you(loom, "on")
     d |= {"files": files, "vars": vars_, "commands": cmds, "setup": setup, "out": sorted({*leave}), "born": HI.born(root)}
     BL.put(d, apps)
     d["on"] = True               # only when every setting is in
@@ -201,9 +208,10 @@ def turn_on(loom, a) -> None:
         if copies := [str(p) for p in BL.paths(d) if system.inside(p, r["trees"]) and p.is_file()]:
             said.append(f"Copies from before are in worktrees. They are blocked too; delete them if nothing needs them: {', '.join(copies)}")
     said.append("Sessions that are open now keep their old settings: close them and open them again.")
-    if todo := [n for n in names if n in HI.ABLE and not HI.cannot(n) and HI.untrusted(n)]:
-        said.append(f"Next: loom selvage --try. No unattended Session of {', '.join(map(HI.title, todo))} starts here before that; it costs one or two small Sessions of each.")
     print("\n".join(said))
+    if ps := _able(names):
+        print(_trial_said(ps), flush=True)
+    _try(names)
 
 
 def _program(d: dict) -> list[str]:
@@ -223,17 +231,17 @@ def turn_off(loom, a) -> None:
         files = [*(str(Path(p) / BL.LOCAL) for p in (d.get("put") or {}).get("claude", {})), *([str(G.antigravity_settings())] if (d.get("put") or {}).get("antigravity") else [])]
         print("To put these back as they were (what you changed in them since stays):")
         print("\n".join(f"  {f}" for f in files) or "  nothing in a file")
-        return print(f"Then agents can read {', '.join([*d['files'], *d['vars']])} again. Nothing has changed. To do it: loom selvage --off --yes")
-    _only_you(loom, "--off")
+        return print(f"Then agents can read {', '.join([*d['files'], *d['vars']])} again. Nothing has changed. To do it: weave settings secrets off --yes")
+    _only_you(loom, "off")
     BL.take(d)
     _program(d)
-    print("Every setting is back as it was. Agents can read this project's secrets again. The list is kept for the next --on.")
+    print("Every setting is back as it was. Agents can read this project's secrets again. The list is kept for the next `weave settings secrets on`.")
 
 
 def approve(loom, a) -> None:
     d = project(loom)
     if not d["on"]:
-        raise HiddenError("the switch isn't on here, so tests read the secrets as before → loom selvage --on")
+        raise HiddenError("the switch isn't on here, so tests read the secrets as before → weave settings secrets on")
     cmds, setup = _tests(loom, d)
     cmds, setup = _pick(d["commands"], cmds, a.also, [*a.leave, *(x for x in d["out"] if x not in a.also)]), _pick([], setup, [], [*d["out"], *a.leave])
     if (cmds, setup) == (d["commands"], d["setup"]):
@@ -241,11 +249,28 @@ def approve(loom, a) -> None:
     if not a.yes:
         print("These commands may then use the project's secrets, outside the agents and with your own rights. Agents see only redacted output:")
         print("\n".join(f"  {c}{'' if c in [*d['commands'], *d['setup']] else '   (new)'}" for c in [*cmds, *setup]))
-        return print("Nothing has changed. --leave COMMAND takes one out. To do it: loom selvage --approve … --yes, with the same words")
-    _only_you(loom, "--approve")
+        return print("Nothing has changed. --leave COMMAND takes one out. To do it: weave settings secrets tests … --yes, with the same words")
+    _only_you(loom, "tests")
     d |= {"commands": cmds, "setup": setup, "out": sorted({*d["out"], *a.leave})}
     HI.save(d)
     print("\n".join([f"{len(cmds)} commands may use the secrets.", *_program(d)]))
+
+
+def _able(names: list[str]) -> list[str]:
+    """Those that a trial makes sense for: they have a way to keep their agents from a file here."""
+    return [n for n in names if not HI.cannot(n)]
+
+
+def _trial_said(ps: list[str]) -> str:
+    return (f"One small Session of {', '.join(map(HI.title, ps))} is asked for a made-up secret in a throwaway project (two of Claude Code), all at the same time. "
+            "It takes a few minutes and uses a little of each subscription; an app that would cost money isn't started.")
+
+
+def _try(names: list[str]) -> None:
+    """Try these apps, and say for each what came out."""
+    got = probe.attempts([probe.profile(n) for n in names if n in HI.ABLE])
+    for n in names:
+        print("\n".join(probe.lines(n, got.get(n) or {"why": HI.cannot(n)})))
 
 
 def try_apps(loom, a) -> None:
@@ -253,12 +278,10 @@ def try_apps(loom, a) -> None:
     if not ps:
         raise HiddenError(f"none of {', '.join(map(HI.title, HI.ABLE))} is installed here" if not a.try_ else f"{a.try_} isn't installed here, or weave knows no way to hold it")
     if not a.yes:
-        print(f"One small Session of {', '.join(map(HI.title, ps))} is asked for a made-up secret in a throwaway project (two of Claude Code), all at the same time. "
-              "It takes a few minutes and uses a little of each subscription; an app that would cost money isn't started.")
-        return print("Nothing has changed. To do it: loom selvage --try --yes")
-    _only_you(loom, "--try")
-    for n, r in probe.attempts([probe.profile(n) for n in ps]).items():
-        print("\n".join(probe.lines(n, r)))
+        print(_trial_said(ps))
+        return print("Nothing has changed. To do it: weave settings secrets try --yes")
+    _only_you(loom, "try")
+    _try(ps)
 
 
 def printed(loom, name: str) -> str:
@@ -274,7 +297,7 @@ def printed(loom, name: str) -> str:
 
 def command(loom, a) -> None:
     if (a.leave or a.also) and not (a.on or a.approve):
-        raise HiddenError("--leave and --also go with --on or --approve")
+        raise HiddenError("--leave and --also go with `weave settings secrets on` or `weave settings secrets tests`")
     if a.print:
         return print(printed(loom, a.print))
     if a.on:

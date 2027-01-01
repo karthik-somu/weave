@@ -535,7 +535,7 @@ def check(st: State | None, bases: dict[str, str] | None = None) -> list[dict]:
         a = next((x for x in st.areas if x.index == path), None)
         what = f"index · {a.shown}" if a else f"generated text · {path}"
         out.append({"check": "stale index", "file": path, "line": None, "what": what,
-                    "text": f"STALE: {what} (`loom mend` rewrites it)"})
+                    "text": f"STALE: {what} (`weave refresh` rewrites it)"})
     return out
 
 

@@ -3,8 +3,8 @@
 spool.py sends this file over SSH and runs it there, one operation per connection: nothing is installed. spool.py
 also imports it, so both ends list files, read git and decide what is rebuildable with the same code.
 
-Everything it answers is a file name, a count, a size, a hash or a fixed word. Text from git or docker, which can
-quote a remote's address or a file's content, never leaves this file.
+Everything it answers is a file name, a count, a size, a hash or a fixed word, or what weave itself prints there. Text from git or
+docker, which can quote a remote's address or a file's content, never leaves this file.
 """
 import contextlib
 import fnmatch
@@ -379,6 +379,46 @@ def tracked(tops, key):
     return bool(git(os.path.dirname(path), "ls-files", "-z", "--", os.path.basename(path), check=False))
 
 
+def as_record(top, rel, v):
+    """One listed file as a Split record holds it: [size, hash]."""
+    return [v[2], digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]]
+
+
+def work_files(tops):
+    """{key: [size, hash]} of the files of a copy, but for git's and weave's own."""
+    out = {}
+    for i, top in enumerate(tops):
+        for rel, v in (walk(top, i == 0)["files"] if os.path.isdir(top) else {}).items():
+            if v[0] != "d" and not in_git(rel) and not (i == 0 and weaves(rel)):
+                with contextlib.suppress(OSError):
+                    out[f"{i}/{rel}"] = as_record(top, rel, v)
+    return out
+
+
+def as_left(rec, tops, key):
+    """Whether a file is still as weave's own test run left it (`rec["tested"]`)."""
+    was, path = rec.get("tested", {}).get(key), at(tops, key)
+    if not was:
+        return False
+    with contextlib.suppress(OSError):
+        if os.path.islink(path):
+            return was == [0, "link:" + slash(os.readlink(path))]
+        return was == [size_of(path), digest(path)]
+    return False
+
+
+def note_test_run(folder, mid, tops, before):
+    """Write into the record which files a test run made or changed. A file that the Live copy sent, or that someone here had
+    made or changed before the run, is never the run's: what is written to it may be the user's, also while the run went on."""
+    if not (rec := record_of(folder, mid)):
+        return
+    tested = {k: v for k, v in rec.get("tested", {}).items() if before.get(k, v) == v}      # changed since an earlier run: theirs from now on
+    for k, v in work_files(tops).items():
+        if k not in rec["files"] and v != before.get(k) and (k not in before or before[k] == tested.get(k)):
+            tested[k] = v
+    save(os.path.join(folder, ".orchestrator", "moves", f"{mid}.json"), {**rec, "tested": tested})
+
+
 def changed_since(rec, tops, seen=None):
     """What differs from a Split record, in words: [] when this copy is as it was when the two parted. `seen` gets the files' names."""
     out, new = [], []
@@ -403,6 +443,8 @@ def changed_since(rec, tops, seen=None):
             if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)) or f"{i}/{rel}" in stays or f"{i}/{rel}" in quiet:
                 continue
             was = left.pop(f"{i}/{rel}", None)
+            if was is None and as_left(rec, tops, f"{i}/{rel}"):        # a file the Live copy sent is compared with what it sent
+                continue
             if was is None and rec.get("tracked"):
                 new.append(f"{i}/{rel}")
             elif was is None or was[0] != v[2] or was[1] != (digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]):
@@ -550,18 +592,18 @@ def copy_file(folder):
 
 def note_of(c):
     """COPY.md: what a Session has to know of the copy it is in."""
-    live, out = c.get("live") or {}, ["<!-- Written by weave. Don't edit it: `loom` writes it again. -->", ""]
+    live, out = c.get("live") or {}, ["<!-- Written by weave. Don't edit it: weave writes it again. -->", ""]
     if c["kind"] == "live":
         return "\n".join([*out, "# This is the Live copy", "",
                           "It holds this project's newest work. Only here are plans approved, Tickets queued and merged, and branches pushed.",
-                          "Copies of it are for testing: `loom spool --copies` lists them.", ""])
+                          "Copies of it are for testing: `weave copies` lists them.", ""])
     out += ["# This is a Test copy", "",
             f"- **The Live copy** is on {live.get('name') or 'another computer'}, in `{live.get('folder', '?')}`. Work goes on there.",
             f"- **Last refreshed:** {c.get('refreshed') or c.get('at', '?')}. It may be behind.",
             f"- **Secrets:** {'it holds some, or may' if c.get('secrets', True) else 'none'}.", "", "What a Session may do here:", ""]
     if c.get("secrets", True):
         out += ["- **No agent works in this copy**, since it holds secrets. Stop here and tell the user.",
-                "- From the Live copy, weave runs the approved test commands here: `loom spool --run COPY`."]
+                "- From the Live copy, weave runs the approved test commands here: `weave copies run COPY`."]
     else:
         out += ["- Try things and run tests. An edit made here stays here, unless the user has it brought into the Live copy.",
                 "- Once, before the work starts, tell the user: the Live copy belongs on the computer they mainly use, so that it is never out of reach."]
@@ -572,7 +614,7 @@ def note_of(c):
                 f"  It may touch only: {', '.join(f'`{x}`' for x in n['areas'])}. A Ticket that needs another file waits.", "- Work on no other Change, and push nothing."]
         return "\n".join([*out, ""])
     return "\n".join([*out, "- Approve, queue, merge and push nothing: weave refuses, and git's own push is blocked.",
-                      "- The user can make this the Live copy: `loom spool --live`, in their own terminal.", ""])
+                      "- The user can make this the Live copy: `weave copies live`, in their own terminal.", ""])
 
 
 def set_copy(folder, repos, c):
@@ -1166,6 +1208,11 @@ def op_finish(q, _):
         rec = record_of(aside[tops[0]], q["tidy"]) if q.get("tidy") and tops[0] in aside else {}
         was = [aside.get(t, t + ".none") for t in tops]
         only = any(os.path.lexists(p := at(was, k)) and not same(p, at(tops, k)) for k in j.get("own", []))         # nothing else has it
+        # what a test run left, but for caches, is kept beside: a file someone made while it ran looks the same
+        only = only or any(os.path.lexists(at(was, k)) and not BY_NAME.intersection(k.split("/")) for k in rec.get("tested", {}))
+        # what a run left that git ignores stayed in the copy, and is still known as the run's, unless the Live copy has now sent it
+        if (new_rec := record_of(tops[0], q["id"])) and (left := {k: v for k, v in rec.get("tested", {}).items() if k not in new_rec["files"] and as_left(rec, tops, k)}):
+            save(os.path.join(orch, "moves", f"{q['id']}.json"), {**new_rec, "tested": left})
         if rec and not only and not changed_since(rec, was):
             for old in aside.values():
                 drop_tree(old)              # a Test copy as weave made it: nothing in it was its own
@@ -1195,11 +1242,32 @@ def op_versions(q, _):
 
 def op_run(q, _):
     """Run the project's tests in this Test copy. weave's own errand.py here redacts what they print."""
-    r = subprocess.run([sys.executable, q["errand"] or os.path.join(os.path.dirname(weave_versions()[q["version"]]), "errand.py"), "copy", the_folder(q["folder"])],
+    folder = the_folder(q["folder"])
+    tops = the_tops(folder, q["wts"])
+    before = work_files(tops)
+    r = subprocess.run([sys.executable, q["errand"] or os.path.join(os.path.dirname(weave_versions()[q["version"]]), "errand.py"), "copy", folder],
                        input=json.dumps({"commands": q["commands"], "timeout": q["timeout"]}).encode(), env=login_env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    note_test_run(folder, q["id"], tops, before)
     if r.returncode:
         raise Far("weave there couldn't run the tests")
     return {"results": json.loads(decode(r.stdout).splitlines()[-1])}
+
+
+def op_autorun(q, _):
+    """weave here says what a run of the Change that was lent to this copy would do, or starts it, as if that were typed here: each
+    check and refusal is its own, and what it prints holds no secret of the project. Only `yes` starts it: the names stand behind
+    `--`, where none of them can pass for an option."""
+    folder = the_folder(q["folder"])
+    c = load(copy_file(folder))
+    if c.get("id") != q["copy"] or c.get("kind") != "test":
+        raise Far("the folder there isn't that Test copy any more")
+    if (c.get("loan") or {}).get("id") != q["loan"]:
+        raise Far("that copy doesn't hold the Change that the Live copy lent to it")
+    r = subprocess.run([sys.executable, q["weave"] or weave_versions()[q["version"]], "treadle", *q["options"],
+                        *(["--yes"] if q["yes"] else []), "--", *q["features"]], cwd=folder, env=login_env(),
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return {"code": r.returncode, "out": decode(r.stdout), "err": decode(r.stderr),
+            "name": "" if "microsoft" in platform.release().lower() else platform.node()}         # WSL answers with the name of its Windows, another computer
 
 
 def op_setup(q, _):
@@ -1423,7 +1491,8 @@ def op_state(q, _):
 def op_own(q, _):
     """The files git ignores there, with a fingerprint each, so that the Live copy can say which of them only that copy has."""
     tops = the_tops(the_folder(q["folder"]), q["wts"])
-    return {"files": {k: digest(at(tops, k)) if os.path.isfile(at(tops, k)) else "" for k in own_files(tops)}}
+    rec = record_of(the_folder(q["folder"]), q["id"])
+    return {"files": {k: digest(at(tops, k)) if os.path.isfile(at(tops, k)) else "" for k in own_files(tops) if not as_left(rec, tops, k)}}
 
 
 def op_remove(q, _):

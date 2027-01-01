@@ -12,7 +12,7 @@ SHARED_MAX, SPECIALTY_MAX, FACT_MAX = 100, 60, 300   # lines, lines, characters
 BEGIN, END = "<!-- weave:facts -->", "<!-- /weave:facts -->"
 NEW = f"""# Shared facts
 
-Every worker in every repo of this Hub reads this file. At most {SHARED_MAX} lines.
+Every worker in every repo of this group of repos reads this file. At most {SHARED_MAX} lines.
 
 ## Yours
 

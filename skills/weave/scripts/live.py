@@ -88,7 +88,7 @@ class Old:
 def from_live(loom, a, api, work: str) -> None:
     """Run in the Live copy: the named Test copy becomes the Live one."""
     if not a.live:
-        raise SpoolError("this is the Live copy. To make another one live, name it: `loom spool --live COPY`. " + (
+        raise SpoolError("this is the Live copy. To make another one live, name it: `weave copies live COPY`. " + (
             f"There are {names(c['name'] for c in W.listed(loom))}" if W.listed(loom) else "There are no Test copies yet"))
     e = W.entry(loom, a.live)
     S.refuse_if_carried(loom)
@@ -129,11 +129,11 @@ def from_test(loom, a, api, work: str) -> None:
         if there.get("kind") != C.LIVE:
             raise SpoolError(f"the copy in {e['folder']} on {ssh.target} isn't the Live copy" + (f"; that one is on {C.where(there)}" if there.get("live") else ""))
         if state["carried"]:
-            raise SpoolError(f"secret files that came with an earlier Move still wait there to be put back, or declined. On {ssh.target}, in {e['folder']}: loom spool --unpack")
+            raise SpoolError(f"secret files that came with an earlier Move still wait there to be put back, or declined. On {ssh.target}, in {e['folder']}: weave copies unpack")
         say(f"reading the Live copy on {ssh.target} …")
         sv = ssh.call("survey", folder=e["folder"], wts=here.specs)
         if sv["busy"]:
-            raise SpoolError(f"on {ssh.target}, Sessions may still be running: {names(sv['busy'])}. Wait for them there, or close them and run `loom rethread`")
+            raise SpoolError(f"on {ssh.target}, Sessions may still be running: {names(sv['busy'])}. Wait for them there, or close them and run `weave recover`")
         secret = [k for k in sv["files"] if not F.in_git(k) and not k.startswith("0/.orchestrator/") and W.secret_names([k])]
         have = F.survey(here.tops)["files"]
         fine = approve([k for k in secret if have.get(k, [None] * 6)[5] != sv["files"][k][5]], me)
@@ -149,7 +149,7 @@ def from_test(loom, a, api, work: str) -> None:
         old = Old(mirror, theirs, there, ssh, e["folder"])
         old.was = sv
         if U.active(mirror):
-            raise SpoolError("an Unattended run goes on in the Live copy. End it there (`loom treadle --stop`) once its Tickets under way are finished, or start the switch there: that waits for them")
+            raise SpoolError("an autorun (weave works through approved work with nobody there) goes on in the Live copy. End it there (`weave autorun stop`) once its Tickets under way are finished, or start the switch there: that waits for them")
         me = next((dict(x, to=S.HERE, seen=x["to"], folder=str(loom.root)) for x in W.listed(mirror) if x["id"] == c["id"]), me)
         with contextlib.closing(S.connect(S.HERE, batch=False, log=Path(work, "log.txt"))) as near:
             hand_over(old, near, me, work, api, only_there=sorted(out))
@@ -187,7 +187,7 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
         raise SpoolError(f"{e['folder']} isn't the Test copy {e['name']} any more")
     sv = ssh.call("survey", folder=e["folder"], wts=e["wts"])
     if sv["busy"]:
-        raise SpoolError(f"in {e['name']}, Sessions may still be running: {names(sv['busy'])}. Close them there and run `loom rethread`")
+        raise SpoolError(f"in {e['name']}, Sessions may still be running: {names(sv['busy'])}. Close them there and run `weave recover`")
     old.was = old.was or F.survey(here.tops)
     held = W.split_files(loom, here)[1]
     fine = approve([k for k in held if (sv["files"].get(k) or [None] * 6)[5] != old.was["files"][k][5]], e) if not old.ssh else set(held)
@@ -220,7 +220,7 @@ def hand_over(old: Old, ssh, e: dict, work: str, api, only_there: list[str] = ()
         if R.work_in(ssh.call("survey", folder=e["folder"], wts=e["wts"])) != R.work_in(sv):
             raise SpoolError(f"{e['name']} changed while this ran. Close what writes in it")
         if e["to"] == S.HERE:
-            R.let_go(loom, F.the_tops(e["folder"], e["wts"]), "spool", "--live")
+            R.let_go(loom, F.the_tops(e["folder"], e["wts"]), "copies", "live")
         new = {"kind": C.LIVE, "id": e["id"], "name": e["name"], "at": today(), "docker": st["copy"].get("docker", "")}
         mark.make(goes, new, old.c)            # before the files go, so that the mark is in the new copy's git too
         going.look()
@@ -336,13 +336,13 @@ def lost(loom, a, api, work: str) -> None:
             except SpoolError as exc:
                 say(f"the Live copy is out of reach: {exc}")
             else:
-                raise SpoolError(f"{ssh.target} can be reached, so nothing has to be left out. Run it without `--lost`: loom spool --live --to {e['to']}:{e['folder']}")
+                raise SpoolError(f"{ssh.target} can be reached, so nothing has to be left out. Run it without `--lost`: weave copies live --to {e['to']}:{e['folder']}")
     else:
         near = F.load(F.copy_file(e["folder"])) if e["folder"] and os.path.isdir(e["folder"]) else {}
         if near.get("kind") == C.LIVE and near.get("id") == live.get("id"):
-            raise SpoolError(f"the Live copy is on this computer, in {e['folder']}, so nothing has to be left out. Run it there: loom spool --live {c['name']}")
+            raise SpoolError(f"the Live copy is on this computer, in {e['folder']}, so nothing has to be left out. Run it there: weave copies live {c['name']}")
         say(f"weave can't check that the Live copy is really out of reach, since it doesn't know how to reach {e['name']} from here. If that computer is on, "
-            f"stop here and run `loom spool --live --to COMPUTER:{e['folder']}`: that brings everything along")
+            f"stop here and run `weave copies live --to COMPUTER:{e['folder']}`: that brings everything along")
     say(f"This copy was last refreshed on {c.get('refreshed', '?')}. Whatever was done in the Live copy after that is missing here until that computer is back. "
         "weave can then bring it in.")
     if gone := [k for k in c.get("removed", []) if not os.path.exists(F.at(F.the_tops(str(loom.root), S.Here(loom).specs), k))]:
@@ -362,7 +362,7 @@ def lost(loom, a, api, work: str) -> None:
     F.op_turn({"folder": str(loom.root), "wts": here.specs, "repos": list(here.repos), "ends": [], "copy": new, "copies": [*known, row],
                "move": {"id": c.get("base", ""), "role": "new", "at": today(), "checked": True, "from": e["name"]}}, None)
     mark.leave(loom, new)
-    say(f"done: this is the Live copy now. When the other computer is back: `loom spool --bring {row['name']}` brings in what was only done there. Until then don't work there")
+    say(f"done: this is the Live copy now. When the other computer is back: `weave copies bring {row['name']}` brings in what was only done there. Until then don't work there")
 
 
 def which(loom, a, api, work: str) -> None:
@@ -385,7 +385,7 @@ def which(loom, a, api, work: str) -> None:
                        "live": {"name": F.platform.node(), "id": new["id"], "to": "", "folder": F.slash(str(loom.root))}})
     F.op_turn({"folder": str(loom.root), "wts": here.specs, "repos": list(here.repos), "ends": [], "adopt": True, "copy": new, "move": {**m, "role": "new"},
                "copies": [{**e, "id": theirs, "wts": here.specs, "base": m["id"], "at": today(), "refreshed": m.get("at", "?"), "secrets": []}]}, None)
-    say(f"done: this is the Live copy, and the one on {e['to']} is a Test copy. `loom spool --bring {e['name']}` brings in what was only done there")
+    say(f"done: this is the Live copy, and the one on {e['to']} is a Test copy. `weave copies bring {e['name']}` brings in what was only done there")
 
 
 def bring(loom, a, api) -> None:
@@ -415,13 +415,13 @@ def finished(loom, done: dict) -> None:
     if done["missing"]:
         say(f"The old copy isn't ready to be deleted. These are only here in it: {names(done['missing'], 20)}")
     else:
-        say("Every file was checked, so the old copy is safe to delete" + (f": {system.deleting(done['tops'])}" if done["tops"] else ". `loom spool --remove "
+        say("Every file was checked, so the old copy is safe to delete" + (f": {system.deleting(done['tops'])}" if done["tops"] else ". `weave copies remove "
             + turn["copies"][-1]["name"] + "` in the new Live copy does that"))
     others = [c["name"] for c in turn["copies"][:-1]]
     if others:
-        say(f"Not joined, since only these two were: {names(others)}. `loom spool --copies` in the new Live copy lists them")
+        say(f"Not joined, since only these two were: {names(others)}. `weave copies` in the new Live copy lists them")
     if helpers := [m.name for m in loom.machines.values() if m.helper]:
-        say(f"Helpers are paired with one computer. To use {names(helpers)} from the new Live copy: `loom frame NAME --pair` there. If nothing here uses them any more, "
+        say(f"Helpers are paired with one computer. To use {names(helpers)} from the new Live copy: `weave computers NAME --pair` there. If nothing here uses them any more, "
             f"the project's old clone on them can go: ~/.weave/clones/{loom.repo_label(None)}")
     say(("This is the computer you mainly use, and the Live copy isn't on it now. " if W.mine().get("main") == "yes" and done["tops"] else "")
         + "Keep the Live copy on the computer you mainly use, so that it is never out of reach. To go on: open it in your coding app and type /weave-run")

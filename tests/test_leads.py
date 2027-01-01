@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import quick  # noqa: F401  first: it decides where compiled files go
-from quick import system, told_by_sh  # noqa: E402
+from quick import in_sh, system  # noqa: E402
 from test_harness import fake_bin, wait_for
 from test_hubs import HubCase
 from test_workspace import RUN_LOOM, commit, sh
@@ -61,7 +61,7 @@ class PlanTests(LeadCase):
     def test_the_plan_shows_the_cost_and_starts_nothing(self):
         out = self.plan_lead()
         self.assertRegex(out, r"about \d+k tokens over \d+ Sessions")
-        self.assertIn("On their yes: loom lead infra --start", out)
+        self.assertIn("On their yes: weave lead infra --start", out)
         self.assertIn("waits for the user's yes", self.loom("lead", env=self.BOSS))
         self.assertFalse(list((self.hub / ".orchestrator/claims").glob("*.lead")))
 
@@ -71,11 +71,11 @@ class PlanTests(LeadCase):
         self.loom("lead", "infra", "--start", "--anyway", env=self.BOSS)
 
     def test_what_is_refused(self):
-        self.assertIn("runs the Hub itself", self.loom("lead", "hub", env=self.BOSS, ok=False))
+        self.assertIn("runs the group of repos itself", self.loom("lead", "hub", env=self.BOSS, ok=False))
         self.assertIn("no repo 'nope'", self.loom("lead", "nope", env=self.BOSS, ok=False))
         self.assertIn("no Area NOPE", self.loom("lead", "infra/NOPE", env=self.BOSS, ok=False))
         self.assertIn("no Lead is planned", self.loom("lead", "infra", "--start", env=self.BOSS, ok=False))
-        self.assertIn("in the Hub", self.loom("lead", "infra", "--start", cwd=self.infra, env=self.BOSS, ok=False))
+        self.assertIn("in the folder over the group", self.loom("lead", "infra", "--start", cwd=self.infra, env=self.BOSS, ok=False))
         self.assertIn("no Lead of infra is waiting", self.loom("lead", "infra", "--join", cwd=self.infra, env=self.LEAD, ok=False))
 
 
@@ -93,7 +93,7 @@ class StartTests(LeadCase):
         r = subprocess.run(system.shell(line), env=self.env, cwd="/", capture_output=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
         got = seen.read_text().splitlines()
-        self.assertEqual(got[0], told_by_sh(self.infra.resolve()))
+        self.assertRegex(got[0], rf"\A{in_sh(self.infra.resolve())}\Z")
         brief = Path(got[-1].removeprefix("Read ").removesuffix(" and follow it."))
         text = brief.read_text()
         self.assertIn("loom lead infra --join", text)
@@ -189,7 +189,7 @@ class ApproveTests(LeadCase):
     def test_not_with_the_flag(self):
         out = self.refused(env=self.LEAD)
         self.assertIn("never approves its own plan", out)
-        self.assertIn("thread edge --approve", out)
+        self.assertIn("review plan edge --approve", out)
 
     def test_not_through_its_repos_settings(self):
         for text in ('autonomy = "autonomous"\n', ""):
@@ -274,7 +274,7 @@ class AddedTests(LeadCase):
         for force in ((), ("--force",)):
             out = self.loom("shuttle", "edge/02", *force, cwd=self.infra, env=env, ok=False)
             self.assertIn("edge/02 waits for the user's yes", out)
-            self.assertIn("thread edge --approve", out)
+            self.assertIn("review plan edge --approve", out)
 
     def test_it_waits_and_the_rest_goes_on(self):
         self.add()
@@ -292,7 +292,7 @@ class AddedTests(LeadCase):
         for cwd, env in ((self.infra, self.LEAD), (self.hub, self.BOSS)):
             out = self.loom("pattern", cwd=cwd, env=env)
             line = next(x for x in out.splitlines() if "approve" in x and "edge/02" in x)
-            self.assertIn("loom thread edge --approve", line)
+            self.assertIn("weave review plan edge --approve", line)
         self.loom("rethread", cwd=self.infra, env=self.LEAD)
         self.assertIn("1 added or changed Ticket waits for your yes", (self.infra / ".orchestrator/STATUS.md").read_text())
         self.yes()
@@ -440,7 +440,7 @@ class ChangedTests(LeadCase):
                 for force in ((), ("--force",)):
                     out = self.run_it("shuttle", *force, ok=False)
                     self.assertIn(f"edge/01 waits for the user's yes: its {what} changed since the last one", out)
-                    self.assertIn("thread edge --approve", out)
+                    self.assertIn("review plan edge --approve", out)
                 self.assertIn(f"({what} changed)", self.loom("thread", "edge", cwd=self.infra, env=self.LEAD))
                 self.assertIn("never approves", self.yes(env=self.LEAD, ok=False))
                 self.assertIn(f"({what} changed)", self.yes())
@@ -796,7 +796,7 @@ class LifeTests(LeadCase):
         sh("git rm -rq pricing && git commit -qm gone", self.infra)
         self.assertIn("no Area PRC in infra now", self.loom("lead", "infra/PRC", env=self.BOSS))
         out = self.loom("pattern", env=self.BOSS)
-        self.assertIn("loom lead infra/PRC --close", out)
+        self.assertIn("weave lead infra/PRC --close", out)
         self.assertNotIn("infra/PRC --start", out)
         self.loom("lead", "infra/PRC", "--start", env=self.BOSS, ok=False)
         self.loom("lead", "infra/PRC", "--close", env=self.BOSS)
@@ -808,7 +808,7 @@ class LifeTests(LeadCase):
     def test_one_whose_repo_is_gone_can_be_shown_and_closed(self):
         self.lead("plan", where=self.plan)
         self.plan.rename(self.base / "away")
-        self.assertIn("isn't in this Hub now", self.loom("lead", "plan", env=self.BOSS))
+        self.assertIn("isn't in this group of repos now", self.loom("lead", "plan", env=self.BOSS))
         self.loom("lead", "plan", "--close", "--anyway", env=self.BOSS)
         self.assertIn("no Leads", self.loom("lead", env=self.BOSS))
 

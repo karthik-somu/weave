@@ -211,7 +211,7 @@ class WarpTests(WorkspaceCase):
         self.set_config('"infra" = "northwind-infra"', '"infra" = "northwind-infra", "nope" = "missing"')
         self.assertIn("missing", self.loom("pattern", ok=False))
         self.set_config(', "nope" = "missing"', ', "out" = "../elsewhere"')
-        self.assertIn("inside the hub", self.loom("pattern", ok=False))
+        self.assertIn("inside the group's folder", self.loom("pattern", ok=False))
         self.set_config(', "out" = "../elsewhere"', ', "hub" = "northwind-plan"')
         self.assertIn("reserved", self.loom("pattern", ok=False))
 

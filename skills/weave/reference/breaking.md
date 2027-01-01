@@ -4,7 +4,7 @@ For `Risk: high` work, after the usual review and in the same Session. Your brie
 
 1. **Aim at the acceptance criteria.** For each one, ask how the work could break it: the same request twice or two at once, a slow or lost connection, empty, huge or odd input, a step that fails halfway, a second user, wrong rights, a restart, a time or date at an edge. Look for what the Implementer's tests don't cover.
 2. **Try it by running code.** Change nothing the repo tracks. Work in `.weave/try/`, which git ignores; `git clone -q . .weave/try/copy` gives you a copy to change.
-3. **Show each problem.** A problem counts only when it is shown. Write one test that fails because of it. It must fail because the work is wrong, not because of a slip in the test: read its output. loom runs it on a fresh copy of the work, where it has to fail too. Where a test isn't possible, give exact steps that reproduce the problem.
+3. **Show each problem.** A problem counts only when it is shown. Write one test that fails because of it. It must fail because the work is wrong, not because of a slip in the test: read its output. weave runs it on a fresh copy of the work, where it has to fail too. Where a test isn't possible, give exact steps that reproduce the problem.
 4. **A fault outside this Ticket** doesn't block it. Put it under its own heading; the user decides about it.
 
 Your note keeps the severity list of the usual review under `## Findings` and adds these headings, before the verdict line:

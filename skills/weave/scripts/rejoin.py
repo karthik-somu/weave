@@ -110,7 +110,7 @@ def refuse_if_half(loom, a) -> None:
             undo_ = st["stage"] == "undoing"
             raise SpoolError(f"{'going back from a Rejoin' if undo_ else 'a Rejoin'} broke off while folders were being swapped. Don't work here yet. "
                              "The user runs this in their own terminal: " +
-                             S.outside_cmd(loom, "spool", *(["--undo-rejoin"] if undo_ else ["--to", st["to"], "--rejoin", "--go"])))
+                             S.outside_cmd(loom, "copies", *(["undo"] if undo_ else ["join", "--to", st["to"], "--go"])))
 
 
 def aside_name(top: str) -> str:
@@ -178,16 +178,16 @@ def stops_here(loom, here, api) -> list[str]:
     if loom.split:
         out += [f"the Lead of {x.place} is still at work here: close its Session" for x, _ in leads.running(loom, ask=True)]
     for rec in loom.every_record():
-        out += [f"a Session may still be running here: {api.session_text(x)}. Wait for it, or close it and run `loom rethread`" for x in api.open_sessions(rec)]
+        out += [f"a Session may still be running here: {api.session_text(x)}. Wait for it, or close it and run `weave recover`" for x in api.open_sessions(rec)]
     if S.carried_waiting(loom):
-        out.append(f"secret files from the last Move wait to be put back: {S.loom_cmd(loom, 'spool', '--unpack')}")
+        out.append(f"secret files from the last Move wait to be put back: {S.loom_cmd(loom, 'copies', 'unpack')}")
     return out
 
 
 def stops_there(sv: dict, target: str) -> list[str]:
     out = [] if sv["paused"] else [f"weave isn't paused on {target}: type /weave-pause there first. loom only reads that copy, so it doesn't pause it"]
     if sv["busy"]:
-        out.append(f"on {target}, Sessions may still be running: {names(sv['busy'])}. Close them there and run `loom rethread`")
+        out.append(f"on {target}, Sessions may still be running: {names(sv['busy'])}. Close them there and run `weave recover`")
     return out
 
 
@@ -333,7 +333,7 @@ def compare(loom, here, mine: dict, sv: dict, tops: list[str], mid: str, api, se
     there = type(loom)(root=tops[0])
     if loom.split != there.split:
         old = "the copy on the other computer" if loom.split else "this copy"
-        raise SpoolError(f"one copy keeps a record per repo and the other keeps one for the whole Hub. Run `loom workspace records --apply` in {old} "
+        raise SpoolError(f"one copy keeps a record per repo and the other keeps one for the whole group of repos. Run `weave settings repos records --apply` in {old} "
                          "first, so both keep them the same way")
     kept = D.Copy(here.tops, mine["files"], mine["repos"], loom)
     incoming = D.Copy(tops, sv["files"], sv["repos"], there, S.plan_files(there))
@@ -368,7 +368,7 @@ def plan(loom, a, api) -> None:
             say(f"  - {x}")
     say("This copy stays as it is until the joined one is built and tested; then it is kept beside it under a dated name. Nothing is pushed.")
     say("the user runs this in their own terminal, once everything above is settled:")
-    say(f"  {S.outside_cmd(loom, 'spool', '--to', a.to, '--rejoin', '--go')}")
+    say(f"  {S.outside_cmd(loom, 'copies', 'join', '--to', a.to, '--go')}")
 
 
 def cleaner(diff: D.Diff):
@@ -509,7 +509,7 @@ def go(loom, a, api, copy: dict | None = None) -> None:
         st, j = F.load(state), F.load(journal)
         if st.get("stage") == "undoing":
             if started(j):
-                let_go(loom, [root], "spool", "--undo-rejoin")
+                let_go(loom, [root], "copies", "undo")
                 rename_all(journal, j)
                 say("the undo that broke off is finished now")
             system.rmtree(w, ignore_errors=True)
@@ -523,7 +523,7 @@ def go(loom, a, api, copy: dict | None = None) -> None:
             keep_later_work(st)
             F.save(state, {**st, "stage": "building", "mark": None})
         if st.get("stage") == "swapped" and st.get("to") != a.to:
-            raise SpoolError(f"the Rejoin with {st['to']} isn't finished: run this first: {S.outside_cmd(loom, 'spool', '--to', st['to'], '--rejoin', '--go')}")
+            raise SpoolError(f"the Rejoin with {st['to']} isn't finished: run this first: {S.outside_cmd(loom, 'copies', 'join', '--to', st['to'], '--go')}")
         workspace.forget()
         loom = type(loom)(root=root)            # another copy may be in place now
         if st.get("stage") == "swapped":
@@ -634,7 +634,7 @@ def join(loom, here, ssh, d: dict, mid: str, work: str, to: str, folder: str, ap
     F.save(os.path.join(work, "read.json"), work_in(sv))
     st = {"id": mid, "to": to, "stage": "swapping", "at": today(), "folder": folder, "wts": here.specs, "there": sv["tops"], "back": here.tops[0],
           "closing": report(b, diff, saved, again, here), "copy": bool(copy)}
-    let_go(loom, here.tops, "spool", "--to", to, "--rejoin", "--go")
+    let_go(loom, here.tops, "copies", "join", "--to", to, "--go")
     swap(work, here, tops, mine["repos"], F.survey(tops, False)["repos"], st)
     finish(type(loom)(root=here.tops[0]), ssh, work, st)
 
@@ -767,11 +767,11 @@ def finish(loom, ssh, work: str, st: dict) -> None:
         for x in st["closing"]:
             say(f"  {x}")
         say(f"  this copy as it was is in {names(b for b in st['before'] if os.path.isdir(b))}. It holds secrets; delete it once the joined copy works")
-        return say(f"To go back to how this copy was: {S.outside_cmd(loom, 'spool', '--undo-rejoin')}")
+        return say(f"To go back to how this copy was: {S.outside_cmd(loom, 'copies', 'undo')}")
     ssh.find()
     sv = ssh.call("survey", folder=st["folder"], wts=st["wts"], hashes=False)
     if sv["busy"]:
-        raise SpoolError(f"the joined copy is in place, but on {ssh.target} Sessions may still be running: {names(sv['busy'])}. Close them there, run `loom rethread`, "
+        raise SpoolError(f"the joined copy is in place, but on {ssh.target} Sessions may still be running: {names(sv['busy'])}. Close them there, run `weave recover`, "
                          "then run this command again")
     later = later_work(F.load(os.path.join(work, "read.json")), json.loads(json.dumps(work_in(sv))))
     ssh.call("lock", id=st["id"], folder=st["folder"], wts=st["wts"], at=today(), to=F.platform.node() or "the other computer", back=st["back"], repos=[r["at"] for r in sv["repos"]],
@@ -796,13 +796,13 @@ def finish(loom, ssh, work: str, st: dict) -> None:
     else:
         say(f"  4. The copy on {t} is a Test copy now. First look there for what is named above as only there. Then delete it on {t}: "
             f"{system.deleting(st['there'], windows=ssh.windows)}")
-    say(f"To go back to how this copy was: {S.outside_cmd(loom, 'spool', '--undo-rejoin')}")
+    say(f"To go back to how this copy was: {S.outside_cmd(loom, 'copies', 'undo')}")
 
 
 # ---------------------------------------------------------------- undo
 
 def undo(loom, api) -> None:
-    S.need_terminal("loom spool --undo-rejoin")
+    S.need_terminal("weave copies undo")
     root = str(loom.root.resolve())
     for w in work_of(root):
         stage, j = F.load(os.path.join(w, "state.json")).get("stage"), F.load(os.path.join(w, "journal.json"))
@@ -846,7 +846,7 @@ def undo(loom, api) -> None:
         i, _, rel = key.partition("/")
         if int(i) < len(tops) and os.path.isdir(os.path.dirname(os.path.join(before[int(i)], rel))) and not os.path.lexists(os.path.join(before[int(i)], rel)):
             steps.append([os.path.join(aside[int(i)], rel), os.path.join(tops[int(i)], rel)])
-    let_go(loom, tops, "spool", "--undo-rejoin")
+    let_go(loom, tops, "copies", "undo")
     work = f"{root}.rejoin-{r['id']}"
     os.makedirs(work, mode=0o700, exist_ok=True)
     journal = os.path.join(work, "journal.json")
