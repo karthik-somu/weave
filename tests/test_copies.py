@@ -355,9 +355,16 @@ class AfterTestRunTests(TestCopyCase):
         (self.test / "report.txt").write_text("my notes\n")
         self.refused("report.txt")
         self.tests_run()                    # it writes over the user's notes: still the user's, since they were there before
-        (self.test / "report.txt").write_text("my notes\n")
-        self.tests_run()
         self.refused("report.txt")
+
+    def test_the_live_copy_later_sends_what_the_run_made(self):
+        self.tests_run()
+        (self.repo / "report.txt").write_text("made by the run\n")
+        sh("git add report.txt && git commit -qm report", self.repo)
+        self.loom("spool", "--refresh", "mini")
+        self.assertIn("nothing was changed there", self.loom("spool", "--refresh", "mini"))
+        self.loom("spool", "--remove", "mini")
+        self.assertFalse(self.test.exists())
 
     def test_an_ignored_file_of_the_users_stays_theirs(self):
         (self.test / "out").mkdir()

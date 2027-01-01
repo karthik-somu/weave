@@ -442,9 +442,9 @@ def changed_since(rec, tops, seen=None):
         for rel, v in (walk(top, i == 0)["files"] if os.path.isdir(top) else {}).items():
             if v[0] == "d" or in_git(rel) or (i == 0 and weaves(rel, kids)) or f"{i}/{rel}" in stays or f"{i}/{rel}" in quiet:
                 continue
-            if as_left(rec, tops, f"{i}/{rel}"):
-                continue
             was = left.pop(f"{i}/{rel}", None)
+            if was is None and as_left(rec, tops, f"{i}/{rel}"):        # a file the Live copy sent is compared with what it sent
+                continue
             if was is None and rec.get("tracked"):
                 new.append(f"{i}/{rel}")
             elif was is None or was[0] != v[2] or was[1] != (digest(os.path.join(top, rel)) if v[0] == "f" else "link:" + v[4]):
@@ -1210,8 +1210,8 @@ def op_finish(q, _):
         only = any(os.path.lexists(p := at(was, k)) and not same(p, at(tops, k)) for k in j.get("own", []))         # nothing else has it
         # what a test run left, but for caches, is kept beside: a file someone made while it ran looks the same
         only = only or any(os.path.lexists(at(was, k)) and not BY_NAME.intersection(k.split("/")) for k in rec.get("tested", {}))
-        # what a run left that git ignores stayed in the copy, and is still known as the run's
-        if (new_rec := record_of(tops[0], q["id"])) and (left := {k: v for k, v in rec.get("tested", {}).items() if as_left(rec, tops, k)}):
+        # what a run left that git ignores stayed in the copy, and is still known as the run's, unless the Live copy has now sent it
+        if (new_rec := record_of(tops[0], q["id"])) and (left := {k: v for k, v in rec.get("tested", {}).items() if k not in new_rec["files"] and as_left(rec, tops, k)}):
             save(os.path.join(orch, "moves", f"{q['id']}.json"), {**new_rec, "tested": left})
         if rec and not only and not changed_since(rec, was):
             for old in aside.values():
