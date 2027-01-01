@@ -641,6 +641,31 @@ class RunsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Plan limit reached", res.stdout)
 
+        # It stops as soon as paid credits show, or when the plan limit can't be read any more
+        for mode, after, said in (
+            ("credits-on", 'printf "Current session: 25%% used \\302\\267 resets in 3h 0m\\nUsage credits: on\\n"', "paid usage credits"),
+            ("unreadable", 'printf "nothing\\n"', "nothing loom can read"),
+        ):
+            with self.subTest(mode=f"use-it-up-{mode}"):
+                self.calls.unlink(missing_ok=True)
+                flag = self.top / f"{mode}.flag"
+                quick.fake_bin(
+                    self.bins,
+                    "claude",
+                    f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+                    'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+                    f'  if [ -f {quick.slash(flag)} ]; then {after}; else printf "Current session: 25%% used\\n"; fi\n'
+                    '  exit 0\n'
+                    'fi\n'
+                    f'touch {quick.slash(flag)}\n'
+                    'exit 0\n',
+                )
+                res = self.run_script("limit.py", "--agent", "claude-code", "--use-it-up", "--real", "--max-calls", "3")
+                self.assertEqual(res.returncode, 1, res.stdout + res.stderr)
+                self.assertIn(said, res.stderr)
+                prompts = [x for x in self.calls.read_text(encoding="utf-8").splitlines() if "Reply with the number" in x]
+                self.assertEqual(len(prompts), 1, prompts)
+
         # 4) Antigravity uses `agy -p`, notes any reported Session ID for cleanup, or warns if none is reported
         with self.subTest(mode="antigravity-cmd"):
             self.calls.unlink(missing_ok=True)

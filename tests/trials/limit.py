@@ -123,6 +123,9 @@ def _use_it_up(root: Path, repo: Path, agent: str, max_calls: int) -> int:
                 tail = (out or "").strip()[-400:]
                 print(f"limit.py: {agent} call {i} failed (exit {rc})" + (f":\n{tail}" if tail else ""), file=sys.stderr)
                 return 1
+            if reading.error or reading.charges:
+                print(f"limit.py: stopped after {i} calls: {reading.error or reading.charges}", file=sys.stderr)
+                return 1
         print(f"Plan limit was not reached after {max_calls} calls.", file=sys.stderr)
         return 1
     finally:
