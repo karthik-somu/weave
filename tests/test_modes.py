@@ -191,7 +191,7 @@ class WelcomeTextTests(unittest.TestCase):
         return {p.name: p.read_text() for p in sorted(WELCOME.glob("*.md"))}
 
     def test_files_exist_for_every_harness(self):
-        self.assertEqual(set(self.texts()), {"weave.md", *(f"{h}.md" for h in W.HARNESSES)})
+        self.assertEqual(set(self.texts()), {"guide.md", "weave.md", *(f"{h}.md" for h in W.HARNESSES)})
 
     def test_commands_flags_and_keys_are_real(self):
         verbs = set(re.findall(r"^  ([a-z]+)\b", L.HELP, re.M)) | {"help"}

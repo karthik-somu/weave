@@ -2,6 +2,8 @@
 
 <!-- harness:nav -->
 
+<!-- guide -->
+
 ## 1. What weave does
 
 weave turns an objective into a plan of small, checkable Tickets kept in your repo, runs each Ticket in its own worker Session, and checks the work before it merges. Three commands, typed in {{home}}:
