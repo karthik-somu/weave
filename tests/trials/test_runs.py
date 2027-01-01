@@ -278,6 +278,86 @@ class RunsTests(unittest.TestCase):
                 self.assertEqual(list(self.tmp.iterdir()), [])
                 self.assertEqual(leftovers._listed(), {})
 
+        # Unisolatable apps are refused with --real
+        for bad_app in ("orca", "herdr"):
+            with self.subTest(app=bad_app, mode="refuse-unisolatable"):
+                res = self.run_script("autorun.py", "--real", "--app", bad_app, "--tickets", "1")
+                self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
+                self.assertIn("isolat", (res.stdout + res.stderr).lower())
+
+        # --app t3 --real fails loudly when t3 serve exits or fails to come up
+        with self.subTest(app="t3", mode="serve-fails-loudly"):
+            t3_args = self.top / "t3-args.log"
+            quick.fake_bin(
+                self.bins,
+                "t3",
+                f'printf "%s\\n" "$*" >> {quick.slash(t3_args)}\n'
+                'echo "t3 serve boom" >&2\n'
+                'exit 1\n',
+            )
+            res = self.run_script("autorun.py", "--real", "--app", "t3", "--tickets", "1")
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("t3 serve boom", res.stdout + res.stderr)
+            logged = t3_args.read_text(encoding="utf-8")
+            self.assertIn("serve", logged)
+            self.assertIn("--base-dir", logged)
+
+        # --real with stand-in agents: no real launchctl timer installed, steps until done, prints Passed (1/1): trial/01
+        with self.subTest(app="none", mode="real-end-to-end"):
+            launchctl_log = self.top / "launchctl.log"
+            launchctl_log.unlink(missing_ok=True)
+            quick.fake_bin(
+                self.bins,
+                "launchctl",
+                f'printf "%s\\n" "$*" >> {quick.slash(launchctl_log)}\nexit 0\n',
+            )
+            quick.fake_bin(
+                self.bins,
+                "claude",
+                f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+                'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+                '  printf "Current session: 10%% used · resets in 3h 0m\\nCurrent week (all models): 5%% used · resets in 4d 0h\\n"\n'
+                '  exit 0\n'
+                'fi\n'
+                f'"{quick.slash(sys.executable)}" -c \'\n'
+                'import pathlib, subprocess\n'
+                'pathlib.Path("src/item_1.py").write_text("def item_1():\\n    return 1\\n")\n'
+                'pathlib.Path("tests/test_item_1.py").write_text("import unittest\\nfrom src.item_1 import item_1\\nclass T(unittest.TestCase):\\n    def test_item_1(self): self.assertEqual(item_1(), 1)\\n")\n'
+                'subprocess.run(["git", "add", "src/item_1.py", "tests/test_item_1.py"], check=True)\n'
+                'subprocess.run(["git", "-c", "user.name=trial", "-c", "user.email=trial", "commit", "-qm", "trial/01: add item_1"], check=True)\n'
+                'w = pathlib.Path(".weave"); w.mkdir(exist_ok=True)\n'
+                '(w / "handover.md").write_text("DONE\\n\\n## Summary\\nAdded item_1.\\n")\n'
+                "'\n"
+                'printf \'{"type":"result","is_error":false,"result":"trial/01 DONE"}\\n\'\n'
+                'exit 0\n',
+            )
+            quick.fake_bin(
+                self.bins,
+                "agy",
+                f'printf "%s %s\\n" "agy" "$*" >> {quick.slash(self.calls)}\n'
+                'if [ "$1" = "usage" ]; then\n'
+                '  printf \'{"command":{"data":{"groups":[{"name":"all","buckets":[{"window":"5h","remaining_fraction":0.9},{"window":"weekly","remaining_fraction":0.9}]}]}}}\\n\'\n'
+                '  exit 0\n'
+                'fi\n'
+                'mkdir -p .weave\n'
+                'printf "Reviewed.\\n\\nVERDICT: pass\\n" > .weave/review.md\n'
+                'printf "VERDICT: pass\\n"\n'
+                'exit 0\n',
+            )
+            res = self.run_script(
+                "autorun.py", "--real", "--app", "none",
+                "--builder", "claude-code", "--reviewer", "antigravity",
+                "--tickets", "1", "--poll", "0.2", "--timeout", "45",
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("Passed (1/1): trial/01", res.stdout)
+            if launchctl_log.exists():
+                lc = launchctl_log.read_text(encoding="utf-8")
+                self.assertNotIn("bootout", lc, f"trial must not bootout real timer: {lc}")
+                self.assertNotIn("bootstrap", lc, f"trial must not bootstrap real timer: {lc}")
+            self.assertEqual(list(self.tmp.iterdir()), [])
+            self.assertEqual(leftovers._listed(), {})
+
     def test_limit_is_careful(self):
         quick.fake_bin(
             self.bins,
@@ -471,6 +551,55 @@ class RunsTests(unittest.TestCase):
             while system.alive(pid) or list(self.tmp.iterdir()) or leftovers._listed():
                 self.assertLess(time.monotonic(), deadline, f"left behind after SIGINT: {list(self.tmp.iterdir())} / {leftovers._listed()}")
                 time.sleep(0.05)
+
+            # Interrupting autorun.py --real also ends detached Session processes, installs no timer, and clears workspace
+            started_session = self.top / "autorun-session.pid"
+            launchctl_log = self.top / "autorun-launchctl.log"
+            quick.fake_bin(self.bins, "launchctl", f'printf "%s\\n" "$*" >> {quick.slash(launchctl_log)}\nexit 0\n')
+            quick.fake_bin(
+                self.bins,
+                "claude",
+                'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+                '  printf "Current session: 10%% used · resets in 3h 0m\\nCurrent week (all models): 5%% used · resets in 4d 0h\\n"\n'
+                '  exit 0\n'
+                'fi\n'
+                f'printf "%s" "$$" > {quick.slash(started_session)}\n'
+                'sleep 60\n',
+            )
+            quick.fake_bin(
+                self.bins,
+                "agy",
+                'if [ "$1" = "usage" ]; then\n'
+                '  printf \'{"command":{"data":{"groups":[{"name":"all","buckets":[{"window":"5h","remaining_fraction":0.9}]}]}}}\\n\'\n'
+                '  exit 0\n'
+                'fi\nexit 0\n',
+            )
+            p2 = subprocess.Popen(
+                [
+                    sys.executable, str(HERE / "autorun.py"), "--real", "--app", "none",
+                    "--builder", "claude-code", "--reviewer", "antigravity", "--tickets", "1", "--poll", "0.2",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            self.addCleanup(p2.kill)
+            deadline = time.monotonic() + 25
+            while not started_session.exists():
+                self.assertLess(time.monotonic(), deadline, "autorun stand-in Session did not start in time")
+                time.sleep(0.05)
+            spid = int(started_session.read_text(encoding="utf-8").strip())
+            p2.send_signal(signal.SIGINT)
+            out2 = p2.communicate(timeout=30)[0].decode("utf-8", "replace")
+            self.assertEqual(p2.returncode, 130, out2)
+            deadline = time.monotonic() + 20
+            while system.alive(spid) or list(self.tmp.iterdir()) or leftovers._listed():
+                self.assertLess(time.monotonic(), deadline, f"autorun left behind after SIGINT: alive={system.alive(spid)} files={list(self.tmp.iterdir())} leftovers={leftovers._listed()}")
+                time.sleep(0.05)
+            if launchctl_log.exists():
+                lc = launchctl_log.read_text(encoding="utf-8")
+                self.assertNotIn("bootout", lc)
+                self.assertNotIn("bootstrap", lc)
 
     def test_listed(self):
         apps_md = HERE / "apps.md"

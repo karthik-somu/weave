@@ -6,15 +6,21 @@ none with --set-up-only or without --real.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import os
+import signal
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
 
 import common  # noqa: E402
+import guard as G  # noqa: E402
 import harness as H  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
@@ -103,6 +109,8 @@ def setup(root: Path, *, app: str, builder: str, reviewer: str, tickets: int) ->
         f'name = "trial-autorun"\n'
         f'base = "main"\n'
         f'suite = ["python3 -m unittest discover -s tests"]\n\n'
+        f"[gates]\n"
+        f"breaking_review = false\n\n"
         f"[run]\n"
         f'home = "{b_name}"\n'
         f"hosts = {hosts_val}\n\n"
@@ -125,15 +133,165 @@ def setup(root: Path, *, app: str, builder: str, reviewer: str, tickets: int) ->
     return repo, home
 
 
-def _app_server_cmd(app: str, data_dir: Path) -> list[str] | None:
+def _free_port() -> int:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind((LOOPBACK, 0))
+            return int(s.getsockname()[1])
+    except OSError:
+        return 0
+
+
+def _app_server_cmd(app: str, data_dir: Path, repo: Path, port: int) -> list[str] | None:
     """Command to start an isolated app server on loopback with its own data folder, if supported."""
     if app == "t3":
         exe = H.host_bin("t3")
-        return [exe, "server", "--host", LOOPBACK, "--port", "0", "--data-dir", str(data_dir)] if exe else None
-    if app == "herdr":
-        exe = H.host_bin("herdr")
-        return [exe, "server", "start", "--host", LOOPBACK, "--data-dir", str(data_dir)] if exe else None
+        if not exe:
+            return None
+        return [
+            exe,
+            "serve",
+            "--mode",
+            "desktop",
+            "--host",
+            LOOPBACK,
+            "--port",
+            str(port),
+            "--base-dir",
+            str(data_dir),
+            "--no-browser",
+            str(repo),
+        ]
     return None
+
+
+def _wait_for_t3(proc: subprocess.Popen, exe: str, env: dict[str, str], log_path: Path, timeout: float = 15.0) -> str:
+    """Wait until the isolated T3 Code server answers, or return an error message with its log."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            log = T.read(log_path, "replace").strip()[-400:] if log_path.exists() else ""
+            return f"t3 serve exited early (code {proc.returncode})" + (f":\n{log}" if log else "")
+        try:
+            r = subprocess.run(
+                [exe, "thread", "list", "--json"],
+                env=env,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=5,
+                **T.TEXT,
+            )
+            if proc.poll() is not None:
+                log = T.read(log_path, "replace").strip()[-400:] if log_path.exists() else ""
+                return f"t3 serve exited early (code {proc.returncode})" + (f":\n{log}" if log else "")
+            if r.returncode == 0 or "No running T3 Code server" not in (r.stdout + r.stderr):
+                return ""
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        time.sleep(0.2)
+    log = T.read(log_path, "replace").strip()[-400:] if log_path.exists() else ""
+    return f"t3 serve did not become ready within {timeout:.0f}s" + (f":\n{log}" if log else "")
+
+
+def _lock_in_home(home: Path) -> None:
+    """Turn weave's spending lock on inside the throwaway home so T3 Code accepts auto threads."""
+    claude_dir = home / ".claude"
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    prev = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR")}
+    try:
+        os.environ["HOME"] = str(home)
+        os.environ["USERPROFILE"] = str(home)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+        G.lock(True)
+    finally:
+        for k, v in prev.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def _start_run_no_timer(repo: Path, env: dict[str, str]) -> subprocess.CompletedProcess:
+    """Start the autorun in `repo` without ever installing a computer-wide system timer."""
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "import loom, system; "
+        "system.timer_missing = lambda: 'trial drives steps itself'; "
+        "sys.exit(loom.main(['treadle', '--start', 'now', 'trial', '--yes']))"
+    )
+    return subprocess.run(
+        [sys.executable, "-c", code, str(LOOM.parent)],
+        cwd=repo,
+        env=env,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        **T.TEXT,
+    )
+
+
+def _run_active(repo: Path) -> bool:
+    """Whether the trial autorun is still active according to events.jsonl."""
+    events = repo / ".orchestrator" / "events.jsonl"
+    if not events.is_file():
+        return False
+    active = False
+    for line in T.read(events, "replace").splitlines():
+        try:
+            ev = json.loads(line).get("ev")
+        except ValueError:
+            continue
+        if ev == "queue-start":
+            active = True
+        elif ev == "queue-end":
+            active = False
+    return active
+
+
+def _claim_idle(home: Path) -> bool:
+    """Whether the Queue script reported nothing left to do without the user."""
+    claim = home / ".weave" / "queue.json"
+    if not claim.is_file():
+        return False
+    try:
+        return bool(T.load_json(claim).get("idle"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _end_sessions(repo: Path) -> None:
+    """Terminate any detached background Session processes still running for this trial repo."""
+    orch = repo / ".orchestrator"
+    if not orch.is_dir():
+        return
+    pids: list[int] = []
+    for pf in orch.rglob("*.pid"):
+        try:
+            d = T.load_json(pf)
+            pid = int(d.get("pid") or 0)
+            born = str(d.get("born") or "")
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if pid > 0 and (system.same(pid, born) if born else system.alive(pid)):
+            pids.append(pid)
+    for pid in pids:
+        if system.WINDOWS:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
+        else:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(pid, signal.SIGTERM)
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(pid, signal.SIGTERM)
+    if pids:
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end and any(system.alive(pid) for pid in pids):
+            time.sleep(0.05)
+        for pid in pids:
+            if system.alive(pid) and not system.WINDOWS:
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    os.killpg(pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                    os.kill(pid, signal.SIGKILL)
 
 
 def _ticket_results(repo: Path) -> list[tuple[str, bool]]:
@@ -148,7 +306,25 @@ def _ticket_results(repo: Path) -> list[tuple[str, bool]]:
     return out
 
 
-def _run_real(root: Path, repo: Path, home: Path, *, app: str, builder: str, reviewer: str) -> int:
+def _run_real(
+    root: Path,
+    repo: Path,
+    home: Path,
+    *,
+    app: str,
+    builder: str,
+    reviewer: str,
+    timeout: float = 600.0,
+    poll: float = 1.0,
+) -> int:
+    if app in ("orca", "herdr"):
+        print(
+            f"autorun.py: refusing --app {app} with --real: {app} cannot be started in an isolated "
+            "throwaway server without touching your live app. Use --app t3 or --app none, or --set-up-only.",
+            file=sys.stderr,
+        )
+        return 2
+
     print(
         f"Starting real agents ({H.canon(builder)} building, {H.canon(reviewer)} reviewing) "
         f"in app={app}; this uses your plan.",
@@ -156,13 +332,6 @@ def _run_real(root: Path, repo: Path, home: Path, *, app: str, builder: str, rev
     )
     env = common.throwaway_env(home)
     env["WEAVE_HOSTS"] = "" if app == "none" else app
-    server_cm = None
-    if app != "none":
-        data_dir = root / f"{app}-data"
-        data_dir.mkdir(exist_ok=True)
-        cmd = _app_server_cmd(app, data_dir)
-        if cmd:
-            server_cm = common.running(cmd, root, cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def run_steps() -> int:
         approve = subprocess.run(
@@ -176,24 +345,28 @@ def _run_real(root: Path, repo: Path, home: Path, *, app: str, builder: str, rev
         if approve.returncode != 0:
             print(approve.stderr or approve.stdout, file=sys.stderr)
             return approve.returncode
-        start = subprocess.run(
-            [sys.executable, str(LOOM), "treadle", "--start", "now", "trial", "--yes"],
-            cwd=repo,
-            env=env,
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            **T.TEXT,
-        )
+        start = _start_run_no_timer(repo, env)
         if start.returncode != 0:
             print(start.stderr or start.stdout, file=sys.stderr)
             return start.returncode
-        with common.running(
-            [sys.executable, str(LOOM), "treadle", "--step", "--root", str(repo)],
-            root,
-            cwd=repo,
-            env=env,
-        ) as proc:
-            proc.wait()
+        deadline = time.monotonic() + timeout
+        try:
+            while time.monotonic() < deadline:
+                with common.running(
+                    [sys.executable, str(LOOM), "treadle", "--step", "--root", str(repo)],
+                    root,
+                    cwd=repo,
+                    env=env,
+                ) as proc:
+                    proc.wait()
+                if not _run_active(repo) or _claim_idle(home):
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(poll, remaining))
+        finally:
+            with common.uninterrupted():
+                _end_sessions(repo)
         results = _ticket_results(repo)
         passed = [tid for tid, ok in results if ok]
         failed = [tid for tid, ok in results if not ok]
@@ -202,9 +375,28 @@ def _run_real(root: Path, repo: Path, home: Path, *, app: str, builder: str, rev
             print(f"Not passed: {', '.join(failed)}")
         return 0 if not failed else 1
 
-    if server_cm is not None:
-        with server_cm:
-            return run_steps()
+    if app == "t3":
+        exe = H.host_bin("t3")
+        if not exe:
+            print("autorun.py: `t3` is not on PATH", file=sys.stderr)
+            return 2
+        data_dir = home / ".t3"
+        (data_dir / "userdata").mkdir(parents=True, exist_ok=True)
+        T.write(data_dir / "userdata" / "settings.json", json.dumps({"defaultRuntimeMode": "auto"}, indent=2) + "\n")
+        _lock_in_home(home)
+        env["T3CODE_HOME"] = str(data_dir)
+        env["T3CODE_THREAD_ID"] = "trial-t3"
+        port = _free_port()
+        cmd = _app_server_cmd("t3", data_dir, repo, port)
+        assert cmd is not None
+        log_path = root / "t3-server.log"
+        with open(log_path, "wb") as log_fh:
+            with common.running(cmd, root, cwd=repo, env=env, stdout=log_fh, stderr=subprocess.STDOUT) as server:
+                err = _wait_for_t3(server, exe, env, log_path)
+                if err:
+                    print(f"autorun.py: {err}", file=sys.stderr)
+                    return 2
+                return run_steps()
     return run_steps()
 
 
@@ -221,6 +413,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--builder", default="claude-code", help="building agent (default: claude-code)")
     ap.add_argument("--reviewer", default="antigravity", help="reviewing agent (default: antigravity)")
     ap.add_argument("--tickets", type=int, default=2, help="number of tiny Tickets (default: 2)")
+    ap.add_argument("--timeout", type=float, default=600.0, help="seconds to wait for the autorun to finish (default: 600)")
+    ap.add_argument("--poll", type=float, default=1.0, help="seconds between treadle steps (default: 1.0)")
     ap.add_argument("--set-up-only", action="store_true", help="make the project, config and Tickets, and start no agent")
     ap.add_argument("--real", action="store_true", help="start real agents (uses the plan)")
     ap.add_argument("--keep", action="store_true", help="keep the throwaway folder instead of clearing it")
@@ -242,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
                 return 0
-            return _run_real(root, repo, home, app=a.app, builder=a.builder, reviewer=a.reviewer)
+            return _run_real(root, repo, home, app=a.app, builder=a.builder, reviewer=a.reviewer, timeout=a.timeout, poll=a.poll)
     except common.TrialError as exc:
         print(f"autorun.py: {exc}", file=sys.stderr)
         return 2
