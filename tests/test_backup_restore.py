@@ -941,13 +941,14 @@ class BackupRestoreTests(LoomTestCase):
         self.refused(self.make_backup().folder, "dest")
 
     def filters(self, smudge: str) -> None:
-        sh(f"git config --global filter.lfs.clean cat && git config --global filter.lfs.smudge {system.quote(smudge)}"
-           " && git config --global filter.lfs.required true", self.repo)
+        """A filter of a made-up name: a computer with Git LFS may have `filter.lfs.process` for all its users, which git prefers."""
+        sh(f"git config --global filter.large.clean cat && git config --global filter.large.smudge {system.quote(smudge)}"
+           " && git config --global filter.large.required true", self.repo)
 
     @unittest.skipIf(system.WINDOWS, "a shell script as a filter")
     def test_a_file_that_its_filter_cannot_get(self):
         pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 3\n"
-        self.put(".gitattributes", "*.bin filter=lfs -text\n")
+        self.put(".gitattributes", "*.bin filter=large -text\n")
         self.pushed()
         self.filters("cat")
         for name, oid in (("lost é.bin", "a"), ("there.bin", "b"), ("edited.bin", "a")):
@@ -961,7 +962,7 @@ class BackupRestoreTests(LoomTestCase):
 
         for how in ("on a branch", "detached"):
             if how == "detached":
-                sh("git -c filter.lfs.smudge=cat checkout -q --detach", self.repo)
+                sh("git -c filter.large.smudge=cat checkout -q --detach", self.repo)
                 bk = self.make_backup()
             res = self.restore_mod.restore(bk, self.base / how)
             for top in (res.folder, *res.worktrees):
