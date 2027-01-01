@@ -109,7 +109,7 @@ NOTES = {"implementer": "handover.md", "test-author": "handover.md", "reviewer":
 NOTE_WORDS = {"handover.md": ("IN PROGRESS:", "NOT DONE", "DONE"), "review.md": ("VERDICT: pass", "VERDICT: fail"),
               "proof.md": ("PROOF: pass", "PROOF: fail")}
 ROLE_SKILLS = {"implementer": ["tdd"], "test-author": ["tdd"], "reviewer": ["code-review"], "prover": []}
-LOOM_VERSION = "0.33.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
+LOOM_VERSION = "0.34.0"  # stamped on Tickets as `**Planned with:**`; checks a release adds apply only to its own Tickets
 DERIVED = ["STATE.json", "STATUS.md", "runtime.json", "dashboard.html", "state.js", "welcome.html", "claims/", ".lock", ".opened", "*.tmp", "unravel/facts.json", "lenses.json", "cited.json", "deploy.json",
            "features/*/release-checklist.md", "features/*/sessions/",
            "claude-settings.json", "copy.json", "copies.json", "COPY.md", "move.json", "move-note.md", "move-note.read.md", "moves/", "carried/", "carried.json", "rejoin.json", "todo.lock", "merged.json"]

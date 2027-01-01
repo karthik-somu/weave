@@ -3,6 +3,14 @@
 
 Every Decision in this repo by date, newest first. `loom mend` writes this file.
 
+## 2027-01-02
+
+- ADR-0099 Sessions on other computers show through the app's own remote feature, while weave keeps the checks and merging · proposed
+- ADR-0100 Plain names stand over the old ones, which go on working · proposed
+- ADR-0101 News and orders go through the user's own Telegram bot · proposed
+- ADR-0102 A backup holds what GitHub doesn't have · proposed
+- ADR-0103 weave removes only what it wrote down · proposed
+
 ## 2027-01-01
 
 - ADR-0048 What past work shows is kept as numbers under hashes, apart from project paths · proposed
