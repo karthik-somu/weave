@@ -33,12 +33,15 @@ MAY_NAME = {
 MAY_BUILD = {
     ("harness", ("thread", "list", "--json")): "T3 Code's own `t3 thread list`",
     ("harness", ("thread", "show", "--json")): "T3 Code's own `t3 thread show`",
+    ("harness", ("host", "list", "--json")): "Orca's own `orca host list`",
     ("shown", ("watch",)): "the choices of shown.py's own command line, which only weave starts",
     ("treadle", ("treadle", "--step", "--root")): "what the timer runs; names.py gives it no new name, since only weave's own scripts use it",
     ("helper", ("heddle", "--step")): "the same for the Helper's timer",
     ("loom", ("warp",)): "weave starts it itself, and nobody reads it",
     ("loom", ("adopt",)): "the same",
     ("spool_far", ("spool", "--set-up")): "the same",
+    ("spool_far", ("treadle", "--")): "the same, in a Test copy, whose weave has this same version (switch.same_weave)",
+    ("spool_far", ("treadle", "--yes", "--")): "the same, after the user's yes",
     ("spool_far", ("copy",)): "errand.py's own command line, which only weave starts",
 }
 # (module, part of the text): why it may still say an old word. Only that part is excused, not the text round it.
@@ -171,6 +174,7 @@ class WordsTests(unittest.TestCase):
         commands = {r.words for r in names.rows() if r.words and not r.option and r.layer != names.CHAT} | {"unravel"}
         firsts = {c.split()[0] for c in commands}
         bad, used = [], set()
+        exists = test_spool.PlainWordsTests()._exists
 
         def excused(table, module, text):
             found = [k for k in table if k[0] == module and k[1] in text]
@@ -195,7 +199,7 @@ class WordsTests(unittest.TestCase):
                     continue
                 if (module, tuple(words)) in MAY_BUILD:
                     used.add((module, tuple(words)))
-                elif words[0] in ONLY_OLD or not test_spool.PlainWordsTests()._exists(words):
+                elif words[0] in ONLY_OLD or not exists(words):
                     bad.append(f"{module}.py:{line} builds {' '.join(words)!r}")
         self.assertEqual(bad, [], "\n" + "\n".join(bad))
         self.assertEqual({*MAY_NAME, *MAY_SAY, *MAY_BUILD} - used, set(), "an exception that nothing needs any more")
