@@ -302,14 +302,108 @@ class RunsTests(unittest.TestCase):
                 self.assertTrue(logged, "limit.py did not read the plan limit")
                 self.assertTrue(all(line.strip().startswith("claude -p /usage") for line in logged), f"limit.py did more than read: {logged}")
 
-        # With both --use-it-up and --real, it announces and sends prompts
-        with self.subTest(mode="use-it-up"):
+        # With both --use-it-up and --real:
+        # 1) Exits non-zero when --max-calls finishes without reaching the limit, and uses signed-in HOME (not empty throwaway home)
+        with self.subTest(mode="use-it-up-not-reached"):
             self.calls.unlink(missing_ok=True)
-            res = self.run_script("limit.py", "--agent", "claude-code", "--use-it-up", "--real", "--max-calls", "1")
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            seen_home = self.top / "limit-home.txt"
+            quick.fake_bin(
+                self.bins,
+                "claude",
+                f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+                'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+                '  printf "Current session: 25%% used · resets in 3h 0m\\n"\n'
+                '  exit 0\n'
+                'fi\n'
+                f'printf "%s|%s\\n" "$HOME" "${{ANTHROPIC_API_KEY:-}}" > {quick.slash(seen_home)}\n'
+                'printf "ok\\n"\n'
+                'exit 0\n',
+            )
+            res = self.run_script(
+                "limit.py", "--agent", "claude-code", "--use-it-up", "--real", "--max-calls", "1",
+                extra_env={"ANTHROPIC_API_KEY": "sk-made-up-should-be-stripped"},
+            )
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Starting a real", res.stdout)
+            self.assertIn("not reached", (res.stdout + res.stderr).lower())
             logged = self.calls.read_text(encoding="utf-8").splitlines()
             self.assertTrue(any("Reply with the number 1." in line for line in logged), f"expected prompt call, got: {logged}")
+            home_seen, key_seen = seen_home.read_text(encoding="utf-8").strip().split("|", 1)
+            self.assertEqual(os.path.realpath(home_seen), os.path.realpath(str(Path.home())))
+            self.assertEqual(key_seen, "")
+
+        # 2) Stops immediately and fails on a non-zero exit from the agent, showing its output
+        with self.subTest(mode="use-it-up-agent-fails"):
+            self.calls.unlink(missing_ok=True)
+            quick.fake_bin(
+                self.bins,
+                "claude",
+                f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+                'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+                '  printf "Current session: 25%% used · resets in 3h 0m\\n"\n'
+                '  exit 0\n'
+                'fi\n'
+                'printf "Error: authentication failed\\n"\n'
+                'exit 1\n',
+            )
+            res = self.run_script("limit.py", "--agent", "claude-code", "--use-it-up", "--real", "--max-calls", "3")
+            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("authentication failed", res.stdout + res.stderr)
+            prompt_calls = [l for l in self.calls.read_text(encoding="utf-8").splitlines() if "Reply with the number" in l]
+            self.assertEqual(len(prompt_calls), 1, f"should stop after first failed call, got: {prompt_calls}")
+
+        # 3) Exits 0 once the plan limit is actually reached
+        with self.subTest(mode="use-it-up-reached"):
+            self.calls.unlink(missing_ok=True)
+            flag = self.top / "reached.flag"
+            flag.unlink(missing_ok=True)
+            quick.fake_bin(
+                self.bins,
+                "claude",
+                f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+                'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+                f'  if [ -f {quick.slash(flag)} ]; then\n'
+                '    printf "Current session: 100%% used · resets in 3h 0m\\n"\n'
+                '  else\n'
+                '    printf "Current session: 25%% used · resets in 3h 0m\\n"\n'
+                '  fi\n'
+                '  exit 0\n'
+                'fi\n'
+                f'touch {quick.slash(flag)}\n'
+                'printf "ok\\n"\n'
+                'exit 0\n',
+            )
+            res = self.run_script("limit.py", "--agent", "claude-code", "--use-it-up", "--real", "--max-calls", "3")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("Plan limit reached", res.stdout)
+
+        # 4) Antigravity uses `agy -p`, not `agy exec`, and unsupported agents are refused
+        with self.subTest(mode="antigravity-cmd"):
+            self.calls.unlink(missing_ok=True)
+            flag = self.top / "agy-reached.flag"
+            flag.unlink(missing_ok=True)
+            quick.fake_bin(
+                self.bins,
+                "agy",
+                f'printf "%s %s\\n" "agy" "$*" >> {quick.slash(self.calls)}\n'
+                'if [ "$1" = "usage" ]; then\n'
+                f'  if [ -f {quick.slash(flag)} ]; then rem=0.0; else rem=0.5; fi\n'
+                '  printf \'{"command":{"data":{"groups":[{"name":"all","buckets":[{"window":"5h","remaining_fraction":%s}]}]}}}\\n\' "$rem"\n'
+                '  exit 0\n'
+                'fi\n'
+                f'touch {quick.slash(flag)}\n'
+                'printf "ok\\n"\n'
+                'exit 0\n',
+            )
+            res = self.run_script("limit.py", "--agent", "antigravity", "--use-it-up", "--real", "--max-calls", "2")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            logged = self.calls.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(any(line.startswith("agy -p ") for line in logged), f"expected `agy -p`, got: {logged}")
+            self.assertFalse(any(line.startswith("agy exec ") for line in logged), f"must not use `agy exec`: {logged}")
+
+        with self.subTest(mode="unsupported-agent"):
+            res = self.run_script("limit.py", "--agent", "opencode", "--use-it-up", "--real")
+            self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
 
     def test_cleared(self):
         # Secrets and keys are explicitly made up

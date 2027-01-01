@@ -41,26 +41,63 @@ def _show_reading(reading: AL.Reading) -> None:
         print(f"{reading.harness}: limit reached", flush=True)
 
 
-def _use_it_up(root: Path, repo: Path, home: Path, agent: str, max_calls: int) -> int:
-    print(f"Starting a real {agent} agent to use up the short window; this uses your plan.", flush=True)
+def _agent_cmd(agent: str, exe: str, index: int) -> list[str] | None:
+    """Single-prompt CLI command for each supported agent."""
+    if agent == "claude-code":
+        return [exe, "-p", f"Reply with the number {index}.", "--no-session-persistence"]
+    if agent == "codex":
+        return [exe, "exec", f"Reply with {index}."]
+    if agent == "antigravity":
+        return [exe, "-p", f"Reply with {index}."]
+    return None
+
+
+def _limit_reached(reading: AL.Reading) -> bool:
+    short = reading.quick()
+    return bool(reading.refused or (short and short.used >= 100.0))
+
+
+def _use_it_up(root: Path, repo: Path, agent: str, max_calls: int) -> int:
+    if agent not in AL.CAN_READ or _agent_cmd(agent, "x", 1) is None:
+        print(f"limit.py: {agent} has no supported plan-limit or single-prompt command", file=sys.stderr)
+        return 2
     known = H.KNOWN.get(agent, {})
     exe = shutil.which(known.get("bin", ""))
     if not exe:
         print(f"limit.py: `{known.get('bin') or agent}` is not on PATH", file=sys.stderr)
         return 2
-    env = common.throwaway_env(home)
+    print(f"Starting a real {agent} agent to use up the short window; this uses your plan.", flush=True)
+    reading = AL.read(agent)
+    _show_reading(reading)
+    if reading.error or reading.charges:
+        print(f"limit.py: refusing to run {agent}: {reading.error or reading.charges}", file=sys.stderr)
+        return 2
+    if _limit_reached(reading):
+        print("Plan limit reached after 0 calls.", flush=True)
+        return 0
+    # Use the same signed-in account environment that AL.read() checks, with paid API keys stripped.
+    env = AL.clean_env()
     for i in range(1, max_calls + 1):
+        cmd = _agent_cmd(agent, exe, i)
+        assert cmd is not None
+        try:
+            with common.running(system.program(cmd), root, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT) as p:
+                out, _ = p.communicate(timeout=120)
+                rc = p.returncode
+        except subprocess.TimeoutExpired:
+            print(f"limit.py: {agent} call {i} timed out", file=sys.stderr)
+            return 1
         reading = AL.read(agent)
         _show_reading(reading)
-        short = reading.quick()
-        if reading.refused or (short and short.used >= 100.0):
-            print(f"Plan limit reached after {i - 1} calls.", flush=True)
+        if _limit_reached(reading):
+            print(f"Plan limit reached after {i} calls.", flush=True)
             return 0
-        cmd = [exe, "-p", f"Reply with the number {i}.", "--no-session-persistence"] if agent == "claude-code" else [exe, "exec", f"Reply with {i}."]
-        with common.running(system.program(cmd), root, cwd=repo, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as p:
-            p.wait()
-    _show_reading(AL.read(agent))
-    return 0
+        if rc != 0:
+            tail = (out or "").strip()[-400:]
+            print(f"limit.py: {agent} call {i} failed (exit {rc})" + (f":\n{tail}" if tail else ""), file=sys.stderr)
+            return 1
+    print(f"Plan limit was not reached after {max_calls} calls.", file=sys.stderr)
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -99,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
                 return 0
-            return _use_it_up(root, repo, home, agent, a.max_calls)
+            return _use_it_up(root, repo, agent, a.max_calls)
     except common.TrialError as exc:
         print(f"limit.py: {exc}", file=sys.stderr)
         return 2
