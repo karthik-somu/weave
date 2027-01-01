@@ -316,6 +316,25 @@ class RunsTests(unittest.TestCase):
         self.assertIn("made-up", lock.MADE_UP_KEY)
         self.assertIn("made-up", secrets_trial.MADE_UP_SECRET)
 
+        # copies_trial.py builds a commit in the Test copy, brings it back, and verifies the Live copy has it
+        with self.subTest(script="copies_trial.py", mode="round-trip"):
+            res = self.run_script("copies_trial.py", "--keep")
+            try:
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("brought back", res.stdout.lower())
+                roots = list(self.tmp.iterdir())
+                self.assertEqual(len(roots), 1, f"expected 1 kept workspace, got {roots}")
+                live = roots[0] / "live"
+                content = common.git(live, "show", "weave/alpha:src/alpha.py")
+                self.assertIn("from-test-copy", content)
+                ticket = (live / ".orchestrator" / "features" / "alpha" / "issues" / "01-work.md").read_text(encoding="utf-8")
+                self.assertIn("**State:** INTEGRATED", ticket)
+            finally:
+                for ws in list(self.tmp.iterdir()):
+                    common.clear(ws)
+            self.assertEqual(list(self.tmp.iterdir()), [])
+            self.assertEqual(leftovers._listed(), {})
+
         # Normal end leaves nothing behind
         for name in SCRIPTS:
             with self.subTest(script=name, mode="end"):

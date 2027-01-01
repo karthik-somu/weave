@@ -91,8 +91,25 @@ def main(argv: list[str] | None = None) -> int:
             _loom(live, env, "thread", "alpha", "--approve")
             _loom(live, env, "spool", "--to", f"here:{copy_dir}", "--test", "--name", copy_dir.name, "--go")
             _loom(live, env, "lend", "alpha", "--to", copy_dir.name)
-            status = _loom(live, env, "lend")
-            print(status.strip() or f"Lent alpha to {copy_dir.name}", flush=True)
+
+            # Build a commit for alpha in the Test copy and mark its Ticket INTEGRATED
+            common.git(copy_dir, "checkout", "-q", "-b", "weave/alpha")
+            (copy_dir / "src").mkdir(exist_ok=True)
+            T.write(copy_dir / "src" / "alpha.py", 'def alpha() -> str:\n    return "from-test-copy"\n')
+            ticket = copy_dir / ".orchestrator" / "features" / "alpha" / "issues" / "01-work.md"
+            T.write(ticket, T.read(ticket).replace("**State:** READY", "**State:** INTEGRATED"))
+            common.git(copy_dir, "add", "src/alpha.py", ".orchestrator/features/alpha/issues/01-work.md")
+            common.git(copy_dir, "commit", "-qm", "alpha/01: implement alpha")
+
+            # Bring the Change back to the Live copy and verify it arrived
+            _loom(live, env, "lend", "--back", copy_dir.name)
+            got_code = common.git(live, "show", "weave/alpha:src/alpha.py")
+            if "from-test-copy" not in got_code:
+                raise common.TrialError("Live copy does not contain the commit from the Test copy")
+            live_ticket = T.read(live / ".orchestrator" / "features" / "alpha" / "issues" / "01-work.md")
+            if "**State:** INTEGRATED" not in live_ticket:
+                raise common.TrialError("Live copy did not record alpha/01 as INTEGRATED")
+            print(f"Brought back alpha from {copy_dir.name}; Live copy has weave/alpha with src/alpha.py.", flush=True)
             return 0
     except common.TrialError as exc:
         print(f"copies_trial.py: {exc}", file=sys.stderr)
