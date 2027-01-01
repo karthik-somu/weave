@@ -229,7 +229,7 @@ def command(loom, args):
 class ModuleTests(NamesCase):
     def test_a_module_brings_its_own_commands(self):
         scripts = self.base / "app" / "skills" / "weave" / "scripts"
-        shutil.copytree(LOOM.parent, scripts, ignore=shutil.ignore_patterns("__pycache__", *(f"{m}.py" for m in N.MODULES)))
+        shutil.copytree(LOOM.parent, scripts, ignore=shutil.ignore_patterns("__pycache__", *(f"{m}.py" for m in N.MODULES if m != "leftovers")))      # weave's own steps need that one
         own = {"script": scripts / "loom.py"}
         before = self.run_("help", "--all", **own)
         self.assertEqual(before.returncode, 0, before.stderr)
