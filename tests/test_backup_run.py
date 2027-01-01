@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import time
+import tokenize
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -28,6 +29,37 @@ import settings as S  # noqa: E402
 import treadle as Q  # noqa: E402
 
 VALUE = "madeup-51c0ffee77"
+
+
+def not_for_python_3_11(path: Path) -> list[str]:
+    """The f-strings in this file that only Python 3.12 or later can read, as "name:line". An older Python tries the file itself."""
+    if sys.version_info < (3, 12):
+        try:
+            compile(path.read_bytes(), str(path), "exec")
+        except SyntaxError as exc:
+            return [f"{path.name}:{exc.lineno}"]
+        return []
+    bad, open_quotes = [], []
+    with open(path, "rb") as f:
+        for t in tokenize.tokenize(f.readline):
+            if t.type == tokenize.FSTRING_END:
+                open_quotes.pop()
+                continue
+            if open_quotes and t.type != tokenize.FSTRING_MIDDLE:
+                new_line = t.type == tokenize.NL and len(open_quotes[-1]) == 1
+                if "\\" in t.string or open_quotes[-1] in t.string or t.type == tokenize.COMMENT or new_line:
+                    bad.append(f"{path.name}:{t.start[0]}")
+            if t.type == tokenize.FSTRING_START:
+                open_quotes.append(t.string.lstrip("rRfFbB"))
+    return bad
+
+
+class OldestPythonTests(unittest.TestCase):
+    def test_every_script_can_be_read_by_python_3_11(self):
+        """settings.py is loaded for every command, so one f-string that 3.11 can't read stops them all."""
+        scripts = sorted(Path(S.__file__).parent.glob("*.py"))
+        self.assertIn("settings.py", [p.name for p in scripts])
+        self.assertEqual([at for p in scripts for at in not_for_python_3_11(p)], [])
 
 
 class BackupRunTests(LoomTestCase):

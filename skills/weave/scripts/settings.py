@@ -726,7 +726,8 @@ def _restore(rest: list[str]) -> None:
         pick = found[int(rest[1]) - 1]
     if not pick:
         raise N.Problem(f"there is no backup {rest[1]} there; `weave copies restore {system.quote(place)}` lists them. Nothing was written")
-    dest = rest[2] if len(rest) > 2 else str(Path.cwd() / f"{re.sub(r'[^\w.-]+', '-', pick.project).strip('-.') or 'project'}-restored")
+    name = re.sub(r"[^\w.-]+", "-", pick.project).strip("-.") or "project"
+    dest = rest[2] if len(rest) > 2 else str(Path.cwd() / f"{name}-restored")
     with _here(place, pick) as folder:
         print(R.report(R.restore(folder, dest)))
 
