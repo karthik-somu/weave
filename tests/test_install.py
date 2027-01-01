@@ -357,6 +357,21 @@ cp '{quick.slash(self.version(v))}' "$8/$6\"""")
         self.assertFalse((self.home / ".weave").exists())
         self.assertEqual(list((self.top / "elsewhere").iterdir()), [])
 
+    def test_removing_it_takes_the_bots_token_too(self):
+        phone = self.home / ".weave" / "phone"
+        for store in (False, True) if system.NAME == "mac" else (False,):           # the store of this computer is the real one: on a Mac a stand-in says no
+            with self.subTest(store=store):
+                fake_bin(self.bin, "security", f'echo "$*" >> "{self.top}/asked"; exit 36')
+                self.install()
+                phone.mkdir()
+                (phone / "state.json").write_text(json.dumps({"bot": "made_up_bot", "store": store}))
+                (phone / "token").write_text("made-up")
+                self.assertIn("with the token of your Telegram bot", self.loom("uninstall"))
+                self.assertTrue((phone / "token").exists())
+                self.assertEqual("Keychain didn't remove the token of your Telegram bot, so remove the entry" in self.loom("uninstall", "--go"), store)
+                self.assertFalse((self.home / ".weave").exists())
+                self.assertEqual((self.top / "asked").exists(), store)
+
     def test_removing_it_takes_its_settings_out_of_the_projects_whose_secrets_it_hid(self):
         self.install()
         shop = self.top / "shop"

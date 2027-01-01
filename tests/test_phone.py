@@ -574,6 +574,15 @@ class PhoneTests(unittest.TestCase):
                     self.weave("off")
                 self.assertUntold(said.exception, "what it says")
                 self.assertEqual(self.vault(), [TOKEN])
+            with self.subTest("and weave can't read what it noted"):
+                (self.home / ".weave/phone/state.json").write_text("{")
+                with self.assertRaises(names.Problem):
+                    self.weave("off")
+                with self.assertRaises(names.Problem):                  # also the next time
+                    self.weave("off")
+                self.trouble("")
+                self.weave("off")
+                self.assertEqual((self.vault(), self.holders()), ([], []))
 
     def test_no_network(self):
         telegram = self.telegram()

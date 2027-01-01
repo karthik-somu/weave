@@ -37,7 +37,8 @@ GONE = ("weave-status",)       # replaced by /unravel and /weave-run in v0.5.0
 RECORD = "install.json"        # in the copy: its version, and where its links are
 PARTS = {"mac": ("on_unix.py", "on_mac.py"), "linux": ("on_unix.py", "on_linux.py"), "windows": ("on_windows.py",)}
 # What weave keeps in ~/.weave beside the copy. Anything else there is another computer's work (ADR-0023) and stays.
-STATE = ("allowances.json", "base-merge.json", "bin", "busy", "computer-id", "copies.json", "errands", "limits.json", "locks", "helper", "helper-timer.json", "mail", "outposts", "paired.json", "queue-timer.json", "queue.json", "queue.lock",
+STATE = ("allowances.json", "backup", "base-merge.json", "bin", "busy", "computer-id", "copies.json", "errands", "fastest.json", "full-runs", "learn", "leftovers", "limits.json", "locks",
+         "helper", "helper-timer.json", "mail", "outposts", "paired.json", "phone", "queue-timer.json", "queue.json", "queue.lock",
          "queue.log", "secrets", "secrets-timer.json", "welcome.html", "welcomed")
 TIMERS = ("queue", "helper", "secrets")
 PROGRAMS = ("weave", "loom")   # typed in a terminal, each starts loom.py (v0.34)
@@ -502,10 +503,11 @@ def uninstall(go: bool) -> None:
     stays = f"{base()} stays, with work other computers sent here: {', '.join(rest)}" if rest else ""
     import blocks
     import hidden
+    import phone
     held = [d for d in hidden.projects() if d.get("put")]
     if not go:
         print("\n".join(["this removes weave from this computer:", f"  {app()} (weave {was['version']})", *(f"  {x}" for x in [*links, *programs]),
-                         *(f"  {p}" for p in state), *(f"  the timer {system.timer_name(w)}" for w in TIMERS if system.timer_there(w)),
+                         *(f"  {p}" + (", with the token of your Telegram bot" if p.name == "phone" else "") for p in state), *(f"  the timer {system.timer_name(w)}" for w in TIMERS if system.timer_there(w)),
                          *(f"  weave's settings in {d['root']}, so agents can read its secrets again" for d in held),
                          "Your projects keep their .orchestrator/ folders.", *([stays] if stays else []),
                          f"To do it, run it yourself: {loom_line('update', '--remove', '--go')}"]))
@@ -519,8 +521,8 @@ def uninstall(go: bool) -> None:
     for d in held:
         blocks.take(d)
     os.chdir(Path.home())          # no folder that anything is in can be removed on Windows
+    kept = [x for x in [phone.leave()] if x]
     take_links(dests)
-    kept = []
     for p in programs:            # by now the timers are gone, so one that stays doesn't stop the rest
         try:
             p.unlink()

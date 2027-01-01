@@ -459,14 +459,31 @@ def _ask_token(address: str) -> None:
     print(f"To remove the token: {OFF}")
 
 
-def _off() -> None:
+def _by_hand() -> str:
+    return f"remove the entry {ENTRY} in {'Keychain Access' if system.NAME == 'mac' else STORE} yourself"
+
+
+def _drop(ask: bool) -> bool:
+    """Take the token off this computer: False when the system's store may still have it. `ask`: also ask a store that, as far as weave
+    knows, never had it."""
     state = _state()
-    _put_state({"store": True} if state.get("store") is True else {})       # from here on nothing is sent, whatever the store does
+    perhaps = bool(STORE) and (state.get("store") is True or not state and os.path.lexists(_folder() / "state.json"))      # a damaged file tells nothing
+    _put_state({"store": True} if perhaps else {})       # from here on nothing is sent, whatever the store does
     _drop_files()
-    if STORE and not _store_drop() and state.get("store") is True:
-        raise N.Problem(f"weave sends nothing to your phone any more, but {STORE} didn't remove the token. Try again: {OFF}\n"
-                        f"Or remove the entry {ENTRY} in {'Keychain Access' if system.NAME == 'mac' else STORE} yourself")
+    if STORE and (ask or perhaps) and not _store_drop() and perhaps:
+        return False
     _put_state({})
+    return True
+
+
+def leave() -> str:
+    """weave is being removed from this computer, and the token with it: "" or what the user still has to do."""
+    return "" if not _folder().is_dir() or _drop(False) else f"{STORE} didn't remove the token of your Telegram bot, so {_by_hand()}"
+
+
+def _off() -> None:
+    if not _drop(True):
+        raise N.Problem(f"weave sends nothing to your phone any more, but {STORE} didn't remove the token. Try again: {OFF}\nOr {_by_hand()}")
     print("There is no bot's token on this computer now. The bot itself is still in Telegram: @BotFather can delete it, or make its token invalid.")
 
 

@@ -337,6 +337,10 @@ class ShownTests(NamesCase):
         cfg = self.repo / ".orchestrator" / "config.toml"
         cfg.write_text(cfg.read_text() + "\n[machine.mini]\nhelper = true\n")
         self.assertRegex(self.run_("computers").stdout, r"^machine mini · ")
+        for words, want in ((("computers", "mini"), "mini isn't paired from this computer"), (("settings", "apps"), "guards on mini: not known")):       # it was never paired
+            r = self.run_(*words)
+            self.assertNotIn("Traceback", r.stderr)
+            self.assertIn(want, r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

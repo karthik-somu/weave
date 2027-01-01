@@ -78,6 +78,8 @@ class Outpost:
     # -- what it said
     def state(self, fresh: bool = False) -> dict:
         """Its last sign of life, asked again at most every few seconds; {} when it never gave one. `trouble`: why it can't be asked."""
+        if not self.d:                  # in config.toml, and never paired from here
+            return {}
         f = cache(self.keys.pair) / "state.json"
         d = mail.load(f)
         now = time.time()
