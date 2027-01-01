@@ -51,8 +51,10 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0092 An app that the user names for a run is strict at the start and lenient during the run · proposed
 - ADR-0093 weave doesn't say whether T3 Code is connected to another computer · proposed
 - ADR-0094 GitHub runs the full tests on a Mac whenever it runs them on Windows · proposed
+- ADR-0095 A backup runs as a process of its own, waited for at most a minute · proposed
 - ADR-0096 Stored fields keep their old words and are reworded only where shown · proposed
 - ADR-0097 weave reads its own second run by the place of each word, in the new names · proposed · replaces ADR-0077
+- ADR-0098 An autorun keeps this computer's queue until its last backup is done · proposed
 
 ## 2026-12-31
 

@@ -7,15 +7,23 @@ A switch that has a command of its own is changed by calling that command, so th
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import importlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tarfile
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+import backup
+import backup_far as BF
+import copies
 import creel
 import guard as G
 import helper
@@ -27,6 +35,7 @@ import phone
 import pulls
 import redact
 import switch
+import system
 import textio as T
 import unattended as U
 import workspace
@@ -35,7 +44,11 @@ COMMON, ADVANCED = "common", "advanced"
 ON, OFF = ("on", "true", "yes"), ("off", "false", "no")
 
 ROWS = [("settings advanced", "", "every setting; `weave settings KEY VALUE` changes one", N.MORE, False),
-        ("settings offline", "[FOLDER]", "keep every skill weave uses, for work without internet", N.MORE, False)]
+        ("settings offline", "[FOLDER]", "keep every skill weave uses, for work without internet", N.MORE, False),
+        ("settings backup", "[PLACE|off]", "back up what GitHub doesn't have; alone: how the backup stands", N.MORE, False),
+        ("settings backup add", "FILE...", "a secret file goes into the backups from now on", N.MORE, True),
+        ("settings backup remove", "FILE...", "that file no longer goes into them", N.MORE, False),
+        ("copies restore", "PLACE [NUMBER] [FOLDER]", "the backups in a place; with a number, restore that one into a new folder", N.MORE, False)]
 
 
 class Spec(NamedTuple):
@@ -212,6 +225,9 @@ SETTINGS = [
     # skills
     Spec("fibre.pack", "skills", "", "str", "A folder of skills that weave uses instead of fetching them."),
     Spec("fibre.offline", "skills", False, "bool", "Whether weave stays off the internet when it needs a skill."),
+    # backup
+    Spec("backup.place", "upkeep", "", "str", "Where what GitHub doesn't have is backed up, where empty means that nothing is.", COMMON,
+         how="weave settings backup PLACE|off"),
     # upkeep
     Spec("hygiene.claim_days", "upkeep", 7, ("int", 0), "After how many days without a commit a claimed Ticket is called old."),
     Spec("hygiene.statuses", "upkeep", [], ("list", None), "Extra status words that are fine in this repo."),
@@ -562,6 +578,160 @@ def change(key: str, value: str, loom=None, more: tuple = ()) -> None:
     print(_clean(loom, f"{key} = {_shown(got)}"))
 
 
+# ---------------------------------------------------------------- the backup
+
+def _backup_place(root: Path, typed: str) -> str:
+    """The typed place as it is stored, or a Problem: a folder that is there, or `computer:folder` that answers."""
+    if not BF._elsewhere(typed):
+        typed = os.path.abspath(os.path.expanduser(typed))
+        if system.inside(typed, root):
+            raise N.Problem(f"{typed} is inside the project, so it would be lost with it. Choose another folder. Nothing was changed")
+        if why := BF.cloud(typed):
+            raise N.Problem(why)
+    BF.listed(typed)
+    return typed
+
+
+def _names(names: list[str]) -> str:
+    more = f", and {len(names) - 20} more" if len(names) > 20 else ""
+    return ", ".join(backup._text(x) for x in names[:20]) + more
+
+
+def _backup_shown(api, loom) -> str:
+    import backup_restore as R
+    import backup_when as W
+    place = str(loom.c("backup", "place", "")).strip()
+    if not place:
+        return ("No place is chosen, so nothing is backed up. Choose a folder on another disk, or one on another computer:\n"
+                "  weave settings backup FOLDER\n  weave settings backup COMPUTER:FOLDER")
+    out, state = [f"Backups go to {backup._text(place)}"], W.state(loom)
+    try:
+        mine = api.treadle.my_backups(loom, place)
+    except backup.BackupError as exc:
+        out.append(f"That place can't be read now: {exc}")
+        if state.get("checked_at"):
+            out.append(f"The last backup was up to date {R._format_age(R._when(state['checked_at'])).removesuffix(' old')} ago.")
+    else:
+        if not mine:
+            out.append("No backup yet. One is made at the next pause, at the end of an autorun, or while an autorun works.")
+        else:
+            newest = mine[0]
+            age = R._format_age(R._when(newest.at))
+            out.append(f"The last backup is {age}. There {'is 1 backup' if len(mine) == 1 else f'are {len(mine)} backups'} of this project.")
+            if state.get("last_id") == newest.id and state.get("checked_at", "") > newest.at and R._format_age(R._when(state["checked_at"])) != age:
+                out.append(f"It was still up to date {R._format_age(R._when(state['checked_at'])).removesuffix(' old')} ago.")
+            if secret := [n for n, why in newest.left_out if why == backup.SECRET]:
+                out.append(f"Secret files left out: {_names(secret)}\n  To take one along: weave settings backup add FILE")
+            if newest.chosen:
+                out.append(f"Secret files that you added: {_names(list(newest.chosen))}")
+            if ignored := [n for n, why in newest.left_out if why == backup.IGNORED]:
+                out.append(f"Left out, since git ignores them: {_names(ignored)}")
+            if newest.missed:
+                out.append(f"Left out, since they couldn't be read: {_names([n for n, _ in newest.missed])}")
+            if not newest.private:
+                out.append("Others can read the last backup: its disk keeps no permissions, or not for your account alone.")
+            if newest.in_commits:
+                out.append(f"These look like secrets and are in it, inside commits: {_names(list(newest.in_commits))}")
+            if newest.uncertain:
+                out.append(f"Changed all the time while it was made, so it may hold an older text of: {_names(list(newest.uncertain))}")
+    if state.get("last_error"):
+        out.append(f"The last try didn't finish: {state['last_error']}")
+    return "\n".join(out)
+
+
+def _backup(api, loom, rest: list[str]) -> None:
+    if not loom:
+        raise N.Problem("a backup is of a project; run this in one that weave is set up in. Nothing was changed")
+    loom = loom.top
+    if not rest:
+        return print(_clean(loom, _backup_shown(api, loom)))
+    place = str(loom.c("backup", "place", "")).strip()
+    if rest[0] in ("add", "remove"):
+        if len(rest) == 1:
+            raise N.Problem(f"name the file: weave settings backup {rest[0]} FILE")
+        if not place:
+            raise N.Problem("no place is chosen yet: weave settings backup PLACE. Nothing was changed")
+        if copies.test_copy(loom):
+            raise N.Problem("a Test copy makes no backups. Nothing was changed")
+        files = [os.path.abspath(os.path.expanduser(x)) for x in rest[1:]]
+        made = BF.make(loom, place, **{rest[0]: files})
+        api.treadle.remember_place(place)
+        return print(_clean(loom, f"A new backup is made. Secret files that you added: {_names(list(made.chosen)) or 'none'}"))
+    if len(rest) > 1:
+        raise N.Problem("one place: put quotes around one with spaces. Nothing was changed")
+    if rest[0] == "off":
+        _write(api, loom, "backup.place", "")
+        return print("Backups are off." + (f" Those that were made stay in {backup._text(place)}." if place else ""))
+    new = _backup_place(loom.root, rest[0])
+    _write(api, loom, "backup.place", new)
+    print(_clean(loom, f"Backups go to {backup._text(new)}. One is made at each pause, at the end of an autorun, and at most once an hour "
+                       "while an autorun works."))
+
+
+# what runs on the other computer to send one backup folder here
+_SEND = """import json, sys, tarfile
+q = json.loads(sys.stdin.buffer.readline())
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as t:
+    t.add(q["folder"], arcname="b")
+"""
+
+
+@contextlib.contextmanager
+def _here(place: str, b: backup.Backup):
+    """The folder of a backup on this computer. One that is on another computer is fetched first, and removed afterwards."""
+    far = BF._elsewhere(place)
+    if not far:
+        yield b.folder
+        return
+    with tempfile.TemporaryDirectory(prefix="weave-backup-") as d, BF._reached(far[0], "the backup couldn't be fetched") as there:
+        top = Path(d, b.folder.name)
+        there.find()
+        code = _SEND.encode()
+        p = subprocess.Popen(there.argv(there.far("backup")), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            p.stdin.write(b"%d\n" % len(code) + code + json.dumps({"folder": b.folder.as_posix()}).encode() + b"\n")
+            p.stdin.close()
+            with tarfile.open(fileobj=p.stdout, mode="r|") as t:
+                for m in t:                             # plain files only, and none that leads out of the folder
+                    parts = m.name.split("/")[1:]
+                    if not m.isfile() or not parts or any(x in ("", ".", "..") or "\\" in x or ":" in x for x in parts):
+                        continue
+                    to = top.joinpath(*parts)
+                    to.parent.mkdir(parents=True, exist_ok=True)
+                    with open(to, "wb") as out:
+                        shutil.copyfileobj(t.extractfile(m), out)
+        except (OSError, tarfile.TarError):
+            p.kill()
+            raise N.Problem(f"the backup couldn't be fetched from {far[0]}. Nothing was restored") from None
+        finally:
+            p.stdout.close()
+            p.wait()
+        yield top
+
+
+def _restore(rest: list[str]) -> None:
+    import backup_restore as R
+    if not 1 <= len(rest) <= 3:
+        raise N.Problem("write it as: weave copies restore PLACE [NUMBER] [FOLDER]")
+    place = rest[0]
+    found = BF.listed(place)
+    if not found:
+        raise N.Problem(f"there is no backup in {backup._text(place)}")
+    if len(rest) == 1:
+        for i, b in enumerate(found, 1):
+            print(f"{i}. {backup._text(b.project)}, {R._format_age(R._when(b.at))} ({b.at[:16].replace('T', ' ')} UTC), id {b.id}")
+        return print(f"Restore one into a new folder: weave copies restore {system.quote(place)} NUMBER [FOLDER]")
+    pick = next((b for b in found if b.id == rest[1]), None)
+    if not pick and rest[1].isdigit() and 1 <= int(rest[1]) <= len(found):
+        pick = found[int(rest[1]) - 1]
+    if not pick:
+        raise N.Problem(f"there is no backup {rest[1]} there; `weave copies restore {system.quote(place)}` lists them. Nothing was written")
+    name = re.sub(r"[^\w.-]+", "-", pick.project).strip("-.") or "project"
+    dest = rest[2] if len(rest) > 2 else str(Path.cwd() / f"{name}-restored")
+    with _here(place, pick) as folder:
+        print(R.report(R.restore(folder, dest)))
+
+
 # ---------------------------------------------------------------- the command
 
 def takes(rest: list[str]) -> bool:
@@ -579,6 +749,11 @@ def command(loom, args: list[str]) -> None:
     api = _api(loom)
     loom = loom if loom and loom.warped else None
     rest = args[1:]
+    if args[:2] == ["copies", "restore"] or rest[:1] == ["backup"]:
+        try:
+            return _restore(args[2:]) if args[0] == "copies" else _backup(api, loom, rest[1:])
+        except backup.BackupError as exc:
+            raise N.Problem(str(exc)) from None
     if rest[:1] == ["offline"]:
         return offline(api, rest[1] if len(rest) > 1 else "")
     if rest and rest[0] in BY_KEY and len(rest) > 1:
