@@ -29,6 +29,7 @@ import warnings
 from pathlib import Path
 
 import names as N
+import news
 import system
 import textio as T
 import workspace
@@ -220,6 +221,49 @@ def _token(timeout: float) -> tuple[str, str]:
     if TOKEN.fullmatch(token):
         return token, ""
     return "", f"{where} didn't give the bot's token; to type it again: {ON}"
+
+
+# ---------------------------------------------------------------- what the user chose, and where nothing is sent
+
+def choices() -> dict:
+    """{"phone.short": …, "phone.quiet": …} as news.decide takes them. They go with the bot, so they hold for every project here."""
+    out = {"phone.short": news.DEFAULT_SHORT, "phone.quiet": news.DEFAULT_QUIET}
+    try:
+        d = T.load_json(_folder() / "choices.json")
+    except T.BAD_FILE:
+        return out
+    for key in out if isinstance(d, dict) else ():
+        with contextlib.suppress(ValueError):       # a file that somebody edited stops no news
+            out[key] = checked(key, d[key]) if key in d else out[key]
+    return out
+
+
+def checked(key: str, value):
+    """The choice as it is kept, or ValueError."""
+    if key == "phone.short":
+        if not isinstance(value, bool):
+            raise ValueError("on or off")
+        return value
+    return str(value).strip() if news.parse_quiet(value) else "off"
+
+
+def choose(key: str, value) -> None:
+    _own_folder()
+    workspace.put(_folder() / "choices.json", json.dumps({**choices(), key: checked(key, value)}) + "\n")
+
+
+def why_not(loom) -> str:
+    """Why nothing is sent to the phone or read from it here, or "". `loom` is None outside a project."""
+    import copies
+    import helper
+    import spool_far
+    import switch
+    if loom and (copies.test_copy(loom.top) or copies.unsure(loom.top)):
+        return "this is a Test copy of the project, and only the Live copy sends to your phone and reads from it"
+    main, pair = switch.mine().get("main"), spool_far.load(str(helper.pair_file()))
+    if main == "no" or main != "yes" and pair and not pair.get("off"):       # it works for another computer
+        return "this isn't the computer you mainly use, and only that one sends to your phone and reads from it. If it is: weave copies main yes"
+    return ""
 
 
 # ---------------------------------------------------------------- Telegram

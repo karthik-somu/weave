@@ -238,8 +238,10 @@ def _new_code() -> str:
     return "".join(secrets.choice(LETTERS) for _ in range(8))
 
 
-def link(address: str = phone.ADDRESS, now=time.time, sleep=time.sleep) -> str:
+def link(address: str = "", now=time.time, sleep=time.sleep) -> str:
+    """"" when an account is linked now, else why not. Here and in `take`, no address means Telegram's own."""
     import creel
+    address = address or phone.ADDRESS
     if not creel.is_person():
         return "only the user links their account, in a terminal of their own. Nothing was changed"
     if not phone._bot(phone._state()):
@@ -467,13 +469,13 @@ def _one(top, api, st: dict, number: int, message: dict, now: float, tell) -> No
     _finish(top, api, st, now, tell)
 
 
-def take(loom, api, address: str = phone.ADDRESS, now=time.time) -> str:
+def take(loom, api, address: str = "", now=time.time) -> str:
     """"" when it looked, else why it couldn't, or not to the end; what is left comes with the next look."""
     if account() is None:
         return "no account is linked"
     try:
         with _lock(".orders.lock", False):
-            return _take(loom.top, api, address, now)
+            return _take(loom.top, api, address or phone.ADDRESS, now)
     except _Busy:
         return "another step reads the bot's messages just now"
     except T.BAD_FILE as exc:
