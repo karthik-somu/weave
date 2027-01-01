@@ -267,7 +267,10 @@ def place_programs(top: Path, again: bool = False) -> list[str]:
 # ---------------------------------------------------------------- PATH
 
 def same_folder(a: str, b: Path) -> bool:
-    return os.path.normcase(os.path.realpath(os.path.expandvars(a))) == os.path.normcase(os.path.realpath(b))
+    try:
+        return os.path.normcase(os.path.realpath(os.path.expandvars(a))) == os.path.normcase(os.path.realpath(b))
+    except OSError:         # Windows lets nobody through some links on PATH: such a folder is not this one
+        return False
 
 
 def on_path(path: str) -> bool:

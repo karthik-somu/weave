@@ -3,6 +3,7 @@ Run: python3 -m unittest discover -s tests -p "test_ask_once.py" """
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -42,8 +43,10 @@ SECOND_RUNS = {
     "update --remove": ([], "--go", "uninstall --go"),
 }
 ASKED = "[y/N]"
+JUNCTION = getattr(os.path, "isjunction", lambda p: False)
 CHANGES = ((r"\d{4}-\d\d-\d\d(?:[T ]\d\d[:.]\d\d(?:[:.]\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?", "TIME"), (r"\b\d{10}(?:\.\d+)?\b", "TIME"), (r"\b\d\d:\d\d\b", "TIME"), (r"[0-9a-f]{12,64}", "ID"),
            (r'("(?:pid|took|seconds|free|used)": )[\d.]+', r"\1N"),
+           (r"(?<=\\)tmp\w{8}\.xml", "tmpID.xml"),               # the file that Windows' scheduler gets a timer from
            (r"\[\d+\.\d+, (true|false)\]", r"[N, \1]"))          # learn.py's measured times: how long, and whether it went through
 
 
@@ -97,12 +100,16 @@ class Asked:
     def keep(self) -> Path:
         d = Path(self.enterContext(quick.tempfile.TemporaryDirectory())) / "kept"
         shutil.copytree(self.top, d, symlinks=True)
+        self.joined = {p.relative_to(self.top): os.readlink(p) for p in self.top.rglob("*") if JUNCTION(p)}
         return d
 
     def back(self, kept: Path) -> None:
         for p in self.top.iterdir():
             p.unlink() if p.is_symlink() or p.is_file() else system.rmtree(p)
         shutil.copytree(kept, self.top, symlinks=True, dirs_exist_ok=True)
+        for rel, to in self.joined.items():         # a copy makes folders of Windows' junctions
+            system.rmtree(self.top / rel)
+            quick.folder_link(self.top / rel, Path(to.removeprefix("\\\\?\\")))
 
     def each(self):
         """Every command of this class, each in a place where it has something to do."""

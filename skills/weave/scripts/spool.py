@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import errno
 import json
 import os
 import re
@@ -226,6 +227,18 @@ def split_target(to: str) -> tuple[str, str]:
     return target, folder
 
 
+@contextlib.contextmanager
+def _it_may_hang_up():
+    """The program that is written to may have ended: Windows calls that an invalid argument, every other system a broken pipe."""
+    try:
+        yield
+    except BrokenPipeError:
+        pass
+    except OSError as exc:
+        if not (system.WINDOWS and exc.errno == errno.EINVAL):
+            raise
+
+
 class Ssh:
     """One computer over the user's own ssh. In `--go` every call shares one connection, so they sign in once. The ssh of Windows
     can't share one, so from there each call signs in by itself: a key saves typing the password every time."""
@@ -281,9 +294,9 @@ class Ssh:
                 raise SpoolError("ssh isn't installed on this computer") from None
             try:
                 if feed:
-                    with contextlib.suppress(BrokenPipeError):
+                    with _it_may_hang_up():
                         feed(p.stdin)
-                    with contextlib.suppress(BrokenPipeError):
+                    with _it_may_hang_up():
                         p.stdin.close()
                 out = p.stdout.read().decode("utf-8", "replace")
             except BaseException:
