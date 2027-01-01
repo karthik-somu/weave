@@ -1308,7 +1308,7 @@ def begin(loom, api, a) -> None:
     if x := system.timer_note():
         print(x)
     print("\n".join(U.rule_lines(rules)))
-    print("\n".join(share_out.breakdown(loom, work, on)))
+    print("\n".join(share_out.breakdown(loom, work, on, a.start)))
     chosen = "".join(f" --on {system.quote(f'{k}={share_out.word(v)}')}" for k, v in on.items())
     said, ready = B.attack_lines(loom, tickets)
     print("\n".join(said) if said else "", end="\n" if said else "")

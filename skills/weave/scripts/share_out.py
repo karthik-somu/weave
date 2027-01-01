@@ -406,11 +406,16 @@ KINDS = ("check", "full", "build")      # what `--on` takes besides a Change; se
 
 
 def _computers(loom) -> dict:
-    """`fastest`'s computers, and those that config.toml names for `hc`, which get builds and checks too."""
+    """`fastest`'s computers, and the Helper computers that config.toml names."""
     out = fastest._computers(loom)
-    for name, m in loom.machines.items():
+    for name, m in _workers(loom).items():
         out.setdefault(name, fastest._Computer(name, MA.WINDOWS if m.windows else "", m.labels, machine=m))
     return out
+
+
+def _workers(loom) -> dict:
+    """The other computers that get builds and checks in an autorun: those with a Helper (ADR-0043), never one for `hc`."""
+    return {name: m for name, m in loom.machines.items() if m.helper}
 
 
 def word(name: str) -> str:
@@ -456,7 +461,7 @@ def choices(loom, words: list[str], work: list) -> dict[str, str]:
         if what not in KINDS and what not in changes:
             raise SpoolError(f"weave knows no kind of work or Change called {what}. It knows: {', '.join([*KINDS, *sorted(changes)])}")
         target = MA.MAIN if name in fastest.HERE else name
-        if target not in every:
+        if target not in every and target not in loom.machines:
             raise SpoolError(f"weave knows no computer called {name}. It knows: {', '.join(map(word, every))}")
         mine = changes.get(what, work)
         if target != MA.MAIN:
@@ -465,8 +470,9 @@ def choices(loom, words: list[str], work: list) -> dict[str, str]:
                     raise SpoolError(f"weave can't run the full tests on {name}: pair it first, or make a Test copy there")
                 if C.test_copy(loom.top):
                     raise SpoolError("this is a Test copy, so its full tests run here")
-            elif target not in loom.machines:
-                raise SpoolError(f"weave can't put {what} on {name}: only a paired computer or one in config.toml takes builds and checks")
+            elif target not in _workers(loom):
+                raise SpoolError(f"weave can't put {what} on {name}: an autorun's builds and checks go only to this computer "
+                                 "and to paired Helper computers in config.toml")
             cmds = [c for rec, t in mine for c in (rec.suite_of(rec.repo_of(t)) if what == "full" else t.verify)]
             holds = what == "full" and (every[target].copy or {}).get("secrets")
             if what in ("full", "check") and _needs_secrets(loom, cmds) and not holds:
@@ -510,11 +516,11 @@ def _build_at(loom, rec, tickets: list, on: str) -> tuple[list[str], str]:
     """(the computers that build a Change, why)."""
     if on:
         return [on], "your choice"
-    if not loom.machines:
+    if not _workers(loom):
         return [MA.MAIN], "no other computer is set up to build"
     names, whys = [], []
     for t in tickets:
-        got = rec.place(t, "implementer", planning=True)
+        got = rec.place(t, "implementer", planning=True, autorun=True)
         if not got.machine:
             return [], "; ".join(got.skipped)
         why = {"pinned": "its Ticket names it", "headless, default": "the default placement"}.get(got.why, got.why)
@@ -523,7 +529,7 @@ def _build_at(loom, rec, tickets: list, on: str) -> tuple[list[str], str]:
     return list(dict.fromkeys(names)), ", ".join(dict.fromkeys(whys))
 
 
-def breakdown(loom, work: list, on: dict[str, str]) -> list[str]:
+def breakdown(loom, work: list, on: dict[str, str], mode: str = "now") -> list[str]:
     """What `weave autorun now` shows before the yes. `work`: (record, Ticket) of the run; `on`: what the user chose."""
     times = learn.times()
     every = _computers(loom)
@@ -558,13 +564,13 @@ def breakdown(loom, work: list, on: dict[str, str]) -> list[str]:
         where = f"{say_(full_on)}, {_took(times, full_on, 'full')}" if full_on else "nowhere"
         lines.append(f"  full tests: {where}. Why: {why}")
 
-    windows = [x for x in every if every[x].os == MA.WINDOWS and x in loom.machines]
+    windows = [name for name, m in _workers(loom).items() if m.windows]    # as `loom.checker` picks one
     if "check" in on:
         lines.append(f"  a Ticket's checks: {say_(on['check'])}, {_took(times, on['check'], 'check')}. Why: your choice")
     else:
         lines.append(f"  a Ticket's checks: this computer, {_took(times, MA.MAIN, 'check')}. Why: checks run where weave runs")
     if windows and any(MA.WINDOWS in t.needs for _, t in work):
-        lines.append(f"  checks of Tickets that need Windows: {windows[0]}, {_took(times, windows[0], 'check')}. Why: only Windows can")
+        lines.append(f"  checks of Tickets that need Windows: {say_(windows[0])}, {_took(times, windows[0], 'check')}. Why: only Windows can")
 
     for mark, mine in sorted(changes.items()):
         rec = mine[0][0]
@@ -589,7 +595,7 @@ def breakdown(loom, work: list, on: dict[str, str]) -> list[str]:
             order += ("; then each other system once near the end: " + ", ".join(f"{s} ({say_(n)})" for s, n in others.items())
                       + ", with `weave check full FEATURE COMPUTER`")
     lines.append(order + ".")
-    lines.append(f"To change one: weave autorun now --on WHAT=COMPUTER (WHAT: {', '.join([*KINDS, *sorted(changes)])}; "
+    lines.append(f"To change one: weave autorun {mode} --on WHAT=COMPUTER (WHAT: {', '.join([*KINDS, *sorted(changes)])}; "
                  f"COMPUTER: {', '.join(map(word, every))})")
     return lines
 

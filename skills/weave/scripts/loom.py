@@ -1111,9 +1111,10 @@ class Loom:
         return ""
 
     def place(self, t: "Ticket", role: str, avoid: tuple[str, str] = ("", ""), extra: dict[str, int] | None = None,
-              screens: set[str] = frozenset(), planning: bool = False) -> MA.Place:
+              screens: set[str] = frozenset(), planning: bool = False, autorun: bool = False) -> MA.Place:
         """Where one Session of `t` runs: a pin, then [placement], then the defaults. `extra` and `screens`: what this
-        frontier has already given out. `planning`: ignore what is busy or offline right now."""
+        frontier has already given out. `planning`: ignore what is busy or offline right now. `autorun`: as an
+        Unattended run would, which has no `hc` machine."""
         load: dict[str, int] = dict(extra or {})
         if not planning:
             for x in self.working(skip=(t.id, role)):
@@ -1143,7 +1144,10 @@ class Loom:
         if last == MA.MAIN and (planning or t.state not in {"PAUSED", "REWORK"} or not unsaved(self, t)):
             last = ""
         pin = share_out.pinned(self, t, role) or t.get("machine").strip("` ")
-        return MA.place(self.machines, rules, role, t.needs, pin, free,
+        ms = self.machines
+        if autorun:
+            ms = {n: m for n, m in ms.items() if m.main or m.helper}
+        return MA.place(ms, rules, role, t.needs, pin, free,
                         lambda m, screen: self.choose(t, role, avoid, m, screen), lambda m: load.get(m.name, 0),
                         avoid[0] if role == "reviewer" else "", last)
 

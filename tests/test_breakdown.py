@@ -30,7 +30,7 @@ class Made(Case):
         self.loom.repo_of = lambda t: None
         self.loom.suite_of = lambda repo: list(suite)
         self.loom.machines = MA.load(self.loom.cfg)
-        self.loom.place = lambda t, role, planning=False: SimpleNamespace(
+        self.loom.place = lambda t, role, planning=False, autorun=False: SimpleNamespace(
             machine=self.loom.machines.get(place or "main"), why="headless, default", skipped=[])
         return [(self.loom, t) for t in tickets]
 
@@ -97,6 +97,21 @@ class Breakdown(Made):
         for x in ("about 3 min", "about 20 s", "about 10 min"):
             self.assertIn(x, lines[0])
 
+    def test_a_machine_without_a_helper_takes_nothing_in_an_autorun(self):
+        """An autorun reaches other computers only through a Helper (ADR-0043)."""
+        self.paired("alpha")
+        self.loom.cfg["machine"]["box"] = {"os": "windows"}
+        work = self.work(ticket(1, needs=["windows"]))
+        self.assertNotIn("box", "\n".join(self.told(work)))
+        for what in ("build", "check"):
+            with self.assertRaisesRegex(share_out.SpoolError, "Helper"):
+                share_out.choices(self.loom, [f"{what}=box"], work)
+
+    def test_the_footer_names_the_start_asked_for(self):
+        self.paired("alpha")
+        lines = share_out.breakdown(self.loom, self.work(ticket(1)), {}, "week")
+        self.assertIn("weave autorun week --on", line(lines, "To change one:"))
+
 
 class Changed(QueueCase):
     def pair(self, name):
@@ -108,7 +123,7 @@ class Changed(QueueCase):
         self.set_config("\n[queue]\nmin_free_gb", f"\n[machine.{name}]\nhelper = true\n\n[queue]\nmin_free_gb")
 
     def run_event(self):
-        events = [json.loads(x) for x in (self.repo / ".orchestrator/events.jsonl").read_text().splitlines()]
+        events = [json.loads(x) for x in (self.repo / ".orchestrator/events.jsonl").read_text(encoding="utf-8").splitlines()]
         return [e["data"] for e in events if e["ev"] == "queue-start"]
 
     def test_the_user_changes_it(self):
@@ -157,6 +172,16 @@ class Changed(QueueCase):
             t = loom.tickets()["auth/01"]
             self.assertIsNone(L.checker(loom, t))                   # a choice is for its run alone
             self.assertEqual("", share_out.pinned(loom, t, "implementer"))
+
+    def test_the_plan_leaves_out_a_machine_without_a_helper(self):
+        self.plan("Login page")
+        self.set_config("\n[queue]\nmin_free_gb", "\n[machine.box]\n\n[queue]\nmin_free_gb")   # first, so the default would take it
+        self.pair("alpha")
+        self.set_config("helper = true\n", 'helper = true\nharnesses = ["claude-code"]\n')
+        shown = self.loom("treadle", "--start", "now")
+        self.assertNotIn("box", line(shown.splitlines(), "auth (1 Ticket):"))
+        self.assertIn("Helper", self.loom("treadle", "--start", "now", "--on", "auth=box", "--yes", ok=False))
+        self.assertEqual([], self.run_event())
 
     def test_without_a_word_nothing_is_changed(self):
         self.plan("Login page")
