@@ -81,6 +81,46 @@ class RunsTests(unittest.TestCase):
                 self.assertEqual(list(self.tmp.iterdir()), [], f"{name} --set-up-only left files behind")
                 self.assertEqual(leftovers._listed(), {}, f"{name} --set-up-only left entries in leftovers")
 
+    def test_real_is_asked_for(self):
+        real_scripts = (
+            ("autorun.py", ()),
+            ("lock.py", ()),
+            ("secrets_trial.py", ()),
+            ("limit.py", ("--use-it-up",)),
+        )
+        for name, extra in real_scripts:
+            with self.subTest(script=name, mode="without-real"):
+                self.calls.unlink(missing_ok=True)
+                res = self.run_script(name, *extra)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("--real", res.stdout)
+                self.assertIn("real", res.stdout.lower())
+                self.assertFalse(self.calls.exists(), f"{name} called a stand-in agent without --real: {self.calls.read_text() if self.calls.exists() else ''}")
+
+        # With --real, lock.py says it is starting a real agent, passes a made-up key, and checks the init record
+        with self.subTest(script="lock.py", mode="with-real"):
+            self.calls.unlink(missing_ok=True)
+            quick.fake_bin(
+                self.bins,
+                "claude",
+                f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+                'printf \'{"type":"system","subtype":"init","permissionMode":"auto","apiKeySource":"none"}\\n\'\n'
+                "exit 0\n",
+            )
+            res = self.run_script("lock.py", "--real")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("Starting a real", res.stdout)
+            self.assertIn("Spending lock held", res.stdout)
+            self.assertTrue(self.calls.exists(), "lock.py --real did not call the stand-in agent")
+
+        # phone_trial.py runs against the local Telegram stand-in and starts no agent
+        with self.subTest(script="phone_trial.py", mode="stand-in"):
+            self.calls.unlink(missing_ok=True)
+            res = self.run_script("phone_trial.py")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("Sent 1 message(s) and received 1 update(s)", res.stdout)
+            self.assertFalse(self.calls.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
