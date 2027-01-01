@@ -1,14 +1,23 @@
 """One Change built in a Test copy and brought back (v0.33, ADR-0047)."""
 import contextlib
 import io
+import json
+import re
 import unittest
 from unittest import mock
 
 import test_loom  # noqa: F401  (puts the scripts folder on sys.path)
+import guard as G
+import harness as H
 import loom as L
 import spool_far as F
 import treadle as Q
+import test_shown
+import test_spool
+import test_treadle
 import unattended as U
+import quick
+from quick import bin_of, fake_bin
 from test_changes import MAP
 from test_hubs import HubCase
 from test_live import LiveCase
@@ -276,6 +285,193 @@ class BrokenOffTests(LendCase):
                 a = mock.Mock(features=["shop"], spend=None, only=None, start="now", until=None)
                 with self.assertRaisesRegex(L.LoomError, "no approved Ticket"):
                     Q.begin(lm, L, a)
+
+
+class AfarCase(test_treadle.Fakes, LendCase):
+    """The main computer starts the run of a copy. Both have the stand-in apps; the other one's settings are in its own home folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.fakes(self.repo)
+        self.home = self.base                   # where this computer's weave keeps the folder for its Test copies
+        self.env.update(quick.home(self.base))
+        sh("git add -A && git commit -qm queue", self.repo)
+        test_shown.stand_ins(bin_of(self.env), self.ctl)
+        # a login shell would put the system's folders first, and with them the real programs for timers
+        fake_bin(bin_of(self.env), "login-shell", 'printf "\\n%s" "$PATH"')
+        self.env["SHELL"] = str(bin_of(self.env) / "login-shell")
+        mine = [v for h in H.HOSTS.values() for v in h["env"]] + ["T3CODE_HOME", "CLAUDECODE", G.NOBODY]
+        for var in mine:
+            self.env.pop(var, None)
+        self.env["WEAVE_LOOK"] = "0.05"
+        # as a real ssh: what this computer's Session has in its environment stays here
+        self.program("ssh", test_spool.FAKE_SSH.replace('env["HOME"] = ', f'[env.pop(k, None) for k in {mine}]\nenv["HOME"] = ', 1))
+        self.lock_there()
+        p = self.far / ".t3/userdata/settings.json"
+        p.parent.mkdir(parents=True)
+        p.write_text('{"defaultRuntimeMode": "auto"}')
+
+    def lock_there(self, on=True):
+        (self.far / ".claude/settings.json").write_text(json.dumps(G._with({})[0] if on else {}))
+
+    def now(self, *more, app="t3", ok=True):
+        """`weave autorun now --copy mini`, typed in a Session of this app."""
+        var = {H.HOSTS[app]["env"][0]: "1"} if app else {}
+        with mock.patch.dict(self.env, var):
+            return self.loom("treadle", "--start", "now", "--copy", "mini", *more, ok=ok)
+
+    def began(self, repo):
+        """What the runs that were started in this copy hold."""
+        lines = (repo / ".orchestrator/events.jsonl").read_text().splitlines()
+        return [json.loads(x)["data"] for x in lines if '"queue-start"' in x]
+
+    def untouched(self):
+        timer = self.ctl / "timer"
+        told = [x for x in timer.read_text().splitlines() if "show-environment" not in x] if timer.exists() else []        # on Linux weave asks whether there is a systemd
+        self.assertEqual((self.began(self.test), self.began(self.repo), told), ([], [], []))
+
+
+class AfarTests(AfarCase):
+    def test_start_there_from_here(self):
+        self.lend()
+        before = (self.repo / ".orchestrator/events.jsonl").read_text(), self.copies()
+        said = self.now()
+        self.assertIn("2 Tickets for the Queue: auth/01, auth/02", said)
+        self.assertNotIn("shop/01", said)
+        self.assertIn("claude-code: its Sessions show in T3 Code", said)
+        self.assertIn("weave can't see whether T3 Code here is connected to mini", said)
+        self.assertEqual(said.count("On the user's yes:"), 1)
+        self.assertIn("On the user's yes: weave autorun now --copy mini --in t3 --yes", said)
+        self.untouched()
+        self.assertEqual(((self.repo / ".orchestrator/events.jsonl").read_text(), self.copies()), before)
+
+        said = self.now("--yes")
+        self.assertIn("The run has begun", said)
+        run, = self.began(self.test)
+        self.assertEqual((sorted(run["tickets"]), run["app"]), (["auth/01", "auth/02"], "t3"))
+        self.assertEqual(((self.repo / ".orchestrator/events.jsonl").read_text(), self.began(self.repo)), (before[0], []))       # no name of a computer gets into the record
+        self.assertNotIn("mini", json.dumps(run))
+        self.assertRegex(self.loom("spool", "--copies"), "mini: .*\\n.*builds 'auth'.*look in T3 Code")
+        with self.there_now():
+            self.assertIn("in T3 Code", self.step())
+        start = next(x for x in self.asked() if x[:2] == ["thread", "start"])
+        self.assertTrue(any(str(self.far) in x for x in start), start)
+
+    def test_the_lent_change_can_be_named(self):
+        self.lend()
+        said = self.now("auth")
+        self.assertIn("2 Tickets for the Queue: auth/01, auth/02", said)
+        self.assertIn("On the user's yes: weave autorun now --copy mini --in t3 auth --yes", said)
+        self.untouched()
+        self.assertIn("weave there says: 'shop' wasn't lent to this copy", self.refused("shop"))
+        self.assertIn("'auth' is lent to mini, and this copy leaves it alone", self.loom("treadle", "--start", "now", "auth", ok=False))
+        self.assertIn("The run has begun", self.now("auth", "--yes"))
+        self.assertEqual([sorted(r["tickets"]) for r in self.began(self.test)], [["auth/01", "auth/02"]])
+        self.assertEqual(self.began(self.repo), [])
+
+    def refused(self, *more, app="t3"):
+        """What both the first run and the one with `--yes` say, when nothing may start."""
+        out = [self.now(*more, *yes, app=app, ok=False) for yes in ((), ("--yes",))]
+        self.assertEqual(out[0], out[1])
+        self.untouched()
+        return out[0]
+
+    def test_refusals_hold_from_afar(self):
+        self.make()
+        self.assertIn("nothing is lent to mini, so no run can start there", self.refused())
+        self.loom("cut", "shop/01", "--reason", "x")
+        self.loom("lend", "--idea", "pay", "--areas", "Shop", "--to", "mini")
+        with self.there_now():
+            self.ticket("pay", 1, "Card check", owns="src/card_check.py")
+        out = self.refused()
+        self.assertIn("no run has started in mini. weave there says: no approved Ticket can go into the Queue", out)
+        self.assertIn("pay/01: its plan isn't approved", out)
+        self.assertNotIn("auth/0", out)             # approved, and the Live copy's own
+        with self.there_now():
+            self.loom("thread", "pay", "--approve")
+
+        self.lock_there(on=False)
+        self.assertRegex(self.refused(), "T3 Code needs weave's lock in your Claude Code settings. Run `weave settings spending on`, then start again")
+        self.lock_there()
+        auto = self.far / ".t3/userdata/settings.json"
+        auto.write_text("{}")
+        self.assertIn("Set it to Auto in T3 Code's Settings", self.refused())
+        auto.write_text('{"defaultRuntimeMode": "auto"}')
+        (self.ctl / "t3-closed").touch()
+        self.assertIn("T3 Code isn't open. Open it", self.refused())
+        (self.ctl / "t3-closed").unlink()
+        self.assertIn("uses no paid credits", self.refused("--spend", "5"))
+        self.assertIn("--in t3, orca, herdr", self.refused(app=""))
+        self.assertIn("only the Live copy starts a run", self.loom("treadle", "--start", "now", "--copy", "mini", cwd=self.test, ok=False))
+        self.assertIn("pay/01", self.now("--in", "background", app=""))             # with all of it in order
+        F.op_loan({"folder": str(self.test), "copy": self.copies()[0]["id"], "was": self.loan()["id"], "loan": None}, None)
+        self.assertIn("doesn't hold the Change", self.refused())
+
+    def test_only_the_users_yes_starts_it_from_afar(self):
+        """What follows `--`, and the value of an option, never becomes an option there. Over ssh weave there can't see that a worker asks."""
+        self.lend()
+        with mock.patch.dict(self.env, {G.NOBODY: "1"}):
+            self.assertIn("only the user can", self.now("--yes", ok=False))
+            for more in (["--", "--yes"], ["--", "auth", "--yes"], ["--", "--spend=5"], ["--", "--in=background"], ["--", "-h"]):
+                with self.subTest(more):
+                    self.assertIn(f"'{more[-1]}' is no Feature or Change", self.now(*more, ok=False))
+                    self.untouched()
+            for more in ("--until=--yes", "--only=--yes", "--on=--yes"):
+                with self.subTest(more):
+                    self.assertIn("no run has started in mini. weave there says: ", said := self.now(more, ok=False))
+                    self.assertNotIn("expected one argument", said)         # it was read as a value, and refused as one
+                    self.untouched()
+        # weave there doesn't rely on the check here
+        q = {"folder": str(self.test), "copy": self.copies()[0]["id"], "loan": self.loan()["id"], "weave": L.__file__, "version": L.LOOM_VERSION,
+             "options": ["--start", "now", "--in", "background"], "yes": False}
+        with mock.patch.dict("os.environ", {**self.env, "HOME": str(self.far)}):
+            self.assertNotEqual(F.op_autorun({**q, "features": ["--yes"]}, None)["code"], 0)
+            self.untouched()
+            with mock.patch.object(F.platform, "release", return_value="6.6.87-generic"):           # this test may run in WSL itself
+                got = F.op_autorun({**q, "features": ["auth"]}, None)
+            self.assertEqual((got["code"], got["name"]), (0, F.platform.node()))
+            with mock.patch.object(F.platform, "release", return_value="6.6.87-microsoft-standard-WSL2"):       # WSL has the name of its Windows, which is another computer
+                self.assertEqual(F.op_autorun({**q, "features": ["auth"]}, None)["name"], "")
+        self.untouched()
+
+    def test_app_setup_is_the_users(self):
+        self.ticket("auth", 1, "Login form", owns="`src/login_*.py`")          # room for one more Ticket in each app
+        self.loom("thread", "auth", "--approve")
+        sh("git add -A && git commit -qm wider", self.repo)
+        self.lend()
+        self.does(**{"auth/02 implementer": "denied"})          # it waits for an answer, so the Change stays open between the runs
+        self.env["WEAVE_TEST_BASE"] = str(self.test.parent / "proj.weave")
+        settings = [self.far / ".t3/userdata/settings.json", self.far / ".claude/settings.json"]
+        before = [f.read_text() for f in settings]
+        for n, (app, prog) in enumerate((("t3", "t3"), ("orca", "orca"), ("herdr", "hc")), 3):
+            with self.subTest(app):
+                with self.there_now():
+                    self.ticket("auth", n, f"Login {app}", owns=f"src/login_{app}.py")
+                    self.loom("thread", "auth", "--approve")
+                (self.ctl / f"{prog}-closed").touch()
+                self.assertIn("Open it, then start again", self.now(app=app, ok=False))
+                (self.ctl / f"{prog}-closed").unlink()
+                self.assertIn("To connect it yourself", self.now(app=app))           # said, and left to the user
+                self.now("--yes", app=app)
+                with self.there_now():
+                    self.steps()
+                    self.assertEqual(self.state(f"auth/{n:02d}")["state"], "INTEGRATED")
+                    self.loom("treadle", "--stop")
+        # every one of these asks, starts a Session, or clears up after one. Pairing, signing in, adding a
+        # computer and settings aren't among them
+        may = {"t3": {"thread list", "thread start", "thread show", "project add", "project remove"},
+               "orca": {"status --json", "repo list", "worktree ps", "terminal create", "terminal close", "host list"},
+               "hc": {"server status", "machine ls", "run --bg", "kill its own", "rm its own"}}
+        rows = [json.loads(x) for x in (self.ctl / "apps").read_text().splitlines()]
+        did = {n: {re.sub("^(kill|rm) proj-auth-.*", r"\1 its own", " ".join(r["argv"][:2])) for r in rows if r["app"] == n} for n in may}
+        for n, each in may.items():
+            self.assertEqual(did[n] - each, set(), n)
+        for n, what in (("t3", "thread start"), ("orca", "terminal create"), ("hc", "run --bg"), ("orca", "host list"), ("hc", "machine ls")):
+            self.assertIn(what, did[n])
+        self.assertEqual([f.read_text() for f in settings], before)
+
+    def asked(self):
+        return [json.loads(x)["argv"] for x in (self.ctl / "apps").read_text().splitlines()]
 
 
 class HubTests(HubCase):

@@ -47,6 +47,9 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0088 A folder made for weave's own trial goes with the uncommitted work in it · proposed
 - ADR-0089 What the user changes with --on is kept with the run and followed by it alone · proposed
 - ADR-0090 A trial with a real agent is refused when it might cost money, also where paid use is allowed · proposed
+- ADR-0091 A run on a Test copy is started from the Live copy, and shows in the app the user works in · proposed
+- ADR-0092 An app that the user names for a run is strict at the start and lenient during the run · proposed
+- ADR-0093 weave doesn't say whether T3 Code is connected to another computer · proposed
 
 ## 2026-12-31
 

@@ -293,6 +293,23 @@ class ListTests(Base):
             self.assertIn(str(p.pid), gone)
             self.assertEqual(stayed, {})
 
+        with self.subTest("one that is ending while it is asked to"):       # Windows refuses that, and it is gone a moment later
+            p = self.process()
+            self.left.note("process", p.pid, "this test")
+
+            real = os.kill
+
+            def late(pid, sig):
+                if not sig:                         # a Mac and Linux ask so whether it runs
+                    return real(pid, sig)
+                p.kill() if system.WINDOWS else real(pid, 9)
+                p.wait(15)
+                raise PermissionError(13, "Access is denied") if system.WINDOWS else ProcessLookupError(3, "No such process")
+            with mock.patch.object(system, "end_tree", lambda *a: None), mock.patch.object(os, "kill", late):
+                gone, stayed = self.clear()
+            self.assertIn(str(p.pid), gone)
+            self.assertEqual(stayed, {})
+
         with self.subTest("another one with its number"):
             p = self.process()
             earlier = "Mon Jan 1 00:00:00 2001"

@@ -24,6 +24,7 @@ import copies as C
 import helper
 import live
 import mark
+import shown
 import spool as S
 import spool_far as F
 import wtsetup
@@ -464,9 +465,21 @@ def show(loom) -> None:
     for c in rows:
         say(f"  {c['name']}: on {place(c)}, in {c['folder']}, refreshed {c['refreshed']}"
             + (f", holds {many(len(c['secrets']), 'secret file')}: no agent works there" if c.get("secrets") else ""))
+        if n := c.get("loan"):
+            say(f"    builds '{n['mark']}', which is lent to it" + {"": "", shown.BACKGROUND: ". Its run works in the background there, so no app shows it"}.get(
+                n.get("app", ""), f". To see its Sessions, look in {shown.TITLES.get(n.get('app'))}"))
 
 
 # ---------------------------------------------------------------- the command
+
+def same_weave(ssh, e: dict, version: str, script: str) -> str:
+    """This computer's own `script` for a copy beside this one, else "": then weave there has to be the same version."""
+    if e["to"] == S.HERE:
+        return str(Path(__file__).with_name(script))
+    if version not in (have := ssh.call("versions")["weave"]):
+        raise SpoolError(f"{e['to']} has weave {', '.join(sorted(have)) or '(none)'} and this computer has {version}; make them the same")
+    return ""
+
 
 def run(loom, a, api) -> None:
     """Have tests run in a Test copy. Without secrets there: the project's own. With secrets: only what the user approved, by command."""
@@ -492,10 +505,7 @@ def run(loom, a, api) -> None:
         ssh.find()
         if ssh.call("state", id=e["base"], folder=e["folder"], wts=e["wts"])["copy"].get("id") != e["id"]:
             raise SpoolError(f"{e['folder']} on {e['to']} isn't the Test copy {e['name']} any more")
-        have = ssh.call("versions")["weave"]
-        own_ = str(Path(__file__).with_name("errand.py")) if e["to"] == S.HERE else ""
-        if not own_ and api.version not in have:
-            raise SpoolError(f"{e['to']} has weave {', '.join(sorted(have)) or '(none)'} and this computer has {api.version}; make them the same")
+        own_ = same_weave(ssh, e, api.version, "errand.py")
         say(f"testing in {e['name']}, as it was refreshed on {e['refreshed']} …")
         got = ssh.call("run", id=e["base"], folder=e["folder"], wts=e["wts"], commands=cmds, timeout=RUN_TIME, version=api.version, errand=own_)["results"]
     for (at, c), r in zip(cmds, got):

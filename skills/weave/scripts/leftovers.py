@@ -423,7 +423,7 @@ def _process(e: dict) -> Said:
         if _look(e) == "runs" or left:
             system.end_tree(SimpleNamespace(pid=pid, poll=lambda: None), hard)      # with all it started, where it leads a group
         if _look(e) == "runs":
-            with contextlib.suppress(ProcessLookupError):
+            with contextlib.suppress(OSError if system.WINDOWS else ProcessLookupError):     # one that is ending refuses there
                 os.kill(pid, signal.SIGKILL if hard and not system.WINDOWS else signal.SIGTERM)
         end = time.monotonic() + 5
         while ((state := _look(e)) != "over" or (left := _others(e))) and time.monotonic() < end:

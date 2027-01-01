@@ -40,13 +40,16 @@ at = lambda k: argv[argv.index(k) + 1]
 kept = ctl / f"{app}.json"
 seen = json.loads(kept.read_text()) if kept.exists() else {}
 def work(name, brief, wt):
-    r = subprocess.run([*agent, name, "-p"], cwd=wt, input=brief, capture_output=True, encoding="utf-8")
+    r = subprocess.run([*agent, name, "exec" if name == "codex" else "-p"], cwd=wt, input=brief, capture_output=True, encoding="utf-8")
     ref = f"abcdef{len(seen):02d}"
     last = r.stdout.strip().splitlines()[-1]
     seen[ref] = {"cwd": str(wt), "rc": r.returncode, "said": json.loads(last)["result"] if name == "claude" else last}
     kept.write_text(json.dumps(seen))
     return ref
 v = argv[:2]
+if v in (["environment", "list"], ["host", "list"], ["machine", "ls"]) and (ctl / f"{app}-linked").exists():
+    print((ctl / f"{app}-linked").read_text())
+    sys.exit()
 if app == "claude":
     if argv[0] == "--bg":
         if (ctl / "untrusted").exists():
@@ -67,6 +70,8 @@ elif app == "t3":
 elif app == "orca":
     if v == ["worktree", "ps"]:
         print(json.dumps({"result": {"worktrees": [{"path": str(p)} for p in (Path(os.environ["WEAVE_TEST_BASE"])).glob("*") if p.is_dir()]}}))
+    elif v == ["repo", "list"] and (ctl / "orca-repos").exists():
+        print(json.dumps({"result": {"repos": json.loads((ctl / "orca-repos").read_text())}}))
     elif v == ["terminal", "create"]:
         c = at("--command")
         subprocess.Popen(c if os.name == "nt" else shlex.split(c), cwd=at("--worktree").removeprefix("path:"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
@@ -80,14 +85,21 @@ else:
 '''
 
 
+def stand_ins(where: Path, ctl: Path) -> None:
+    """The apps, in a folder of a test's PATH. What each is asked goes into `ctl/apps`."""
+    (ctl / "apps.py").write_text(APPS, encoding="utf-8")
+    for n in ("t3", "orca", "hc", "claude"):
+        fake_bin(where, n, f'exec "{sys.executable}" "{ctl}/apps.py" "{ctl}" {n} "$@"')
+    if system.NAME == "linux":
+        fake_bin(where, "orca-ide", f'exec "{sys.executable}" "{ctl}/apps.py" "{ctl}" orca "$@"')
+
+
 class Shown(QueueCase):
     def setUp(self):
         super().setUp()
-        (self.ctl / "apps.py").write_text(APPS, encoding="utf-8")
-        for n in ("t3", "orca", "hc", "claude"):
-            fake_bin(self.bin, n, f'exec "{sys.executable}" "{self.ctl}/apps.py" "{self.ctl}" {n} "$@"')
-        if system.NAME == "linux":
-            fake_bin(self.bin, "orca-ide", f'exec "{sys.executable}" "{self.ctl}/apps.py" "{self.ctl}" orca "$@"')
+        stand_ins(self.bin, self.ctl)
+        for var in (v for h in H.HOSTS.values() for v in h["env"]):          # whoever runs the tests may do so inside one of these apps
+            self.env.pop(var, None)
         self.env.update(WEAVE_LOOK="0.05", WEAVE_TEST_BASE=str(self.lm().wt_root()))
         self.lock()
         self.env.pop("T3CODE_HOME")
@@ -219,6 +231,150 @@ class RunTests(Shown):
             slow.__cause__ = None                       # a plain refusal: nothing started, so it works in the background
             self.assertEqual(S.launch("t3", H.Profile("claude-code"), "", self.repo, log, log, {}, 5, "", "x", "x")["why"], "no answer in 60 s")
             self.assertEqual(second.call_count, 1)
+
+
+class NamedTests(Shown):
+    """`--in APP`: the user says where the Sessions show (v0.34), so the run may be started from anywhere."""
+
+    def refused(self, *more):
+        """What a start that doesn't happen says; nothing of it may be left."""
+        out = self.loom("treadle", "--start", "now", *more, ok=False)
+        self.assertFalse(self.timer())
+        self.assertRegex(self.loom("treadle"), "^no autorun .*goes on here")
+        return out
+
+    def test_named_app_wins(self):
+        self.plan("Login form")
+        said = self.loom("treadle", "--start", "now", "--in", "t3")
+        self.assertIn("claude-code: its Sessions show in T3 Code", said)
+        self.assertRegex(said, "codex: only its reviews show in T3 Code.* background: Codex's sandbox can't commit there")
+        self.assertIn("On the user's yes: weave autorun now --in t3 --yes", said)
+        self.assertEqual((self.timer(), self.apps("thread", "start")), (False, []))
+        self.start("--in", "t3")                    # as over ssh: nothing in the environment names an app
+        out = self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED", out)
+        self.assertIn("claudeAgent", self.apps("thread", "start")[0])
+
+        self.plan("Session cookie", feature="shop")
+        said = self.begin()                         # without it: what v0.33 found
+        self.assertNotIn("T3 Code", said)
+        self.assertNotIn("show in T3 Code", self.steps())
+        self.plan("Cart page", feature="cart")
+        self.assertIn("show in T3 Code, where you start it", self.begin("t3"))
+
+    def test_background_only_when_asked(self):
+        self.plan("Login form")
+        auto = self.home / ".t3/userdata/settings.json"
+        for app, broken, mended, words in (
+                ("t3", lambda: (self.ctl / "t3-closed").touch(), lambda: (self.ctl / "t3-closed").unlink(), ("T3 Code isn't open. Open it, then start again", "--in background")),
+                ("t3", lambda: auto.write_text("{}"), lambda: auto.write_text('{"defaultRuntimeMode": "auto"}'), ("is full-access, not Auto. Set it to Auto in T3 Code's Settings",)),
+                ("orca", lambda: self.lock(False), self.lock, ("Orca needs weave's lock", "weave settings spending on")),
+                ("orca", lambda: (self.ctl / "orca-repos").write_text("[]"), lambda: (self.ctl / "orca-repos").unlink(), ("Orca doesn't have this project", "weave settings apps orca --allow")),
+                ("herdr", lambda: (self.ctl / "hc-closed").touch(), lambda: (self.ctl / "hc-closed").unlink(), ("herdr isn't open",))):
+            with self.subTest(words[0]):
+                broken()
+                for more in ((), ("--yes",)):
+                    out = self.refused("--in", app, *more)
+                    for w in ("nothing has started", *words):
+                        self.assertIn(w, out)
+                mended()
+        for f in self.bin.glob("orca*"):
+            f.unlink()
+        with mock.patch.object(H, "HOSTS", {**H.HOSTS, "orca": {**H.HOSTS["orca"], "bundle": [], "bundle_windows": []}}), \
+                mock.patch.dict(os.environ, {**self.env, "PATH": str(self.bin)}, clear=True):
+            self.assertEqual(S.unready("orca", self.repo), ("Orca isn't installed", "Install it and open it"))
+
+        for f in self.bin.glob("hc*"):              # herdr has no other place than PATH, so a real one is never found here
+            f.unlink()
+        for more in ((), ("--yes",)):
+            self.assertIn("nothing has started: herdr isn't installed. Install it and open it, then start again", self.refused("--in", "herdr", *more))
+
+        (self.ctl / "t3-closed").touch()
+        self.assertIn("Its Sessions run in the background", self.start("--in", "background"))
+        out = self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED", out)
+        self.assertEqual(self.apps("thread", "start"), [])
+
+    def test_app_closes_during_a_run(self):
+        self.plan("Login form", "Session cookie", blocked={2: "01"})
+        self.start("--in", "t3")
+        self.step()
+        self.assertEqual(len(self.apps("thread", "start")), 1)
+        said = self.loom("treadle")
+        self.assertIn("Its Sessions show in T3 Code", said)
+        self.assertNotIn("isn't open", said)
+        (self.ctl / "t3-closed").touch()
+        self.step()                                 # the review goes to the background
+        said = self.loom("treadle")
+        self.assertRegex(said, r"auth/01 \(reviewer\) ran in the background, or still does: T3 Code isn't open")
+        self.assertIn("is over: every Ticket in the Queue is done", self.steps())
+        self.assertEqual([self.state(f"auth/0{n}")["state"] for n in (1, 2)], ["INTEGRATED"] * 2)
+
+    def test_a_session_file_without_its_start_doesnt_stop_the_state(self):
+        self.plan("Login form")
+        self.start("--in", "t3")
+        d = self.repo / ".orchestrator/features/auth/sessions"
+        d.mkdir(exist_ok=True)
+        (d / "01-reviewer.json").write_text(json.dumps({"role": "reviewer", "why": "T3 Code isn't open", "started": None}))
+        self.assertIn("Its Sessions show in T3 Code.", self.loom("treadle"))
+
+    def test_an_app_or_a_copy_goes_only_with_a_start(self):
+        self.plan("Login form")
+        self.start("--in", "t3")
+        for what in (["--stop"], ["--timer"], ["--attack"], ["--add"], ["--rule", "pull_requests=true"]):
+            for more in (["--copy", "mini"], ["--in", "t3"]):
+                with self.subTest(what + more):
+                    self.assertIn("these go with `weave autorun now`", self.loom("treadle", *what, *more, ok=False))
+        self.assertRegex(self.loom("treadle"), "^autorun .*since ")           # and the run here goes on
+
+    def test_connected_or_not_known(self):
+        rows = {"orca": lambda *names: {"result": {"hosts": [{"kind": "local", "name": "this machine", "id": "h0"}] + [{"kind": "ssh", "name": n, "id": "h1", "selector": "ssh:h1", "platform": "linux"} for n in names]}},
+                "herdr": lambda *names: {"machines": [{"name": n, "target": f"me@{n}", "state": "connected", "via": False} for n in names]}}      # the shapes of both: read from the real ones, 2027-01-01
+        for app, how in (("orca", "Orca's Settings"), ("herdr", "hc machine add")):
+            with self.subTest(app), mock.patch.dict(os.environ, self.env, clear=True):
+                f, title = self.ctl / f"{'hc' if app == 'herdr' else app}-linked", H.HOSTS[app]["title"]
+                f.write_text(json.dumps(rows[app]("studio", "Mini.local")))
+                for at, host in (("me@mini", ""), ("box-7", "mini")):
+                    self.assertEqual(S.connected(app, "mini", at, host), f"{title} here lists mini, so look for its Sessions there.")
+                f.write_text(json.dumps(rows[app]("studio", "minister")))
+                said = S.connected(app, "mini", "mini", "box-7")
+                self.assertIn(f"{title} here isn't connected to mini: it lists studio, minister.", said)
+                self.assertIn(how, said)
+                f.write_text(json.dumps(rows[app]()))
+                self.assertIn("isn't connected to mini: it lists no other computer.", S.connected(app, "mini", "mini", "mini"))
+                for broken in ("no such command", "{}"):
+                    f.write_text(broken)
+                    said = S.connected(app, "mini", "mini", "mini")
+                    self.assertIn(f"weave can't see whether {title} here is connected to mini.", said)
+                    self.assertIn(how, said)
+                    self.assertNotIn("\n", said)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            (self.ctl / "hc-linked").write_text(json.dumps({"machines": [{"name": "mini", "state": "needs_login"}]}))
+            self.assertIn("herdr here lists mini, but isn't connected to it now (needs_login)", S.connected("herdr", "mini", "mini", ""))
+
+    def test_t3_codes_links_say_nothing_about_what_the_user_sees(self):
+        """`t3 environment list` holds the links that let agents here work elsewhere. The computers whose Sessions the user sees are others."""
+        link = {"environmentId": "e1", "label": "mini", "urls": [], "access": "full", "lastError": None, "status": "reachable"}         # as the real `t3` has it, 2027-01-01
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            for links in ([], [link], [{**link, "label": "studio"}]):
+                (self.ctl / "t3-linked").write_text(json.dumps(links))
+                said = S.connected("t3", "mini", "mini", "mini")
+                self.assertIn("weave can't see whether T3 Code here is connected to mini.", said)
+                for w in ("`t3 pair` there", "Settings, Connections, Environments, Add environment"):
+                    self.assertIn(w, said)
+                self.assertNotIn("\n", said)
+        self.assertEqual(self.apps("environment"), [])
+
+    def test_another_computer_isnt_taken_for_the_copys(self):
+        """Only how ssh reaches the copy, and then what that computer calls itself, say which one it is."""
+        lists = lambda *rows: (self.ctl / "hc-linked").write_text(json.dumps({"machines": [{"state": "connected", **r} for r in rows]}))  # noqa: E731
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            lists({"name": "work", "target": "me@office"})
+            self.assertIn("isn't connected to work: it lists work.", S.connected("herdr", "work", "me@mini", "mini"))          # the user's own name for the copy
+            lists({"name": "pc", "target": "me@10.0.11.2"})
+            self.assertIn("isn't connected to wsl", S.connected("herdr", "wsl", "me@10.0.1.12", ""))
+            lists({"name": "box-7", "target": "me@box-7", "state": "offline"}, {"name": "pc", "target": "me@mini"})
+            self.assertEqual(S.connected("herdr", "work", "me@mini", "box-7"), "herdr here lists work as pc, so look for its Sessions there.")
 
 
 class LookTests(unittest.TestCase):

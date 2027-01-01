@@ -1256,6 +1256,11 @@ def begin(loom, api, a) -> None:
         raise api.LoomError(f"{exc}. Nothing has started") from None
     if a.only and a.only not in loom.profiles:
         raise api.LoomError(f"no agent called {a.only}; there are {', '.join(loom.profiles)}")
+    app = shown.started_from(loom.harness) if not a.app else "" if a.app == shown.BACKGROUND else a.app
+    if a.app and app:
+        wrong, todo = shown.unready(app, loom.root)
+        if wrong:
+            raise api.LoomError(f"nothing has started: {wrong}. {todo}, then start again. To work without an app: `--in background`")
     good, why, seen = usable(loom, now, a.spend or 0, a.only)
     if not good:
         raise api.LoomError("no subscription can be used in an autorun:\n  " + "\n  ".join(why))
@@ -1294,8 +1299,11 @@ def begin(loom, api, a) -> None:
         print("It spends no money. Check in each subscription's own settings that paid extra usage is off: loom sees it only once some was bought.")
     print(f"It begins {'now' if a.start == 'now' else 'at the latest useful start of each subscription'} and ends when the Queue is done"
           + (f", or on {AL.clock(until)}" if until else "") + ".")
-    app = shown.started_from(loom.harness)
-    if app:
+    if app and a.app:
+        print(f"You named {shown.TITLES[app]} for its Sessions. If that closes meanwhile, the next ones run in the background: `weave status watch` shows one live.")
+        for n in good:
+            print(f"  {shown.each(app, n, bool(a.spend), loom.root)}")
+    elif app:
         print(f"Its Sessions show in {shown.TITLES[app]}, where you start it, and in the same app ({AL.PLAIN['app']}) on your other computers. Where that can't be, they run in the "
               "background: `weave status watch` shows one live." if app != "claude" else
               "Its Claude Code Sessions show in `claude agents` on this computer. Every other one runs in the background: `weave status watch` shows one live.")
@@ -1322,7 +1330,7 @@ def begin(loom, api, a) -> None:
               + system.join(step_argv(loom)))
     if not a.yes:
         creel.before_a_run(loom, tickets)
-        return print(f"\nNothing has started. On the user's yes: weave autorun {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
+        return print(f"\n{lend.ON_YES} weave autorun {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --in {a.app}" if a.app else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
                      + chosen + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():
         loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}), **({"on": on} if on else {}))
@@ -1344,6 +1352,23 @@ def begin(loom, api, a) -> None:
           + " `weave autorun` shows how it goes, `weave autorun stop` ends it, and /weave-pause holds it.")
 
 
+def where(loom, run: dict) -> list[str]:
+    """Where this run's Sessions show, and why some went to the background: as their own files say it, which git ignores."""
+    if "app" not in run:
+        return []
+    if not run["app"]:
+        return ["Its Sessions run in the background: `weave status watch` shows one live."]
+    away = {}
+    for rec in loom.every_record():
+        for f in (rec.orch / "features").glob("*/sessions/*.json"):
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                s, tid = T.load_json(f), rec.mark(f"{f.parent.parent.name}/{f.name.split('-')[0]}")
+                if s.get("why") and not s.get("show") and tid in run["tickets"] and (s.get("started") or "")[:19] >= run["at"][:19]:
+                    away[s["why"]] = max(away.get(s["why"], ("",)), (s["started"], tid, s.get("role", "")))
+    return [f"Its Sessions show in {shown.TITLES[run['app']]}" + (", but not all of them:" if away else ".")] + \
+        [f"  {tid} ({role}) ran in the background, or still does: {why}" for why, (_, tid, role) in sorted(away.items(), key=lambda x: x[1])]
+
+
 def show(loom, api) -> None:
     run = U.active(loom)
     if not run:
@@ -1362,6 +1387,8 @@ def show(loom, api) -> None:
     if run.get("spend"):
         cost, held, _ = Turn.spent(argparse.Namespace(loom=loom, run=run))
         print(f"paid use: ${cost:.2f} of ${run['spend']:g} spent" + (f", ${held:.2f} held for Sessions at work" if held else ""))
+    for x in where(loom, run):
+        print(loom.clean(x))
     for i in run["tickets"]:
         print(f"  {i}: {rows.get(i, 'its file is gone')}")
     c = claimed()
@@ -1446,6 +1473,8 @@ def run_command(loom, a, api) -> None:
     loom = loom.top
     if (a.stop or a.yes and (a.start or a.rule or a.add)) and (why := G.refuse_here()):
         raise api.LoomError(why)
+    if (a.on or a.app or a.copy) and not a.start:           # before all else: `stop --copy` would end the run here
+        raise api.LoomError("`--on`, `--in` and `--copy`: these go with `weave autorun now` or `weave autorun week`")
     if a.step:
         try:
             step(loom, api)
@@ -1470,9 +1499,9 @@ def run_command(loom, a, api) -> None:
         raise api.LoomError("`--next` goes with `weave autorun add`")
     if a.attack:
         return B.attack(loom, api, a.features)
-    if a.on and not a.start:
-        raise api.LoomError("these go with `weave autorun now` or `weave autorun week`")
     if a.start:
+        if a.copy:
+            return lend.start_there(loom, a, api.LOOM_VERSION)
         try:
             return begin(loom, api, a)
         except ValueError as exc:

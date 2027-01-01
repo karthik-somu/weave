@@ -6,7 +6,7 @@ import re
 import sys
 import unittest
 
-from quick import git_ssh, home, link, slash, told_by_sh
+from quick import git_ssh, home, in_sh, link, slash
 from test_loom import LoomTestCase, sh
 from test_harness import fake_bin, wait_for
 from test_workspace import WorkspaceCase
@@ -157,11 +157,11 @@ class RemoteTests(WorkspaceCase):
         (self.infra / "SPECIALTY.md").write_text("infra\n")
         brief, there = self.sent()
         hub = there / ".weave/brief/hub"
-        self.assertIn(f"{told_by_sh(hub)}/SHARED.md", brief)
-        self.assertIn(f"{told_by_sh(hub)}/northwind-infra/SPECIALTY.md", brief)
+        self.assertRegex(brief, rf"{in_sh(hub)}/SHARED\.md")
+        self.assertRegex(brief, rf"{in_sh(hub)}/northwind-infra/SPECIALTY\.md")
         self.assertNotIn(f"{slash(self.hub)}/SHARED.md", brief)
         self.assertNotIn(f"{slash(self.infra)}/SPECIALTY.md", brief)
-        self.assertIn(f"`brand/voice.md` at {told_by_sh(hub)}/brand/voice.md", brief)
+        self.assertRegex(brief, rf"`brand/voice\.md` at {in_sh(hub)}/brand/voice\.md")
         self.assertEqual((hub / "SHARED.md").read_text(), USER)
         self.assertEqual((hub / "brand/logo.png").read_bytes(), b"\x89PNG\x00\xff")
         self.assertEqual(sorted(x.name for x in (hub / "brand").iterdir()), ["logo.png", "voice.md"])
@@ -170,7 +170,7 @@ class RemoteTests(WorkspaceCase):
     def test_with_only_a_specialty_the_brief_says_where_hub_files_are(self):
         (self.infra / "SPECIALTY.md").write_text("infra\n")
         brief, there = self.sent()
-        self.assertIn(f"- Hub files your Ticket names: `brand/logo.png` at {told_by_sh(there)}/.weave/brief/hub/brand/logo.png, `brand/voice.md`", brief)
+        self.assertRegex(brief, rf"- Hub files your Ticket names: `brand/logo\.png` at {in_sh(there)}/\.weave/brief/hub/brand/logo\.png, `brand/voice\.md`")
 
     def test_a_linked_file_never_leaves_this_computer(self):
         (self.base / "secret.md").write_text("not for others\n")
