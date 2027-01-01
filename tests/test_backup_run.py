@@ -76,8 +76,12 @@ class BackupRunTests(LoomTestCase):
         (self.repo / ".git" / "info" / "exclude").write_text(".env\n", encoding="utf-8")
         (self.repo / ".env").write_text(f"API_TOKEN={VALUE}\n", encoding="utf-8")
         (self.repo / "work.txt").write_text("under way\n", encoding="utf-8")
-        self.addCleanup(os.chdir, os.getcwd())
+        self.was = os.getcwd()
         os.chdir(self.repo)
+
+    def tearDown(self):
+        os.chdir(self.was)          # before the folders go: Windows removes none that a program is in
+        super().tearDown()
 
     def lm(self):
         return L.Loom(root=self.repo)
