@@ -172,6 +172,7 @@ _ROWS = [
     ("--until", "TIME", "when it ends at the latest"),
     ("--only", "AGENT", "use this agent alone"),
     ("--spend", "USD", "what it may cost at most, once the plan limits are used up"),
+    ("--on", "WHAT=COMPUTER", "another computer for one kind of work or Change"),
     ("--yes", "", "do it"),
     ("autorun week", "treadle --start week", "[FEATURE...]", "the same, late enough to leave you room before the plan limit resets"),
     ("autorun add", "treadle --add", "FEATURE|ID...", "approved Tickets join the run that goes on; with --yes"),

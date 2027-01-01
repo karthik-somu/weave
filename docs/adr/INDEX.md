@@ -95,6 +95,7 @@ generated: weave
 | 0086-a-pull-request-names-the-system-that-the-full-tests.md | A pull request names the system that the full tests ran on, never the computer | human | proposed |
 | 0087-the-end-of-a-build-clears-only-what-was-noted.md | The end of a build clears only what was noted from its own finished worktrees | human | proposed |
 | 0088-a-folder-made-for-weave-s-own-trial-goes-with.md | A folder made for weave's own trial goes with the uncommitted work in it | human | proposed |
+| 0089-what-the-user-changes-with-on-is-kept-with-the.md | What the user changes with --on is kept with the run and followed by it alone | human | proposed |
 | 0090-a-trial-with-a-real-agent-is-refused-when-it.md | A trial with a real agent is refused when it might cost money, also where paid use is allowed | human | proposed |
 
 ## Current decisions
@@ -186,4 +187,5 @@ generated: weave
 - ADR-0086 A pull request names the system that the full tests ran on, never the computer (proposed)
 - ADR-0087 The end of a build clears only what was noted from its own finished worktrees (proposed)
 - ADR-0088 A folder made for weave's own trial goes with the uncommitted work in it (proposed)
+- ADR-0089 What the user changes with --on is kept with the run and followed by it alone (proposed)
 - ADR-0090 A trial with a real agent is refused when it might cost money, also where paid use is allowed (proposed)
