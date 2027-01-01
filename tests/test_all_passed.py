@@ -535,6 +535,45 @@ class AllPassedTests(unittest.TestCase):
         self.assertTrue(ok, message)
         self.assertEqual(message, "passed: docs.yml, tests.yml")
 
+    def test_mac_and_windows_are_waited_for(self):
+        def check(jobs, created="2026-12-31T16:50:02Z", **kw):
+            clock = {"t": 0.0}
+            def routes(url):
+                if "/pulls/18/files" in url:
+                    return [{"filename": "loom.py"}]
+                if "/actions/workflows/tests.yml/runs" in url:
+                    return {"workflow_runs": [{"id": 95, "run_number": 1, "run_attempt": 1, "head_sha": "sha", "event": "pull_request",
+                                               "created_at": created, "status": "completed", "conclusion": "success"}]}
+                if "/actions/runs/95/jobs" in url:
+                    return {"jobs": [{"name": n, "status": "completed", "conclusion": c} for n, c in jobs]}
+                raise AssertionError(f"unexpected request: {url}")
+            def sleep(s):
+                clock["t"] += s
+            with mock.patch("urllib.request.urlopen", _fake_urlopen(routes)):
+                return all_passed.check_pr("owner/repo", 18, "sha", sleep=sleep, now=lambda: clock["t"], poll_interval=60.0, **kw)
+
+        linux = ("Python 3.11, part 1/3", "success")
+        for name in ("Windows, Python 3.11, part 5/5", "Mac, Python 3.11, part 4/4"):
+            for conclusion in ("failure", "cancelled", "timed_out"):
+                with self.subTest(job=name, conclusion=conclusion):
+                    ok, message = check([linux, (name, conclusion)])
+                    self.assertFalse(ok)
+                    self.assertIn(name, message)
+        # Missing: the run from the draft had neither, so once ready it doesn't count, and no newer one starts
+        with self.subTest("missing"):
+            ok, message = check([linux], created="2026-12-31T16:40:00Z", tests_after="2026-12-31T16:50:00Z")
+            self.assertFalse(ok)
+            self.assertIn("never started", message)
+
+    def test_it_waits_longer_than_any_job_may_take(self):
+        """The limit of All checks: past what has to run first and then the slowest part, with time left for a queue."""
+        def limits(name):
+            text = (WORKFLOW.parent / name).read_text(encoding="utf-8")
+            return [[int(n) for n in re.findall(r"\b\d+\b", line)] for line in re.findall(r"(?m)^    timeout-minutes: ([^#\n]*)", text)]
+        [[waits]] = limits("all-checks.yml")
+        look, test = limits("tests.yml")
+        self.assertGreaterEqual(waits - max(look) - max(test), 60)
+
     def test_rights(self):
         self.assertTrue(WORKFLOW.is_file(), f"missing workflow file: {WORKFLOW}")
         text = WORKFLOW.read_text(encoding="utf-8")
