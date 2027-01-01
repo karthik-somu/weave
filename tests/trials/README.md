@@ -44,7 +44,7 @@ A computer needs Python 3.11 or later and Git. ssh runs with `BatchMode=yes`, so
 ## For a new script
 
 - Make everything inside `common.workspace()`. It is noted with `leftovers.py` and cleared at the end, also after a failure or Ctrl+C. Start programs with `common.running()`, so that they end too.
-- Give what you start `common.throwaway_env(home)`. Never read or change the installed weave, the real home's settings or another project.
+- Give what you start `common.throwaway_env(home)`. Never read or change the installed weave, the real home's settings or another project. Exception: when a script runs a real agent with `--real` that needs the user's sign-in (`autorun.py`, `secrets_trial.py`, `limit.py`), give the agent process `allowance.clean_env()` (stripping paid keys and outer session variables) while keeping weave's own state, settings and timers in the throwaway home, and note any Session record it leaves for clearing.
 - No real name, address or folder in a file here.
 - A script that answers questions in a terminal of its own uses `pty`.
 - Name it in the table above.
