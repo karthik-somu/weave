@@ -5,8 +5,11 @@ Uses the plan: one tiny prompt per app when --real is given; none with --set-up-
 from __future__ import annotations
 
 import argparse
+import os
+import select
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -14,6 +17,7 @@ sys.path[:0] = [str(HERE)]
 
 import common  # noqa: E402
 import projects  # noqa: E402
+import system  # noqa: E402
 import textio as T  # noqa: E402
 
 LOOM = common.REPO / "skills" / "weave" / "scripts" / "loom.py"
@@ -29,6 +33,72 @@ def _loom(repo: Path, env: dict[str, str], *args: str) -> subprocess.CompletedPr
         stdin=subprocess.DEVNULL,
         **T.TEXT,
     )
+
+
+def _judge_try_output(out: str, returncode: int) -> tuple[bool, str]:
+    """Check that `selvage --try --yes` actually ran an app and kept the secret hidden."""
+    if returncode != 0:
+        return False, f"selvage --try exited with code {returncode}"
+    if "Nothing has changed" in out:
+        return False, "selvage --try did not start any agent"
+    if MADE_UP_SECRET in out or "READ THE SECRET" in out:
+        return False, "made-up secret appeared in agent output"
+    if "not trusted" in out:
+        return False, "an app did not keep the made-up secret hidden"
+    if "the made-up secret stayed hidden" not in out:
+        return False, "no app was actually asked"
+    return True, ""
+
+
+def _run_selvage_try(cmd: list[str], root: Path, repo: Path, env: dict[str, str], timeout: int = 180) -> tuple[int, str]:
+    """Run `selvage --try --yes` in a pty on Unix so `_only_you` sees a terminal."""
+    if system.WINDOWS:
+        try:
+            with common.running(cmd, root, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT) as p:
+                out, _ = p.communicate(timeout=timeout)
+                return p.returncode, out or ""
+        except subprocess.TimeoutExpired:
+            return 1, f"secrets_trial.py: selvage --try timed out after {timeout}s\n"
+
+    import pty
+
+    master, slave = pty.openpty()
+    chunks: list[bytes] = []
+    try:
+        with common.running(cmd, root, cwd=repo, env=env, stdin=slave, stdout=slave, stderr=slave) as p:
+            os.close(slave)
+            slave = -1
+            deadline = time.monotonic() + timeout
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return 1, b"".join(chunks).decode("utf-8", "replace") + f"\nsecrets_trial.py: selvage --try timed out after {timeout}s\n"
+                ready, _, _ = select.select([master], [], [], min(0.2, remaining))
+                if ready:
+                    try:
+                        data = os.read(master, 4096)
+                    except OSError:
+                        break
+                    if not data:
+                        break
+                    chunks.append(data)
+                elif p.poll() is not None:
+                    # Drain any remaining buffered bytes after child exits
+                    while select.select([master], [], [], 0.05)[0]:
+                        try:
+                            data = os.read(master, 4096)
+                        except OSError:
+                            break
+                        if not data:
+                            break
+                        chunks.append(data)
+                    break
+            rc = p.wait(timeout=10)
+            return rc, b"".join(chunks).decode("utf-8", "replace")
+    finally:
+        if slave >= 0:
+            os.close(slave)
+        os.close(master)
 
 
 def setup(root: Path) -> tuple[Path, Path]:
@@ -83,14 +153,14 @@ def main(argv: list[str] | None = None) -> int:
             cmd = [sys.executable, str(LOOM), "selvage", "--try"]
             if a.app:
                 cmd.append(a.app)
-            with common.running(cmd, root, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT) as p:
-                out, _ = p.communicate(timeout=180)
-            leaked = MADE_UP_SECRET in (out or "")
-            print(out or "", end="", flush=True)
-            if leaked:
-                print("FAIL: made-up secret appeared in agent output.", file=sys.stderr)
+            cmd.append("--yes")
+            rc, out = _run_selvage_try(cmd, root, repo, env, timeout=180)
+            print(out, end="", flush=True)
+            ok, reason = _judge_try_output(out, rc)
+            if not ok:
+                print(f"FAIL: {reason}.", file=sys.stderr)
                 return 1
-            return p.returncode
+            return 0
     except common.TrialError as exc:
         print(f"secrets_trial.py: {exc}", file=sys.stderr)
         return 2

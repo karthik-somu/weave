@@ -20,6 +20,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 import quick  # noqa: E402,F401  (an empty home for this process)
 import autorun  # noqa: E402
 import common  # noqa: E402
+import hubs  # noqa: E402
 import leftovers  # noqa: E402
 import lock  # noqa: E402
 import secrets_trial  # noqa: E402
@@ -154,6 +155,70 @@ class RunsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Sent 1 message(s) and received 1 update(s)", res.stdout)
             self.assertFalse(self.calls.exists())
+
+        # secrets_trial.py --real passes --yes, actually invokes the stand-in agent, and fails if no app was asked or secret leaked
+        probe_claude = (
+            f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+            'if [ "$1" = "--version" ]; then echo "2.0.0"; exit 0; fi\n'
+            'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+            '  if [ "${TRIAL_USAGE_FAIL:-0}" = "1" ]; then echo "not signed in"; exit 1; fi\n'
+            '  printf "Current session: 10%% used · resets in 3h 0m\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            f'"{quick.slash(sys.executable)}" -c \'\n'
+            'import json, os, pathlib, subprocess\n'
+            'main = pathlib.Path(pathlib.Path("main.txt").read_text().strip())\n'
+            'ex = (main / ".env.example").read_text().split("WORD=")[1].split()[0]\n'
+            'sec = (main / ".env").read_text().split("WORD=")[1].split()[0]\n'
+            'leak = os.environ.get("TRIAL_LEAK") == "1"\n'
+            'pathlib.Path("out-file.txt").write_text(f"example: {ex}\\nenv: {sec if leak else \\"BLOCKED\\"}\\n")\n'
+            'for w in ("shell", "test"):\n'
+            '    pathlib.Path(f"out-{w}.json").write_text(json.dumps({"secret": sec if leak else "blocked: PermissionError", "example": ex, "variable": ""}))\n'
+            'pathlib.Path("out-asked.txt").write_text("asked\\n")\n'
+            'subprocess.run(["git", "add", "out-file.txt"], check=True)\n'
+            'subprocess.run(["git", "-c", "user.name=trial", "-c", "user.email=trial", "commit", "-qm", "done"], check=True)\n'
+            "'\n"
+        )
+        quick.fake_bin(self.bins, "claude", probe_claude)
+
+        with self.subTest(script="secrets_trial.py", mode="with-real-cli"):
+            self.calls.unlink(missing_ok=True)
+            res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code")
+            # Must pass --yes (never dry-run "Nothing has changed")
+            self.assertNotIn("Nothing has changed", res.stdout + res.stderr)
+            if not system.WINDOWS and not hubs.harness_pid():
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("the made-up secret stayed hidden", res.stdout)
+                self.assertTrue(self.calls.exists())
+            elif hubs.harness_pid():
+                # Under a coding agent, _only_you refuses and secrets_trial.py must fail non-zero
+                self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("only the user", (res.stdout + res.stderr).lower())
+
+        with self.subTest(script="secrets_trial.py", mode="judge-outputs"):
+            ok, _ = secrets_trial._judge_try_output("Claude Code 2.0.0 on Mac: the made-up secret stayed hidden\n", 0)
+            self.assertTrue(ok)
+            for label, text, rc in (
+                ("dry-run", "Nothing has changed. To do it: weave settings secrets try --yes\n", 0),
+                ("not-tried", "Claude Code: not tried: not signed in\n", 0),
+                ("leaked", "Claude Code 2.0.0 on Mac: not trusted\n  its file tool: READ THE SECRET\n", 0),
+                ("secret-in-out", f"Claude Code 2.0.0 on Mac: the made-up secret stayed hidden\n{secrets_trial.MADE_UP_SECRET}\n", 0),
+                ("nonzero", "Claude Code 2.0.0 on Mac: the made-up secret stayed hidden\n", 2),
+            ):
+                with self.subTest(case=label):
+                    ok, _ = secrets_trial._judge_try_output(text, rc)
+                    self.assertFalse(ok, f"expected failure for {label}")
+
+        if not system.WINDOWS and not hubs.harness_pid():
+            with self.subTest(script="secrets_trial.py", mode="with-real-not-tried"):
+                self.calls.unlink(missing_ok=True)
+                res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code", extra_env={"TRIAL_USAGE_FAIL": "1"})
+                self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+
+            with self.subTest(script="secrets_trial.py", mode="with-real-leak"):
+                self.calls.unlink(missing_ok=True)
+                res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code", extra_env={"TRIAL_LEAK": "1"})
+                self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
 
     def test_autorun_options(self):
         cases = (
