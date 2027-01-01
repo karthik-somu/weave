@@ -423,6 +423,22 @@ class CopyTests(test_copies.TestCopyCase):
         self.assertEqual(sh("git status --porcelain && git for-each-ref && git worktree list", self.test), before)
         self.assertEqual([p.name for p in self.test.parent.iterdir() if ".tests-" in p.name], [])
 
+    def test_what_the_user_makes_in_the_copy_meanwhile_stays_theirs(self):
+        """The run has a worktree of its own, so nothing that appears in the Test copy is noted as left by weave's tests (v0-34/17)."""
+        theirs, moves = self.test / "theirs.txt", self.test / ".orchestrator/moves"
+        (self.repo / "suite.py").write_text(f"import pathlib\npathlib.Path({str(theirs)!r}).write_text('mine')\n")
+        sh("git add -A && git commit -qm theirs", self.repo)
+        before = {p.name: p.read_bytes() for p in moves.iterdir()}
+        self.assertTrue(before)
+        with mock.patch.dict(os.environ, {**self.env, "WEAVE_ROLE": "orchestrator"}, clear=True):
+            lm = self.lm()
+            wt = self.base / "clean"
+            sh(f"git worktree add -q --detach '{quick.slash(wt)}' main", self.repo)
+            run, why = FT.run_on(lm, lm.repos()[0], wt, ["python3 suite.py"], "mini", sh("git rev-parse main", self.repo).strip(), FT._state(wt))
+        self.assertEqual((run.ok, why), (True, ""))
+        self.assertEqual(theirs.read_text(), "mine")
+        self.assertEqual({p.name: p.read_bytes() for p in moves.iterdir()}, before)
+
 
 if __name__ == "__main__":
     unittest.main()
