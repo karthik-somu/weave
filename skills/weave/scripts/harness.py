@@ -524,19 +524,33 @@ def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None,
     return proc.pid
 
 
+# how each app lists the other computers it knows, and where in the answer they are. Only asked: adding one is the user's.
+# For T3 Code these are its links, with which agents here work elsewhere; no command of it lists the environments the user sees
+LINKED = {"t3": (["environment", "list", "--json"], lambda d: d), "orca": (["host", "list", "--json"], lambda d: [x for x in d["result"]["hosts"] if x["kind"] != "local"]),
+          "herdr": (["machine", "ls", "--json"], lambda d: d["machines"])}
+
+
+def linked(app: str) -> list[dict] | None:
+    """The computers in this app's list, in its own words, or None when it doesn't say."""
+    args, rows = LINKED[app]
+    if not (exe := host_bin(app)):
+        return None
+    try:
+        r = subprocess.run([exe, *args], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
+        got = rows(json.loads(r.stdout)) if r.returncode == 0 else None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        return None
+    return [x for x in got if isinstance(x, dict)] if isinstance(got, list) else None
+
+
+def linked_name(x: dict) -> str:
+    return str(next((x[k] for k in ("name", "label", "title", "id") if x.get(k)), "one without a name"))
+
+
 def t3_environments() -> list[str]:
     """Computers linked in T3 Code, by name. Only listed: `t3 thread start` has no option that picks one (v0.1.15), so weave has
-    no way to give one work. Tried only with none linked, so the names of the fields are a guess."""
-    exe = host_bin("t3")
-    if not exe:
-        return []
-    try:
-        r = subprocess.run([exe, "environment", "list", "--json"], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
-        rows = json.loads(r.stdout) if r.returncode == 0 else []
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return []
-    rows = rows if isinstance(rows, list) else []
-    return [str(next((x[k] for k in ("name", "label", "title", "id") if x.get(k)), "one without a name")) for x in rows if isinstance(x, dict)]
+    no way to give one work. Each has a `label`, and a `status` that is `reachable` when it answers (read from a real list, 2027-01-01)."""
+    return [linked_name(x) for x in linked("t3") or []]
 
 
 def launch_t3(p: Profile, model: str, wt: Path, brief: str, title: str = "") -> dict:
@@ -609,6 +623,15 @@ def orca_sees(exe: str, wt: Path, wait: float = ORCA_SEE_WORKTREE) -> bool:
         if time.time() >= end:
             return False
         time.sleep(0.5)
+
+
+def orca_has(root: Path) -> bool | None:
+    """Is this project one of Orca's repos? None when it doesn't say."""
+    try:
+        r = _run([host_bin("orca") or "orca", "repo", "list", "--json"], timeout=PROBE_TIMEOUT)
+        return os.path.realpath(root) in [os.path.realpath(x["path"]) for x in json.loads(r.stdout)["result"]["repos"]]
+    except (HarnessError, ValueError, KeyError, TypeError):
+        return None
 
 
 def launch_orca(p: Profile, model: str, wt: Path, brief: str, cfg: dict, brief_file: Path | None = None,

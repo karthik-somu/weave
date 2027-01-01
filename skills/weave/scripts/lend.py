@@ -24,6 +24,7 @@ from pathlib import Path
 import changes as CH
 import copies as C
 import draft
+import shown
 import spool as S
 import spool_far as F
 import switch as W
@@ -33,12 +34,13 @@ import unattended as U
 from spool import SpoolError, names, say
 
 REFS = "refs/weave/lent/"
+ON_YES = "Nothing has started. On the user's yes:"          # before the second run that a start names
 LOOK = 600                      # seconds between two looks that nobody asked for
 NOT_BEGUN = ("", "PLANNED", "READY", "INTEGRATED", "CANCELLED")
 # what a Test copy may run for the Change it was lent
 WORK = {"lend", "thread", "motif", "shuttle", "collect", "pick", "knot", "splice", "inspect", "darn", "bind", "snag", "cut", "ply", "creel", "weft", "rethread",
         "tie", "skein", "watch", "treadle", "host", "wait", "checklist", "draft", "unravel", "limits"}
-WORDS = {"cmd", "reason", "note", "title", "root", "to", "areas", "take", "back", "widen", "answer"}          # arguments that name no Change
+WORDS = {"cmd", "reason", "note", "title", "root", "to", "areas", "take", "back", "widen", "answer", "app", "copy"}          # arguments that name no Change
 
 
 # ---------------------------------------------------------------- who has what
@@ -99,6 +101,8 @@ def refuse(loom, a) -> None:
     """Before a command that works on a Change: is it this copy's?"""
     n, lent = held(loom), away(loom)
     if not n and not lent or a.cmd in ("lend", "spool") or C.only_shows(a):
+        return
+    if a.cmd == "treadle" and a.start and a.copy:               # the run is another copy's, and weave there checks the names
         return
     if n and a.cmd == "creel":
         raise SpoolError("the Task list is changed in the Live copy only, or the two would drift apart")
@@ -211,6 +215,44 @@ def give(rec, a, api) -> None:
         rec.rebuild(promote=False)
     say(f"done: '{loan['mark']}' is lent to {e['name']}. In {e['folder']} there, open a Session and type "
         + (f"/weave to plan {a.idea}" if a.idea else "/weave-run") + ". This copy leaves it alone, and keeps these files free: " + names(areas, 12))
+
+
+# ---------------------------------------------------------------- starting its run from here (v0.34)
+
+def start_there(loom, a, version: str) -> None:
+    """`weave autorun now --copy COPY`: weave there says what a run of the lent Change would do, and starts it with `--yes`. Its
+    Sessions show in the app the user works in here, which is theirs to connect."""
+    top = loom.top
+    if C.test_copy(top):
+        raise SpoolError("this is a Test copy, and only the Live copy starts a run in another one. For a run here, leave `--copy` out")
+    e = W.entry(top, a.copy)
+    if not (loan := e.get("loan")):
+        raise SpoolError(f"nothing is lent to {e['name']}, so no run can start there. First: weave copies lend CHANGE --to {e['name']}")
+    if bad := next((x for x in a.features if x.startswith("-")), ""):           # what follows `--`; there it could pass for the user's yes
+        raise SpoolError(f"'{bad}' is no Feature or Change. An option goes before the names, without `--` in front")
+    app = a.app or shown.started_from(loom.harness)
+    if app not in (*shown.APPS, shown.BACKGROUND):
+        raise SpoolError(f"weave doesn't know in which app you want to see the Sessions of {e['name']}. Name it: --in {', '.join(shown.APPS)}. "
+                         f"Or, to see them in none: --in {shown.BACKGROUND}")
+    # `=` keeps a value a value, whatever it starts with
+    options = ["--in", app, *([f"--until={a.until}"] if a.until else []), *([f"--only={a.only}"] if a.only else []),
+               *([f"--spend={a.spend:g}"] if a.spend is not None else []), *(f"--on={w}" for w in a.on)]
+    with S.only_one(top), contextlib.closing(W.reach(e)) as ssh:
+        ssh.find()
+        got = ssh.call("autorun", folder=e["folder"], wts=e["wts"], copy=e["id"], loan=loan["id"], version=version, weave=W.same_weave(ssh, e, version, "loom.py"),
+                       options=["--start", a.start, *options], features=a.features, yes=a.yes)
+        if got["code"]:
+            raise SpoolError(f"no run has started in {e['name']}. weave there says: {got['err'].strip().removeprefix('loom: ') or 'nothing'}")
+        if a.yes:
+            W.keep(top, {**e, "loan": {**loan, "app": app}})
+    told, offered, _ = got["out"].partition(ON_YES)
+    say(f"In {e['name']}, which builds '{loan['mark']}':\n" + "\n".join(f"  {x}" if x else "" for x in told.rstrip().splitlines()))
+    if app != shown.BACKGROUND:
+        say("\n" + ("That copy is on this computer, so the app here shows its Sessions." if e["to"] == S.HERE else
+                    shown.connected(app, e["name"], e["to"], got["name"])))
+    if not a.yes:
+        say(f"\n{ON_YES} weave autorun {a.start} --copy {e['name']} {' '.join(map(system.quote, [*options, *a.features]))} --yes" if offered else
+            f"\nNothing has started. What is named above is done in that copy first, in {e['folder']} on {W.place(e)}")
 
 
 # ---------------------------------------------------------------- looking how far it is

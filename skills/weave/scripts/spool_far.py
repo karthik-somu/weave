@@ -3,8 +3,8 @@
 spool.py sends this file over SSH and runs it there, one operation per connection: nothing is installed. spool.py
 also imports it, so both ends list files, read git and decide what is rebuildable with the same code.
 
-Everything it answers is a file name, a count, a size, a hash or a fixed word. Text from git or docker, which can
-quote a remote's address or a file's content, never leaves this file.
+Everything it answers is a file name, a count, a size, a hash or a fixed word, or what weave itself prints there. Text from git or
+docker, which can quote a remote's address or a file's content, never leaves this file.
 """
 import contextlib
 import fnmatch
@@ -1251,6 +1251,23 @@ def op_run(q, _):
     if r.returncode:
         raise Far("weave there couldn't run the tests")
     return {"results": json.loads(decode(r.stdout).splitlines()[-1])}
+
+
+def op_autorun(q, _):
+    """weave here says what a run of the Change that was lent to this copy would do, or starts it, as if that were typed here: each
+    check and refusal is its own, and what it prints holds no secret of the project. Only `yes` starts it: the names stand behind
+    `--`, where none of them can pass for an option."""
+    folder = the_folder(q["folder"])
+    c = load(copy_file(folder))
+    if c.get("id") != q["copy"] or c.get("kind") != "test":
+        raise Far("the folder there isn't that Test copy any more")
+    if (c.get("loan") or {}).get("id") != q["loan"]:
+        raise Far("that copy doesn't hold the Change that the Live copy lent to it")
+    r = subprocess.run([sys.executable, q["weave"] or weave_versions()[q["version"]], "treadle", *q["options"],
+                        *(["--yes"] if q["yes"] else []), "--", *q["features"]], cwd=folder, env=login_env(),
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return {"code": r.returncode, "out": decode(r.stdout), "err": decode(r.stderr),
+            "name": "" if "microsoft" in platform.release().lower() else platform.node()}         # WSL answers with the name of its Windows, another computer
 
 
 def op_setup(q, _):

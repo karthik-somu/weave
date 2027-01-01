@@ -98,6 +98,9 @@ generated: weave
 | 0088-a-folder-made-for-weave-s-own-trial-goes-with.md | A folder made for weave's own trial goes with the uncommitted work in it | human | proposed |
 | 0089-what-the-user-changes-with-on-is-kept-with-the.md | What the user changes with --on is kept with the run and followed by it alone | human | proposed |
 | 0090-a-trial-with-a-real-agent-is-refused-when-it.md | A trial with a real agent is refused when it might cost money, also where paid use is allowed | human | proposed |
+| 0091-a-run-on-a-test-copy-is-started-from-the.md | A run on a Test copy is started from the Live copy, and shows in the app the user works in | human | proposed |
+| 0092-an-app-that-the-user-names-for-a-run-is.md | An app that the user names for a run is strict at the start and lenient during the run | human | proposed |
+| 0093-weave-doesn-t-say-whether-t3-code-is-connected-to.md | weave doesn't say whether T3 Code is connected to another computer | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -191,3 +194,6 @@ generated: weave
 - ADR-0088 A folder made for weave's own trial goes with the uncommitted work in it (proposed)
 - ADR-0089 What the user changes with --on is kept with the run and followed by it alone (proposed)
 - ADR-0090 A trial with a real agent is refused when it might cost money, also where paid use is allowed (proposed)
+- ADR-0091 A run on a Test copy is started from the Live copy, and shows in the app the user works in (proposed)
+- ADR-0092 An app that the user names for a run is strict at the start and lenient during the run (proposed)
+- ADR-0093 weave doesn't say whether T3 Code is connected to another computer (proposed)
