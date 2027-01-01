@@ -9,7 +9,12 @@ the run's folder, so what is still there at the end is what that run made and di
 a Python process of the run makes elsewhere is written down as it is made. The same goes for processes,
 which carry the run's name, and for the records Claude Code keeps of a folder. What a failed test made is copied to
 `weave-failed-tests` in the folder for temporary files, and goes once that test passes. A run that is stopped ends all
-it started, also one that is killed: each worker then does that itself."""
+it started and removes its folder, also one that is killed: each worker then does that itself (on Windows the workers end
+with the runner, so the folder of a killed run stays).
+
+A process is the run's by its environment, its group or its parents, never by its folder or its command alone: someone
+else may have gone there to look. So on a Mac, which hides the environment of the system's own programs, one of those
+that left its group and its parents behind isn't found."""
 from __future__ import annotations
 
 import argparse
@@ -142,27 +147,30 @@ def _unix_table() -> dict[int, tuple[int, int, str]]:
 
 def _unix_processes(run: str, workers: set[int]) -> dict[int, tuple[str, str]]:
     """pid → (its command, the number of the test's folder or "") of each process that the run `run` started: one in a worker's
-    group, one that has the run's name in its environment, its command or its folder, and all that these started."""
+    group, one that has the run's name in its environment, and all that these started."""
     rows = _unix_table()
-    where: dict[int, str] = {}              # what else tells of the run: the environment and the current folder
+    env: dict[int, str] = {}
+    cwd: dict[int, str] = {}                # only tells which test started a process
     if os.path.isdir("/proc/self"):
         for pid in rows:
-            for read in (lambda: Path(f"/proc/{pid}/environ").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace"),
-                         lambda: os.readlink(f"/proc/{pid}/cwd")):
-                with contextlib.suppress(OSError):
-                    where[pid] = f"{where.get(pid, '')} {read()}"
+            with contextlib.suppress(OSError):
+                env[pid] = Path(f"/proc/{pid}/environ").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+            with contextlib.suppress(OSError):
+                cwd[pid] = os.readlink(f"/proc/{pid}/cwd")
     else:                                   # a Mac: `-E` adds the environment, except for the system's own programs
         for line in _read_of(["ps", "-axEww", "-o", "pid=,command="]).splitlines():
             pid, _, rest = line.strip().partition(" ")
-            if pid.isdigit():
-                where[int(pid)] = rest
+            if pid.isdigit() and int(pid) in rows and rest.startswith(command := rows[int(pid)][2]):
+                env[int(pid)] = rest[len(command):]
         pid = 0
         for line in _read_of(["lsof", "-a", "-d", "cwd", "-u", str(os.getuid()), "-Fpn"]).splitlines():
             if line[:1] == "p":
                 pid = int(line[1:])
             elif line[:1] == "n":
-                where[pid] = f"{where.get(pid, '')} {line[1:]}"
-    mine = {p for p, (parent, group, command) in rows.items() if group in workers or parent in workers or run in command or run in where.get(p, "")}
+                cwd[pid] = line[1:]
+    # not PWD: a shell that only went into the run's folder has that
+    marked = re.compile(rf"(?<!\S)(?:PARALLEL_RUN={run}(?!\S)|(?:HOME|TMPDIR|PYTHONPYCACHEPREFIX)=\S*{run}(?!\w))")
+    mine = {p for p, (parent, group, _) in rows.items() if group in workers or parent in workers or marked.search(env.get(p, ""))}
     while more := {p for p, (parent, _, _) in rows.items() if parent in mine and p not in mine}:
         mine |= more
     out = {}
@@ -170,7 +178,7 @@ def _unix_processes(run: str, workers: set[int]) -> dict[int, tuple[str, str]]:
         command = rows[p][2]
         if f"--worker {run}" in command:        # another worker of this run
             continue
-        slot = re.search(rf"PARALLEL_SLOT=(\d+)|{re.escape(run)}/(\d+)\b", f"{command} {where.get(p, '')}")
+        slot = re.search(rf"PARALLEL_SLOT=(\d+)|{re.escape(run)}/(\d+)\b", f"{command} {env.get(p, '')} {cwd.get(p, '')}")
         out[p] = (command, (slot[1] or slot[2]) if slot else "")
     return out
 
@@ -218,6 +226,9 @@ def _link(p: str) -> bool:
     return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) == 0xA0000003
 
 
+runner_gone = threading.Event()     # in a worker: the run was killed, so what fails now fails for that reason
+
+
 def kept_of(tests: Path, test_id: str) -> Path:
     """Where the files of this test go when it fails. Short, since Windows limits how long a path may be."""
     key = hashlib.sha256(f"{tests}\n{test_id}".encode()).hexdigest()[:8]
@@ -238,7 +249,7 @@ class Keeper:
 
     def save(self) -> str:
         """Where the copy is, or "" when the test made nothing."""
-        if not os.path.isdir(self.slot) or not os.listdir(self.slot):
+        if runner_gone.is_set() or not os.path.isdir(self.slot) or not os.listdir(self.slot):
             return self.at
         if not self.at:
             drop(self.kept)                                 # of an earlier run
@@ -335,6 +346,8 @@ def worker(folder: str, tests: Path) -> int:
             asked.put(json.loads(line))
             if "bye" in line:
                 return
+        runner_gone.set()                                    # before anything that a test waits for is ended
+        sys.dont_write_bytecode = True
         with contextlib.suppress(BaseException):
             if os.name != "nt":                              # on Windows the job ends with the runner, and all in it
                 end_all(run, {os.getpid()})
@@ -357,7 +370,8 @@ def worker(folder: str, tests: Path) -> int:
         except Exception:
             r = {"id": order["id"], "ran": 0, "bad": [("ERROR", order["id"], traceback.format_exc())], "skipped": [], "seconds": 0.0, "kept": ""}
         use_tmp(base)
-        print(json.dumps(r), file=answers, flush=True)
+        with contextlib.suppress(OSError):               # no runner: stay until `listen` has removed the folder
+            print(json.dumps(r), file=answers, flush=True)
     return 0
 
 
@@ -505,7 +519,7 @@ class Run:
         with contextlib.suppress(OSError):
             for d in sorted(projects.iterdir()):
                 if mark in d.name:
-                    slot = re.match(r"-(\d+)-", d.name.split(mark, 1)[1])
+                    slot = re.match(r"-(\d+)(?:-|$)", d.name.split(mark, 1)[1])
                     out.append((self.slots.get(slot[1], "") if slot else "", f"app record {d}"))
         return out
 
@@ -513,10 +527,12 @@ class Run:
         """End every worker and all it started, when the run didn't get to the end."""
         if self.ended:
             return
-        if os.name != "nt":
-            end_all(self.name, set().union(*(w.pids for w in self.workers)))
-        for w in self.workers:
+        found = self.processes() if os.name != "nt" else {}     # while the workers live: a parent tells of its child
+        for w in self.workers:      # first: a test that lives on sees what it waits for end, and "fails"
             w.end()
+        for pid in found:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
         if os.name != "nt":
             end_all(self.name, self.started)
 

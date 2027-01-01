@@ -80,7 +80,8 @@ def test_leaves(self):
     own = {} if os.name == 'nt' else {'start_new_session': True}
     note('child', sleeper(**own).pid)
     records = Path(os.environ['CLAUDE_CONFIG_DIR'], 'projects')
-    (records / __import__('re').sub(r'[^A-Za-z0-9]', '-', d)).mkdir()
+    for folder in (d, tempfile.gettempdir()):          # a Session in a folder the test made, and in the test's own
+        (records / __import__('re').sub(r'[^A-Za-z0-9]', '-', folder)).mkdir()
 """
 
 
@@ -92,6 +93,7 @@ class LeftTests(Base):
         self.assertRegex(r.stdout, r"folder .*left-folder-.*test_sample\.T\.test_leaves")
         self.assertRegex(r.stdout, rf"process {self.noted('child')} .*time\.sleep.*test_sample\.T\.test_leaves")
         self.assertRegex(r.stdout, r"app record .*left-folder-")
+        self.assertRegex(r.stdout, r"app record .*weave-run-\w+-\d+  \(test_sample\.T\.test_leaves\)")
         self.assertIn("FAILED", r.stdout)
         self.assertTrue(self.gone(self.noted("child")), "the run ends what it names")
         self.assertEqual(list(self.tmp.glob("*")), [], "and removes its own folders")
@@ -176,11 +178,43 @@ class LeftTests(Base):
         self.assertTrue((foreign / "theirs").exists())
 
 
+    def test_others_in_the_runs_folder_are_left_alone(self):
+        """Someone's shell that went there to look, or a `tail` of a file in it: neither ended nor counted."""
+        self.sample("""
+            def test_waits(self):
+                (NOTES / 'part').write_text(tempfile.gettempdir())
+                os.replace(NOTES / 'part', NOTES / 'slot')
+                end = time.time() + 60
+                while not (NOTES / 'go').exists() and time.time() < end:
+                    time.sleep(0.05)
+            """)
+        run = subprocess.Popen(self.command(), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+        self.addCleanup(run.wait)
+        self.addCleanup(run.kill)
+        end = time.time() + 60
+        while not (self.notes / "slot").exists():
+            self.assertLess(time.time(), end, "the sample test didn't get going")
+            time.sleep(0.05)
+        slot = (self.notes / "slot").read_text()
+        others = {"one in the folder": subprocess.Popen([sys.executable, "-c", SLEEP], cwd=slot, env={**os.environ, "PWD": slot, "OLDPWD": slot}),
+                  "one that names a file there": subprocess.Popen([sys.executable, "-c", SLEEP, os.path.join(slot, "a log")])}
+        for p in others.values():
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+        (self.notes / "go").write_text("")
+        said = run.communicate(timeout=120)[0]
+        self.assertEqual(run.returncode, 0, said)
+        self.assertNotIn("Left behind", said)
+        for which, p in others.items():
+            self.assertIsNone(p.poll(), f"{which} was ended")
+
+
 STAYS = """
 def test_stays(self):
     own = {} if os.name == 'nt' else {'start_new_session': True}
     d = tempfile.mkdtemp()
-    note('child', sleeper(cwd=d, **own).pid)
+    child = sleeper(cwd=d, **own)
+    note('child', child.pid)
     code = ('import subprocess, sys, time; p = subprocess.Popen([sys.executable, "-c", sys.argv[1]]); '
             'open(sys.argv[2], "w").write(str(p.pid)); time.sleep(120)')
     note('middle', subprocess.Popen([sys.executable, '-c', code, SLEEP, str(NOTES / 'grandchild')]).pid)
@@ -188,7 +222,8 @@ def test_stays(self):
     while not (NOTES / 'grandchild').exists() or not (NOTES / 'grandchild').read_text():
         time.sleep(0.05)
     (NOTES / 'ready').write_text('')
-    time.sleep(120)
+    child.wait()
+    self.fail('what this test waits for ended')
 """
 
 
@@ -215,6 +250,14 @@ class StopTests(Base):
                 self.assertNotEqual(p.wait(10), 0)
                 for name in ("worker", "child", "middle", "grandchild"):
                     self.assertTrue(self.gone(self.noted(name), max(0.0, began + 10 - time.time())), f"{way}: {name} is still alive")
+                if system.WINDOWS and sig == signal.SIGTERM:       # Windows ends the workers with the runner: none is left to tidy
+                    continue
+                while (left := list(self.tmp.glob("weave-run-*"))) and time.time() < began + 10:
+                    time.sleep(0.1)
+                self.assertEqual(left, [], f"{way}: the run's folder stayed")
+                self.assertEqual(list(self.tmp.glob("weave-failed-tests/*")), [], f"{way}: a stopped test didn't fail")
+                for d in left + list(self.tmp.glob("weave-failed-tests")):
+                    system.rmtree(d, ignore_errors=True)
 
 
 class FailedTests(Base):
