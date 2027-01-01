@@ -117,7 +117,7 @@ class MarkClockTests(ClockCase, MarkCase):
         self.far_switch("first", "--to", f"mac:{self.repo}")
         lost = lambda: self.tty("spool", "--live", "--lost", "--to", f"down:{self.repo}", cwd=second, home=self.far, answers="y\ny\n")
         self.without_the_repo(lost)
-        self.assertIn("--live --lost", self.far_loom("spool", "--check-live", cwd=second, ok=False))
+        self.assertIn("copies live --lost", self.far_loom("spool", "--check-live", cwd=second, ok=False))
         self.assertEqual(self.kind(second), "test")
         lost()
         self.assertIn("no other copy", self.far_loom("spool", "--check-live", cwd=second))
