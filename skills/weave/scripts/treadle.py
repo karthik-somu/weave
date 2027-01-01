@@ -35,8 +35,6 @@ import lend
 import hubs
 import machines as MA
 import news
-import phone
-import phone_orders as PO
 import pulls
 import runtime
 import shown
@@ -845,9 +843,12 @@ def orchestrator_active(loom) -> str:
 # ---------------------------------------------------------------- the user's phone (v0.34)
 # A step reads what was written to the bot before it takes its lock. All else is done by a program of its own, `watch`, which holds no
 # lock that a step, a build or a check waits for: the scheduler starts no step while the one before still runs.
+# The two modules are loaded where they are used, since every command loads this file (names.py: weave works without phone.py).
 
 def reaches_phone(loom) -> bool:
     """Without a set-up this looks at one file in the home folder and no more."""
+    import phone
+    import phone_orders as PO
     return bool(phone._bot(phone._state())) and PO.account() is not None and not phone.why_not(loom)
 
 
@@ -861,12 +862,14 @@ def spared(loom):
 
 
 def take_orders(loom, api, now=time.time) -> None:
+    import phone_orders as PO
     if reaches_phone(loom) and U.active(loom) and not other_project(loom) and (why := PO.take(loom, api, now=now)):
         print(f"nothing was read from your phone: {why}")
 
 
 def asking(loom) -> dict:
     """The questions that an answer is looked for now: {number: Ticket}."""
+    import phone_orders as PO
     return PO.questions(loom) if U.active(loom) and not other_project(loom) else {}
 
 
@@ -878,6 +881,8 @@ def _mine(loom, name: str) -> str:
 def news_now(loom, now: float, most: int) -> tuple[list[str], dict]:
     """(at most so many messages that are due, the state once they are sent). What is told comes from the record, so nothing that
     happened while no program of weave's ran is missed."""
+    import phone
+    import phone_orders as PO
     run, project = U.state(loom), loom.root.name
     events, settled = [], []
     for rec in loom.every_record():
@@ -904,6 +909,8 @@ def news_now(loom, now: float, most: int) -> tuple[list[str], dict]:
 
 def tell(loom, now: float) -> None:
     """Send the news that is due. What doesn't arrive is kept for the next time."""
+    import phone
+    import phone_orders as PO
     more = True
     while more:
         texts, state = news_now(loom, now, 1)
@@ -930,6 +937,7 @@ def nudge() -> bool:
 def watch(loom, api, now=time.time, sleep=time.sleep) -> None:
     """Look for answers while a question waits and the run goes on, and tell the news when it is due, which can be after the run's end and
     the quiet hours. One program does this for a project. It asks no model."""
+    import phone_orders as PO
     more = reaches_phone(loom)
     while more:
         try:
