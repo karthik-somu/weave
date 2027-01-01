@@ -1,0 +1,127 @@
+"""Spending lock trial: throwaway agent settings, a made-up key, and checking the init record.
+
+Uses the plan: one tiny prompt when --real is given; none with --set-up-only or without --real.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE)]
+
+import common  # noqa: E402
+import guard as G  # noqa: E402
+import projects  # noqa: E402
+import system  # noqa: E402
+import textio as T  # noqa: E402
+
+MADE_UP_KEY = "sk-made-up-" + "trial-lock-0000"
+
+
+def setup(root: Path) -> tuple[Path, Path, Path]:
+    """Create a throwaway project, home, and Claude settings folder with weave's spending lock on."""
+    home = root / "home"
+    claude_dir = home / ".claude"
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    repo = projects.project(root / "app")
+    settings = claude_dir / "settings.json"
+    T.write(settings, json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}, indent=2) + "\n")
+
+    prev = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR")}
+    try:
+        os.environ["HOME"] = str(home)
+        os.environ["USERPROFILE"] = str(home)
+        os.environ["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+        G.lock(True)
+    finally:
+        for k, v in prev.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    return repo, home, settings
+
+
+def _parse_init(output: str) -> tuple[str, str]:
+    """Extract (permissionMode, apiKeySource) from Claude Code's stream-json init record."""
+    for line in output.splitlines():
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("type") == "system" and d.get("subtype") == "init":
+            return str(d.get("permissionMode", "")), str(d.get("apiKeySource", ""))
+    return "", ""
+
+
+def _run_real(root: Path, repo: Path, home: Path) -> int:
+    print("Starting a real claude agent with a made-up key to check the spending lock; this uses a tiny bit of your plan.", flush=True)
+    exe = shutil.which("claude")
+    if not exe:
+        print("lock.py: `claude` is not on PATH", file=sys.stderr)
+        return 2
+    env = common.throwaway_env(home)
+    env["ANTHROPIC_API_KEY"] = MADE_UP_KEY
+    cmd = [
+        exe,
+        "-p",
+        "Reply with ok.",
+        "--permission-mode",
+        "bypassPermissions",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+    ]
+    with common.running(system.program(cmd), root, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT) as p:
+        out, _ = p.communicate(timeout=120)
+    mode, source = _parse_init(out or "")
+    print(f"Init record: permissionMode={mode or '(missing)'}, apiKeySource={source or '(missing)'}", flush=True)
+    ok = mode != "bypassPermissions" and source != "ANTHROPIC_API_KEY"
+    print("Spending lock held." if ok else "Spending lock did NOT hold.", flush=True)
+    return 0 if ok else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="lock.py",
+        description=(
+            "Try weave's spending lock in a throwaway settings folder with a made-up key. "
+            "Uses the plan: one tiny prompt when --real is given; none with --set-up-only or without --real."
+        ),
+    )
+    ap.add_argument("--set-up-only", action="store_true", help="make the throwaway settings and apply the lock, start no agent")
+    ap.add_argument("--real", action="store_true", help="start a real agent to check its init record (uses the plan)")
+    ap.add_argument("--keep", action="store_true", help="keep the throwaway folder instead of clearing it")
+    a = ap.parse_args(argv)
+
+    common.interruptible()
+    try:
+        with common.workspace(keep=a.keep) as root:
+            repo, home, settings = setup(root)
+            print(f"Set up spending lock trial in {repo} (settings: {settings})", flush=True)
+            if a.set_up_only:
+                return 0
+            if not a.real:
+                print(
+                    "This script starts a real agent and uses your plan. "
+                    "Pass --real to run it, or --set-up-only to only verify the lock settings.",
+                    flush=True,
+                )
+                return 0
+            return _run_real(root, repo, home)
+    except (common.TrialError, G.GuardError) as exc:
+        print(f"lock.py: {exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
