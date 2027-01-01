@@ -1,6 +1,6 @@
 ---
 name: weave-help
-description: Open weave's Start here page in the browser, at your Harness's section or a topic's. /weave-help [topic]
+description: Open weave's Start here page in the browser, at your agent's section or a topic's. /weave-help [topic]
 argument-hint: "[claude-code | codex | opencode | hermes | antigravity | modes | machines | rules | loop | pause | move | status | docker | repos]"
 disable-model-invocation: true
 ---

@@ -1,4 +1,4 @@
 - **Call the skills:** type `/skill:` and the name: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. Pi reads user skills from `~/.agents/skills`, where the installer links them. After a change, `/reload`.
 - **Kept out of context:** `disable-model-invocation: true` is honoured: the skill loads only when you type it.
-- **Dispatch from here:** Pi has no sub-agents of its own, so Tickets go to a running Host (Orca, herdr) or a pasted brief. With `tier = "sequential"` under `[run]`, Pi works them itself, one at a time.
+- **Dispatch from here:** Pi has no sub-agents of its own, so Tickets go to a running app (Orca, herdr) or a pasted brief. With `tier = "sequential"` under `[run]`, Pi works them itself, one at a time.
 - **Best for in weave:** a worker on a local or small model; its own prompt is short, which leaves more room for the Ticket.
