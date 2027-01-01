@@ -312,6 +312,10 @@ def _end_sessions(repo: Path) -> None:
             continue
         if pid > 0 and (system.same(pid, born) if born else system.alive(pid)):
             pids.append(pid)
+    # The number is that of the helper beside a Session. The agent it started leads a group of its own, so it is ended by its number too.
+    rows = system.table() if pids else {}
+    for pid in pids:
+        pids += [n for n, row in rows.items() if row[0] == pid and n not in pids]
     for pid in pids:
         if system.WINDOWS:
             with contextlib.suppress(OSError):
