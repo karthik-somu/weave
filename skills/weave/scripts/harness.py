@@ -525,7 +525,7 @@ def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None,
 
 
 # how each app lists the computers it is connected to, and where in the answer they are. Only asked: adding one is the user's
-LINKED = {"t3": (["environment", "list", "--json"], lambda d: d), "orca": (["host", "list", "--json"], lambda d: d["result"]["hosts"]),
+LINKED = {"t3": (["environment", "list", "--json"], lambda d: d), "orca": (["host", "list", "--json"], lambda d: [x for x in d["result"]["hosts"] if x["kind"] != "local"]),
           "herdr": (["machine", "ls", "--json"], lambda d: d["machines"])}
 
 

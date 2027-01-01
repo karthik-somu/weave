@@ -1330,7 +1330,7 @@ def begin(loom, api, a) -> None:
               + system.join(step_argv(loom)))
     if not a.yes:
         creel.before_a_run(loom, tickets)
-        return print(f"\nNothing has started. On the user's yes: weave autorun {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --in {a.app}" if a.app else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
+        return print(f"\n{lend.ON_YES} weave autorun {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --in {a.app}" if a.app else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
                      + chosen + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():
         loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}), **({"on": on} if on else {}))
@@ -1497,9 +1497,11 @@ def run_command(loom, a, api) -> None:
         raise api.LoomError("`--next` goes with `weave autorun add`")
     if a.attack:
         return B.attack(loom, api, a.features)
-    if (a.on or a.app) and not a.start:
+    if (a.on or a.app or a.copy) and not a.start:
         raise api.LoomError("these go with `weave autorun now` or `weave autorun week`")
     if a.start:
+        if a.copy:
+            return lend.start_there(loom, a, api.LOOM_VERSION)
         try:
             return begin(loom, api, a)
         except ValueError as exc:

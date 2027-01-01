@@ -85,14 +85,19 @@ else:
 '''
 
 
+def stand_ins(where: Path, ctl: Path) -> None:
+    """The apps, in a folder of a test's PATH. What each is asked goes into `ctl/apps`."""
+    (ctl / "apps.py").write_text(APPS, encoding="utf-8")
+    for n in ("t3", "orca", "hc", "claude"):
+        fake_bin(where, n, f'exec "{sys.executable}" "{ctl}/apps.py" "{ctl}" {n} "$@"')
+    if system.NAME == "linux":
+        fake_bin(where, "orca-ide", f'exec "{sys.executable}" "{ctl}/apps.py" "{ctl}" orca "$@"')
+
+
 class Shown(QueueCase):
     def setUp(self):
         super().setUp()
-        (self.ctl / "apps.py").write_text(APPS, encoding="utf-8")
-        for n in ("t3", "orca", "hc", "claude"):
-            fake_bin(self.bin, n, f'exec "{sys.executable}" "{self.ctl}/apps.py" "{self.ctl}" {n} "$@"')
-        if system.NAME == "linux":
-            fake_bin(self.bin, "orca-ide", f'exec "{sys.executable}" "{self.ctl}/apps.py" "{self.ctl}" orca "$@"')
+        stand_ins(self.bin, self.ctl)
         for var in (v for h in H.HOSTS.values() for v in h["env"]):          # whoever runs the tests may do so inside one of these apps
             self.env.pop(var, None)
         self.env.update(WEAVE_LOOK="0.05", WEAVE_TEST_BASE=str(self.lm().wt_root()))
@@ -302,7 +307,7 @@ class NamedTests(Shown):
 
     def test_connected_or_not_known(self):
         rows = {"t3": lambda *names: [{"id": "e1", "name": n} for n in names],          # the shapes of `orca` and `hc`: read from the real ones, 2027-01-01
-                "orca": lambda *names: {"result": {"hosts": [{"kind": "ssh", "name": n, "id": "h1", "selector": "ssh:h1", "platform": "linux"} for n in names]}},
+                "orca": lambda *names: {"result": {"hosts": [{"kind": "local", "name": "this machine", "id": "h0"}] + [{"kind": "ssh", "name": n, "id": "h1", "selector": "ssh:h1", "platform": "linux"} for n in names]}},
                 "herdr": lambda *names: {"machines": [{"name": n, "target": f"me@{n}", "state": "connected", "via": False} for n in names]}}
         for app, how in (("t3", "t3 pair"), ("orca", "Orca's Settings"), ("herdr", "hc machine add")):
             with self.subTest(app), mock.patch.dict(os.environ, self.env, clear=True):

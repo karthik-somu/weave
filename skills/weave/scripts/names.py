@@ -384,7 +384,8 @@ _NEW = [
 
 # Options that v0.34 added to an old command, with no old name: (the command, the option, what follows, help)
 _ADDED = [
-    ("autorun now", "--in", "t3|orca|herdr|background", "the app its Sessions show in; alone: the one you start it from"),
+    ("autorun now", "--in", "t3|orca|herdr|background", "the app its Sessions show in; without it: the one you start it from"),
+    ("autorun now", "--copy", "COPY", "start it in this Test copy, for the Change that is lent to it"),
 ]
 
 # What a person is asked in place of a second run with `--yes` or `--go`, by the old command of the row

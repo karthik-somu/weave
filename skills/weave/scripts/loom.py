@@ -187,7 +187,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   spool --undo-rejoin          go back to this copy as it was before the Rejoin (the user, in a terminal)
   treadle                      the Unattended run: its Queue, rules, timer and last step (ADR-0037 to ADR-0040)
   treadle --attack [features…] one Session of another agent looks for what would make the run fail, before the user says yes
-  treadle --start now|week [features…] [--until TIME] [--only HARNESS] [--spend USD] [--on WHAT=COMPUTER] [--in t3|orca|herdr|background]   what a run would do, or with --yes start it: a script works the
+  treadle --start now|week [features…] [--until TIME] [--only HARNESS] [--spend USD] [--on WHAT=COMPUTER] [--in t3|orca|herdr|background] [--copy COPY]   what a run would do, or with --yes start it: a script works the
                                Queue and a timer keeps it going; week: at the latest useful start of each subscription
   treadle --add FEATURE|ID... [--next]   approved Tickets join the run that goes on, at the end or next; with --yes
   treadle --rule KEY=VALUE     the exact change to a rule, or with --yes make it
@@ -9601,6 +9601,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--spend", type=float, metavar="USD", help="with --start: what the run may cost at most, once the subscriptions are used up")
     p.add_argument("--on", action="append", default=[], metavar="WHAT=COMPUTER", help="with --start: another computer for a kind of work or a Change")
     p.add_argument("--in", dest="app", choices=(*shown.APPS, shown.BACKGROUND), help="with --start: the app its Sessions show in")
+    p.add_argument("--copy", default="", metavar="COPY", help="with --start: in this Test copy, which holds a lent Change")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan", "records"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
     p.add_argument("--records", action="append", metavar="NAME=commit|private", help="with `records`: the user's answer for a public or shared repo")

@@ -1,14 +1,22 @@
 """One Change built in a Test copy and brought back (v0.33, ADR-0047)."""
 import contextlib
 import io
+import json
 import unittest
 from unittest import mock
 
 import test_loom  # noqa: F401  (puts the scripts folder on sys.path)
+import guard as G
+import harness as H
 import loom as L
 import spool_far as F
 import treadle as Q
+import test_shown
+import test_spool
+import test_treadle
 import unattended as U
+import quick
+from quick import bin_of, fake_bin
 from test_changes import MAP
 from test_hubs import HubCase
 from test_live import LiveCase
@@ -276,6 +284,78 @@ class BrokenOffTests(LendCase):
                 a = mock.Mock(features=["shop"], spend=None, only=None, start="now", until=None)
                 with self.assertRaisesRegex(L.LoomError, "no approved Ticket"):
                     Q.begin(lm, L, a)
+
+
+class AfarCase(test_treadle.Fakes, LendCase):
+    """The main computer starts the run of a copy. Both have the stand-in apps; the other one's settings are in its own home folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.fakes(self.repo)
+        self.home = self.base                   # where this computer's weave keeps the folder for its Test copies
+        self.env.update(quick.home(self.base))
+        sh("git add -A && git commit -qm queue", self.repo)
+        test_shown.stand_ins(bin_of(self.env), self.ctl)
+        # a login shell would put the system's folders first, and with them the real programs for timers
+        fake_bin(bin_of(self.env), "login-shell", 'printf "\\n%s" "$PATH"')
+        self.env["SHELL"] = str(bin_of(self.env) / "login-shell")
+        mine = [v for h in H.HOSTS.values() for v in h["env"]] + ["T3CODE_HOME", "CLAUDECODE"]
+        for var in mine:
+            self.env.pop(var, None)
+        self.env["WEAVE_LOOK"] = "0.05"
+        # as a real ssh: what this computer's Session has in its environment stays here
+        self.program("ssh", test_spool.FAKE_SSH.replace('env["HOME"] = ', f'[env.pop(k, None) for k in {mine}]\nenv["HOME"] = ', 1))
+        self.lock_there()
+        p = self.far / ".t3/userdata/settings.json"
+        p.parent.mkdir(parents=True)
+        p.write_text('{"defaultRuntimeMode": "auto"}')
+
+    def lock_there(self, on=True):
+        (self.far / ".claude/settings.json").write_text(json.dumps(G._with({})[0] if on else {}))
+
+    def now(self, *more, app="t3", ok=True):
+        """`weave autorun now --copy mini`, typed in a Session of this app."""
+        var = {H.HOSTS[app]["env"][0]: "1"} if app else {}
+        with mock.patch.dict(self.env, var):
+            return self.loom("treadle", "--start", "now", "--copy", "mini", *more, ok=ok)
+
+    def began(self, repo):
+        """What the runs that were started in this copy hold."""
+        lines = (repo / ".orchestrator/events.jsonl").read_text().splitlines()
+        return [json.loads(x)["data"] for x in lines if '"queue-start"' in x]
+
+    def untouched(self):
+        self.assertEqual((self.began(self.test), self.began(self.repo), (self.ctl / "timer").exists()), ([], [], False))
+
+
+class AfarTests(AfarCase):
+    def test_start_there_from_here(self):
+        self.lend()
+        before = (self.repo / ".orchestrator/events.jsonl").read_text(), self.copies()
+        said = self.now()
+        self.assertIn("2 Tickets for the Queue: auth/01, auth/02", said)
+        self.assertNotIn("shop/01", said)
+        self.assertIn("claude-code: its Sessions show in T3 Code", said)
+        self.assertIn("weave can't see whether T3 Code here is connected to mini", said)
+        self.assertEqual(said.count("On the user's yes:"), 1)
+        self.assertIn("On the user's yes: weave autorun now --copy mini --in t3 --yes", said)
+        self.untouched()
+        self.assertEqual(((self.repo / ".orchestrator/events.jsonl").read_text(), self.copies()), before)
+
+        said = self.now("--yes")
+        self.assertIn("The run has begun", said)
+        run, = self.began(self.test)
+        self.assertEqual((sorted(run["tickets"]), run["app"]), (["auth/01", "auth/02"], "t3"))
+        self.assertEqual(((self.repo / ".orchestrator/events.jsonl").read_text(), self.began(self.repo)), (before[0], []))       # no name of a computer gets into the record
+        self.assertNotIn("mini", json.dumps(run))
+        self.assertRegex(self.loom("spool", "--copies"), "mini: .*\\n.*builds 'auth'.*look in T3 Code")
+        with self.there_now():
+            self.assertIn("in T3 Code", self.step())
+        start = next(x for x in self.asked() if x[:2] == ["thread", "start"])
+        self.assertTrue(any(str(self.far) in x for x in start), start)
+
+    def asked(self):
+        return [json.loads(x)["argv"] for x in (self.ctl / "apps").read_text().splitlines()]
 
 
 class HubTests(HubCase):
