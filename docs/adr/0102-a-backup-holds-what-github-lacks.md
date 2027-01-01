@@ -6,11 +6,11 @@
 
 **Decided in:** `docs/proposals/v0-34.md`, section 2
 
-**weave backs up what GitHub doesn't have: branches and commits that weren't pushed, stashes, uncommitted and untracked files, the worktrees of Tickets under way and weave's own records. It goes to another computer of the user's or to a folder on a disk they choose. A restore puts the project in a new folder as a Test copy. Files that git ignores, and anything that looks secret, are left out and listed by name; the user can add a file to the backups one by one.**
+**weave backs up what GitHub doesn't have: branches and commits that weren't pushed, stashes, uncommitted and untracked files, the worktrees of Tickets under way and weave's own records. It goes to another computer of the user's or to a folder on a disk they choose. A restore puts the project in a new folder as a Test copy. Files that git ignores, and other files that look secret, are left out and listed by name; the user can add a file to the backups one by one. A secret inside a commit that wasn't pushed, also one a later commit removed, goes into the backup with the commit and is only listed by name.**
 
 ## Why
 
-GitHub already holds what was pushed, Ignored files are often large and can be made again, and those that can't are often secrets, so the user picks them. A backup of the rest is small enough to make by itself: when an autorun ends, at a pause, and at most once an hour while work goes on, with the last seven kept. A script makes it, so no agent reads what is in it. A restore as a Test copy can't clash with a main computer that turns out to be fine.
+GitHub already holds what was pushed. Ignored files are often large and can be made again, and those that can't are often secrets, so the user picks them. A backup of the rest is small enough to make by itself: when an autorun ends, at a pause, and at most once an hour while work goes on, with the last seven kept. A script makes it, so no agent reads what is in it. A restore as a Test copy can't clash with a main computer that turns out to be fine.
 
 ## What else was considered
 

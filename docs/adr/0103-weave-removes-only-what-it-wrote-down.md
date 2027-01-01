@@ -6,7 +6,7 @@
 
 **Decided in:** `docs/proposals/v0-34.md`, section 6
 
-**What weave makes only to build or test something is written down as it is made, and weave removes nothing that isn't on that list. Uncommitted work, unmerged branches and build Sessions are never on it. The one exception is a folder that weave made for a trial of its own, which goes with the work in it (ADR-0088).**
+**What weave makes only to build or test something is written down before it is made, and weave removes nothing that isn't on that list. Uncommitted work, unmerged branches and build Sessions are never on it. The one exception is a folder that weave made for a trial of its own, which goes with the work in it (ADR-0088).**
 
 ## Why
 
