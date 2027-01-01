@@ -373,7 +373,13 @@ def op_tests(q, src):
         at = F.slash(F.os.path.relpath(wt, folder))
 
         def run(cmds):
-            return F.op_run({**q, "commands": [[at, x] for x in cmds]}, None)["results"]
+            """As `op_run`, but that one also notes what a run left in the Test copy. This one runs beside it: what changes in there is the user's."""
+            tool = F.os.path.join(F.os.path.dirname(F.weave_versions()[q["version"]]), "errand.py")
+            r = F.subprocess.run([F.sys.executable, tool, "copy", folder], input=F.json.dumps({"commands": [[at, x] for x in cmds], "timeout": q["timeout"]}).encode(),
+                                 env=F.login_env(), stdout=F.subprocess.PIPE, stderr=F.subprocess.DEVNULL)
+            if r.returncode:
+                raise F.Far("weave there couldn't run the tests")
+            return F.json.loads(F.decode(r.stdout).splitlines()[-1])
         if q["setup"] and any(r["rc"] for r in run(q["setup"])):
             raise F.Far("setting up a worktree failed there")
         if F.git(wt, "rev-parse", "HEAD").strip() != q["commit"] or F.git(wt, "status", "--porcelain").strip():
@@ -431,7 +437,7 @@ def _in_copy(loom, repo, wt: Path, cmds: list[str], e: dict, commit: str) -> tup
         ref = "refs/weave/check/full"
         known = [f"^{x}" for x in has if re.fullmatch(r"[0-9a-f]{40,64}", x) and MA.has_here(repo.path, x)][:100]
         data, inside = MA.pack(repo.path, {ref: commit}, known)
-        got = _there(ssh, data, job=mail.job_id(), commit=commit, files=files, setup=setup, cmds=list(cmds), errand="", version=version,
+        got = _there(ssh, data, job=mail.job_id(), commit=commit, files=files, setup=setup, cmds=list(cmds), version=version,
                      timeout=loom.c("run", "command_timeout", 900), **{"in": inside.get(ref, "")}, **about)["results"]
         return _complete([{"cmd": c, "rc": r["rc"], "tail": "\n".join(r["out"].rstrip().splitlines()[-30:])} for c, r in zip(cmds, got)], cmds), ssh.system
 
