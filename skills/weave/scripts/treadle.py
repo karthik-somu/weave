@@ -1063,6 +1063,18 @@ def remember_place(place: str) -> None:
         T.write(p, json.dumps([*have, place]) + "\n")
 
 
+def my_backups(loom, place: str) -> list:
+    """This project's backups in a place, the newest first. The list of one on another computer isn't on this disk, where
+    backup_when looks for the project's key, so the key is compared in what that computer sends."""
+    import backup_far as BF
+    import backup_when as W
+    key, far = W._project_key(loom.root), BF._elsewhere(place)
+    if not far:
+        return [b for b in BF.listed(place) if W._belongs_to_project(b, key, loom.root.name)]
+    with BF._reached(far[0], "the backups there couldn't be listed") as there:
+        return [BF._shown(Path(where), m) for where, m in there.ask("list", folder=far[1]) if m["key"] == key]
+
+
 def backup_now(loom, occasion: str) -> None:
     """What `back_up` starts: the backup itself, in a folder or on another computer."""
     import backup_far as BF
@@ -1072,7 +1084,7 @@ def backup_now(loom, occasion: str) -> None:
         return
     end = time.time() + BACKUP_BUSY
     while True:
-        got = W.run(loom, occasion, place=place, make=lambda lm, _: BF.make(lm, place), listed=lambda _: BF.listed(place),
+        got = W.run(loom, occasion, place=place, make=lambda lm, _: BF.make(lm, place), listed=lambda _: my_backups(loom, place),
                     drop=lambda _, b: BF.drop(place, b))
         # one that started earlier can't hold what changed since: a pause and an end wait for it, and then make their own
         if got.status != "busy" or occasion == W.WORK or time.time() > end:
@@ -1098,10 +1110,12 @@ def finish(loom, reason: str, last: list[str]) -> None:
     print("\n".join([*last, f"the run is over: {reason}", *lines, *(x for x in cleared if x not in last)]))
     n = U.waiting(loom)
     system.notify("weave: the run is over", f"{loom.root.name}: {reason}. " + (f"{n} thing{'s wait' if n != 1 else ' waits'} for you." if n else "Nothing waits for you."))
-    claim_path().unlink(missing_ok=True)
-    back_up(loom, "end")
+    ours = back_up_at_the_end(loom)
+    if ours:
+        claim_path().unlink(missing_ok=True)
     after_step(loom)                # before the timer goes, since that can end this program
-    system.timer_remove()
+    if ours:
+        system.timer_remove()
     import spool                    # it uses this module
     for line in spool.switch.keep_up(loom, spool.switch.api_of()):
         print(line)
@@ -1114,9 +1128,18 @@ def stop(loom, reason: str) -> bool:
     with loom.lock():
         loom.event("queue-end", None, reason=reason)
         loom.rebuild(promote=False)
-    back_up(loom, "end")
-    give_back(loom)
+    if back_up_at_the_end(loom):
+        give_back(loom)
     return True
+
+
+def back_up_at_the_end(loom) -> bool:
+    """The backup at a run's end, with the queue still claimed. False when another run was started meanwhile, here or in
+    another project: the claim and the timer are that run's now."""
+    run = lambda: (claimed().get("root"), claimed().get("since"))  # noqa: E731
+    had = run()
+    back_up(loom, "end")
+    return run() == had
 
 
 def give_back(loom) -> None:

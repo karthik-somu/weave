@@ -4,8 +4,10 @@ Run: python3 -m unittest discover -s tests -p "test_backup_run.py"
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import os
+import shutil
 import sys
 import time
 import unittest
@@ -18,6 +20,8 @@ from test_loom import LoomTestCase
 from test_spool import SpoolCase
 
 import backup  # noqa: E402  (quick put the scripts folder on sys.path)
+import backup_far  # noqa: E402
+import backup_when  # noqa: E402
 import loom as L  # noqa: E402
 import names as N  # noqa: E402
 import settings as S  # noqa: E402
@@ -127,6 +131,47 @@ class BackupRunTests(LoomTestCase):
             time.sleep(0.1)
         self.assertTrue(done.exists())
 
+    def test_a_run_started_while_the_end_backs_up_keeps_its_claim_and_timer(self):
+        other = self.base / "other"
+        removed, during = [], []
+        for p in (mock.patch.object(system, "notify", lambda *a: None), mock.patch.object(system, "timer_remove", lambda *a: removed.append(1)),
+                  mock.patch.object(Q, "after_step", lambda loom: None), mock.patch.object(Q.U, "return_lines", lambda loom: []),
+                  mock.patch("spool.switch.keep_up", lambda *a: [])):
+            self.enterContext(p)
+
+        def end_of_run():
+            self.said(Q.finish, self.lm(), "every Ticket in the Queue is done", [])
+
+        def stopped():
+            lm = self.lm()
+            with lm.lock():
+                lm.event("queue-start", None, run={"tickets": [], "at": "2027-01-01T00:00:00", "until": 0, "mode": "now", "rules": {}})
+            self.said(Q.stop, self.lm(), "you stopped it")
+
+        for over in (end_of_run, stopped):
+            for root in (other, self.repo):             # another project, and this one again
+                Q.write_claim({"root": str(self.repo), "since": 1.0})
+                newer = {"root": str(root), "since": 2.0}
+                removed.clear()
+                with mock.patch.object(Q, "back_up", lambda *a: (during.append(Q.claimed()), Q.write_claim(newer))):
+                    over()
+                self.assertEqual((Q.claimed(), removed), (newer, []), (over.__name__, root))
+                self.assertEqual(during.pop().get("since"), 1.0)            # the queue stays taken while the backup is made
+            Q.write_claim({"root": str(self.repo), "since": 1.0})
+            with mock.patch.object(Q, "back_up", lambda *a: None):
+                over()
+            self.assertEqual((Q.claimed(), removed), ({}, [1]), over.__name__)
+
+    def test_show_warns_about_the_last_backup(self):
+        self.choose()
+        Q.back_up(self.lm(), "pause")
+        bad = dataclasses.replace(self.made()[0], private=False, in_commits=("old.key (commit 123456789)",), uncertain=("busy.log",))
+        with mock.patch.object(backup_far, "listed", lambda place: [bad]):
+            out = self.said(S.command, self.lm(), ["settings", "backup"])
+        self.assertIn("Others can read", out)
+        self.assertIn("inside commits: old.key", out)
+        self.assertIn("older text of: busy.log", out)
+
     def test_restore(self):
         self.choose()
         Q.back_up(self.lm(), "pause")
@@ -190,6 +235,36 @@ class FarPlaceTests(SpoolCase):
         self.assertIn("1. proj", self.loom("copies", "restore", "mini:backups", cwd=self.base))
         self.loom("copies", "restore", "mini:backups", "1", str(self.base / "back"), cwd=self.base)
         self.assertEqual((self.base / "back" / "not committed.txt").read_text(encoding="utf-8"), "work under way\n")
+
+    def test_projects_of_one_name_never_touch_each_others_backups(self):
+        (self.far / "backups").mkdir()
+        twin = self.base / "elsewhere" / "proj"
+        shutil.copytree(self.repo, twin, symlinks=True)
+        here, unseen = self.far.as_posix(), (self.base / "not on this disk").as_posix()
+        real = backup_far._Far.ask
+
+        def ask(far, op, feed=None, **req):             # as on a real other computer: its paths lead nowhere here
+            if op == "drop":
+                req["backup"] = req["backup"].replace(unseen, here)
+            got = real(far, op, feed, **req)
+            return [[where.replace(here, unseen), m] for where, m in got] if op == "list" else got
+
+        for root in (self.repo, twin):
+            self.loom("settings", "backup", "mini:backups", cwd=root)
+        self.enterContext(mock.patch.dict(os.environ, self.env, clear=True))
+        self.enterContext(mock.patch.object(backup_far._Far, "ask", ask))
+        a, b = L.Loom(root=self.repo), L.Loom(root=twin)
+        for loom, times in ((a, 1), (b, backup_when.KEEP + 1)):
+            for i in range(times):
+                (loom.root / "work.txt").write_text(f"{i}\n", encoding="utf-8")
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    Q.backup_now(loom, "pause")
+                self.assertEqual(out.getvalue(), "")
+        self.assertEqual(len(backup_far.listed("mini:backups")), backup_when.KEEP + 1)
+        for loom, said in ((a, "is 1 backup"), (b, f"are {backup_when.KEEP} backups")):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                S.command(loom, ["settings", "backup"])
+            self.assertIn(said, out.getvalue())
 
 
 if __name__ == "__main__":

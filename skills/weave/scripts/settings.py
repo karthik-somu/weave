@@ -597,7 +597,7 @@ def _names(names: list[str]) -> str:
     return ", ".join(backup._text(x) for x in names[:20]) + more
 
 
-def _backup_shown(loom) -> str:
+def _backup_shown(api, loom) -> str:
     import backup_restore as R
     import backup_when as W
     place = str(loom.c("backup", "place", "")).strip()
@@ -606,7 +606,7 @@ def _backup_shown(loom) -> str:
                 "  weave settings backup FOLDER\n  weave settings backup COMPUTER:FOLDER")
     out, state = [f"Backups go to {backup._text(place)}"], W.state(loom)
     try:
-        mine = [b for b in BF.listed(place) if W._belongs_to_project(b, W._project_key(loom.root), loom.root.name)]
+        mine = api.treadle.my_backups(loom, place)
     except backup.BackupError as exc:
         out.append(f"That place can't be read now: {exc}")
         if state.get("checked_at"):
@@ -628,6 +628,12 @@ def _backup_shown(loom) -> str:
                 out.append(f"Left out, since git ignores them: {_names(ignored)}")
             if newest.missed:
                 out.append(f"Left out, since they couldn't be read: {_names([n for n, _ in newest.missed])}")
+            if not newest.private:
+                out.append("Others can read the last backup: its disk keeps no permissions, or not for your account alone.")
+            if newest.in_commits:
+                out.append(f"These look like secrets and are in it, inside commits: {_names(list(newest.in_commits))}")
+            if newest.uncertain:
+                out.append(f"Changed all the time while it was made, so it may hold an older text of: {_names(list(newest.uncertain))}")
     if state.get("last_error"):
         out.append(f"The last try didn't finish: {state['last_error']}")
     return "\n".join(out)
@@ -638,7 +644,7 @@ def _backup(api, loom, rest: list[str]) -> None:
         raise N.Problem("a backup is of a project; run this in one that weave is set up in. Nothing was changed")
     loom = loom.top
     if not rest:
-        return print(_clean(loom, _backup_shown(loom)))
+        return print(_clean(loom, _backup_shown(api, loom)))
     place = str(loom.c("backup", "place", "")).strip()
     if rest[0] in ("add", "remove"):
         if len(rest) == 1:
