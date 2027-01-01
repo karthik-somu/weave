@@ -271,9 +271,9 @@ class PhoneOrderTests(RunCase):
         return [m[1] for x in texts if (m := re.search(r"## The user's answer\n\n(.*?)\n(?=\n## The Checkpoint before it\n|\Z)", x, re.S))]
 
     def facts(self) -> dict:
-        """All that an order could change, but for the records of answers and of the events."""
+        """All that an order could change, but for the records of answers and of the events, and Windows' empty lock files."""
         lm, orch, weave = self.lm(), self.repo / ".orchestrator", Path(os.environ["HOME"]) / ".weave"
-        kept = [p for p in weave.rglob("*") if p.is_file() and weave / "phone" not in p.parents]
+        kept = [p for p in weave.rglob("*") if p.is_file() and not {weave / "phone", weave / "locks"} & {*p.parents}]
         return {"tickets": {i: t.text for i, t in lm.tickets().items()}, "paused": self.paused(), "approved": sorted(lm.approved_features()),
                 "config": (orch / "config.toml").read_text(), "refs": sh("git for-each-ref", self.repo), "changes": sh("git status --porcelain -- . ':!.orchestrator'", self.repo),
                 "home": {str(p): p.read_bytes() for p in kept}, "token": (weave / "phone" / "token").read_bytes(), "rules": U.active(lm)["rules"]}

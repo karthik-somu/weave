@@ -132,6 +132,11 @@ def told_by_sh(d: Path) -> str:
     return sh(f"cygpath -u {system.quote(d)}", Path(d).anchor).strip() if system.WINDOWS else str(d)
 
 
+def in_sh(d: Path) -> str:
+    """A pattern for a folder as any program of Git's sh may tell it: which one they call `/tmp` is settled by the first that runs."""
+    return "(?:" + "|".join(re.escape(x) for x in {told_by_sh(d), shell_path(d) if system.WINDOWS else str(d)}) + ")"
+
+
 def fake_bin(d: Path, name: str, body: str = "exit 0") -> Path:
     """A stand-in for a program: a few lines of shell. On Windows a small .exe runs them, since a real program is one too."""
     for n in [name] + (["orca-ide"] if name == "orca" else []):   # on Linux loom runs only `orca-ide`

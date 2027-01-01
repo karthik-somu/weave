@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -253,7 +254,7 @@ class BackupRestoreTests(LoomTestCase):
         # An agent running the live command is refused, and the copy stays a Test copy
         agent_env = {**self.env, "CLAUDECODE": "1"}
         r = subprocess.run(
-            ["python3", str(Path(L.__file__).resolve()), "spool", "--live", "--lost"],
+            [sys.executable, str(Path(L.__file__).resolve()), "spool", "--live", "--lost"],
             cwd=dest,
             env=agent_env,
             capture_output=True,
@@ -436,7 +437,12 @@ class BackupRestoreTests(LoomTestCase):
             self.restore_mod.restore(bad, dest)
         self.assertFalse(dest.exists())
 
+    def links_on(self):
+        """Git for Windows commits a link as a plain file, unless it is told that there are links."""
+        sh("git config core.symlinks true", self.repo)
+
     def test_nothing_through_a_link_of_a_commit(self):
+        self.links_on()
         victim = self.base / "victim"
         self.put("keep.txt", "keep\n", victim)
         self.put("inner/file.txt", "x\n")
@@ -452,13 +458,14 @@ class BackupRestoreTests(LoomTestCase):
             m["checkouts"][0]["files"].append({"path": "out/file.txt", "deleted": True})
 
         self.restore_mod.restore(bk, self.base / "good")
-        self.assertEqual(os.readlink(self.base / "good" / "out"), "inner")
+        self.assertEqual(F.link_target(str(self.base / "good" / "out")), "inner")        # on Windows a file that holds it, as git makes
 
         self.refused(self.tampered(bk, "bad-write", write_through), "dest-write")
         self.refused(self.tampered(bk, "bad-delete", delete_through), "dest-delete")
         self.assertEqual(os.listdir(victim), ["keep.txt"])
 
     def test_links_that_lead_outside_together(self):
+        self.links_on()
         os.symlink(".", self.repo / "committed")
         self.pushed()
         bk = self.make_backup()
@@ -472,7 +479,7 @@ class BackupRestoreTests(LoomTestCase):
         def backslash(m):
             m["checkouts"][0]["files"].append({"path": "b", "link": "x\\y/../.."})
 
-        for i, change in enumerate((two, with_a_commit, backslash)):
+        for i, change in enumerate((two, with_a_commit) if system.WINDOWS else (two, with_a_commit, backslash)):      # there `\\` parts folders, so the last stays inside
             self.refused(self.tampered(bk, f"bad-{i}", change), f"dest-{i}")
 
     def test_one_name_or_folder_listed_twice_is_refused(self):

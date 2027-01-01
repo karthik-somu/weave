@@ -133,16 +133,23 @@ class _Far(spool.Ssh):
             return super()._run(what, command, feed)
         with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as errs:     # a shared connection keeps it open
             try:
-                r = subprocess.run(self.argv(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errs,
-                                   timeout=max(0.1, self.until - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                raise spool.SpoolError(f"{self.target} didn't answer") from None
+                p = system.start(self.argv(command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=errs)
             except FileNotFoundError:
                 raise spool.SpoolError("ssh isn't installed on this computer") from None
+            try:
+                out, _ = p.communicate(timeout=max(0.1, self.until - time.monotonic()))
+            except BaseException as exc:
+                system.end_tree(p, hard=True)       # what ssh started too, such as a ProxyCommand: it can hold the answer open
+                p.wait()
+                p.stdout.close()
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    raise spool.SpoolError(f"{self.target} didn't answer") from None
+                raise
+            system.let_go(p)
             errs.seek(0)
-            if r.returncode == 255:
+            if p.returncode == 255:
                 raise spool.SpoolError(self._why(errs.read()))
-        return r.returncode, r.stdout.decode("utf-8", "replace")
+        return p.returncode, out.decode("utf-8", "replace")
 
     def ask(self, op: str, feed=None, **req):
         self.find()

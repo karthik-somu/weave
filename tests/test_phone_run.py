@@ -94,6 +94,10 @@ class PhoneRunCase(QueueCase):
         if self.LINKED:
             self.link()
 
+    def tearDown(self):
+        os.chdir(Path(__file__).parent)         # Windows removes no folder that a program is in
+        super().tearDown()
+
     # ------------------------------------------------ what a test does
 
     def link(self, user: int = USER) -> None:

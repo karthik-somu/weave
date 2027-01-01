@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import quick
-from quick import bin_of, git_ssh, shell_path, slash, system, told_by_sh
+from quick import bin_of, git_ssh, in_sh, shell_path, slash, system
 from test_loom import L, LOOM, LoomTestCase, sh
 from test_harness import fake_bin, wait_for
 
@@ -271,7 +271,7 @@ class DispatchTests(Case):
         # every path in the brief exists there; none points at this machine
         self.assertNotIn(slash(self.repo), brief)
         self.assertNotIn(slash(LOOM.parent.parent), brief)
-        named = re.findall(rf"{re.escape(told_by_sh(rwt))}/\.weave/brief/([^\s,;)]+)", brief)
+        named = re.findall(rf"{in_sh(rwt)}/\.weave/brief/([^\s,;)]+)", brief)
         self.assertGreaterEqual(len(named), 3)
         for p in named:
             self.assertTrue((rwt / ".weave/brief" / p).exists(), p)
@@ -634,7 +634,7 @@ class ScreenTests(Case):
         there = next((self.hc / "homes/tower/.weave/worktrees").glob("*/auth-01"))
         self.assertEqual((there / ".weave/evidence/a.png").read_bytes(), b"\xff\x00")
         self.assertTrue(wait_for(lambda: (self.hc / "sent-tower-t2.txt").exists()))
-        self.assertIn(f"{told_by_sh(there)}/.weave/evidence", (self.hc / "sent-tower-t2.txt").read_text())
+        self.assertRegex((self.hc / "sent-tower-t2.txt").read_text(), rf"{in_sh(there)}/\.weave/evidence")
         self.loom("inspect", "auth/01", "--review", "pass")
         out = self.loom("bind", "auth/01")
         self.assertIn("tower: closed 1 terminal(s)", out)

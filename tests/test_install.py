@@ -493,6 +493,18 @@ class ProgramTests(InstallCase):
         self.assertFalse(self.program("weave").exists())
         self.assertTrue(self.program("loom").exists() and theirs.exists())
 
+    def test_a_folder_on_path_that_lets_nobody_through(self):
+        real = os.path.realpath
+
+        def closed(p, **kw):
+            if "closed" in str(p):
+                raise OSError(22, "The path cannot be traversed because it contains an untrusted mount point")
+            return real(p, **kw)
+        with mock.patch.object(os.path, "realpath", closed):
+            bad = str(self.home / "closed")
+            self.assertFalse(I.on_path(bad))
+            self.assertTrue(I.on_path(path_of(bad, I.bin_dir())))
+
     def test_path_is_only_changed_on_a_yes(self):
         self.env["SHELL"] = "/bin/zsh"
         self.env.pop("ZDOTDIR", None)
