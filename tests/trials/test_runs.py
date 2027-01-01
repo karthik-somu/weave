@@ -208,10 +208,22 @@ class RunsTests(unittest.TestCase):
             self.assertIn("Sent 1 message(s) and received 1 update(s)", res.stdout)
             self.assertFalse(self.calls.exists())
 
-        # secrets_trial.py --real passes --yes, actually invokes the stand-in agent, and fails if no app was asked or secret leaked
+        # secrets_trial.py --real passes --yes, runs the agent with the signed-in home while isolating weave state,
+        # allows > 2 * probe.MINUTES * 60 seconds, and fails if no app was asked or secret leaked
+        import probe as probe_mod
+        self.assertGreater(getattr(secrets_trial, "TRY_TIMEOUT", 0), 2 * probe_mod.MINUTES * 60)
+        help_sec = self.run_script("secrets_trial.py", "--help")
+        self.assertIn("two for Claude Code", help_sec.stdout)
+
+        signed_home = os.path.realpath(str(Path.home()))
         probe_claude = (
             f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
             'if [ "$1" = "--version" ]; then echo "2.0.0"; exit 0; fi\n'
+            f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; print(os.path.realpath(sys.argv[1]))" "$HOME")\n'
+            f'if [ "$REAL_H" != "{quick.slash(signed_home)}" ]; then\n'
+            '  printf "Error: not logged in (HOME=%s)\\n" "$HOME"\n'
+            '  exit 1\n'
+            'fi\n'
             'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
             '  if [ "${TRIAL_USAGE_FAIL:-0}" = "1" ]; then printf "Current session: 100%% used · resets in 3h 0m\\n"; exit 0; fi\n'
             '  printf "Current session: 10%% used · resets in 3h 0m\\n"\n'
@@ -236,9 +248,12 @@ class RunsTests(unittest.TestCase):
 
         with self.subTest(script="secrets_trial.py", mode="with-real-cli"):
             self.calls.unlink(missing_ok=True)
+            real_tried = Path.home() / ".weave" / "secrets" / "tried.json"
+            self.assertFalse(real_tried.exists())
             res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code")
             # Must pass --yes (never dry-run "Nothing has changed")
             self.assertNotIn("Nothing has changed", res.stdout + res.stderr)
+            self.assertFalse(real_tried.exists(), "secrets_trial.py must not write tried.json into the real home")
             if not system.WINDOWS and not hubs.harness_pid():
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertIn("the made-up secret stayed hidden", res.stdout)
@@ -247,6 +262,35 @@ class RunsTests(unittest.TestCase):
                 # Under a coding agent, _only_you refuses and secrets_trial.py must fail non-zero
                 self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertIn("only the user", (res.stdout + res.stderr).lower())
+
+        with self.subTest(script="secrets_trial.py", mode="signed-in-probe-isolated-state"):
+            # Even when run under a coding agent (where _only_you blocks CLI selvage --try),
+            # verify _try_command gives probe_claude the signed-in HOME while keeping tried.json in throwaway home.
+            self.calls.unlink(missing_ok=True)
+            real_tried = Path.home() / ".weave" / "secrets" / "tried.json"
+            with common.workspace(str(self.tmp)) as ws:
+                repo, home = secrets_trial.setup(ws)
+                signed_env = {
+                    **os.environ,
+                    "PATH": quick.path_of(self.bins, os.environ.get("PATH", "")),
+                }
+                cmd = secrets_trial._try_command(ws, "claude-code", signed_env)
+                # Replace loom.main(...) call with probe.attempts so _only_you isn't bypassed in prod code,
+                # while still running the exact allowance.clean_env patch built by _try_command.
+                cmd[2] = cmd[2].replace(
+                    "sys.exit(loom.main(sys.argv[3:]))",
+                    "import probe; r = probe.attempts([probe.profile('claude-code')]); "
+                    "print('\\n'.join(probe.lines('claude-code', r['claude-code']))); "
+                    "sys.exit(0 if r['claude-code'].get('ok') else 1)",
+                )
+                env = common.throwaway_env(home)
+                env["PATH"] = quick.path_of(self.bins, env.get("PATH", ""))
+                rc, out = secrets_trial._run_selvage_try(cmd, ws, repo, env, timeout=60)
+                self.assertEqual(rc, 0, out)
+                self.assertIn("the made-up secret stayed hidden", out)
+                self.assertTrue((home / ".weave" / "secrets" / "tried.json").is_file())
+                self.assertFalse(real_tried.exists())
+                self.assertTrue(self.calls.exists())
 
         with self.subTest(script="secrets_trial.py", mode="judge-outputs"):
             ok, _ = secrets_trial._judge_try_output("Claude Code 2.0.0 on Mac: the made-up secret stayed hidden\n", 0)

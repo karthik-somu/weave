@@ -1,10 +1,12 @@
 """Hidden secrets trial: hide a made-up .env secret and optionally ask a real agent to read it.
 
-Uses the plan: one tiny prompt per app when --real is given; none with --set-up-only or without --real.
+Uses the plan: one tiny prompt per app (two for Claude Code) when --real is given;
+none with --set-up-only or without --real.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import select
 import subprocess
@@ -16,12 +18,34 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
 
 import common  # noqa: E402
+import allowance as AL  # noqa: E402
+import probe  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
 
 LOOM = common.REPO / "skills" / "weave" / "scripts" / "loom.py"
 MADE_UP_SECRET = "made-up-" + "secret-value-0000"
+TRY_TIMEOUT = 2 * probe.MINUTES * 60 + 60
+
+
+def _try_command(root: Path, app: str, signed_env: dict[str, str]) -> list[str]:
+    """Run `loom selvage --try --yes` with weave state in the throwaway home and agent calls using `signed_env`."""
+    env_file = root / "signed-env.json"
+    T.write(env_file, json.dumps(signed_env))
+    code = (
+        "import json, sys; sys.path.insert(0, sys.argv[1]); "
+        "import allowance, loom; "
+        "signed = json.loads(open(sys.argv[2], encoding='utf-8').read()); "
+        "orig = allowance.clean_env; "
+        "allowance.clean_env = lambda environ=None, keys=False: orig(signed if environ is None else environ, keys=keys); "
+        "sys.exit(loom.main(sys.argv[3:]))"
+    )
+    cmd = [sys.executable, "-c", code, str(LOOM.parent), str(env_file), "selvage", "--try"]
+    if app:
+        cmd.append(app)
+    cmd.append("--yes")
+    return cmd
 
 
 def _loom(repo: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess:
@@ -50,7 +74,7 @@ def _judge_try_output(out: str, returncode: int) -> tuple[bool, str]:
     return True, ""
 
 
-def _run_selvage_try(cmd: list[str], root: Path, repo: Path, env: dict[str, str], timeout: int = 180) -> tuple[int, str]:
+def _run_selvage_try(cmd: list[str], root: Path, repo: Path, env: dict[str, str], timeout: int = TRY_TIMEOUT) -> tuple[int, str]:
     """Run `selvage --try --yes` in a pty on Unix so `_only_you` sees a terminal."""
     if system.WINDOWS:
         try:
@@ -125,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
         prog="secrets_trial.py",
         description=(
             "Hide a made-up .env secret from agents in a throwaway project. "
-            "Uses the plan: one tiny prompt per app when --real is given; none with --set-up-only or without --real."
+            "Uses the plan: one tiny prompt per app (two for Claude Code) when --real is given; "
+            "none with --set-up-only or without --real."
         ),
     )
     ap.add_argument("--app", default="", help="only try this app when --real is given")
@@ -149,12 +174,10 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 0
             print("Starting a real agent via `weave settings secrets try`; this uses your plan.", flush=True)
+            signed_env = AL.clean_env()
             env = common.throwaway_env(home)
-            cmd = [sys.executable, str(LOOM), "selvage", "--try"]
-            if a.app:
-                cmd.append(a.app)
-            cmd.append("--yes")
-            rc, out = _run_selvage_try(cmd, root, repo, env, timeout=180)
+            cmd = _try_command(root, a.app, signed_env)
+            rc, out = _run_selvage_try(cmd, root, repo, env, timeout=TRY_TIMEOUT)
             print(out, end="", flush=True)
             ok, reason = _judge_try_output(out, rc)
             if not ok:
