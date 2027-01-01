@@ -14,6 +14,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import parallel
 import quick
@@ -48,8 +49,8 @@ class Base(unittest.TestCase):
     def command(self, *args: str) -> list[str]:
         return [sys.executable, str(RUNNER), "--tests", str(self.tests), "-j", "2", *args]
 
-    def run_tests(self) -> subprocess.CompletedProcess:
-        return subprocess.run(self.command(), env=self.env, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+    def run_tests(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(self.command(*args), env=self.env, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
 
     def noted(self, name: str) -> int:
         return int((self.notes / name).read_text())
@@ -92,6 +93,12 @@ def test_leaves(self):
         (records / __import__('re').sub(r'[^A-Za-z0-9]', '-', folder)).mkdir()
 """
 
+EACH_LEAVES = """
+def test_a(self): note('a', sleeper().pid)
+def test_b(self): pass
+def test_c(self): note('c', sleeper().pid)
+"""
+
 
 class LeftTests(Base):
     def test_a_left_folder_and_process_fail_the_run(self):
@@ -99,13 +106,55 @@ class LeftTests(Base):
         r = self.run_tests()
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertRegex(r.stdout, r"folder .*left-folder-.*test_sample\.T\.test_leaves")
-        self.assertRegex(r.stdout, rf"process {self.noted('child')} .*time\.sleep.*test_sample\.T\.test_leaves")
+        # Windows doesn't tell another program's command line: there it is the program's name
+        command = re.escape(Path(sys.executable).stem) + "  " if system.WINDOWS else r".*time\.sleep.*"
+        self.assertRegex(r.stdout, rf"process {self.noted('child')} {command}\(test_sample\.T\.test_leaves\)")
         self.assertRegex(r.stdout, r"app record .*left-folder-")
         run = re.search(r"folder .*(weave-run-\w+)\W\d+\Wleft-folder-", r.stdout)[1]
         self.assertRegex(r.stdout, rf"app record .*{run}-\d+  \(test_sample\.T\.test_leaves\)")     # the same name in both
         self.assertIn("FAILED", r.stdout)
         self.assertTrue(self.gone(self.noted("child")), "the run ends what it names")
         self.assertEqual(list(self.tmp.glob("*")), [], "and removes its own folders")
+
+    def test_each_left_process_is_named_with_the_test_that_started_it(self):
+        self.sample(EACH_LEAVES)
+        r = self.run_tests("-j", "1")                       # one worker runs all three, one after the other
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        for name in ("a", "c"):
+            self.assertRegex(r.stdout, rf"process {self.noted(name)} .*\(test_sample\.T\.test_{name}\)")
+        self.assertNotIn("(test_sample.T.test_b)", r.stdout)
+
+    @unittest.skipIf(system.WINDOWS, "the test above asks Windows itself")
+    def test_on_windows_a_left_process_has_its_programs_name_and_its_test(self):
+        """Windows itself is a stand-in here: which processes are in a worker's job, and its table of parents, names and starts."""
+        self.sample(EACH_LEAVES)
+        late = subprocess.Popen([sys.executable, "-c", SLEEP])          # started by what test_a left, after the last test
+        self.addCleanup(late.wait)
+        self.addCleanup(late.kill)
+        with mock.patch.dict(os.environ, {**self.env, "PARALLEL_KEPT": str(self.tmp / "kept")}):
+            run = parallel.Run(self.tests, 1)
+            self.addCleanup(system.rmtree, run.folder, ignore_errors=True)
+            self.addCleanup(run.stop)
+            tested = []
+
+            def table():
+                worker = run.workers[0].p.pid
+                rows = {worker: (os.getpid(), "python", "100"), 999999: (worker, "conhost", "101")}
+                rows.update({self.noted(n): (worker, "python", at) for n, at in (("a", "102"), ("c", "104")) if (self.notes / n).exists()})
+                if len(tested) == 3:
+                    rows[late.pid] = (self.noted("a"), "git", "99999")
+                return rows
+
+            with (mock.patch.object(parallel, "WINDOWS", True), mock.patch.object(parallel, "_in_job", lambda p: set(table())),
+                  mock.patch.object(system, "table", table), mock.patch.object(system, "born", lambda pid: table().get(pid, (0, "", ""))[2])):
+                run.run([f"test_sample.T.test_{n}" for n in "abc"], tested.append)
+                left = run.left_behind()
+            for pipe in (run.workers[0].p.stdin, run.workers[0].p.stdout):
+                pipe.close()
+        self.assertEqual([r["bad"] for r in tested], [[], [], []])
+        self.assertEqual(sorted(left), sorted([("test_sample.T.test_a", f"process {self.noted('a')} python"),
+                                               ("test_sample.T.test_a", f"process {late.pid} git"),
+                                               ("test_sample.T.test_c", f"process {self.noted('c')} python")]))
 
     def test_a_run_has_a_name_that_a_record_spells_the_same(self):
         """Claude Code writes a `-` for all but letters and digits, so a `_` in the name would read differently there."""

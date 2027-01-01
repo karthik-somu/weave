@@ -49,6 +49,7 @@ SECONDS = {"test_rejoin": 9, "test_windows": 3.4, "test_treadle": 3.2, "test_spo
 LEAVES: set[str] = {"test_lenses", "test_spool"}
 
 SYSTEMS_OWN = {"xcrun_db"}          # what a system's own tools put in the folder for temporary files, whatever starts them
+WINDOWS = os.name == "nt"
 MARK = ".weave-kept"                # in each folder that holds a failed test's files
 
 # What every Python process of a run loads as it starts: it writes down each temporary file or folder made outside the run's
@@ -186,27 +187,30 @@ def _unix_processes(run: str, workers: set[int]) -> dict[int, tuple[str, str]]:
     return out
 
 
-def _windows_processes(jobs: list, workers: set[int]) -> dict[int, tuple[str, str]]:
-    """The same on Windows, where all that a worker started is in the worker's job."""
+def _in_job(p: subprocess.Popen) -> set[int]:
+    """On Windows: each process in the job of a worker, so the worker and all it started."""
     import ctypes
     from ctypes import wintypes as W
-    k = ctypes.WinDLL("kernel32", use_last_error=True)
-    k.OpenProcess.restype, k.OpenProcess.argtypes = W.HANDLE, [W.DWORD, W.BOOL, W.DWORD]
-    k.IsProcessInJob.restype, k.IsProcessInJob.argtypes = W.BOOL, [W.HANDLE, W.HANDLE, ctypes.POINTER(W.BOOL)]
-    k.CloseHandle.argtypes = [W.HANDLE]
+
+    class Listed(ctypes.Structure):         # JOBOBJECT_BASIC_PROCESS_ID_LIST
+        _fields_ = [("assigned", W.DWORD), ("listed", W.DWORD), ("pids", ctypes.c_size_t * 4096)]
+
+    if not (job := getattr(p, "weave_job", None)):
+        return set()
+    ask = ctypes.WinDLL("kernel32", use_last_error=True).QueryInformationJobObject
+    ask.restype, ask.argtypes = W.BOOL, [W.HANDLE, ctypes.c_int, W.LPVOID, W.DWORD, W.LPVOID]
+    found = Listed()
+    if not ask(job, 3, ctypes.byref(found), ctypes.sizeof(found), None) and ctypes.get_last_error() != 234:     # 234: there are more
+        raise ctypes.WinError(ctypes.get_last_error())
+    return set(found.pids[:found.listed])
+
+
+def _windows_processes(workers: list[Worker]) -> dict[int, tuple[str, str]]:
+    """The same on Windows, which tells no other program's command line or environment: the program's name instead, and the
+    test that its worker was at."""
     out = {}
-    for pid, (_, name, _) in system_of().table().items():
-        if pid in workers or pid == os.getpid() or name.lower() == "conhost":
-            continue
-        if h := k.OpenProcess(0x1000, False, pid):       # PROCESS_QUERY_LIMITED_INFORMATION: it changes nothing
-            try:
-                for job in jobs:
-                    inside = W.BOOL()
-                    if k.IsProcessInJob(h, job, ctypes.byref(inside)) and inside:
-                        out[pid] = (name, "")
-                        break
-            finally:
-                k.CloseHandle(h)
+    for w in workers:
+        out.update({pid: (name, slot) for pid, (slot, name) in w.note().items() if name.lower() != "conhost"})
     return out
 
 
@@ -394,6 +398,7 @@ class Worker:
         argv = [sys.executable, str(HERE / "parallel.py"), "--worker", os.path.basename(folder), "--folder", folder, "--tests", str(tests)]
         self.p = system_of().start(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
         self.pids, self.slot, self.test = {self.p.pid}, "", ""
+        self.of: dict[int, tuple[str, str, str]] = {}    # on Windows: a process → when it started, the number of the test's folder, its name
 
         def hear() -> None:
             with contextlib.suppress(OSError, ValueError):
@@ -406,6 +411,18 @@ class Worker:
         with contextlib.suppress(OSError, ValueError):        # it died: `hear` says so
             self.p.stdin.write(json.dumps(message) + "\n")
             self.p.stdin.flush()
+
+    def note(self) -> dict[int, tuple[str, str]]:
+        """On Windows, after each test and before the next: write down whose each new process is. That is the test of the process
+        that started it, or else the test that just ran. Gives what is running now: pid → that, its program's name."""
+        system = system_of()
+        pids = _in_job(self.p) - self.pids
+        new = {pid for pid in pids if pid not in self.of or self.of[pid][0] != system.born(pid)}     # Windows uses a number again
+        table = system.table() if new else {}                # not after every test: it asks each process of this computer
+        for pid in sorted(new & set(table), key=lambda p: int(table[p][2] or 0)):                   # a parent before its child
+            parent, name, born = table[pid]
+            self.of[pid] = (born, self.of[parent][1] if parent in self.of else self.slot, name)
+        return {pid: self.of[pid][1:] for pid in pids - (new - set(table))}
 
     def end(self) -> None:
         system_of().end_tree(self.p, hard=True)
@@ -426,10 +443,9 @@ class Run:
         self.ended = False                          # what the run started has been looked for and ended
 
     def processes(self) -> dict[int, tuple[str, str]]:
-        own = set().union(self.started, *(w.pids for w in self.workers))
-        if os.name == "nt":
-            return _windows_processes([j for w in self.workers if (j := getattr(w.p, "weave_job", None))], own)
-        return _unix_processes(self.name, own)
+        if WINDOWS:
+            return _windows_processes(self.workers)
+        return _unix_processes(self.name, set().union(self.started, *(w.pids for w in self.workers)))
 
     def run(self, ids: list[str], done) -> None:
         said: queue.Queue = queue.Queue()
@@ -471,6 +487,8 @@ class Run:
                 give(w)
             else:
                 left -= 1
+                if WINDOWS:
+                    w.note()
                 done(message)
                 give(w)
 
