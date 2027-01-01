@@ -30,6 +30,7 @@ import creel
 import guard as G
 import harness as H
 import hidden
+import leftovers
 import lend
 import hubs
 import machines as MA
@@ -637,6 +638,7 @@ class Turn:
                     self.say(f"{rec.mark(f['slug'])}: {step}")
                     continue
                 late.add(f["slug"])
+                self.clear_up()              # before its last pull request opens
                 try:
                     news = CH.freshen(rec, f["slug"])
                     lines, waits, did = pulls.feature(rec, self.api, f, self.rules["pull_requests"])
@@ -655,8 +657,44 @@ class Turn:
                     CH.look_again(self, rec)
         return moved
 
+    def clear_up(self) -> None:
+        """Remove what the build noted on this computer for its tests (v0.34, section 6), and say what went and what stayed. Only what
+        was noted in the worktrees of the run's finished Tickets: one still at work may be using its own. Never stops the run."""
+        try:
+            done = []                       # the worktrees, and with each its copies, named `<it>--<what for>`
+            for rec in self.records:
+                tix = self.queued(rec).values()
+                open_ = {t.change for t in tix if t.state not in U.FINAL}
+                done += [rec.ticket_worktree(t).resolve() for t in tix if t.state in U.FINAL]
+                done += [rec.integration_worktree(t.change, rec.repo_of(t)).resolve() for t in tix if t.change not in open_]
+
+            def mine(ran_in: Path) -> bool:
+                return any(ran_in.is_relative_to(wt.parent) and (parts := ran_in.relative_to(wt.parent).parts)
+                           and (parts[0] == wt.name or parts[0].startswith(wt.name + "--")) for wt in done)
+
+            gone, stayed = leftovers.clear_from(mine, self.began())
+            said = {x for e in self.loom.events()[0] if e.get("ev") == "cleared" for x in e["data"]["lines"]}
+            lines = [f"removed after the tests: {x}" for x in gone] + [f"weave couldn't remove {what}: {why}" for what, why in stayed]
+            if lines := [x for x in lines if x not in said]:
+                for x in lines:
+                    self.say(x)
+                with self.loom.lock():
+                    self.loom.event("cleared", None, lines=lines)
+        except Exception as exc:                # noqa: BLE001  whatever goes wrong here, the pull request still opens
+            self.say(f"weave couldn't clear what the tests left: {exc}. `weave settings leftovers` shows it")
+
+    def began(self) -> float:
+        """When the first autorun with one of these Tickets started: a build may take several."""
+        mine = set(self.run["tickets"])
+        at = min((e["ts"] for e in self.loom.events()[0] if e.get("ev") == "queue-start" and mine & set((e.get("data") or {}).get("tickets") or ())), default=self.run["at"])
+        return moment_of(at) - 2
+
     def left(self) -> list:
         return [(rec, t) for rec in self.records for t in self.queued(rec).values() if t.state not in U.FINAL]
+
+
+def moment_of(ts: str) -> float:
+    return dt.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc).timestamp()
 
 
 def unfit(name: str, run: dict, folders: tuple = (), exe: str = "") -> str:
@@ -843,7 +881,10 @@ def finish(loom, reason: str, last: list[str]) -> None:
         loom.event("queue-end", None, reason=reason)
         loom.rebuild(promote=False)
     lines = U.return_lines(loom)
-    print("\n".join([*last, f"the run is over: {reason}", *lines]))
+    events = loom.events()[0]
+    began = max((i for i, e in enumerate(events) if e.get("ev") == "queue-start"), default=0)
+    cleared = [x for e in events[began:] if e.get("ev") == "cleared" for x in e["data"]["lines"]]
+    print("\n".join([*last, f"the run is over: {reason}", *lines, *(x for x in cleared if x not in last)]))
     n = U.waiting(loom)
     system.notify("weave: the run is over", f"{loom.root.name}: {reason}. " + (f"{n} thing{'s wait' if n != 1 else ' waits'} for you." if n else "Nothing waits for you."))
     claim_path().unlink(missing_ok=True)
