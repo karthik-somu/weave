@@ -88,7 +88,8 @@ def main(argv: list[str] | None = None) -> int:
             if a.set_up_only:
                 return 0
             env = common.throwaway_env(home)
-            _loom(live, env, "spool", "--to", f"here:{copy_dir}", "--go", "--yes")
+            _loom(live, env, "thread", "alpha", "--approve")
+            _loom(live, env, "spool", "--to", f"here:{copy_dir}", "--test", "--name", copy_dir.name, "--go")
             _loom(live, env, "lend", "alpha", "--to", copy_dir.name)
             status = _loom(live, env, "lend")
             print(status.strip() or f"Lent alpha to {copy_dir.name}", flush=True)

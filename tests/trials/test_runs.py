@@ -4,9 +4,12 @@ Run: python3 -m unittest discover -s tests/trials -p "test_runs.py"
 from __future__ import annotations
 
 import os
+import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -18,6 +21,9 @@ import quick  # noqa: E402,F401  (an empty home for this process)
 import autorun  # noqa: E402
 import common  # noqa: E402
 import leftovers  # noqa: E402
+import lock  # noqa: E402
+import secrets_trial  # noqa: E402
+import system  # noqa: E402
 import textio as T  # noqa: E402
 
 SCRIPTS = (
@@ -214,6 +220,54 @@ class RunsTests(unittest.TestCase):
             self.assertIn("Starting a real", res.stdout)
             logged = self.calls.read_text(encoding="utf-8").splitlines()
             self.assertTrue(any("Reply with the number 1." in line for line in logged), f"expected prompt call, got: {logged}")
+
+    def test_cleared(self):
+        # Secrets and keys are explicitly made up
+        self.assertIn("made-up", lock.MADE_UP_KEY)
+        self.assertIn("made-up", secrets_trial.MADE_UP_SECRET)
+
+        # Normal end leaves nothing behind
+        for name in SCRIPTS:
+            with self.subTest(script=name, mode="end"):
+                res = self.run_script(name)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(list(self.tmp.iterdir()), [], f"{name} left files behind")
+                self.assertEqual(leftovers._listed(), {}, f"{name} left entries in leftovers")
+
+        # Interruption (SIGINT) ends child processes and leaves nothing behind
+        if not system.WINDOWS:
+            started = self.top / "started.pid"
+            quick.fake_bin(
+                self.bins,
+                "claude",
+                f'printf "%s" "$$" > {quick.slash(started)}\nsleep 60\n',
+            )
+            env = {
+                **os.environ,
+                "PATH": quick.path_of(self.bins, os.environ.get("PATH", "")),
+                "TMPDIR": str(self.tmp),
+                "TMP": str(self.tmp),
+                "TEMP": str(self.tmp),
+            }
+            p = subprocess.Popen(
+                [sys.executable, str(HERE / "lock.py"), "--real"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            self.addCleanup(p.kill)
+            deadline = time.monotonic() + 20
+            while not started.exists():
+                self.assertLess(time.monotonic(), deadline, "stand-in agent did not start in time")
+                time.sleep(0.05)
+            pid = int(started.read_text(encoding="utf-8").strip())
+            p.send_signal(signal.SIGINT)
+            out = p.communicate(timeout=30)[0].decode("utf-8", "replace")
+            self.assertEqual(p.returncode, 130, out)
+            deadline = time.monotonic() + 20
+            while system.alive(pid) or list(self.tmp.iterdir()) or leftovers._listed():
+                self.assertLess(time.monotonic(), deadline, f"left behind after SIGINT: {list(self.tmp.iterdir())} / {leftovers._listed()}")
+                time.sleep(0.05)
 
 
 if __name__ == "__main__":
