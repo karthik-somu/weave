@@ -309,6 +309,95 @@ class RunTests(TestCopyCase):
         self.assertIn("exit 3", out)
 
 
+class AfterTestRunTests(TestCopyCase):
+    """What weave's own test run leaves in a Test copy isn't the user's change."""
+    # a test run that writes a cache git doesn't ignore, a report, and output git ignores; `edit` names a file it also writes
+    SUITE = ("import os,pathlib\n"
+             "for d in ('__pycache__', 'out'): os.makedirs(d, exist_ok=True)\n"
+             "for f in ('__pycache__/run.pyc', 'report.txt', 'out/run.txt'):\n"
+             "    pathlib.Path(f).write_text('made by the run\\n')\n"
+             "if os.path.exists('out/edit'):\n"
+             "    with open(pathlib.Path('out/edit').read_text(), 'a') as fh: fh.write('written while the run went on\\n')\n")
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / "suite.py").write_text(self.SUITE)
+        cfg = self.repo / ".orchestrator/config.toml"
+        cfg.write_text(cfg.read_text().replace("suite = []", 'suite = ["python3 suite.py"]'))
+        sh("git add -A && git commit -qm suite", self.repo)
+        self.make()
+
+    def tests_run(self):
+        self.loom("spool", "--run", "mini")
+
+    def refused(self, name: str):
+        said = self.loom("spool", "--refresh", "mini", ok=False)
+        self.assertIn(name, said)
+        self.assertIn("Only the user", said)
+
+    def test_refresh_after_our_own_test_run(self):
+        self.tests_run()
+        self.assertIn("nothing was changed there", self.loom("spool", "--refresh", "mini"))
+        # what the run made is still known after a refresh, also to a second run and a removal
+        self.tests_run()
+        self.assertIn("nothing was changed there", self.loom("spool", "--refresh", "mini"))
+        self.loom("spool", "--remove", "mini")
+        self.assertFalse(self.test.exists())
+
+    def test_removal_straight_after_a_test_run(self):
+        self.tests_run()
+        self.tests_run()
+        self.loom("spool", "--remove", "mini")
+        self.assertFalse(self.test.exists())
+
+    def test_compared_before_and_after(self):
+        self.tests_run()
+        (self.test / "report.txt").write_text("my notes\n")
+        self.refused("report.txt")
+        self.tests_run()                    # it writes over the user's notes: still the user's, since they were there before
+        (self.test / "report.txt").write_text("my notes\n")
+        self.tests_run()
+        self.refused("report.txt")
+
+    def test_an_ignored_file_of_the_users_stays_theirs(self):
+        (self.test / "out").mkdir()
+        (self.test / "out/run.txt").write_text("my own\n")
+        self.tests_run()
+        self.assertIn("out/run.txt", self.loom("spool", "--remove", "mini", ok=False))
+
+    def test_the_users_change_still_stops_it(self):
+        readme = self.test / "README.md"
+        was = readme.read_text()
+        readme.write_text(was + "before the run\n")
+        (self.test / "out").mkdir()
+        (self.test / "out/edit").write_text("README.md")
+        self.tests_run()                    # the run writes it too
+        self.refused("README.md")
+        readme.write_text(was)
+        self.tests_run()                    # only while the run goes on
+        self.refused("README.md")
+        readme.write_text(was)
+        (self.test / "out/edit").unlink()
+        self.tests_run()
+        readme.write_text(was + "after the run\n")
+        self.refused("README.md")
+
+    def test_a_new_file_from_while_the_run_went_on_is_never_thrown_away(self):
+        (self.test / "out").mkdir()
+        (self.test / "out/edit").write_text("idea.txt")         # weave can't tell this from a file the tests wrote
+        self.tests_run()
+        self.loom("spool", "--refresh", "mini")
+        kept = next(p for p in self.test.parent.iterdir() if ".before-" in p.name)
+        self.assertIn("while the run", (kept / "idea.txt").read_text())
+
+    def test_foreign_pycache_counts(self):
+        (self.test / "__pycache__").mkdir()
+        (self.test / "__pycache__/mine.pyc").write_text("by hand\n")
+        self.refused("__pycache__/mine.pyc")
+        self.tests_run()                    # the run adds to the folder, and what was there stays the user's
+        self.refused("__pycache__/mine.pyc")
+
+
 class RemoveTests(TestCopyCase):
     def test_only_what_weave_made_goes(self):
         self.make()
