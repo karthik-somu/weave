@@ -5,6 +5,7 @@ Uses the plan: none by default (reads the plan limit only); with --use-it-up and
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -16,9 +17,16 @@ sys.path[:0] = [str(HERE)]
 import common  # noqa: E402
 import allowance as AL  # noqa: E402
 import harness as H  # noqa: E402
+import leftovers  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
+
+_SESSION_UUID_RE = re.compile(
+    r"(?:conversation[_ -]?id|conversationId|session[_ -]?id|sessionId|conversation)\W+"
+    r"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})",
+    re.I,
+)
 
 
 def setup(root: Path) -> tuple[Path, Path]:
@@ -46,10 +54,22 @@ def _agent_cmd(agent: str, exe: str, index: int) -> list[str] | None:
     if agent == "claude-code":
         return [exe, "-p", f"Reply with the number {index}.", "--no-session-persistence"]
     if agent == "codex":
-        return [exe, "exec", f"Reply with {index}."]
+        return [exe, "exec", "--ephemeral", f"Reply with {index}."]
     if agent == "antigravity":
         return [exe, "-p", f"Reply with {index}."]
     return None
+
+
+def _note_antigravity_sessions(output: str, root: Path, noted: set[str]) -> bool:
+    """Note any Antigravity Session IDs printed in `output` for leftovers cleanup. Returns True if any ID was found."""
+    found = False
+    for match in _SESSION_UUID_RE.finditer(output or ""):
+        sid = match.group(1)
+        found = True
+        if sid not in noted:
+            leftovers.note("session", f"antigravity {sid}", common.why(root))
+            noted.add(sid)
+    return found
 
 
 def _limit_reached(reading: AL.Reading) -> bool:
@@ -77,27 +97,39 @@ def _use_it_up(root: Path, repo: Path, agent: str, max_calls: int) -> int:
         return 0
     # Use the same signed-in account environment that AL.read() checks, with paid API keys stripped.
     env = AL.clean_env()
-    for i in range(1, max_calls + 1):
-        cmd = _agent_cmd(agent, exe, i)
-        assert cmd is not None
-        try:
-            with common.running(system.program(cmd), root, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT) as p:
-                out, _ = p.communicate(timeout=120)
-                rc = p.returncode
-        except subprocess.TimeoutExpired:
-            print(f"limit.py: {agent} call {i} timed out", file=sys.stderr)
-            return 1
-        reading = AL.read(agent)
-        _show_reading(reading)
-        if _limit_reached(reading):
-            print(f"Plan limit reached after {i} calls.", flush=True)
-            return 0
-        if rc != 0:
-            tail = (out or "").strip()[-400:]
-            print(f"limit.py: {agent} call {i} failed (exit {rc})" + (f":\n{tail}" if tail else ""), file=sys.stderr)
-            return 1
-    print(f"Plan limit was not reached after {max_calls} calls.", file=sys.stderr)
-    return 1
+    noted_sessions: set[str] = set()
+    unnoted_agy = False
+    try:
+        for i in range(1, max_calls + 1):
+            cmd = _agent_cmd(agent, exe, i)
+            assert cmd is not None
+            try:
+                with common.running(system.program(cmd), root, cwd=repo, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT) as p:
+                    out, _ = p.communicate(timeout=120)
+                    rc = p.returncode
+            except subprocess.TimeoutExpired:
+                print(f"limit.py: {agent} call {i} timed out", file=sys.stderr)
+                return 1
+            if agent == "antigravity" and not _note_antigravity_sessions(out or "", root, noted_sessions):
+                unnoted_agy = True
+            reading = AL.read(agent)
+            _show_reading(reading)
+            if _limit_reached(reading):
+                print(f"Plan limit reached after {i} calls.", flush=True)
+                return 0
+            if rc != 0:
+                tail = (out or "").strip()[-400:]
+                print(f"limit.py: {agent} call {i} failed (exit {rc})" + (f":\n{tail}" if tail else ""), file=sys.stderr)
+                return 1
+        print(f"Plan limit was not reached after {max_calls} calls.", file=sys.stderr)
+        return 1
+    finally:
+        if unnoted_agy:
+            print(
+                "Note: Antigravity did not report a Session ID; its conversation records may stay "
+                "(remove them with `agy conversations clean`).",
+                flush=True,
+            )
 
 
 def main(argv: list[str] | None = None) -> int:

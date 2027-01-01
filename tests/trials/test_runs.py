@@ -510,10 +510,39 @@ class RunsTests(unittest.TestCase):
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Plan limit reached", res.stdout)
 
-        # 4) Antigravity uses `agy -p`, not `agy exec`, and unsupported agents are refused
+        # 4) Antigravity uses `agy -p`, notes any reported Session ID for cleanup, or warns if none is reported
         with self.subTest(mode="antigravity-cmd"):
             self.calls.unlink(missing_ok=True)
             flag = self.top / "agy-reached.flag"
+            flag.unlink(missing_ok=True)
+            agy_sid = "11111111-2222-3333-4444-555555555555"
+            quick.fake_bin(
+                self.bins,
+                "agy",
+                f'printf "%s %s\\n" "agy" "$*" >> {quick.slash(self.calls)}\n'
+                'if [ "$1" = "usage" ]; then\n'
+                f'  if [ -f {quick.slash(flag)} ]; then rem=0.0; else rem=0.5; fi\n'
+                '  printf \'{"command":{"data":{"groups":[{"name":"all","buckets":[{"window":"5h","remaining_fraction":%s}]}]}}}\\n\' "$rem"\n'
+                '  exit 0\n'
+                'fi\n'
+                'if [ "$1" = "conversations" ]; then exit 0; fi\n'
+                f'touch {quick.slash(flag)}\n'
+                f'printf "conversation_id: %s\\nok\\n" "{agy_sid}"\n'
+                'exit 0\n',
+            )
+            res = self.run_script("limit.py", "--agent", "antigravity", "--use-it-up", "--real", "--max-calls", "2")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            logged = self.calls.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(any(line.startswith("agy -p ") for line in logged), f"expected `agy -p`, got: {logged}")
+            self.assertFalse(any(line.startswith("agy exec ") for line in logged), f"must not use `agy exec`: {logged}")
+            self.assertTrue(
+                any(line.strip() == f"agy conversations clean --yes {agy_sid}" for line in logged),
+                f"expected leftovers cleanup of noted Antigravity session, got: {logged}",
+            )
+
+        with self.subTest(mode="antigravity-no-id-note"):
+            self.calls.unlink(missing_ok=True)
+            flag = self.top / "agy-noid.flag"
             flag.unlink(missing_ok=True)
             quick.fake_bin(
                 self.bins,
@@ -530,9 +559,13 @@ class RunsTests(unittest.TestCase):
             )
             res = self.run_script("limit.py", "--agent", "antigravity", "--use-it-up", "--real", "--max-calls", "2")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            logged = self.calls.read_text(encoding="utf-8").splitlines()
-            self.assertTrue(any(line.startswith("agy -p ") for line in logged), f"expected `agy -p`, got: {logged}")
-            self.assertFalse(any(line.startswith("agy exec ") for line in logged), f"must not use `agy exec`: {logged}")
+            self.assertIn("agy conversations clean", res.stdout)
+
+        with self.subTest(mode="codex-ephemeral"):
+            import limit as limit_mod
+            cmd = limit_mod._agent_cmd("codex", "codex", 1)
+            self.assertIsNotNone(cmd)
+            self.assertIn("--ephemeral", cmd)
 
         with self.subTest(mode="unsupported-agent"):
             res = self.run_script("limit.py", "--agent", "opencode", "--use-it-up", "--real")
