@@ -8,7 +8,7 @@ old they are. When it isn't sure, a thing stays and is named with the reason.
   folder(path, why)          write a new folder down and make it, with the marker in it that lets weave remove it later.
                              `scrap`: a program made it for a trial of its own, so also work in its repos goes with it
   scrap(path, why)           such a folder for the length of a `with` block
-  whys(start)                what things are listed for, where that begins with `start`
+  sweep(start)               clear what a weave that was killed left, listed for `START … NUMBER OF ITS PROCESS`
   clear(why, passed=True)    remove what is listed for `why` → (gone, [(what stayed, the reason)])
   clear_from(mine, since)    the same for what was noted since `since` by a program that ran in a folder `mine` says yes to
 
@@ -567,8 +567,13 @@ def _remove(things: list[dict]) -> Said:
     return gone, stayed
 
 
-def whys(start: str) -> list[str]:
-    return list(dict.fromkeys(e["why"] for e in _listed().values() if str(e["why"]).startswith(start)))
+def sweep(start: str) -> None:
+    """Clear the trials of a weave that was killed before it could: listed for `start`…, ending with its process number."""
+    with contextlib.suppress(OSError):
+        for why in {str(e["why"]) for e in _listed().values() if str(e["why"]).startswith(start)}:
+            pid = why.rsplit(" ", 1)[-1]
+            if pid.isdigit() and int(pid) != os.getpid() and not system.alive(int(pid)):
+                clear(why)
 
 
 def clear_from(mine: Callable[[Path], bool], since: float) -> Said:

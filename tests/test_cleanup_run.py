@@ -42,8 +42,9 @@ print("done")
 
 # weave trying that app, as `weave settings secrets try` does, without looking up a plan limit first
 TRY = r'''
-import sys
+import signal, sys
 from types import SimpleNamespace
+signal.signal(signal.SIGINT, signal.default_int_handler)      # also where the tests run with it ignored, as a job in the background
 sys.path.insert(0, sys.argv[1])
 import probe
 probe.attempt = lambda p, model: probe.session(p, model)

@@ -190,15 +190,6 @@ def _stoppable():
             signal.signal(n, handler or signal.SIG_DFL)
 
 
-def sweep() -> None:
-    """Clear the trials of a weave that was killed before it could."""
-    with contextlib.suppress(OSError):
-        for why in leftovers.whys(LISTED):
-            pid = why.rsplit(" ", 1)[-1]
-            if pid.isdigit() and int(pid) != os.getpid() and not system.alive(int(pid)):
-                leftovers.clear(why)
-
-
 def profile(name: str) -> tuple[H.Profile, str]:
     """An app as weave starts it, and its cheapest model."""
     p = H.profiles({"harness": {name: {"models": H.KNOWN[name].get("models", {})}}})[name]
@@ -234,7 +225,7 @@ def attempts(ps: list[tuple[H.Profile, str]]) -> dict[str, dict]:
             return attempt(*x)
         except (HI.HiddenError, G.GuardError, OSError) as exc:
             return {"why": str(exc)}
-    sweep()
+    leftovers.sweep(LISTED)
     _stopped.clear()
     with _stoppable(), ThreadPoolExecutor(max(1, len(ps))) as pool:
         try:
