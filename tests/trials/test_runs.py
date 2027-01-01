@@ -172,6 +172,7 @@ class RunsTests(unittest.TestCase):
             '  printf "Current session: 10%% used · resets in 3h 0m\\nCurrent week (all models): 5%% used · resets in 4d 0h\\n"\n'
             '  exit 0\n'
             'fi\n'
+            'sleep 3\n'           # so it is still at work when the step that started it is over
             f'"{quick.slash(sys.executable)}" -c \'\n'
             'import pathlib, subprocess\n'
             'pathlib.Path("src/item_1.py").write_text("def item_1():\\n    return 1\\n")\n'

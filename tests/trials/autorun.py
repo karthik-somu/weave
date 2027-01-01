@@ -407,6 +407,7 @@ def _run_real(
                 _note_sessions(repo, root, noted_sessions, unknown)
                 with common.running(step_cmd, root, cwd=repo, env=env) as proc:
                     proc.wait()
+                    system.let_go(proc)         # the Sessions it started go on
                 _note_sessions(repo, root, noted_sessions, unknown)
                 if not _run_active(repo) or _claim_idle(home):
                     break
