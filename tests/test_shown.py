@@ -88,6 +88,8 @@ class Shown(QueueCase):
             fake_bin(self.bin, n, f'exec "{sys.executable}" "{self.ctl}/apps.py" "{self.ctl}" {n} "$@"')
         if system.NAME == "linux":
             fake_bin(self.bin, "orca-ide", f'exec "{sys.executable}" "{self.ctl}/apps.py" "{self.ctl}" orca "$@"')
+        for var in (v for h in H.HOSTS.values() for v in h["env"]):          # whoever runs the tests may do so inside one of these apps
+            self.env.pop(var, None)
         self.env.update(WEAVE_LOOK="0.05", WEAVE_TEST_BASE=str(self.lm().wt_root()))
         self.lock()
         self.env.pop("T3CODE_HOME")
