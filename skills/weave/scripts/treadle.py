@@ -1022,14 +1022,15 @@ def backup_argv(loom, occasion: str) -> list[str]:
 
 
 def back_up(loom, occasion: str) -> None:
-    """Make a backup at "end", "pause" or "work" (backup_when says whether one is due), and wait for it no longer than
-    `BACKUP_WAIT`. Whatever goes wrong is said, and never stops what called this."""
+    """Make a backup at "end", "pause" or "work", and wait for it no longer than `BACKUP_WAIT`. Whatever goes wrong is
+    said, and never stops what called this. Nothing here looks at the place, which may never answer: the process started
+    here does, and backup_when says there whether a backup is due."""
     try:
         import backup_when as W
         loom = loom.top
-        if not loom.c("backup", "place", "") or copies.test_copy(loom) or occasion == W.WORK and not W.due(loom, occasion):
+        if not loom.c("backup", "place", "") or copies.test_copy(loom):
             return
-        log = W._state_dir() / "backup.log"
+        log = W._state_dir() / f"{W._project_key(loom.root)}.log"     # of this project, so it says only its own
         log.parent.mkdir(parents=True, exist_ok=True)
         with open(log, "ab") as out:
             before = out.tell()

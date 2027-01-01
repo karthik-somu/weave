@@ -131,6 +131,48 @@ class BackupRunTests(LoomTestCase):
             time.sleep(0.1)
         self.assertTrue(done.exists())
 
+    def test_a_slow_place_does_not_hold_up_a_step(self):
+        self.choose()
+        done = self.base / "done"
+        slow = [sys.executable, "-c", "import sys, time; time.sleep(3); open(sys.argv[1], 'w').close()", str(done)]
+        real = backup.listed
+
+        def unanswering(place):                     # as a network disk that stopped answering
+            time.sleep(4)
+            return real(place)
+
+        for p in (mock.patch.object(Q, "work", lambda *a: None), mock.patch.object(Q, "take_orders", lambda *a: None),
+                  mock.patch.object(Q, "after_step", lambda loom: None), mock.patch.object(Q.U, "active", lambda loom: {"rules": {}}),
+                  mock.patch.object(backup, "listed", unanswering), mock.patch.object(Q, "BACKUP_WAIT", 0.5),
+                  mock.patch.object(Q, "backup_argv", lambda *a: slow)):
+            self.enterContext(p)
+        began = time.monotonic()
+        out = self.said(Q.step, self.lm(), L)
+        self.assertLess(time.monotonic() - began, 2.9)
+        self.assertIn("goes on by itself", out)
+        end = time.time() + 20
+        while not done.exists() and time.time() < end:
+            time.sleep(0.1)
+        self.assertTrue(done.exists())
+
+    def test_one_project_never_says_what_another_projects_backup_said(self):
+        self.choose()
+        twin = self.base / "elsewhere" / "proj"
+        shutil.copytree(self.repo, twin, symlinks=True)
+        start, other = system.start, []
+
+        def meanwhile(argv, **kw):                  # the other project backs up while this one's backup runs
+            p = start(argv, **kw)
+            if not other:
+                other.append("")
+                other[0] = self.said(Q.back_up, L.Loom(root=twin), "pause")
+            return p
+
+        says = lambda loom, occasion: [sys.executable, "-c", "import sys; print(sys.argv[1])", f"said by {loom.root.parent.name}"]  # noqa: E731
+        with mock.patch.object(Q, "backup_argv", says), mock.patch.object(system, "start", meanwhile):
+            out = self.said(Q.back_up, self.lm(), "pause")
+        self.assertEqual((out.strip(), other[0].strip()), (f"said by {self.base.name}", "said by elsewhere"))
+
     def test_a_run_started_while_the_end_backs_up_keeps_its_claim_and_timer(self):
         other = self.base / "other"
         removed, during = [], []
