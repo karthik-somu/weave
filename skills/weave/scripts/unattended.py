@@ -51,6 +51,12 @@ DEFAULTS = "Defaults chosen for you"
 
 # ---------------------------------------------------------------- the run
 
+def said(snag: str) -> str:
+    """A Ticket's `Snag` as a person reads it. The field itself stays as it is: older versions read it."""
+    m = PARKED.match(snag)
+    return f"waiting for your answer ({m['kind']}): {m['text']}" if m else snag
+
+
 def state(loom) -> dict | None:
     """The latest Unattended run of this project; `over` says why it ended, '' while it goes on."""
     p = loom.top.orch / "events.jsonl"

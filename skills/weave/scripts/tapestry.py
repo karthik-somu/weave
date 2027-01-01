@@ -229,7 +229,7 @@ const TABS = {
         ${f.proof_step ? `<p class="muted">${esc(f.proof_step)}</p>` : ""}
         <table><tr><th>Ticket</th><th>State</th><th>Size</th><th>Risk</th><th>Proof</th><th>Blocked by</th></tr>
         ${ts.map(t => `<tr><td><code>${t.id}</code> ${esc(t.title)}${t.repo ? ` <span class="muted">· ${esc(t.repo)}</span>` : ""}</td><td>${pill(t.state)}</td><td>${t.size||"?"}</td><td>${t.risk||"?"}</td><td>${pmark(t) || '<span class="muted">none</span>'}</td><td>${t.deps.map(d=>`<code>${d}</code>`).join(" ")||'<span class="muted">none</span>'}</td></tr>`).join("")}
-        </table>${blocked.map(t => `<p class="bad">⚠ ${t.id}: ${esc((t.snag||"").replace(/^Parked \((\w+)\): (.*?)(?: \(was [A-Z_]+\))?$/s, "waiting for your answer ($1): $2"))}</p>`).join("")}</div>`;
+        </table>${blocked.map(t => `<p class="bad">⚠ ${t.id}: ${esc(t.said||"")}</p>`).join("")}</div>`;
     }
     h = hubPanel() + h;
     const P = S.progress;

@@ -1599,7 +1599,6 @@ ALLOWED_OLD_WORDS = {
     ("draft.py", "  hub  (this folder)"): "repo identifier `hub` in workspace outline",
     ("draft.py", " (hub)"): "repo identifier `hub` in mermaid frame label",
     ("loom.py", "top-level `harness`"): "a comment naming the old config.toml key",
-    ("status.py", "Parked \\("): "reads the stored `Snag` field to say it in the new words",
     ("areas.py", "(not in this repo or hub)"): "a line of a generated INDEX.md, compared byte for byte, also by older versions",
 }
 

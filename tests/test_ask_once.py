@@ -2,6 +2,7 @@
 Run: python3 -m unittest discover -s tests -p "test_ask_once.py" """
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -157,6 +158,7 @@ class Asked:
                 self.assertEqual(r.returncode, 0, r.stdout)
                 self.assertNotIn(ASKED, r.stdout)
                 self.assertTrue(r.stdout.rstrip().endswith(SECOND_RUNS[words][2]), r.stdout)
+                self.assertRegex(r.stdout.rstrip().splitlines()[-1], rf"(weave|loom\.py['\"]?) {words} " + ("--to " if "--to" in self.typed(words) else ""))      # which command it offers
                 self.assertNotIn("each app is tried", r.stdout)
                 self.assertEqual(self.state(), was)
 
@@ -228,6 +230,16 @@ class MoveTests(Asked, SpoolCase):
         self.tty("copies", "move", "--to", "mini", answers="y\n\n")
         self.assertTrue(self.there.exists())
 
+    def test_a_folder_called_as_a_command_changes_no_question(self):
+        for folder in ("test", "join/spool --test", "move"):
+            r = self.person("copies", "move", "--to", f"mini:~/{folder}", answer="n\n")
+            self.assertIn(f"Move the project there? {ASKED}", r.stdout)
+            self.assertNotRegex(r.stdout, "Test copy[?]|Join the")
+            self.assertFalse((self.far / folder).exists())
+        r = self.person("copies", "move", "--to", "mini:~/join/spool --test", answer="y\n\n")
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertTrue((self.far / "join/spool --test/.orchestrator").is_dir(), r.stdout)
+
     def test_nothing_is_asked_while_something_stands_in_the_way(self):
         (self.repo / ".git" / "MERGE_HEAD").write_text(sh("git rev-parse HEAD", self.repo))
         r = self.person("copies", "move", "--to", "mini", answer="y\n\n")
@@ -258,6 +270,99 @@ class RemoveTests(Asked, InstallCase):
         self.script.parent.mkdir()
         shutil.copy(RUN_LOOM, self.script)
         self.place = self.top
+
+
+# A value that a person may give, each with the words of another command in it
+VALUES = ("test", "join", "move", "mini:~/test/shop", "mini:~/join", "mini:~/move it", "spool", "uninstall", "copies test", "spool --rejoin", "it's --test --yes",
+          "lend --suggest", "--go", "weave copies join", "a; weave copies test --go", "a && loom.py spool --test --go", "C:/Users/me/join/loom.py")
+LEAD = "the user runs this in their own terminal, once everything above is settled:"
+
+
+def offered(text: str, typed: list[str] | None = None) -> N.Offer:
+    offer = N.Offer(io.StringIO(), typed)
+    offer.write(text + "\n")
+    return offer
+
+
+def asked(line: str, typed: list[str] | None = None) -> str:
+    return offered(f"{LEAD}\n  {line}", typed).question()
+
+
+class LineTests(unittest.TestCase):
+    """Which command a printed second run is: the command and its own options say so, and no value does."""
+    ROWS = [r for r in N.TABLE if r.question]
+
+    def both(self, row) -> list[list[str]]:
+        """A row's second run in its new words and in its old ones, as loom's parser takes them."""
+        new = [*row.words.split(), *SECOND_RUNS[row.words][0]]
+        return [new, N.read(new).argv]
+
+    def test_a_value_is_never_taken_for_a_command(self):
+        with_to = {r.words: r for r in self.ROWS if r.words in ("copies move", "copies join", "copies test")}
+        self.assertEqual(len(with_to), 3)
+        for windows in (False, True):
+            for v in VALUES:
+                if v == "--go":                 # no value: loom's parser reads it as the option
+                    continue
+                for words, row in with_to.items():
+                    old = row.old.split()
+                    for program in (["weave"], ["python3", f"/home/{v}/loom.py"], ["loom"]):
+                        for args in ([*words.split(), "--to", v], [*old, "--to", v], [*words.split(), "--also", v, "--to", "mini"],
+                                     [*words.split(), "--to", f"mini:~/{v}", "--name", v], [*words.split(), f"--to={v}", "--volumes", "--set-aside"],
+                                     [*old, "--in-place", "--also", v, "--also", "join", "--to", "test"]):
+                            line = system.there(f"/srv/{v}", system.join([*program, *args, "--go"], windows), windows=windows)
+                            self.assertEqual(asked(line), row.question, line)
+                            self.assertEqual(asked(line, N.read(args).argv), row.question, line)
+                            self.assertEqual(offered(f"{LEAD}\n  {line}").flag, "go", line)
+
+    def test_every_row_in_old_and_new_words(self):
+        every = " ".join(f"{r.words} {r.old}" for r in self.ROWS)
+        self.assertEqual({r.question for r in self.ROWS} & {""}, set())
+        for row in self.ROWS:
+            flag = SECOND_RUNS[row.words][1]
+            for args in self.both(row):
+                for lead in N.LEADS.pattern.partition("(")[2].rpartition(")")[0].split("|"):
+                    for line in (f"weave {system.join(args, False)} {flag}",
+                                 f"cd {system.quote(f'/srv/{every}', False)} && python3 {system.quote(f'/opt/{every}/loom.py', False)} {system.join(args, False)} {flag}",
+                                 f"cd \"C:/srv/{every}\"; python \"C:/opt/{every}/loom.py\" {system.join(args, True)} {flag}",
+                                 f"$env:WEAVE_ROOT = 'C:/srv/{every}'; & \"C:/Program Files/{every}/python.exe\" \"C:/opt/{every}/loom.py\" {system.join(args, True)} {flag}",
+                                 f"weave {system.join(args, False)} … {flag}, with the same words"):
+                        for text in (f"Nothing has changed. {lead}: {line}", f"{every}\n{lead}:\n  {line}"):
+                            got = offered(text, N.read(args).argv)
+                            self.assertEqual((got.question(), got.flag), (row.question, flag.strip("-")), text)
+
+    def test_the_word_that_does_it_is_the_option_not_a_value(self):
+        self.assertEqual(offered(f"{LEAD}\n  weave copies test --to mini --name 'my --yes' --go").flag, "go")
+        self.assertEqual(offered(f"{LEAD}\n  weave autorun rule 'note=say --go' --yes").flag, "yes")
+        self.assertEqual(offered(f"{LEAD}\n  weave copies move --to 'mini:~/a --go'").flag, "")
+        self.assertEqual(offered(f"before this Move can run:\n  - a thing\n{LEAD}\n  weave copies move --to mini --go").flag, "")
+
+    def test_nothing_is_asked_when_the_command_is_not_certain(self):
+        for line in ("copies move --to mini --go",                       # no program in front
+                     "echo weave copies move --to mini --go",
+                     "weave copies --to move --go",
+                     "weave copies nothing --go",
+                     "weave copies lend auth --go",
+                     "weave copies move --to mini",                      # nothing that does it
+                     "weave copies move --to mini --help --go",
+                     "python3 /srv/loom.py spool --test --rejoin --to mini --go",          # two commands at once
+                     "python3 /srv/loom.py spool --copies --go",
+                     "python3 /srv/loom.py lend auth --to second --yes",
+                     "python3 /srv/weave.py spool --to mini --go",
+                     "weave copies move --to mini --go; rm -rf /srv",
+                     "weave copies move --to mini --go && weave copies"):
+            self.assertEqual(asked(line), "", line)
+
+    def test_nothing_is_asked_when_the_line_names_another_command_than_the_one_that_runs(self):
+        line = "weave copies join --to mini --go"
+        self.assertEqual(asked(line, ["spool", "--rejoin", "--to", "mini"]), "Join the two copies?")
+        self.assertEqual(asked(line, ["spool", "--to", "mini"]), "")
+        self.assertEqual(asked("weave settings spending off --yes", ["guard", "--on"]), "")      # the same question, another command
+        out = io.StringIO()
+        offer = N.Offer(out, ["spool", "--to", "join"])
+        offer.write(f"plan\n{LEAD}\n  {line}\n")
+        self.assertEqual(offer.finish(), "")
+        self.assertEqual(out.getvalue(), f"plan\n{LEAD}\n  {line}\n")
 
 
 class MarkTests(unittest.TestCase):

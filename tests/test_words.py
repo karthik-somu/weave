@@ -16,6 +16,7 @@ import allowance
 import loom as L
 import names
 import status
+import tapestry
 
 # What v0.33 had in skills/weave/scripts. The modules that v0.34 adds are put on this list by v0-34-finish/05.
 MODULES = """acp allowance areas blocks breaking changes cited copies creel draft errand external guard harness helper hidden hubs install
@@ -75,8 +76,6 @@ MAY_SAY = {
     ("loom", "- Hub files your Ticket names:"): BRIEF,
     ("leads", "as hub/CODE"): "what a person types: the identifier of the group's own place",
     ("hubs", 'settings = "hub"'): CONFIG,
-    ("status", r"Parked \("): "reads the stored `Snag` field to say it in the new words",
-    ("tapestry", r"/^Parked \("): "the same in the page's script",
     ("runtime", "both publish host port "): "a network port of Docker's host",
     ("status", "Host ports"): "the same",
     ("tapestry", "Host ports"): "the same",
@@ -232,7 +231,13 @@ class OneWordTests(QueueCase):
         for word in ("waiting for your review", "waiting for your answer"):
             self.assertIn(f"{word}: {WORDS[word]}", said["STATUS.md"])
             self.assertIn(word, said["STATUS.md"].split("## Task list")[1])
-        self.assertIn("permission): Bash", said["STATUS.md"].split("## Blockers and decisions")[1])
+        self.assertIn("waiting for your answer (permission): Bash", said["STATUS.md"].split("## Blockers and decisions")[1])
+        t = self.state("auth/02")                    # the page shows `said`, and reads no field itself
+        self.assertRegex(t["snag"], r"^Parked \(permission\): Bash.* \(was [A-Z_]+\)$")
+        self.assertRegex(t["said"], r"^waiting for your answer \(permission\): Bash((?! \(was ).)*$")
+        self.assertEqual(self.state("auth/01")["said"], "")
+        self.assertIn("esc(t.said", tapestry.PAGE)
+        self.assertNotIn("Parked", tapestry.PAGE + Path(status.__file__).read_text(encoding="utf-8"))
         self.assertIn("Waiting for your review (the most blocking first):", summary)
 
 if __name__ == "__main__":

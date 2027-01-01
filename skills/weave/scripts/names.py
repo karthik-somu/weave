@@ -637,12 +637,54 @@ LEADS = re.compile(r"(On the user's yes|To do it|To do it, run it yourself|To le
 NOT_YET = re.compile(r"before (this Move|it) can run:")
 
 
+WORD = re.compile(r""";|&&|(?:[^\s'";]+|'[^']*'|"[^"]*")+""")       # one word of a printed command, as sh and PowerShell split it
+
+
+def second_run(text: str) -> tuple[list[str], str]:
+    """The command that a printed line ends with, as its words after `weave`, and its `yes` or `go`. ([], "") unless both are
+    certain. Only the place of a word says what it is: the last command of the line, behind `weave` or the path of loom.py, up to
+    --yes or --go, which stands outside quotes. So no folder, computer or Feature is taken for a command or an option."""
+    words = [(re.sub(r"""'([^']*)'|"([^"]*)\"""", lambda m: m[1] or m[2] or "", m[0]), m[0]) for m in WORD.finditer(LEADS.sub("", text, count=1))]
+    cuts = [i for i, (_, raw) in enumerate(words) if raw in (";", "&&")]
+    own = words[cuts[-1] + 1:] if cuts else words
+    own = own[1:] if own[:1] == [("&", "&")] else own          # PowerShell's way to call a program in quotes
+    name = [re.split(r"[\\/]", w)[-1].lower() for w, _ in own[:2]] + ["", ""]
+    rest = own[1:] if re.fullmatch(r"(weave|loom)(\.(exe|cmd|py))?", name[0]) else own[2:] if name[1].endswith("loom.py") else []
+    end = next((i for i, (_, raw) in enumerate(rest) if re.fullmatch(r"--(yes|go)[,.]?", raw)), None)
+    if end is None:
+        return [], ""
+    return [w for w, raw in rest[:end] if raw != "…"], rest[end][1].strip("-,.")
+
+
+def _is(argv: list[str], old: list[str]) -> bool:
+    """Is `argv` the old command `old`? An option of it is a word of its own, and a plain word stands right behind the one before it."""
+    if argv[:1] != old[:1]:
+        return False
+    options, at = argv[:argv.index("--")] if "--" in argv else argv, 0
+    for x in old[1:]:
+        if x.startswith("--") and x in options:
+            at = options.index(x)
+        elif x != "*" and (x.startswith("--") or argv[at + 1:at + 2] != [x]):
+            return False
+        elif x != "*":
+            at += 1
+    return True
+
+
+def row_of(argv: list[str] | None) -> Row | None:
+    """The row of an old command: the one that names most of it. None when two with different questions fit alike."""
+    fits = [r for r in TABLE if r.old and (r.question or not r.option) and _is(argv or [], r.old.split())]
+    best = [r for r in fits if len(r.old.split()) == max(len(x.old.split()) for x in fits)]
+    return best[0] if len({r.question for r in best}) == 1 else None
+
+
 class Offer:
     """Stands for the terminal while a command shows what it would do. Such a command ends by naming its own second run, with `--yes`
-    or `--go`: that end is kept back, and `flag` is the word when it came. All else goes on to the terminal at once."""
+    or `--go`: that end is kept back, and `flag` is the word when it came. All else goes on to the terminal at once.
+    `argv`: the old command that runs, which a yes runs again."""
 
-    def __init__(self, out):
-        self.out, self.line, self.end, self.not_yet = out, "", "", False
+    def __init__(self, out, argv: list[str] | None = None):
+        self.out, self.argv, self.line, self.end, self.not_yet = out, argv, "", "", False
 
     def __getattr__(self, name: str):           # `isatty`, `encoding` and the like are the terminal's
         return getattr(self.out, name)
@@ -671,13 +713,13 @@ class Offer:
     @property
     def flag(self) -> str:
         """"yes", "go", or "" when nothing is offered: there is nothing to change, or something has to be settled first."""
-        m = re.search(r" --(yes|go)\b", self._second()[1])
-        return m[1] if m and not self.not_yet else ""
+        return "" if self.not_yet else second_run(self._second()[1])[1]
 
     def question(self) -> str:
-        """Of the row that fits the second run best."""
-        have = {*re.findall(r"[\w-]+", self._second()[1])}
-        return max((r for r in TABLE if r.question and ({*r.old.split()} <= have or r.words and {*r.words.split()} <= have)), key=lambda r: len(r.old.split()), default=Row("", "", "", "")).question
+        """Of the command that the second run is. "" unless that is certain, and it is the command that a yes runs."""
+        words, flag = second_run(self._second()[1])
+        row = row_of(read(words).argv) if flag else None
+        return row.question if row and (self.argv is None or row_of(self.argv) == row) else ""
 
     def finish(self) -> str:
         """Print what was kept back, and return the question to ask, or "". With a question, the second run isn't named."""
