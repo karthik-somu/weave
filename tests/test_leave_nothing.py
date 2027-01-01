@@ -63,12 +63,18 @@ class Base(unittest.TestCase):
                 except OSError:
                     pass
 
+    def there(self, pid: int) -> bool:
+        """Is it still running? Asked of Linux itself: a small image has no `ps`, and then every process would seem gone."""
+        if os.path.isdir("/proc/self"):
+            try:
+                return Path(f"/proc/{pid}/stat").read_text(errors="replace").rpartition(")")[2].split()[0] != "Z"
+            except OSError:
+                return False
+        return bool(system.born(pid)) and "<defunct>" not in system.table().get(pid, (0, "", ""))[1]
+
     def gone(self, pid: int, seconds: float = 10) -> bool:
         end = time.time() + seconds
-        while system.born(pid):
-            table = system.table()
-            if "<defunct>" in table.get(pid, (0, "", ""))[1]:
-                return True
+        while self.there(pid):
             if time.time() > end:
                 return False
             time.sleep(0.1)
