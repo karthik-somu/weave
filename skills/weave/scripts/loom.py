@@ -2155,7 +2155,7 @@ class Loom:
                 "risk": t.risk, "tier": t.tier, "attempts": t.attempts, "types": t.types,
                 "sign_off": self.sign_off(t),
                 "verify": t.verify, "criteria": t.criteria,
-                "test_contract": t.has_test_contract, "snag": t.get("snag"), "said": U.said(t.get("snag") or ""),
+                "test_contract": t.has_test_contract, "snag": t.get("snag"), **({"said": U.said(t.get("snag"))} if t.get("snag") else {}),
                 "tests_by": t.get("tests by"),
                 "claim": c, "claim_live": self.claim_live(c),
                 "last_checkpoint": cps[-1].relative_to(self.root).as_posix() if cps else None,
@@ -2388,7 +2388,7 @@ class Loom:
             elif t["state"] == "VERIFIED":
                 nxt.append(f"integrate: weave merge {t['id']}")
             elif t["state"] == "BLOCKED":
-                nxt.append(f"human: {t['id']} blocked: {t['said'] or 'see events'}")
+                nxt.append(f"human: {t['id']} blocked: {t.get('said') or 'see events'}")
         if ids := [x["id"] for x in B.suggestions(self)]:
             nxt.append(f"human: suggested Tickets {', '.join(ids)}, faults found while reviewing → weave review found")
         for tid in self.frontier(tix):

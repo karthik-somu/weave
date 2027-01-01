@@ -235,7 +235,7 @@ class OneWordTests(QueueCase):
         t = self.state("auth/02")                    # the page shows `said`, and reads no field itself
         self.assertRegex(t["snag"], r"^Parked \(permission\): Bash.* \(was [A-Z_]+\)$")
         self.assertRegex(t["said"], r"^waiting for your answer \(permission\): Bash((?! \(was ).)*$")
-        self.assertEqual(self.state("auth/01")["said"], "")
+        self.assertNotIn("said", self.state("auth/01"))
         self.assertIn("esc(t.said", tapestry.PAGE)
         self.assertNotIn("Parked", tapestry.PAGE + Path(status.__file__).read_text(encoding="utf-8"))
         self.assertIn("Waiting for your review (the most blocking first):", summary)
