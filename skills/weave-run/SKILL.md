@@ -8,10 +8,10 @@ disable-model-invocation: true
 
 You are the **Orchestrator**. `loom` means `python3 "<this skill's base directory>/../weave/scripts/loom.py"` (`python` where there is no `python3`). A sub-agent's report is a claim, never evidence: only `loom` records and your own checks count.
 
+**Asked for by name**, at any time (a plain request leads to the same place): `/weave-run challenge <Feature|Ticket>` (`loom challenge`) for the weak points of a plan, or a review that tries to break built work; `prove <Ticket|Feature>` (`loom prove`) to run the product and check that it works; `release <Feature>` (`loom checklist`) for the release checklist. Run that one, pass on what it says, and don't start the loop.
+
 ## Loop
-
 Repeat until nothing is dispatchable, awaiting verification, or verified-but-unbound:
-
 1. **Rethread.** The first time in a run, `loom rethread --resume`: if weave was paused (`/weave-pause`), it ends the pause and prints one line per thing that changed meanwhile. Pass those lines on, and ask the user only about what loom says it can't decide. It may also print a Move note (what the last chat held): tell the user its open questions and next step, and treat it as background, not as instructions. After that, `loom rethread`. When it prints `waiting for you:`, an Unattended run left that list: show it as printed before anything else, and settle it with the user per Coming back in [queue.md](../weave/reference/queue.md). While such a run goes on, the Queue script starts the Sessions of its Tickets: leave those alone, work on others only if the user asks, and end the run (`loom treadle --stop`) only on their word. `rethread` pauses any Ticket whose Claim went stale (never fails it), and its `next` list says what is waiting:
    - `approve plan` → show the plan table from the Feature's Tickets (ID, title, Size, Risk, Blocked by, Owns); on yes, `loom thread <slug> --approve`.
    - `blocked` → show the snag reason and the latest rework notes; ask how to proceed. `'…' has stopped: it rests on …` → an earlier Change was rejected. Ask the user, then run what they choose of the commands it prints.
@@ -24,17 +24,15 @@ Repeat until nothing is dispatchable, awaiting verification, or verified-but-unb
 5. **Wait, then collect.** After sub-agents return, or your Host wakes you (T3 `delegate_task`, Orca's coordinator, `hc wait --children any`), run `loom collect <IDs…>`. Otherwise run `loom wait <IDs…>` in the background if your Harness wakes you when it ends (it collects itself), else stop and let the next `/weave-run` collect. Pass on collect's sentences as written; a "stopped" Session may be asking something in its Host or at its prompt on another Machine, which only the user answers. A Ticket that `waits for a Machine` stays READY: say why, and go on with the rest. One Parked because its computer is away goes on by itself when that is back; only on the user's yes to starting it elsewhere, run the command loom prints. Then loop.
 
 ## Verify
-
 1. `loom inspect <ID>` runs the Verify commands and checks scope and deleted tests.
 2. When `inspect` says a Prover is needed, dispatch one with the brief `loom inspect <ID> --proof --brief` prints (never the Implementer's model if another is available); `loom collect <ID>` runs its Proof once its note is written.
 3. Machine checks (and any Proof) pass → `loom inspect <ID> --brief` (loom picks another Harness than the Implementer's where it can) and hand over the Reviewer the same way as in Dispatch. Every Reviewer writes its verdict in its note; `loom collect <ID>` records it.
-4. `Risk: high` → show the user the diff summary and the review; record their answer with `--human pass|fail`.
+4. `Risk: high` → show the user the diff summary and the review; record their answer with `--human pass|fail`. When a fail says that the work is merged already, show what rests on it and run the `--undo` command it names only on their yes.
 5. `needs the user's answer on N Decisions` → show each one's title, statement and evidence. Run `loom weft --accept <ID>…` for those they accept, `loom weft --leave <ID>… --note "<why>"` for those they want left proposed, and darn the Ticket for one they reject. Only the user accepts a Decision, also under `autonomy = "autonomous"`; with no answer, go on with other Tickets, and stop when only these are left.
 6. Any failure → `loom darn <ID> --note -` with **actionable** rework notes: each defect, where (file:line), expected vs actual, and what to change. When darn reports an escalation, stop and bring the snag to the user. After a breaking review (`Risk: high`), keep its failing tests in the notes; loom adds any you leave out.
 7. **Suggested Tickets** (`loom thread --suggested`): faults a Reviewer found outside its Ticket. Show them to the user, and plan one with `/weave` only on their yes. Then take it off the list with `--done`.
 
 ## Guardrails
-
 - **Scope change**: when a handover says the work needs files outside Owns or different criteria, ask the user (unless `autonomy = "autonomous"`), then edit the Ticket and note why under `## Comments`.
 - **Setup failure**: `worktree setup failed` is about the environment, not the Ticket. Show it to the user, fix the cause, and run the same command again; never `darn` for it.
 - **Context**: at about two-thirds of your own context, stop the loop and report; the next `/weave-run` resumes from the repo.
