@@ -1266,7 +1266,8 @@ def op_autorun(q, _):
     r = subprocess.run([sys.executable, q["weave"] or weave_versions()[q["version"]], "treadle", *q["options"],
                         *(["--yes"] if q["yes"] else []), "--", *q["features"]], cwd=folder, env=login_env(),
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return {"code": r.returncode, "out": decode(r.stdout), "err": decode(r.stderr), "name": platform.node()}
+    return {"code": r.returncode, "out": decode(r.stdout), "err": decode(r.stderr),
+            "name": "" if "microsoft" in platform.release().lower() else platform.node()}         # WSL answers with the name of its Windows, another computer
 
 
 def op_setup(q, _):

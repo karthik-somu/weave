@@ -249,7 +249,7 @@ def start_there(loom, a, version: str) -> None:
     say(f"In {e['name']}, which builds '{loan['mark']}':\n" + "\n".join(f"  {x}" if x else "" for x in told.rstrip().splitlines()))
     if app != shown.BACKGROUND:
         say("\n" + ("That copy is on this computer, so the app here shows its Sessions." if e["to"] == S.HERE else
-                    shown.connected(app, [e["name"], e["to"], got["name"]])))
+                    shown.connected(app, e["name"], e["to"], got["name"])))
     if not a.yes:
         say(f"\n{ON_YES} weave autorun {a.start} --copy {e['name']} {' '.join(map(system.quote, [*options, *a.features]))} --yes" if offered else
             f"\nNothing has started. What is named above is done in that copy first, in {e['folder']} on {W.place(e)}")

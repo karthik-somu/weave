@@ -524,13 +524,14 @@ def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None,
     return proc.pid
 
 
-# how each app lists the computers it is connected to, and where in the answer they are. Only asked: adding one is the user's
+# how each app lists the other computers it knows, and where in the answer they are. Only asked: adding one is the user's.
+# For T3 Code these are its links, with which agents here work elsewhere; no command of it lists the environments the user sees
 LINKED = {"t3": (["environment", "list", "--json"], lambda d: d), "orca": (["host", "list", "--json"], lambda d: [x for x in d["result"]["hosts"] if x["kind"] != "local"]),
           "herdr": (["machine", "ls", "--json"], lambda d: d["machines"])}
 
 
 def linked(app: str) -> list[dict] | None:
-    """The computers this app is connected to, in its own words, or None when it doesn't say."""
+    """The computers in this app's list, in its own words, or None when it doesn't say."""
     args, rows = LINKED[app]
     if not (exe := host_bin(app)):
         return None

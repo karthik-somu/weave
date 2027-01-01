@@ -81,28 +81,32 @@ def each(app: str, harness: str, paid: bool, folder: Path) -> str:
     return f"{harness}: its Sessions run in the background: {builds}"
 
 
-CONNECT = {"t3": "To connect it yourself, run `t3 pair` there and enter what it shows in T3 Code here.",
+CONNECT = {"t3": "To connect it yourself, run `t3 pair` there and enter what it shows in T3 Code here: Settings, Connections, Environments, Add environment.",
            "orca": "To connect it yourself, add that computer in Orca's Settings here.",
            "herdr": "To connect it yourself, run `hc machine add` here with what ssh takes for that computer."}
 
 
-def connected(app: str, called: list[str]) -> str:
-    """One line on whether this computer's app is connected to another one, which goes by the names in `called`. An app that lists its
-    computers is believed; with one that doesn't, nothing is claimed."""
-    name, rows = TITLES[app], H.linked(app)
+def connected(app: str, copy: str, at: str, host: str) -> str:
+    """One line on whether this computer's app is connected to the one that holds `copy`: ssh reaches that one as `at`, and it calls itself
+    `host` ("" when that isn't known). An app that lists its computers is believed; with one that doesn't, nothing is claimed. T3 Code
+    doesn't: its command lists only links, with which agents here work elsewhere, not the environments whose Sessions the user sees."""
+    name, rows = TITLES[app], None if app == "t3" else H.linked(app)
     if rows is None:
-        return f"weave can't see whether {name} here is connected to {called[0]}. {CONNECT[app]}"
-    want = {_plain(x) for x in called} - {""}
-    hit = next((x for x in rows if want & {_plain(str(x.get(k) or "")) for k in ("name", "label", "title", "machineName", "host", "target")}), None)
+        return f"weave can't see whether {name} here is connected to {copy}. {CONNECT[app]}"
+    called = lambda x: {_plain(str(x.get(k) or "")) for k in ("name", "label", "title", "machineName", "host", "target")}  # noqa: E731
+    # `copy` isn't looked for: the user chose that name, and another computer may have it
+    hit = next((x for want in filter(None, map(_plain, (at, host))) for x in rows if want in called(x)), None)
     if hit is None:
-        return f"{name} here isn't connected to {called[0]}: it lists {', '.join(map(H.linked_name, rows)) or 'no other computer'}. {CONNECT[app]}"
-    state = str(hit.get({"t3": "status", "herdr": "state"}.get(app, "")) or ("not connected" if hit.get("connected") is False else "connected"))
-    return f"{name} here lists {called[0]}, " + ("so look for its Sessions there." if state in ("connected", "reachable") else f"but isn't connected to it now ({state}).")
+        return f"{name} here isn't connected to {copy}: it lists {', '.join(map(H.linked_name, rows)) or 'no other computer'}. {CONNECT[app]}"
+    there = H.linked_name(hit)
+    state = str((hit.get("state") if app == "herdr" else "") or ("not connected" if hit.get("connected") is False else "connected"))
+    return f"{name} here lists {copy}{'' if _plain(there) == _plain(copy) else f' as {there}'}, " + (
+        "so look for its Sessions there." if state == "connected" else f"but isn't connected to it now ({state}).")
 
 
 def _plain(name: str) -> str:
-    """A computer's name as apps and ssh write it differently: `me@Mini.local` and `mini` are one."""
-    return re.sub(r"[^a-z0-9]", "", re.sub(r"\.(local|lan)$", "", name.lower().rpartition("@")[2]))
+    """A computer's name as apps and ssh write it differently: `me@Mini.local` and `mini` are one. Dots stay: 10.0.1.12 isn't 10.0.11.2."""
+    return re.sub(r"[^a-z0-9.:]", "", re.sub(r"\.(local|lan)$", "", name.lower().rpartition("@")[2]))
 
 
 def _lock() -> str:

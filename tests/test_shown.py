@@ -284,6 +284,11 @@ class NamedTests(Shown):
                 mock.patch.dict(os.environ, {**self.env, "PATH": str(self.bin)}, clear=True):
             self.assertEqual(S.unready("orca", self.repo), ("Orca isn't installed", "Install it and open it"))
 
+        for f in self.bin.glob("hc*"):              # herdr has no other place than PATH, so a real one is never found here
+            f.unlink()
+        for more in ((), ("--yes",)):
+            self.assertIn("nothing has started: herdr isn't installed. Install it and open it, then start again", self.refused("--in", "herdr", *more))
+
         (self.ctl / "t3-closed").touch()
         self.assertIn("Its Sessions run in the background", self.start("--in", "background"))
         out = self.steps()
@@ -323,34 +328,53 @@ class NamedTests(Shown):
         self.assertRegex(self.loom("treadle"), "^autorun .*since ")           # and the run here goes on
 
     def test_connected_or_not_known(self):
-        rows = {"t3": lambda *names: [{"id": "e1", "name": n} for n in names],          # the shapes of `orca` and `hc`: read from the real ones, 2027-01-01
-                "orca": lambda *names: {"result": {"hosts": [{"kind": "local", "name": "this machine", "id": "h0"}] + [{"kind": "ssh", "name": n, "id": "h1", "selector": "ssh:h1", "platform": "linux"} for n in names]}},
-                "herdr": lambda *names: {"machines": [{"name": n, "target": f"me@{n}", "state": "connected", "via": False} for n in names]}}
-        for app, how in (("t3", "t3 pair"), ("orca", "Orca's Settings"), ("herdr", "hc machine add")):
+        rows = {"orca": lambda *names: {"result": {"hosts": [{"kind": "local", "name": "this machine", "id": "h0"}] + [{"kind": "ssh", "name": n, "id": "h1", "selector": "ssh:h1", "platform": "linux"} for n in names]}},
+                "herdr": lambda *names: {"machines": [{"name": n, "target": f"me@{n}", "state": "connected", "via": False} for n in names]}}      # the shapes of both: read from the real ones, 2027-01-01
+        for app, how in (("orca", "Orca's Settings"), ("herdr", "hc machine add")):
             with self.subTest(app), mock.patch.dict(os.environ, self.env, clear=True):
                 f, title = self.ctl / f"{'hc' if app == 'herdr' else app}-linked", H.HOSTS[app]["title"]
                 f.write_text(json.dumps(rows[app]("studio", "Mini.local")))
-                self.assertEqual(S.connected(app, ["mini", "box-7"]), f"{title} here lists mini, so look for its Sessions there.")
+                for at, host in (("me@mini", ""), ("box-7", "mini")):
+                    self.assertEqual(S.connected(app, "mini", at, host), f"{title} here lists mini, so look for its Sessions there.")
                 f.write_text(json.dumps(rows[app]("studio", "minister")))
-                said = S.connected(app, ["mini", "box-7"])
+                said = S.connected(app, "mini", "mini", "box-7")
                 self.assertIn(f"{title} here isn't connected to mini: it lists studio, minister.", said)
                 self.assertIn(how, said)
                 f.write_text(json.dumps(rows[app]()))
-                self.assertIn("isn't connected to mini: it lists no other computer.", S.connected(app, ["mini"]))
+                self.assertIn("isn't connected to mini: it lists no other computer.", S.connected(app, "mini", "mini", "mini"))
                 for broken in ("no such command", "{}"):
                     f.write_text(broken)
-                    said = S.connected(app, ["mini"])
+                    said = S.connected(app, "mini", "mini", "mini")
                     self.assertIn(f"weave can't see whether {title} here is connected to mini.", said)
                     self.assertIn(how, said)
                     self.assertNotIn("\n", said)
         with mock.patch.dict(os.environ, self.env, clear=True):
             (self.ctl / "hc-linked").write_text(json.dumps({"machines": [{"name": "mini", "state": "needs_login"}]}))
-            self.assertIn("herdr here lists mini, but isn't connected to it now (needs_login)", S.connected("herdr", ["mini"]))
-            row = {"environmentId": "e1", "label": "mini", "urls": [], "access": "full", "lastError": None}           # as the real `t3` has it, 2027-01-01
-            for status, said in (("reachable", "T3 Code here lists mini, so look for its Sessions there."),
-                                 ("unreachable", "T3 Code here lists mini, but isn't connected to it now (unreachable).")):
-                (self.ctl / "t3-linked").write_text(json.dumps([{**row, "status": status}]))
-                self.assertEqual(S.connected("t3", ["mini"]), said)
+            self.assertIn("herdr here lists mini, but isn't connected to it now (needs_login)", S.connected("herdr", "mini", "mini", ""))
+
+    def test_t3_codes_links_say_nothing_about_what_the_user_sees(self):
+        """`t3 environment list` holds the links that let agents here work elsewhere. The computers whose Sessions the user sees are others."""
+        link = {"environmentId": "e1", "label": "mini", "urls": [], "access": "full", "lastError": None, "status": "reachable"}         # as the real `t3` has it, 2027-01-01
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            for links in ([], [link], [{**link, "label": "studio"}]):
+                (self.ctl / "t3-linked").write_text(json.dumps(links))
+                said = S.connected("t3", "mini", "mini", "mini")
+                self.assertIn("weave can't see whether T3 Code here is connected to mini.", said)
+                for w in ("`t3 pair` there", "Settings, Connections, Environments, Add environment"):
+                    self.assertIn(w, said)
+                self.assertNotIn("\n", said)
+        self.assertEqual(self.apps("environment"), [])
+
+    def test_another_computer_isnt_taken_for_the_copys(self):
+        """Only how ssh reaches the copy, and then what that computer calls itself, say which one it is."""
+        lists = lambda *rows: (self.ctl / "hc-linked").write_text(json.dumps({"machines": [{"state": "connected", **r} for r in rows]}))  # noqa: E731
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            lists({"name": "work", "target": "me@office"})
+            self.assertIn("isn't connected to work: it lists work.", S.connected("herdr", "work", "me@mini", "mini"))          # the user's own name for the copy
+            lists({"name": "pc", "target": "me@10.0.11.2"})
+            self.assertIn("isn't connected to wsl", S.connected("herdr", "wsl", "me@10.0.1.12", ""))
+            lists({"name": "box-7", "target": "me@box-7", "state": "offline"}, {"name": "pc", "target": "me@mini"})
+            self.assertEqual(S.connected("herdr", "work", "me@mini", "box-7"), "herdr here lists work as pc, so look for its Sessions there.")
 
 
 class LookTests(unittest.TestCase):

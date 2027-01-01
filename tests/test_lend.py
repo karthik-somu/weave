@@ -425,7 +425,10 @@ class AfarTests(AfarCase):
         with mock.patch.dict("os.environ", {**self.env, "HOME": str(self.far)}):
             self.assertNotEqual(F.op_autorun({**q, "features": ["--yes"]}, None)["code"], 0)
             self.untouched()
-            self.assertEqual(F.op_autorun({**q, "features": ["auth"]}, None)["code"], 0)
+            got = F.op_autorun({**q, "features": ["auth"]}, None)
+            self.assertEqual((got["code"], got["name"]), (0, F.platform.node()))
+            with mock.patch.object(F.platform, "release", return_value="6.6.87-microsoft-standard-WSL2"):       # WSL has the name of its Windows, which is another computer
+                self.assertEqual(F.op_autorun({**q, "features": ["auth"]}, None)["name"], "")
         self.untouched()
 
     def test_app_setup_is_the_users(self):
@@ -453,14 +456,14 @@ class AfarTests(AfarCase):
                     self.loom("treadle", "--stop")
         # every one of these asks, starts a Session, or clears up after one. Pairing, signing in, adding a
         # computer and settings aren't among them
-        may = {"t3": {"thread list", "thread start", "thread show", "environment list", "project add", "project remove"},
+        may = {"t3": {"thread list", "thread start", "thread show", "project add", "project remove"},
                "orca": {"status --json", "repo list", "worktree ps", "terminal create", "terminal close", "host list"},
                "hc": {"server status", "machine ls", "run --bg", "kill its own", "rm its own"}}
         rows = [json.loads(x) for x in (self.ctl / "apps").read_text().splitlines()]
         did = {n: {re.sub("^(kill|rm) proj-auth-.*", r"\1 its own", " ".join(r["argv"][:2])) for r in rows if r["app"] == n} for n in may}
         for n, each in may.items():
             self.assertEqual(did[n] - each, set(), n)
-        for n, what in (("t3", "thread start"), ("orca", "terminal create"), ("hc", "run --bg"), ("t3", "environment list"), ("orca", "host list"), ("hc", "machine ls")):
+        for n, what in (("t3", "thread start"), ("orca", "terminal create"), ("hc", "run --bg"), ("orca", "host list"), ("hc", "machine ls")):
             self.assertIn(what, did[n])
         self.assertEqual([f.read_text() for f in settings], before)
 
