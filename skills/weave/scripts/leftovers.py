@@ -5,8 +5,12 @@ old they are. When it isn't sure, a thing stays and is named with the reason.
 
   note(kind, what, why)      write one thing down: "folder" (its path), "process" (its number), "session" ("APP ID", for another app than
                              Claude Code, whose records are found by the folder). `why`: what it is for, such as the name of a test
-  folder(path, why)          write a new folder down and make it, with the marker in it that lets weave remove it later
+  folder(path, why)          write a new folder down and make it, with the marker in it that lets weave remove it later.
+                             `scrap`: a program made it for a trial of its own, so also work in its repos goes with it
+  scrap(path, why)           such a folder for the length of a `with` block
+  whys(start)                what things are listed for, where that begins with `start`
   clear(why, passed=True)    remove what is listed for `why` → (gone, [(what stayed, the reason)])
+  clear_from(mine, since)    the same for what was noted since `since` by a program that ran in a folder `mine` says yes to
 
 The list is `~/.weave/leftovers/list.jsonl`: one line for each thing, and one for each that is dealt with. Lines are only added, under a
 lock, so a program that is killed can break off its own last line and nothing else.
@@ -27,6 +31,7 @@ import unicodedata
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Callable
 
 import system
 import textio as T
@@ -35,6 +40,7 @@ import workspace
 MARKER = ".weave-made"          # in each folder weave made for a test: the id it has on the list
 KINDS = ("folder", "process", "session")
 Said = tuple[list[str], list[tuple[str, str]]]       # what went, and what stayed with the reason
+FAILED = "its test failed, so it stays until that test passes"
 
 
 # ---------------------------------------------------------------- the list
@@ -98,7 +104,10 @@ def _strike(e: dict) -> None:
 
 
 def _new(kind: str, what, why: str) -> dict:
-    return {"id": uuid.uuid4().hex, "kind": kind, "what": what, "why": why, "at": time.time()}
+    here = ""
+    with contextlib.suppress(OSError):          # the folder this runs in may be gone
+        here = os.path.realpath(os.getcwd())
+    return {"id": uuid.uuid4().hex, "kind": kind, "what": what, "why": why, "at": time.time(), "from": here}
 
 
 def _place(path) -> Path:
@@ -132,10 +141,10 @@ def _part(e: dict) -> Path:
     return Path(e["what"]).with_name(f".weave-{e['id']}")
 
 
-def folder(path, why: str) -> Path:
+def folder(path, why: str, scrap: bool = False) -> Path:
     """It gets its name only once the marker is in it, so no break leaves a folder that weave wouldn't know again."""
     p = _place(path)
-    e = _new("folder", str(p), why)
+    e = {**_new("folder", str(p), why), **({"scrap": True} if scrap else {})}
     with _held():
         if os.path.lexists(p):                  # looked at in here, since another program may be making the same one
             raise FileExistsError(17, "it is there already, so weave didn't make it for a test", str(p))
@@ -154,6 +163,18 @@ def folder(path, why: str) -> Path:
                 _add({"id": e["id"], "gone": True})
             raise
     return p
+
+
+@contextlib.contextmanager
+def scrap(path, why: str):
+    """A folder for a trial that a program runs by itself. It and all in it is gone when the block is left, however it is left;
+    when the program is killed, the next clearing takes it."""
+    p = folder(path, why, scrap=True)
+    try:
+        yield p
+    finally:
+        with contextlib.suppress(OSError):          # it stays listed, and `weave settings leftovers` shows it
+            clear(why)
 
 
 # ---------------------------------------------------------------- a folder
@@ -325,7 +346,7 @@ def _keeps(p: Path, e: dict) -> str:
     for x in _listed().values():
         if x["kind"] == "folder" and _inside(x["what"], p) and os.path.lexists(x["what"]):
             return f"{x['what']} is in it, which stays"
-    return _work(p)
+    return "" if e.get("scrap") else _work(p)
 
 
 def _failed(exc: Exception) -> str:
@@ -546,6 +567,18 @@ def _remove(things: list[dict]) -> Said:
     return gone, stayed
 
 
+def whys(start: str) -> list[str]:
+    return list(dict.fromkeys(e["why"] for e in _listed().values() if str(e["why"]).startswith(start)))
+
+
+def clear_from(mine: Callable[[Path], bool], since: float) -> Said:
+    """For the end of a build. What was noted from elsewhere, before `since`, or without saying from where, stays unnamed:
+    it isn't known to be this build's."""
+    listed = [e for e in _listed().values() if e["at"] >= since and e.get("from") and mine(Path(e["from"]))]
+    gone, stayed = _remove([e for e in listed if not e.get("failed")])
+    return gone, stayed + [(_name(e), FAILED) for e in listed if e.get("failed") and _there(e)]
+
+
 def clear(why: str, passed: bool = True) -> Said:
     """`passed=False`: the test failed, so what belongs to it stays until a later clear(why), or until the user removes it."""
     with _held():
@@ -554,7 +587,7 @@ def clear(why: str, passed: bool = True) -> Said:
             _add(*({"id": e["id"], "failed": True} for e in mine if not e.get("failed")))
     if passed:
         return _remove(mine)
-    return [], [(_name(e), "its test failed, so it stays until that test passes") for e in mine if _there(e)]
+    return [], [(_name(e), FAILED) for e in mine if _there(e)]
 
 
 # ---------------------------------------------------------------- by hand: weave settings leftovers
