@@ -55,11 +55,14 @@ def _install(run):
             path = os.path.abspath(os.fsdecode(args[0]))
             if not os.path.realpath(path).startswith(os.path.realpath(run) + os.sep):
                 line = f"{os.environ.get('PARALLEL_SLOT', '')}\\t{path}\\n".encode("utf-8", "surrogateescape")
-                fd = os.open(os.path.join(run, "made.txt"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
                 try:
-                    os.write(fd, line)
-                finally:
-                    os.close(fd)
+                    fd = os.open(os.path.join(run, "made.txt"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                    try:
+                        os.write(fd, line)
+                    finally:
+                        os.close(fd)
+                except OSError:
+                    pass                # the run is over and its folder gone
     sys.addaudithook(hook)
 
 _here = os.path.dirname(os.path.abspath(__file__))
@@ -384,6 +387,7 @@ class Run:
         self.workers: list[Worker] = []
         self.started: set[int] = set()
         self.slots: dict[str, str] = {}             # the number of a test's folder → the test
+        self.ended = False                          # what the run started has been looked for and ended
 
     def processes(self) -> dict[int, tuple[str, str]]:
         own = set().union(self.started, *(w.pids for w in self.workers))
@@ -449,6 +453,7 @@ class Run:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 w.p.wait(60)
             w.end()
+        self.ended = True
         for d in sorted(os.listdir(self.folder)):
             top = os.path.join(self.folder, d)
             if d in ("pycache", "hook") or not os.path.isdir(top):
@@ -488,9 +493,11 @@ class Run:
         return out
 
     def stop(self) -> None:
-        """End every worker and all it started, however far the run got."""
+        """End every worker and all it started, when the run didn't get to the end."""
+        if self.ended:
+            return
         if os.name != "nt":
-            end_all(self.name, set().union(*(w.pids for w in self.workers)) if self.workers else set())
+            end_all(self.name, set().union(*(w.pids for w in self.workers)))
         for w in self.workers:
             w.end()
         if os.name != "nt":
