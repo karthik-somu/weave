@@ -26,7 +26,7 @@ import system
 import textio as T
 import wtsetup
 
-LIVE_COMMAND = "weave copies --live --lost"
+LIVE_COMMAND = "weave copies live --lost"
 WORKTREES = ".weave-worktrees"          # where a restored copy keeps the worktrees that were outside the project
 MODES = ("100644", "100755", "120000", "160000")
 

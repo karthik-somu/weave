@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from quick import link, system, told_by_sh  # noqa: E402
+from quick import in_sh, link, system  # noqa: E402
 from test_loom import LoomTestCase, sh  # noqa: E402
 import test_workspace  # noqa: E402  (as a module: importing its classes by name would run its tests twice)
 
@@ -140,7 +140,9 @@ class ScriptTests(SetupCase):
         self.ready()
         self.loom("shuttle", "auth/01")
         wt = self.wt("auth/01")
-        self.assertEqual((wt / "log").read_text().split("\n"), [told_by_sh(wt.resolve()), "one", "three", ""])
+        where, *rest = (wt / "log").read_text().split("\n")
+        self.assertRegex(where, rf"\A{in_sh(wt.resolve())}\Z")
+        self.assertEqual(rest, ["one", "three", ""])
         self.assertEqual(sh("git status --porcelain", wt), "")
 
     def test_failing_setup_stops_dispatch_then_retries(self):

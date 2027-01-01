@@ -134,7 +134,11 @@ def told_by_sh(d: Path) -> str:
 
 def in_sh(d: Path) -> str:
     """A pattern for a folder as any program of Git's sh may tell it: which one they call `/tmp` is settled by the first that runs."""
-    return "(?:" + "|".join(re.escape(x) for x in {told_by_sh(d), shell_path(d) if system.WINDOWS else str(d)}) + ")"
+    names = {told_by_sh(d), shell_path(d) if system.WINDOWS else str(d)}
+    if system.WINDOWS:                  # a test's own folder for temporary files is two below the one of the whole run
+        here = Path(tempfile.gettempdir()).resolve()
+        names |= {"/tmp/" + slash(Path(d).resolve().relative_to(t)) for t in (here, *here.parents[:2]) if Path(d).resolve().is_relative_to(t)}
+    return "(?:" + "|".join(map(re.escape, sorted(names))) + ")"
 
 
 def fake_bin(d: Path, name: str, body: str = "exit 0") -> Path:
