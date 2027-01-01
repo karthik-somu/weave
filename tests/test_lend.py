@@ -326,7 +326,9 @@ class AfarCase(test_treadle.Fakes, LendCase):
         return [json.loads(x)["data"] for x in lines if '"queue-start"' in x]
 
     def untouched(self):
-        self.assertEqual((self.began(self.test), self.began(self.repo), (self.ctl / "timer").exists()), ([], [], False))
+        timer = self.ctl / "timer"
+        told = [x for x in timer.read_text().splitlines() if "show-environment" not in x] if timer.exists() else []        # on Linux weave asks whether there is a systemd
+        self.assertEqual((self.began(self.test), self.began(self.repo), told), ([], [], []))
 
 
 class AfarTests(AfarCase):
@@ -425,7 +427,8 @@ class AfarTests(AfarCase):
         with mock.patch.dict("os.environ", {**self.env, "HOME": str(self.far)}):
             self.assertNotEqual(F.op_autorun({**q, "features": ["--yes"]}, None)["code"], 0)
             self.untouched()
-            got = F.op_autorun({**q, "features": ["auth"]}, None)
+            with mock.patch.object(F.platform, "release", return_value="6.6.87-generic"):           # this test may run in WSL itself
+                got = F.op_autorun({**q, "features": ["auth"]}, None)
             self.assertEqual((got["code"], got["name"]), (0, F.platform.node()))
             with mock.patch.object(F.platform, "release", return_value="6.6.87-microsoft-standard-WSL2"):       # WSL has the name of its Windows, which is another computer
                 self.assertEqual(F.op_autorun({**q, "features": ["auth"]}, None)["name"], "")
