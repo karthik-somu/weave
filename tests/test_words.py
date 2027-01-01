@@ -1,4 +1,4 @@
-"""v0.34, section 5: nothing old is left in what a person reads, in any module that v0.33 had, and each thing has one word."""
+"""v0.34, section 5: nothing old is left in what a person reads, in any module, and each thing has one word."""
 from __future__ import annotations
 
 import ast
@@ -18,17 +18,15 @@ import names
 import status
 import tapestry
 
-# What v0.33 had in skills/weave/scripts. The modules that v0.34 adds are put on this list by v0-34-finish/05.
-MODULES = """acp allowance areas blocks breaking changes cited copies creel draft errand external guard harness helper hidden hubs install
-leads lend lenses limits live loom machines mail mark mend migrate models motif nodes on_linux on_mac on_unix on_windows outpost picture ply
-probe pulls redact rehome rejoin rejoin_build rejoin_diff runtime selvage share_out shown spool spool_far status switch system tapestry textio
-treadle unattended unravel weft welcome workspace wtsetup""".split()
+# Every module in skills/weave/scripts: read from the folder, so that a new one is checked from its first day.
+MODULES = sorted(p.stem for p in Path(names.__file__).parent.glob("*.py"))
 
 # (module, part of the text): why it may still name an old command
 MAY_NAME = {
     ("areas", "`loom mend` writes this file."): "the head of a generated CHANGELOG.md, compared byte for byte, also by older versions",
     ("loom", "loom {}"): "the Ticket's `Planned with` field, which older versions read",
     ("unattended", "loom {}"): "the same field",
+    ("names", "loom {} {}"): "`weave help --all` lists what only weave's own scripts call, which has no new name",
 }
 # (module, words of a command that is put together): why they are not a command of weave's table
 MAY_BUILD = {
@@ -43,6 +41,11 @@ MAY_BUILD = {
     ("spool_far", ("spool", "--set-up")): "the same",
     ("spool_far", ("treadle", "--")): "the same, in a Test copy, whose weave has this same version (switch.same_weave)",
     ("spool_far", ("treadle", "--yes", "--")): "the same, after the user's yes",
+    ("settings", ("guard",)): "run inside weave for what it shows; nobody reads the command",
+    ("settings", ("limits",)): "the same",
+    ("settings", ("selvage",)): "the same",
+    ("settings", ("host",)): "the same",
+    ("settings", ("treadle", "--rule", "builds=1")): "read by loom's own parser, to ask its checks; never run or shown",
     ("spool_far", ("copy",)): "errand.py's own command line, which only weave starts",
 }
 # (module, part of the text): why it may still say an old word. Only that part is excused, not the text round it.
@@ -74,6 +77,7 @@ MAY_SAY = {
     ("loom", "if your Harness doesn't show"): BRIEF,
     ("loom", "files of the Hub, which isn't on this computer"): BRIEF,
     ("loom", "- Hub files your Ticket names:"): BRIEF,
+    ("learn_show", "harness.{}.models"): CONFIG,
     ("leads", "as hub/CODE"): "what a person types: the identifier of the group's own place",
     ("hubs", 'settings = "hub"'): CONFIG,
     ("runtime", "both publish host port "): "a network port of Docker's host",

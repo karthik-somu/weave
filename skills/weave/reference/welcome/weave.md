@@ -79,6 +79,7 @@ How to call weave in each agent: <!-- harness:nav -->
 - **First:** the other computer needs Remote Login (SSH), git, Python 3.11 or later and the same weave version. Mac, Windows and Linux all work, in any direction.
 - **What decides something is yours to run,** in your own terminal: weave gives you the command.
 - **Keep the Live copy on the computer you mainly use.** If it is lost, `weave copies live --lost` in a Test copy makes that one live.
+- **Back up what GitHub doesn't have:** `weave settings backup PLACE` chooses a folder on another disk or computer, and weave saves there by itself. `weave copies restore PLACE` lists the backups and restores one as a Test copy.
 - **`weave copies`** lists the copies and how old they are. `weave copies refresh NAME` brings one up to date.
 
 ## 8. The status file {#status}

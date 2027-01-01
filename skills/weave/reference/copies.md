@@ -33,5 +33,6 @@ One Change is planned and built in a Test copy without secrets, also while this 
 - **Refresh:** `weave copies refresh <name>`. If something was changed there, weave shows it and only the user can replace it. `weave copies auto on` refreshes this project's copies at each pause and at the end of a run.
 - **Bring its edits in, without a switch:** first `weave pause --reason "bringing in <name>"`, then the user runs `weave copies bring <name>`.
 - **Make it live:** as in "Go on there". **The Live copy is lost or off for long:** the user runs `weave copies live --lost` in the Test copy. Say first how old that copy is.
+- **Restore a backup,** when the computer with the project is lost: `weave copies restore <place>` lists the backups there, and `weave copies restore <place> <number> [<folder>]` puts one in a new folder as a Test copy. Pass on what it says is missing, and the command it gives to make that copy live: the user runs it. `weave settings backup` shows and chooses the place.
 - **Remove:** `weave copies remove <name>`. If it holds anything that is nowhere else, files that git ignores too, weave names it and only the user can delete it.
 - **After a switch to another computer** a copy may not be reachable by its old name. Give the way there once: `--to <computer>:<folder>` with `weave copies refresh`, `weave copies bring` or `weave copies lend --back`.

@@ -44,9 +44,8 @@ SCRIPTS = HERE.parent / "skills" / "weave" / "scripts"
 # depends on it: a file that isn't here is still run.
 SECONDS = {"test_rejoin": 9, "test_windows": 3.4, "test_treadle": 3.2, "test_spool": 3, "test_leads": 2.6, "test_hubs": 2.6, "test_machines": 2}
 
-# Test files that still leave something behind: it is named, and doesn't fail the run. v0-34-finish/05 empties this list.
-#   test_lenses: writes a stand-in's log beside its test folder. test_spool: a temporary file that spool.py never removes.
-LEAVES: set[str] = {"test_lenses", "test_spool"}
+# Test files that may leave something behind: it is named, and doesn't fail the run. Empty since v0.34, and it should stay so.
+LEAVES: set[str] = set()
 
 SYSTEMS_OWN = {"xcrun_db"}          # what a system's own tools put in the folder for temporary files, whatever starts them
 WINDOWS = os.name == "nt"
