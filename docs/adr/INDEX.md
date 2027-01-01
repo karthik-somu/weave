@@ -91,6 +91,8 @@ generated: weave
 | 0081-a-challenge-or-proof-the-user-asks-for-changes-no.md | A challenge or proof the user asks for changes no Ticket | human | proposed |
 | 0082-a-program-beside-the-step-looks-for-answers-and-tells.md | A program beside the step looks for answers and tells the news | human | proposed |
 | 0083-the-choices-about-phone-messages-belong-to-the-computer-not.md | The choices about phone messages belong to the computer, not to the project | human | proposed |
+| 0085-a-full-test-run-on-another-computer-counts-only-when.md | A full test run on another computer counts only when weave itself received a pass of the same tree and parents | human | proposed |
+| 0086-a-pull-request-names-the-system-that-the-full-tests.md | A pull request names the system that the full tests ran on, never the computer | human | proposed |
 | 0087-the-end-of-a-build-clears-only-what-was-noted.md | The end of a build clears only what was noted from its own finished worktrees | human | proposed |
 | 0088-a-folder-made-for-weave-s-own-trial-goes-with.md | A folder made for weave's own trial goes with the uncommitted work in it | human | proposed |
 
@@ -179,5 +181,7 @@ generated: weave
 - ADR-0081 A challenge or proof the user asks for changes no Ticket (proposed)
 - ADR-0082 A program beside the step looks for answers and tells the news (proposed)
 - ADR-0083 The choices about phone messages belong to the computer, not to the project (proposed)
+- ADR-0085 A full test run on another computer counts only when weave itself received a pass of the same tree and parents (proposed)
+- ADR-0086 A pull request names the system that the full tests ran on, never the computer (proposed)
 - ADR-0087 The end of a build clears only what was noted from its own finished worktrees (proposed)
 - ADR-0088 A folder made for weave's own trial goes with the uncommitted work in it (proposed)
