@@ -5,7 +5,8 @@ test at a time; every test makes its own folder, so none can see another's files
 `--part 1/3` runs the first of three parts that take about as long as each other: CI gives each part its own computer.
 
 A run also fails when it leaves something behind (v0.34, section 6). Each test has its own folder for temporary files inside
-the run's folder, so what is still there at the end is what that run made and didn't remove. The same goes for processes,
+the run's folder, so what is still there at the end is what that run made and didn't remove; a temporary file or folder that
+a Python process of the run makes elsewhere is written down as it is made. The same goes for processes,
 which carry the run's name, and for the records Claude Code keeps of a folder. What a failed test made is copied to
 `weave-failed-tests` in the folder for temporary files, and goes once that test passes. A run that is stopped ends all
 it started, also one that is killed: each worker then does that itself."""
@@ -38,10 +39,38 @@ SCRIPTS = HERE.parent / "skills" / "weave" / "scripts"
 SECONDS = {"test_rejoin": 9, "test_windows": 3.4, "test_treadle": 3.2, "test_spool": 3, "test_leads": 2.6, "test_hubs": 2.6, "test_machines": 2}
 
 # Test files that still leave something behind: it is named, and doesn't fail the run. v0-34-finish/05 empties this list.
-LEAVES: set[str] = set()
+#   test_lenses: writes a stand-in's log beside its test folder. test_spool: a temporary file that spool.py never removes.
+LEAVES: set[str] = {"test_lenses", "test_spool"}
 
 SYSTEMS_OWN = {"xcrun_db"}          # what a system's own tools put in the folder for temporary files, whatever starts them
 MARK = ".weave-kept"                # in each folder that holds a failed test's files
+
+# What every Python process of a run loads as it starts: it writes down each temporary file or folder made outside the run's
+# folder, as weave's `/tmp/wsp.…` for a socket's short path, so that those too are told by what was made and not by their name.
+NOTE = """import os, sys
+
+def _install(run):
+    def hook(event, args):
+        if event in ("tempfile.mkdtemp", "tempfile.mkstemp"):
+            path = os.path.abspath(os.fsdecode(args[0]))
+            if not os.path.realpath(path).startswith(os.path.realpath(run) + os.sep):
+                line = f"{os.environ.get('PARALLEL_SLOT', '')}\\t{path}\\n".encode("utf-8", "surrogateescape")
+                fd = os.open(os.path.join(run, "made.txt"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+                try:
+                    os.write(fd, line)
+                finally:
+                    os.close(fd)
+    sys.addaudithook(hook)
+
+_here = os.path.dirname(os.path.abspath(__file__))
+_install(os.path.dirname(_here))
+sys.path[:] = [p for p in sys.path if os.path.abspath(p) != _here]
+del sys.modules["sitecustomize"]        # this system's own one, which this file stands in front of
+try:
+    import sitecustomize
+except ImportError:
+    pass
+"""
 
 
 def every(suite) -> list[unittest.TestCase]:
@@ -322,7 +351,8 @@ class Worker:
     def __init__(self, k: int, folder: str, tests: Path, said: queue.Queue):
         base = os.path.join(folder, f"w{k}")
         os.makedirs(base, exist_ok=True)
-        env = {**os.environ, "TMPDIR": base, "TMP": base, "TEMP": base, "PARALLEL_RUN": os.path.basename(folder)}
+        path = os.pathsep.join(x for x in (os.path.join(folder, "hook"), os.environ.get("PYTHONPATH")) if x)
+        env = {**os.environ, "TMPDIR": base, "TMP": base, "TEMP": base, "PARALLEL_RUN": os.path.basename(folder), "PYTHONPATH": path}
         argv = [sys.executable, str(HERE / "parallel.py"), "--worker", os.path.basename(folder), "--folder", folder, "--tests", str(tests)]
         self.p = system_of().start(argv, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
         self.pids, self.slot, self.test = {self.p.pid}, "", ""
@@ -349,6 +379,8 @@ class Run:
         self.tests, self.jobs = tests, jobs
         self.folder = tempfile.mkdtemp(prefix="weave-run-")
         self.name = os.path.basename(self.folder)
+        os.mkdir(os.path.join(self.folder, "hook"))
+        Path(self.folder, "hook", "sitecustomize.py").write_text(NOTE, encoding="utf-8")
         self.workers: list[Worker] = []
         self.started: set[int] = set()
         self.slots: dict[str, str] = {}             # the number of a test's folder → the test
@@ -419,11 +451,29 @@ class Run:
             w.end()
         for d in sorted(os.listdir(self.folder)):
             top = os.path.join(self.folder, d)
-            if d == "pycache" or not os.path.isdir(top):
+            if d in ("pycache", "hook") or not os.path.isdir(top):
                 continue
             test = self.slots.get(d, "")
             for x in sorted(set(os.listdir(top)) - SYSTEMS_OWN):
                 out.append((test, f"{'folder' if os.path.isdir(os.path.join(top, x)) else 'file'} {os.path.join(top, x)}"))
+        return out + self.elsewhere()
+
+    def elsewhere(self) -> list[tuple[str, str]]:
+        """What a test made outside the run's folder and left there. Names it and removes it."""
+        out, made = [], {}
+        with contextlib.suppress(FileNotFoundError):
+            with open(os.path.join(self.folder, "made.txt"), encoding="utf-8", errors="surrogateescape") as fh:
+                for line in fh:
+                    slot, _, path = line.rstrip("\n").partition("\t")
+                    made[path] = slot
+        for path, slot in sorted(made.items()):
+            if os.path.isdir(path) and not os.path.islink(path):
+                out.append((self.slots.get(slot, ""), f"folder {path}"))
+                system_of().rmtree(path, ignore_errors=True)
+            elif os.path.lexists(path):
+                out.append((self.slots.get(slot, ""), f"file {path}"))
+                with contextlib.suppress(OSError):
+                    os.unlink(path)
         return out
 
     def records(self, projects: Path) -> list[tuple[str, str]]:
@@ -517,6 +567,7 @@ def main() -> int:
     finally:
         if run:
             run.stop()
+            run.elsewhere()                             # also what a stopped run had made outside its folder
             system_of().rmtree(run.folder, ignore_errors=True)
     for kind, name, text in bad:
         print(f"\n{'=' * 70}\n{kind}: {name}\n{'-' * 70}\n{text}")

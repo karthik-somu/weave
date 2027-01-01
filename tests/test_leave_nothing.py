@@ -96,6 +96,22 @@ class LeftTests(Base):
         self.assertTrue(self.gone(self.noted("child")), "the run ends what it names")
         self.assertEqual(list(self.tmp.glob("*")), [], "and removes its own folders")
 
+    def test_a_folder_made_elsewhere_is_named_too(self):
+        elsewhere = self.dir / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "theirs").write_text("x")
+        self.sample(f"""
+            def test_makes_one_elsewhere(self):
+                code = 'import tempfile, sys; tempfile.mkdtemp(prefix="short.", dir=sys.argv[1]); tempfile.mkdtemp(dir=sys.argv[1], prefix="gone.")'
+                subprocess.run([sys.executable, '-c', code + '; import os; [os.rmdir(os.path.join(sys.argv[1], x)) for x in os.listdir(sys.argv[1]) if x.startswith("gone.")]',
+                                {str(elsewhere)!r}], check=True)
+            """)
+        r = self.run_tests()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, r"folder .*elsewhere.short\..*test_sample\.T\.test_makes_one_elsewhere")
+        self.assertNotIn("gone.", r.stdout)
+        self.assertEqual([p.name for p in elsewhere.iterdir()], ["theirs"])
+
     def test_a_run_that_leaves_nothing_passes(self):
         self.sample("""
             def test_tidy(self):
