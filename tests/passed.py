@@ -1,6 +1,6 @@
 """For CI: which parts of the tests still have to run for the code that is checked out.
 
-    python3 tests/passed.py --python 3.11 --parts 3 [--windows]    # prints jobs=[{"on": "ubuntu-latest", "python": "3.11", "part": "1/3", "record": ...}, ...]
+    python3 tests/passed.py --python 3.11 --parts 3 [--windows 5] [--mac 4]    # prints jobs=[{"on": "ubuntu-latest", "python": "3.11", "part": "1/3", "record": ...}, ...]
 
 A part that passes leaves an artifact named after the code, the system, the Python version and the part (`record`). A part whose
 record is there already is left out. Artifacts, not actions/cache: a cache made on a pull request can't be read on main.
@@ -48,7 +48,7 @@ def recorded(name: str) -> bool:
 
 def to_run(python: str, n: int, on: str = "ubuntu-latest") -> list[dict]:
     """The parts without a record. "Re-run all jobs" runs every part: whoever presses it wants the tests run."""
-    system = "-windows" if on.startswith("windows") else ""
+    system = {"windows": "-windows", "macos": "-mac"}.get(on.partition("-")[0], "")
     code, again = code_hash(), os.environ.get("GITHUB_RUN_ATTEMPT", "1") != "1"
     out = []
     for m in range(1, n + 1):
@@ -64,10 +64,16 @@ def to_run(python: str, n: int, on: str = "ubuntu-latest") -> list[dict]:
     return out
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--python", required=True)
-    ap.add_argument("--parts", type=int, required=True)
-    ap.add_argument("--windows", action="store_true", help="on Windows too, whose minutes cost twice as much")
-    a = ap.parse_args()
-    print("jobs=" + json.dumps(to_run(a.python, a.parts) + (to_run(a.python, a.parts, "windows-latest") if a.windows else [])))
+    ap.add_argument("--parts", type=int, required=True, help="the number of parts on Linux")
+    ap.add_argument("--windows", type=int, default=0, metavar="N", help="on Windows too, in N parts")
+    ap.add_argument("--mac", type=int, default=0, metavar="N", help="on a Mac too, in N parts")
+    a = ap.parse_args(argv)
+    asked = (("ubuntu-latest", a.parts), ("windows-latest", a.windows), ("macos-latest", a.mac))
+    print("jobs=" + json.dumps([job for on, n in asked for job in to_run(a.python, n, on)]))
+
+
+if __name__ == "__main__":
+    main()

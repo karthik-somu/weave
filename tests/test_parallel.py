@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -51,6 +51,45 @@ class PartTests(unittest.TestCase):
             self.assertIn("isn't a part", run("--part", bad).stderr)
 
 
+def steps(workflow: str) -> list[str]:
+    """The text of each step of a workflow. The standard library reads no YAML."""
+    return re.split(r"(?m)^      - ", (WORKFLOWS / workflow).read_text(encoding="utf-8"))[1:]
+
+
+def runs_on(system: str, step: str) -> bool:
+    """Whether a step of the tests' job runs on this system: Linux, Windows or macOS."""
+    when = re.search(r"(?m)^        if: runner\.os (==|!=) '(\w+)'$", step)
+    return not when or (when[2] == system) == (when[1] == "==")
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_the_sandbox_has_loopback(self):
+        [tests] = [s for s in steps("tests.yml") if "tests/parallel.py" in s and runs_on("Linux", s)]
+        outside, sandbox, inside = tests.partition("unshare -rn ")
+        self.assertTrue(sandbox, "the Linux tests run in no sandbox")
+        self.assertEqual(tests.count("unshare -rn"), 1, "the check and the tests share one sandbox")
+        probe = "socket.create_connection(("
+        self.assertIn(probe, outside)           # reachable outside, so that a block inside means something
+        self.assertNotIn("tests/", outside)
+        up, check, loopback, run = (inside.find(x) for x in ("ip link set lo up", "for host in api.github.com 1.1.1.1", "127.0.0.1", "tests/parallel.py"))
+        self.assertTrue(0 <= up < check < loopback < run, (up, check, loopback, run))
+        self.assertIn("is reachable inside the sandbox", inside[check:run])
+        self.assertIn("exit 1", inside[check:run])
+
+    def test_trials_run_everywhere(self):
+        for system in ("Linux", "Windows", "macOS"):
+            with self.subTest(system=system):
+                ran = [s for s in steps("tests.yml") if runs_on(system, s) and "-m unittest discover -s tests/trials" in s]
+                self.assertEqual(len(ran), 1)
+                if system == "Linux":           # in the sandbox, as every test there
+                    self.assertIn("tests/trials", ran[0].partition("unshare -rn ")[2])
+        self.assertEqual(sorted(f.name for f in (HERE / "trials").glob("test*.py")), ["test_common.py", "test_runs.py"])
+
+    def test_a_readme_change_runs_the_guide(self):
+        self.assertIn("README.md", passed.DOCS)     # which docs.yml runs for (test_the_workflows_name_the_same_docs)
+        self.assertTrue([s for s in steps("docs.yml") if re.search(r"-m unittest discover -s tests -p test_guide\.py", s)])
+
+
 class PassedTests(unittest.TestCase):
     ENV = {"GITHUB_API_URL": "https://api.invalid", "GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_RUN_ATTEMPT": "1"}
 
@@ -88,6 +127,42 @@ class PassedTests(unittest.TestCase):
             self.assertEqual(len(passed.to_run("3.11", 3)), 3)
             linux, windows = passed.to_run("3.11", 1)[0], passed.to_run("3.11", 1, "windows-latest")[0]
             self.assertNotEqual(linux["record"], windows["record"])       # a pass on one system says nothing of the other
+
+    def jobs(self, answer=lambda n: {"artifacts": []}, windows=True):
+        """The jobs that `look` of tests.yml asks for, with the numbers of parts that it names there."""
+        workflow = (WORKFLOWS / "tests.yml").read_text(encoding="utf-8")
+        linux = re.search(r'passed\.py --python "\$PYTHON" (--parts \d+) \$OTHERS ', workflow)[1]
+        others = re.search(r"OTHERS: .*&& '(--windows \d+ --mac \d+)' \|\| ''", workflow)[1]
+        argv = ["--python", "3.11", *linux.split(), *(others.split() if windows else [])]
+        def urlopen(ask, timeout):
+            return io.BytesIO(json.dumps(answer(ask.full_url.rpartition("name=")[2])).encode())
+        out = io.StringIO()
+        with mock.patch("urllib.request.urlopen", urlopen), mock.patch.object(passed, "code_hash", lambda: "c0de"), redirect_stdout(out):
+            passed.main(argv)
+        return json.loads(out.getvalue().removeprefix("jobs="))
+
+    def test_parts_cover_each_test_once(self):
+        jobs = self.jobs()
+        ids = [t.id() for t in parallel.every(unittest.TestLoader().discover(str(HERE)))]
+        for on, n in (("ubuntu-latest", 3), ("windows-latest", 5), ("macos-latest", 4)):
+            with self.subTest(on=on):
+                asked = [parallel.part_arg(j["part"]) for j in jobs if j["on"] == on]
+                self.assertEqual(asked, [(m, n) for m in range(1, n + 1)])
+                split = parallel.parts(ids, n)
+                self.assertEqual(sorted(i for m, _ in asked for i in split[m - 1]), sorted(ids))
+        self.assertEqual({j["on"] for j in self.jobs(windows=False)}, {"ubuntu-latest"})     # a draft: neither Windows nor a Mac
+
+    def test_records_differ(self):
+        records = [j["record"] for j in self.jobs()]
+        self.assertEqual(len(set(records)), len(records))
+        every = self.jobs()
+        def only(names):
+            return self.jobs(lambda n: self.artifact(n) if n in names else {"artifacts": []})
+        three = {f"passed-c0de-windows-py3.11-part{m}of3" for m in (1, 2, 3)}      # what a record of 3 parts was called
+        self.assertEqual(only(three), every)
+        for system in ("ubuntu-latest", "windows-latest", "macos-latest"):
+            left = only({j["record"] for j in every if j["on"] == system})
+            self.assertEqual(left, [j for j in every if j["on"] != system], system)
 
     def test_the_hash_changes_with_the_code_and_not_with_the_docs(self):
         with tempfile.TemporaryDirectory() as d:

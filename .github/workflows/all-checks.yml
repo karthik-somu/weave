@@ -20,7 +20,8 @@ jobs:
   all:
     name: All checks
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # Longer than what has to run (5), then the slowest part (40), with room for parts that wait for a computer.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
         with:
