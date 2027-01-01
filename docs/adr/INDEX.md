@@ -101,6 +101,7 @@ generated: weave
 | 0091-a-run-on-a-test-copy-is-started-from-the.md | A run on a Test copy is started from the Live copy, and shows in the app the user works in | human | proposed |
 | 0092-an-app-that-the-user-names-for-a-run-is.md | An app that the user names for a run is strict at the start and lenient during the run | human | proposed |
 | 0093-weave-doesn-t-say-whether-t3-code-is-connected-to.md | weave doesn't say whether T3 Code is connected to another computer | human | proposed |
+| 0094-github-runs-the-full-tests-on-a-mac-whenever-it.md | GitHub runs the full tests on a Mac whenever it runs them on Windows | human | proposed |
 | 0096-stored-fields-keep-their-old-words-and-are-reworded-only.md | Stored fields keep their old words and are reworded only where shown | human | proposed |
 | 0097-weave-reads-its-own-second-run-by-the-place-of.md | weave reads its own second run by the place of each word, in the new names | human | proposed |
 
@@ -198,5 +199,6 @@ generated: weave
 - ADR-0091 A run on a Test copy is started from the Live copy, and shows in the app the user works in (proposed)
 - ADR-0092 An app that the user names for a run is strict at the start and lenient during the run (proposed)
 - ADR-0093 weave doesn't say whether T3 Code is connected to another computer (proposed)
+- ADR-0094 GitHub runs the full tests on a Mac whenever it runs them on Windows (proposed)
 - ADR-0096 Stored fields keep their old words and are reworded only where shown (proposed)
 - ADR-0097 weave reads its own second run by the place of each word, in the new names (proposed)

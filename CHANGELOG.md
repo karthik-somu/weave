@@ -50,6 +50,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0091 A run on a Test copy is started from the Live copy, and shows in the app the user works in · proposed
 - ADR-0092 An app that the user names for a run is strict at the start and lenient during the run · proposed
 - ADR-0093 weave doesn't say whether T3 Code is connected to another computer · proposed
+- ADR-0094 GitHub runs the full tests on a Mac whenever it runs them on Windows · proposed
 - ADR-0096 Stored fields keep their old words and are reworded only where shown · proposed
 - ADR-0097 weave reads its own second run by the place of each word, in the new names · proposed · replaces ADR-0077
 
