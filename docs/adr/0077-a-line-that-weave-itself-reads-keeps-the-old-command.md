@@ -1,6 +1,6 @@
 # A line that weave itself reads keeps the old command name
 
-**Status:** proposed
+**Status:** superseded by ADR-0097
 
 **Date:** 2027-01-01
 

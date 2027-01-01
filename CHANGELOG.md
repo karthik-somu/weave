@@ -34,7 +34,7 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0074 A trial script clears everything in its own workspace · proposed
 - ADR-0075 Which computer gets a kind of work · proposed
 - ADR-0076 New words are explained by code, except "agent" and "app" · proposed
-- ADR-0077 A line that weave itself reads keeps the old command name · proposed
+- ADR-0077 A line that weave itself reads keeps the old command name · superseded by ADR-0097
 - ADR-0078 An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders · proposed
 - ADR-0079 /weave-map full states its estimate as a rough range in the skill · proposed
 - ADR-0081 A challenge or proof the user asks for changes no Ticket · proposed
@@ -50,6 +50,8 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0091 A run on a Test copy is started from the Live copy, and shows in the app the user works in · proposed
 - ADR-0092 An app that the user names for a run is strict at the start and lenient during the run · proposed
 - ADR-0093 weave doesn't say whether T3 Code is connected to another computer · proposed
+- ADR-0096 Stored fields keep their old words and are reworded only where shown · proposed
+- ADR-0097 weave reads its own second run by the place of each word, in the new names · proposed · replaces ADR-0077
 
 ## 2026-12-31
 
