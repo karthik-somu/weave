@@ -68,6 +68,35 @@ class SkillTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(len(re.findall(r"`loom[^`]*` works as well", text(f"{name}/SKILL.md"))), 1)
 
+    def test_plain_requests(self):
+        skill = text("weave/SKILL.md")
+        for request, command in (("what's left on my plan?", "weave status usage"), ("work on this tonight", "weave autorun now"),
+                                 ("hide my secrets", "weave settings secrets on")):
+            with self.subTest(request):          # the command follows its request, before the next one is quoted
+                self.assertRegex(skill, f'"{re.escape(request)}"[^"]*`{command}`')
+
+    def test_formats_stay(self):
+        """What loom.py reads of a Ticket and of the notes. The names are written out here, so that a new word can't slip into one."""
+        ticket = text("weave/reference/ticket-format.md")
+        for name in ("What to build", "Blocked by", "Status", "State", "Attempts", "Provisional", "Rejected", "Fixes", "Last try", "Type", "Owns",
+                     "Size", "Risk", "Tier", "Verify", "Source", "Area", "Repo", "Harness", "Needs", "Hold", "Pictures", "Machine", "Migrates",
+                     "Change", "Proof", "Reference", "Formal", "Journey", "Journey owns", "Sign-off"):
+            with self.subTest(name):
+                self.assertRegex(ticket, rf"\*\*{re.escape(name)}:?\*\*")
+        self.assertIn("## Test contract", ticket)
+        notes = {"implementer": ("## Summary", "## Acceptance criteria → evidence", "## Commands run", "## Decisions", "## Untested behaviour",
+                                 "## Known issues / follow-ups", "## Done", "## Now", "## Next", "## Problems", "```decisions"),
+                 "reviewer": ("VERDICT: pass", "VERDICT: fail"),
+                 "breaking": ("## Findings", "## Tried to break it", "## Broken", "## Outside this Ticket", "Criterion:", "File:", "Run:", "Steps:"),
+                 "prover": ("PROOF: pass", "PROOF: fail"),
+                 "unattended": ("## Defaults taken", "QUESTION:", "SCOPE:", "PERMISSION:"),
+                 "move": ("## Open questions", "## Choices not recorded yet", "## Next step"),
+                 "changes": ("## What it does now",)}
+        for file, marks in notes.items():
+            for mark in marks:
+                with self.subTest(file=file, mark=mark):
+                    self.assertIn(mark, text(f"weave/reference/{file}.md"))
+
 
 if __name__ == "__main__":
     unittest.main()
