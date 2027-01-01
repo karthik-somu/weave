@@ -269,6 +269,29 @@ class RunsTests(unittest.TestCase):
                 self.assertLess(time.monotonic(), deadline, f"left behind after SIGINT: {list(self.tmp.iterdir())} / {leftovers._listed()}")
                 time.sleep(0.05)
 
+    def test_listed(self):
+        apps_md = HERE / "apps.md"
+        self.assertTrue(apps_md.is_file(), "tests/trials/apps.md is missing")
+        text = apps_md.read_text(encoding="utf-8")
+        for name in SCRIPTS:
+            with self.subTest(script=name):
+                self.assertIn(name, text)
+                self.assertIn(f"python3 tests/trials/{name}", text)
+        self.assertIn("T3 Code", text)
+        self.assertIn("command", text.lower())
+
+        # Nothing private in any file owned by this Ticket
+        private = {
+            "an address": r"\b(?:\d{1,3}\.){3}\d{1,3}\b",
+            "an e-mail or ssh address": r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*",
+            "a home folder": r"(?:/Users|/home|[A-Za-z]:[\\/]+Users)[\\/]+\w",
+        }
+        for name in (*SCRIPTS, "apps.md", "test_runs.py"):
+            content = (HERE / name).read_text(encoding="utf-8")
+            for what, pattern in private.items():
+                with self.subTest(file=name, what=what):
+                    self.assertIsNone(re.search(pattern, content))
+
 
 if __name__ == "__main__":
     unittest.main()
