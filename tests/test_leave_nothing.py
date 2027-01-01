@@ -108,9 +108,9 @@ class LeftTests(Base):
             self.addCleanup(system.rmtree, run.folder)
             self.assertRegex(run.name, r"^weave-run-[a-z0-9]+$")
 
-    @unittest.skipUnless(os.path.isdir("/proc/self"), "Linux tells of its processes in /proc")
+    @unittest.skipIf(system.WINDOWS, "Windows has no `ps`")
     def test_a_left_process_is_found_without_ps(self):
-        self.env["PATH"] = str(self.notes)                  # a small Linux image has no `ps`
+        self.env["PATH"] = str(self.notes)                  # a small Linux image has no `ps`; a Mac has it, but not on this PATH
         self.sample("""
             def test_leaves(self):
                 note('child', sleeper(start_new_session=True).pid)

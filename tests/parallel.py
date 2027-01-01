@@ -119,8 +119,10 @@ def system_of():
 # ---------------------------------------------------------------- what a run has started
 
 def _read_of(argv: list[str]) -> str:
+    """What a system's own tool says. It is found also when the PATH of the run doesn't name its folder."""
+    tool = shutil.which(argv[0]) or shutil.which(argv[0], path="/bin:/usr/bin:/usr/sbin:/sbin") or argv[0]
     try:
-        return subprocess.run(argv, capture_output=True, encoding="utf-8", errors="replace", timeout=10).stdout
+        return subprocess.run([tool, *argv[1:]], capture_output=True, encoding="utf-8", errors="replace", timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
         return ""
 
