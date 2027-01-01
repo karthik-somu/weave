@@ -15,6 +15,7 @@ from unittest import mock
 import quick
 from quick import system
 from test_loom import LoomTestCase
+from test_spool import SpoolCase
 
 import backup  # noqa: E402  (quick put the scripts folder on sys.path)
 import loom as L  # noqa: E402
@@ -92,6 +93,21 @@ class BackupRunTests(LoomTestCase):
         Q.back_up(self.lm(), "end")
         self.assertEqual(len(self.made()), 2)
 
+    def test_made_by_a_step_and_at_the_end_of_a_run(self):
+        self.choose()
+        calls = []
+        patches = [mock.patch.object(Q, "back_up", lambda loom, occasion: calls.append(occasion)), mock.patch.object(Q, "work", lambda *a: None),
+                   mock.patch.object(Q, "take_orders", lambda *a: None), mock.patch.object(Q, "after_step", lambda loom: None),
+                   mock.patch.object(Q.U, "active", lambda loom: {"rules": {}}), mock.patch.object(system, "notify", lambda *a: None),
+                   mock.patch.object(system, "timer_remove", lambda *a: None)]
+        for p in patches:
+            self.enterContext(p)
+        Q.step(self.lm(), L)
+        self.assertEqual(calls, ["work"])
+        with mock.patch.object(Q.U, "return_lines", lambda loom: []), mock.patch("spool.switch.keep_up", lambda *a: []):
+            self.said(Q.finish, self.lm(), "every Ticket in the Queue is done", [])
+        self.assertEqual(calls, ["work", "end"])
+
     def lm_pause(self):
         L.start_pause(self.lm(), "")
 
@@ -120,6 +136,9 @@ class BackupRunTests(LoomTestCase):
         out = self.loom("copies", "restore", str(self.disk), "1", str(self.base / "back"), cwd=self.base)
         self.assertEqual((self.base / "back" / "work.txt").read_text(encoding="utf-8"), "under way\n")
         self.assertIn("weave copies", out)
+        with mock.patch.dict(self.env, {"TEST_TERMINAL": "1", "TEST_PERSON": "1"}):       # the user, in the restored folder
+            live = self.loom("copies", "live", "--lost", cwd=self.base / "back", stdin="y\nyes\n")
+        self.assertIn("this is the Live copy now", live)
         self.assertIn("no backup", self.loom("copies", "restore", str(self.disk), "7", cwd=self.base, ok=False))
 
     def test_secrets_only_by_the_user(self):
@@ -156,6 +175,21 @@ class BackupRunTests(LoomTestCase):
                 Q.back_up(self.lm(), occasion)
             self.said(Q.backup_now, self.lm(), "pause")
         self.assertEqual(self.made(), [])
+
+
+class FarPlaceTests(SpoolCase):
+    """A place on another computer: a second home folder behind the stand-in `ssh` of test_spool.py."""
+
+    def test_chosen_backed_up_listed_and_restored(self):
+        (self.repo / "not committed.txt").write_text("work under way\n", encoding="utf-8")
+        (self.far / "backups").mkdir()
+        self.assertIn("mini:backups", self.loom("settings", "backup", "mini:backups"))
+        self.loom("pause")
+        shown = self.loom("settings", "backup")
+        self.assertIn("1 backup", shown)
+        self.assertIn("1. proj", self.loom("copies", "restore", "mini:backups", cwd=self.base))
+        self.loom("copies", "restore", "mini:backups", "1", str(self.base / "back"), cwd=self.base)
+        self.assertEqual((self.base / "back" / "not committed.txt").read_text(encoding="utf-8"), "work under way\n")
 
 
 if __name__ == "__main__":

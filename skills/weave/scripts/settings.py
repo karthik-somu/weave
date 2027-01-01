@@ -695,10 +695,9 @@ def _here(place: str, b: backup.Backup):
                     with open(to, "wb") as out:
                         shutil.copyfileobj(t.extractfile(m), out)
         except (OSError, tarfile.TarError):
+            p.kill()
             raise N.Problem(f"the backup couldn't be fetched from {far[0]}. Nothing was restored") from None
         finally:
-            if p.poll() is None and not top.exists():
-                p.kill()
             p.stdout.close()
             p.wait()
         yield top
