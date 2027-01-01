@@ -1256,6 +1256,11 @@ def begin(loom, api, a) -> None:
         raise api.LoomError(f"{exc}. Nothing has started") from None
     if a.only and a.only not in loom.profiles:
         raise api.LoomError(f"no agent called {a.only}; there are {', '.join(loom.profiles)}")
+    app = shown.started_from(loom.harness) if not a.app else "" if a.app == shown.BACKGROUND else a.app
+    if a.app and app:
+        wrong, todo = shown.unready(app, loom.root)
+        if wrong:
+            raise api.LoomError(f"nothing has started: {wrong}. {todo}, then start again. To work without an app: `--in background`")
     good, why, seen = usable(loom, now, a.spend or 0, a.only)
     if not good:
         raise api.LoomError("no subscription can be used in an autorun:\n  " + "\n  ".join(why))
@@ -1294,8 +1299,11 @@ def begin(loom, api, a) -> None:
         print("It spends no money. Check in each subscription's own settings that paid extra usage is off: loom sees it only once some was bought.")
     print(f"It begins {'now' if a.start == 'now' else 'at the latest useful start of each subscription'} and ends when the Queue is done"
           + (f", or on {AL.clock(until)}" if until else "") + ".")
-    app = shown.started_from(loom.harness)
-    if app:
+    if app and a.app:
+        print(f"You named {shown.TITLES[app]} for its Sessions. If that closes meanwhile, the next ones run in the background: `weave status watch` shows one live.")
+        for n in good:
+            print(f"  {shown.each(app, n, bool(a.spend), loom.root)}")
+    elif app:
         print(f"Its Sessions show in {shown.TITLES[app]}, where you start it, and in the same app ({AL.PLAIN['app']}) on your other computers. Where that can't be, they run in the "
               "background: `weave status watch` shows one live." if app != "claude" else
               "Its Claude Code Sessions show in `claude agents` on this computer. Every other one runs in the background: `weave status watch` shows one live.")
@@ -1322,7 +1330,7 @@ def begin(loom, api, a) -> None:
               + system.join(step_argv(loom)))
     if not a.yes:
         creel.before_a_run(loom, tickets)
-        return print(f"\nNothing has started. On the user's yes: weave autorun {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
+        return print(f"\nNothing has started. On the user's yes: weave autorun {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --in {a.app}" if a.app else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
                      + chosen + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():
         loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}), **({"on": on} if on else {}))
@@ -1470,7 +1478,7 @@ def run_command(loom, a, api) -> None:
         raise api.LoomError("`--next` goes with `weave autorun add`")
     if a.attack:
         return B.attack(loom, api, a.features)
-    if a.on and not a.start:
+    if (a.on or a.app) and not a.start:
         raise api.LoomError("these go with `weave autorun now` or `weave autorun week`")
     if a.start:
         try:

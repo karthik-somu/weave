@@ -38,7 +38,7 @@ NOT_BEGUN = ("", "PLANNED", "READY", "INTEGRATED", "CANCELLED")
 # what a Test copy may run for the Change it was lent
 WORK = {"lend", "thread", "motif", "shuttle", "collect", "pick", "knot", "splice", "inspect", "darn", "bind", "snag", "cut", "ply", "creel", "weft", "rethread",
         "tie", "skein", "watch", "treadle", "host", "wait", "checklist", "draft", "unravel", "limits"}
-WORDS = {"cmd", "reason", "note", "title", "root", "to", "areas", "take", "back", "widen", "answer"}          # arguments that name no Change
+WORDS = {"cmd", "reason", "note", "title", "root", "to", "areas", "take", "back", "widen", "answer", "app"}          # arguments that name no Change
 
 
 # ---------------------------------------------------------------- who has what

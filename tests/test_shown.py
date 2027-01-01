@@ -223,6 +223,36 @@ class RunTests(Shown):
             self.assertEqual(second.call_count, 1)
 
 
+class NamedTests(Shown):
+    """`--in APP`: the user says where the Sessions show (v0.34), so the run may be started from anywhere."""
+
+    def refused(self, *more):
+        """What a start that doesn't happen says; nothing of it may be left."""
+        out = self.loom("treadle", "--start", "now", *more, ok=False)
+        self.assertFalse(self.timer())
+        self.assertIn("no autorun goes on here", self.loom("treadle"))
+        return out
+
+    def test_named_app_wins(self):
+        self.plan("Login form")
+        said = self.loom("treadle", "--start", "now", "--in", "t3")
+        self.assertIn("claude-code: its Sessions show in T3 Code", said)
+        self.assertRegex(said, "codex: only its reviews show in T3 Code.* background: Codex's sandbox can't commit there")
+        self.assertIn("On the user's yes: weave autorun now --in t3 --yes", said)
+        self.assertEqual((self.timer(), self.apps("thread", "start")), (False, []))
+        self.start("--in", "t3")                    # as over ssh: nothing in the environment names an app
+        out = self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED", out)
+        self.assertIn("claudeAgent", self.apps("thread", "start")[0])
+
+        self.plan("Session cookie", feature="shop")
+        said = self.begin()                         # without it: what v0.33 found
+        self.assertNotIn("T3 Code", said)
+        self.assertNotIn("show in T3 Code", self.steps())
+        self.plan("Cart page", feature="cart")
+        self.assertIn("show in T3 Code, where you start it", self.begin("t3"))
+
+
 class LookTests(unittest.TestCase):
     """What a Session's app says, read into: working, done, asks, failed, away."""
 

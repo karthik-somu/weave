@@ -382,6 +382,11 @@ _NEW = [
     ("prove", "TICKET|FEATURE", "run the product on a copy of built work and check that it works; changes nothing"),
 ]
 
+# Options that v0.34 added to an old command, with no old name: (the command, the option, what follows, help)
+_ADDED = [
+    ("autorun now", "--in", "t3|orca|herdr|background", "the app its Sessions show in; alone: the one you start it from"),
+]
+
 # What a person is asked in place of a second run with `--yes` or `--go`, by the old command of the row
 _QUESTIONS = {
     "treadle --start now": "Start this run?",
@@ -441,6 +446,9 @@ def modules() -> list[str]:
 def rows() -> list[Row]:
     """The table, with each module's rows behind the ones they belong to."""
     out = list(TABLE)
+    for words, option, args, text in _ADDED:
+        at = max(i for i, r in enumerate(out) if r.words == words or r.option and r.words.rpartition(" ")[0] == words)
+        out.insert(at + 1, Row(f"{words} {option}", "", args, text, option=True))
     for m in modules():
         for words, args, text, layer, user in getattr(importlib.import_module(m), "ROWS", ()):
             row = Row(words, "", args, text, layer, user, module=m)
@@ -520,7 +528,7 @@ def _setting(argv: list[str], row: Row | None, every: list[Row]) -> Call | None:
 
 def old_of(every: list[Row], row: Row, rest: list[str]) -> list[str]:
     """The old command of a row, with what followed. An option with a new name gets its old one."""
-    renamed = {r.words.split()[-1]: r.old.split()[-1] for r in every if r.option and r.words.rpartition(" ")[0] == row.words
+    renamed = {r.words.split()[-1]: r.old.split()[-1] for r in every if r.option and r.old and r.words.rpartition(" ")[0] == row.words
                and r.words.split()[-1] != r.old.split()[-1]}
     out, words = [], [*rest]
     for x in row.old.split():

@@ -611,6 +611,15 @@ def orca_sees(exe: str, wt: Path, wait: float = ORCA_SEE_WORKTREE) -> bool:
         time.sleep(0.5)
 
 
+def orca_has(root: Path) -> bool | None:
+    """Is this project one of Orca's repos? None when it doesn't say."""
+    try:
+        r = _run([host_bin("orca") or "orca", "repo", "list", "--json"], timeout=PROBE_TIMEOUT)
+        return os.path.realpath(root) in [os.path.realpath(x["path"]) for x in json.loads(r.stdout)["result"]["repos"]]
+    except (HarnessError, ValueError, KeyError, TypeError):
+        return None
+
+
 def launch_orca(p: Profile, model: str, wt: Path, brief: str, cfg: dict, brief_file: Path | None = None,
                 title: str = "", environ: dict | None = None) -> dict:
     """Inside Orca (the Orchestrator runs in an Orca terminal), a supervised orchestration worker in weave's

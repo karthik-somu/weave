@@ -7,6 +7,9 @@ exit file as `harness.run_headless`. So the Queue script and a Helper collect ev
 
 Where the app isn't open, or can't hold a Session to Auto, the Session runs in the background and `launch` says why. weave never
 opens an app and never picks another one.
+
+Since v0.34 the user can name the app (`--in`), also for a run on a Test copy. Then a run starts only when `unready` finds nothing
+wrong with it. What an app is signed in to, paired with or set to is the user's: weave only asks it, and says what to do.
 """
 from __future__ import annotations
 
@@ -34,6 +37,8 @@ THREADS = ("claude-code", "codex", "antigravity")            # the Harnesses tha
 LOOK = float(os.environ.get("WEAVE_LOOK") or 5)      # seconds between two looks at a Session
 SURE = 2                              # looks in a row that must say the same before a Session counts as over
 AWAY = 24                             # looks in a row without an answer before its app counts as closed
+APPS = ("t3", "orca", "herdr")          # what `--in` takes, besides BACKGROUND
+BACKGROUND = "background"
 TITLES = {**{k: h["title"] for k, h in H.HOSTS.items()}, "claude": "Claude Code's background sessions"}
 
 
@@ -47,6 +52,42 @@ def started_from(home: str, environ: dict | None = None) -> str:
     return inner if inner in HOLDS else "claude" if home == "claude-code" else ""
 
 
+def unready(app: str, folder: Path) -> tuple[str, str]:
+    """What keeps every Session of the project in `folder` out of this app now, and what the user does about it. Two empty texts when nothing does."""
+    name = TITLES[app]
+    if system.NAME not in HOLDS[app]:
+        return f"{name} hasn't passed weave's test on {system.TITLE}", "Name another app"
+    if not H.host_bin(app):
+        return f"{name} isn't installed", "Install it and open it"
+    if not (H.host_running(app) or H.host_running(app, 30)):
+        return f"{name} isn't open", "Open it"
+    if app != "herdr" and _lock() != "on":
+        return f"{name} needs weave's lock in your Claude Code settings", "Run `weave settings spending on`"
+    if app == "t3" and (mode := H.t3_mode()) != "auto":
+        return f"T3 Code's default permission is {mode}, not Auto", "Set it to Auto in T3 Code's Settings"
+    if app == "orca" and H.orca_has(folder) is False:
+        return "Orca doesn't have this project", "Run `weave settings apps orca --allow` in the project"
+    return "", ""
+
+
+def each(app: str, harness: str, paid: bool, folder: Path) -> str:
+    """For one agent, before the yes: do its Sessions show in this app?"""
+    untried = f"weave hasn't tried whether {TITLES[app]} keeps this project's secrets from its agents" if app == "t3" and hidden.on(folder) else ""
+    builds, reviews = (why_not(app, harness, paid, builds=x) or untried for x in (True, False))
+    if not builds:
+        return f"{harness}: its Sessions show in {TITLES[app]}"
+    if not reviews:
+        return f"{harness}: only its reviews show in {TITLES[app]}. Its builds run in the background: {builds}"
+    return f"{harness}: its Sessions run in the background: {builds}"
+
+
+def _lock() -> str:
+    try:
+        return G.lock_state()
+    except G.GuardError:
+        return ""
+
+
 def why_not(app: str, harness: str, paid: bool = False, builds: bool = False) -> str:
     """Why a Session of this Harness can't show in this app now, or ''."""
     name = TITLES[app]
@@ -58,11 +99,7 @@ def why_not(app: str, harness: str, paid: bool = False, builds: bool = False) ->
         return f"{name} isn't open"
     if app == "herdr":
         return ""
-    try:
-        lock = G.lock_state()
-    except G.GuardError:
-        lock = ""
-    if lock != "on":
+    if _lock() != "on":
         return f"{name} needs weave's lock in your Claude Code settings (`weave settings spending on`)"
     if app == "t3":
         if harness not in THREADS:
