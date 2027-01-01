@@ -85,10 +85,49 @@ class RunsTests(unittest.TestCase):
                 self.assertEqual(help_res.returncode, 0, help_res.stdout + help_res.stderr)
                 self.assertIn("plan", help_res.stdout.lower(), f"{name} --help must say what it uses of the plan")
 
-                res = self.run_script(name, "--set-up-only")
+                res = self.run_script(name, "--set-up-only", "--keep")
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertFalse(self.calls.exists(), f"{name} --set-up-only started an agent: {self.calls.read_text() if self.calls.exists() else ''}")
-                self.assertEqual(list(self.tmp.iterdir()), [], f"{name} --set-up-only left files behind")
+                roots = list(self.tmp.iterdir())
+                self.assertEqual(len(roots), 1, f"{name} --set-up-only --keep must make a workspace, got {roots}")
+                ws = roots[0]
+                try:
+                    if name == "autorun.py":
+                        self.assertTrue((ws / "app" / ".git").exists())
+                        self.assertTrue((ws / "app" / ".orchestrator" / "config.toml").is_file())
+                        issues = list((ws / "app" / ".orchestrator" / "features" / "trial" / "issues").glob("*.md"))
+                        self.assertEqual(len(issues), 2)
+                    elif name == "lock.py":
+                        self.assertTrue((ws / "app" / ".git").exists())
+                        settings_file = ws / "home" / ".claude" / "settings.json"
+                        self.assertTrue(settings_file.is_file(), "lock.py did not create settings.json")
+                        settings = T.load_json(settings_file)
+                        self.assertEqual(settings.get("permissions", {}).get("disableBypassPermissionsMode"), "disable")
+                        self.assertEqual(settings.get("permissions", {}).get("defaultMode"), "auto")
+                        self.assertEqual(settings.get("env", {}).get("ANTHROPIC_API_KEY"), "")
+                    elif name == "copies_trial.py":
+                        self.assertTrue((ws / "remote.git" / "HEAD").is_file(), "copies_trial.py did not create bare remote")
+                        self.assertTrue((ws / "live" / ".git").exists())
+                        for feat in ("alpha", "beta"):
+                            self.assertTrue(
+                                (ws / "live" / ".orchestrator" / "features" / feat / "issues" / "01-work.md").is_file(),
+                                f"copies_trial.py did not create feature {feat}",
+                            )
+                    elif name == "secrets_trial.py":
+                        self.assertTrue((ws / "app" / ".git").exists())
+                        env_file = ws / "app" / ".env"
+                        self.assertTrue(env_file.is_file(), "secrets_trial.py did not create .env")
+                        self.assertIn(secrets_trial.MADE_UP_SECRET, env_file.read_text(encoding="utf-8"))
+                        self.assertTrue(
+                            (ws / "app" / ".orchestrator" / "claude-settings.json").is_file(),
+                            "secrets_trial.py did not write hidden settings",
+                        )
+                    elif name in ("limit.py", "phone_trial.py"):
+                        self.assertTrue((ws / "app" / ".git").exists())
+                        self.assertTrue((ws / "home").is_dir())
+                finally:
+                    common.clear(ws)
+                self.assertEqual(list(self.tmp.iterdir()), [], f"{name} --set-up-only left files behind after clear")
                 self.assertEqual(leftovers._listed(), {}, f"{name} --set-up-only left entries in leftovers")
 
     def test_real_is_asked_for(self):
