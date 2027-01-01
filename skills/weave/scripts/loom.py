@@ -77,6 +77,7 @@ import creel  # noqa: E402  (sibling module: the Task list, v0.32)
 import hidden  # noqa: E402  (sibling module: what agents may not read, ADR-0016)
 import errand  # noqa: E402  (sibling module: tests that need secrets, outside the agent, ADR-0016)
 import selvage  # noqa: E402  (sibling module: the switch that hides a project's secrets, ADR-0016)
+import far_tests  # noqa: E402  (sibling module: a full test run on another computer counts, v0.34)
 import names as NM  # noqa: E402  (sibling module: the plain name of every command, v0.34)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
@@ -727,6 +728,7 @@ class Loom:
         self._secrets: list[tuple[str, str]] | None = None
         self._redactor: redact.Redactor | None = None
         self._cf: dict[str, dict] = {}
+        self.checked: list[float] = []      # seconds of each command run here that is none of the full tests
         self._hc: dict | None = None            # {"lines": …}: `hc machine ls`, asked once per command or poll
         self._posts: dict[str, outpost.Outpost] = {}      # a Machine's name → its Helper, as this computer knows it (ADR-0043)
         self.waiting: dict[str, str] = {}       # Tickets the last frontier held back for a Machine, and why
@@ -1567,10 +1569,23 @@ class Loom:
             return
         if to not in TRANSITIONS.get(frm, set()):
             raise LoomError(f"{t.id}: {frm} → {to} is not a legal transition")
+        if frm == "IN_PROGRESS":
+            self.note_build(t, to)
         t.set_field("State", to)
         self.event("transition", t.id, frm=frm, to=to, reason=reason, **data)
         if to == "VERIFIED" and (U.covers(self, t) or t.get("provisional")):
             U.settle(self, sys.modules[__name__], t)
+
+    def note_build(self, t: Ticket, to: str) -> None:
+        """How long its build took, for `learn.py`. One that was stopped, or went on with an earlier one, says nothing of the time."""
+        with contextlib.suppress(Exception):        # a time that can't be told stops nothing
+            c = self.claim(t.id) or {}
+            if c.get("role") != "implementer":
+                return
+            began = next(e for e in reversed(self.events()[0]) if e.get("ev") == "transition" and e.get("ticket") == t.id
+                         and (e.get("data") or {}).get("to") == "IN_PROGRESS")
+            limits.took("build", (now() - parse_iso(began["ts"])).total_seconds(),
+                        to == "AWAITING_VERIFICATION" and began["data"].get("frm") == "READY", c.get("machine") or "")
 
     # -- claims
     def claim_path(self, tid: str) -> Path:
@@ -1630,13 +1645,13 @@ class Loom:
             self.setup_worktree(path, repo)  # an earlier attempt may have been cut off before it finished
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        cwd = repo.path
+        cwd, began = repo.path, time.monotonic()
         if self.branch_exists(branch, repo):
             git(cwd, "worktree", "add", str(path), branch)
         else:
             git(cwd, "worktree", "add", "-b", branch, str(path), start or "HEAD")
         try:
-            self.setup_worktree(path, repo)
+            self.setup_worktree(path, repo, began)
         except BaseException:  # never leave a half-set-up worktree behind; its branch keeps any commits
             self.drop_worktree(path, repo)
             raise
@@ -1658,21 +1673,31 @@ class Loom:
         system.rmtree(path, ignore_errors=True)
         git(repo.path, "worktree", "prune", check=False)
 
-    def setup_worktree(self, wt: Path, repo: Repo) -> None:
-        """Copy what .worktreeinclude lists and run t3.json's worktree scripts, unless that is done (ADR-0016)."""
+    def setup_worktree(self, wt: Path, repo: Repo, began: float | None = None) -> None:
+        """Make a worktree ready, and note how long that took; with `began`, from when it was first made."""
+        since, did, ok = began or time.monotonic(), True, False
+        try:
+            did, ok = self._set_up(wt, repo) or began is not None, True
+        finally:
+            if did:
+                limits.took("setup", time.monotonic() - since, ok)
+
+    def _set_up(self, wt: Path, repo: Repo) -> bool:
+        """Copy what .worktreeinclude lists and run t3.json's worktree scripts, unless that is done (ADR-0016). Whether it did."""
         if not self.rset(repo, "worktree", "setup", True):
-            return
+            return False
         say = lambda msg: print(self.clean(msg), file=sys.stderr)  # noqa: E731
         base = self.base_of(repo)
         try:
             plan = wtsetup.load(repo.path, base, say)
             if not plan or wtsetup.is_ready(wt):
-                return
+                return False
             files = wtsetup.included(repo.path, plan)
             if d := hidden.on(repo.path):        # only the private copy that tests run in gets those
                 files = [f for f in files if f not in errand.hidden_in(d, errand.repo_of(d, repo.path))]
             self.warn_secret_files(repo, wtsetup.secret_names(files))
             wtsetup.apply(plan, files, repo.path, base, wt, lambda cmd: self.sh(cmd, wt, repo, setup=True)[:2], say)
+            return True
         except (wtsetup.SetupError, hidden.HiddenError) as exc:
             raise LoomError(self.clean(
                 f"worktree setup failed in {wt}: {exc}\nFix it and run the same loom command again "
@@ -1829,6 +1854,16 @@ class Loom:
 
     def sh(self, cmd: str, cwd: Path, repo: Repo | None = None, setup: bool = False) -> tuple[int, str, list[str]]:
         """Run one of the project's commands: exit code (-1: timed out), redacted output, what was redacted."""
+        began = time.monotonic()
+        got = self._sh(cmd, cwd, repo, setup)
+        took = time.monotonic() - began
+        if not setup and cmd in (suite := self.suite_of(repo)):
+            limits.ran(cmd, took, got[0] == 0, len(set(suite)))
+        elif not setup:
+            self.checked.append(took)
+        return got
+
+    def _sh(self, cmd: str, cwd: Path, repo: Repo | None, setup: bool) -> tuple[int, str, list[str]]:
         timeout = self.c("run", "command_timeout", 900)
         env = self.cmd_env(repo, cwd)
         if d := hidden.on(cwd):          # agents may not read its secrets, so neither may what they start (ADR-0016)
@@ -3703,10 +3738,11 @@ def cmd_checklist(loom: Loom, a) -> None:
     flows = (loom.unravel_state(None) or {}).get("flows", [])
     path = loom.orch / "features" / CH.feature_of(f) / "release-checklist.md"
     loom.ensure_gitignore()
-    T.write(path, lenses.checklist_md(title, imp, m, flows, a.base or "base", "+".join(heads)))
+    ran = far_tests.for_pull(loom, f)            # the user may put this file in a pull request
+    T.write(path, lenses.checklist_md(title, imp, m, flows, a.base or "base", "+".join(heads)) + (f"\n## Full tests\n\n{ran}\n" if ran else ""))
     if loom.warped:
         loom.event("checklist", None, feature=f, must=len(imp["must"]), should=len(imp["should"]), fyi=len(imp["fyi"]))
-    print(f"checklist {path}\n  {len(changed)} changed files · {lenses.summary(imp)}")
+    print("\n  ".join([f"checklist {path}", f"{len(changed)} changed files · {lenses.summary(imp)}", *far_tests.said(loom, f)]))
 
 
 CI_FILES = (".github/workflows", ".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "Jenkinsfile", "bitbucket-pipelines.yml")
@@ -6100,7 +6136,12 @@ def cmd_inspect(loom: Loom, a) -> None:
             # a test that showed a problem in an earlier round has to be in the work now, and pass
             held = B.earlier(loom, t)
             not_added = [f for f, _, code in held if not B.holds(wt, f, code)]
+            began = time.monotonic()
+            loom.checked.clear()
             checks = run_checks(loom, t, list(dict.fromkeys([*t.verify, *(c for f, c, _ in held if f not in not_added)])), wt, loom.repo_of(t))
+            far = next((c["on"] for c in checks if c.get("on")), "")
+            if far or loom.checked:                 # the full tests among them are noted as such
+                limits.took("check", time.monotonic() - began if far else sum(loom.checked), all(c["rc"] == 0 for c in checks), far)
             built = session_of(loom, t, "implementer")      # what failed for its Helper counts too, when it is this very commit
             if built.get("checks") and built.get("head") == git(wt, "rev-parse", "HEAD"):
                 checks += [c for c in built["checks"] if c["rc"] != 0]
@@ -6410,10 +6451,11 @@ def cmd_bind(loom: Loom, a) -> None:
             run(["git", "merge", "--abort"], iw, check=False)
             raise
         again = [c for c in U.recheck(loom, t) if c not in suite]    # a fix: what was built on the rejected work
-        turn = loom.suite_turn(repo, t.id, on=bool(repo_suite))
-        failed = None
-        with turn:
-            for cmd in [*suite, *again]:
+        ran = failed = None
+        if repo_suite:
+            ran, failed = far_tests.suite(loom, repo, iw, repo_suite, t.id, t.needs)
+        if not failed:
+            for cmd in [*([] if repo_suite else suite), *again]:
                 rc, out = (far[cmd]["rc"], far[cmd]["tail"]) if cmd in far else loom.sh(cmd, iw, repo)[:2]
                 if rc != 0:
                     failed = (cmd, out)
@@ -6432,6 +6474,7 @@ def cmd_bind(loom: Loom, a) -> None:
         r = run(["git", "commit", "--no-verify", "-m", msg], iw, check=False)
         if r.returncode != 0 and "nothing to commit" not in (r.stdout + r.stderr):
             raise LoomError(r.stderr or r.stdout)
+        far_tests.keep(loom, repo, git(iw, "rev-parse", "HEAD"), ran)
         sha = git(iw, "rev-parse", "--short", "HEAD")
         where = f" in {repo.name}" if loom.ws else ""
         loom.move(t, "INTEGRATED", f"merged into {loom.feature_branch(t.change)}{where} @ {sha}", commit=sha)
@@ -6446,6 +6489,8 @@ def cmd_bind(loom: Loom, a) -> None:
         after += file_tickets(loom, t.change)
         loom.rebuild()
     print(f"{t.id} INTEGRATED into {loom.feature_branch(t.change)}{where} @ {sha}")
+    if ran and ran.on != MA.MAIN:
+        print(f"  its full tests {far_tests.line(ran)}")
     for n in after:
         print(f"  {n}")
 
@@ -9616,7 +9661,8 @@ def show_review(loom: Loom) -> None:
     out = []
     for r in loom.every_record():
         got = [x for x in creel.rows(r, sys.modules[__name__]) if x["owner"] != "agent" and x["kind"] != "task"]
-        out += ([f"{r.name or r.root.name}:"] if got and len(loom.every_record()) > 1 else []) + [f"  {creel.line(x)}" for x in got]
+        out += ([f"{r.name or r.root.name}:"] if got and len(loom.every_record()) > 1 else []) + \
+            [y for x in got for y in (f"  {creel.line(x)}", *(f"      {z}" for z in (far_tests.said(r, x["id"]) if x["kind"] == "merge" else ())))]
     print("\n".join(loom.clean(x) for x in ["Waiting for you:", *out]) if out else "Nothing waits for you.")
 
 
