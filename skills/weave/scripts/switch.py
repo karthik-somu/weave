@@ -236,7 +236,7 @@ def make(loom, a, api) -> None:
             raise SpoolError("before it can be made:\n" + "\n".join(f"  - {x}" for x in stops))
         if not a.go:
             say("Work here goes on meanwhile. To make it:")
-            return say("  " + S.loom_cmd(loom, "spool", "--to", a.to, "--test", *(["--name", a.name] if a.name else []), *(["--secrets"] if a.secrets else []), "--go"))
+            return say("  " + S.loom_cmd(loom, "copies", "test", "--to", a.to, *(["--name", a.name] if a.name else []), *(["--secrets"] if a.secrets else []), "--go"))
         put(loom, here, ssh, d, e, "", go)
     say(f"done: the Test copy {name} is on {target}, in {d['folder']}, checked. Work goes on here, in the Live copy")
     for x in staying(here, go):

@@ -34,8 +34,8 @@ RUNS = "Runs on"
 DEPLOY_HEADER = "| Node | Is | Inside | Defined by | Evidence |"
 RUNS_HEADER = "| Component | Node | Evidence |"
 NOTE = ("<!-- Rows whose Evidence starts `read:` are read by loom from Dockerfiles, compose files, CI deploy jobs and "
-        "environment variable names, and kept fresh by `loom mend`; `cited:` rows come from the opt-in model pass "
-        "(`loom draft --nodes`) and are checked against their lines. Any other row is yours: loom never changes it. -->")
+        "environment variable names, and kept fresh by `weave refresh`; `cited:` rows come from the opt-in model pass "
+        "(`weave map draw --nodes`) and are checked against their lines. Any other row is yours: loom never changes it. -->")
 MAX_BYTES = 200_000
 SCAN_FILES = 6000
 

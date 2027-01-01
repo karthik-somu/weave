@@ -51,6 +51,12 @@ DEFAULTS = "Defaults chosen for you"
 
 # ---------------------------------------------------------------- the run
 
+def said(snag: str) -> str:
+    """A Ticket's `Snag` as a person reads it. The field itself stays as it is: older versions read it."""
+    m = PARKED.match(snag)
+    return f"waiting for your answer ({m['kind']}): {m['text']}" if m else snag
+
+
 def state(loom) -> dict | None:
     """The latest Unattended run of this project; `over` says why it ended, '' while it goes on."""
     p = loom.top.orch / "events.jsonl"
@@ -531,7 +537,7 @@ def returns(loom) -> list[tuple[str, list[str]]]:
                 prs.pop(d["url"], None)
     merge = [f"{url}" + (f": {why}" if why else "") for url, (rec, d, why) in prs.items()
              if hubs.merged(rec.repo_named(d["repo"]).path if rec.ws and not rec.split else rec.root, d["branch"], d["base"])[0] not in ("here", "remote")]
-    out = [("Reviews waiting (the most blocking first)", [r[2] for r in sorted(review)]), ("Questions", ask),
+    out = [("Waiting for your review (the most blocking first)", [r[2] for r in sorted(review)]), ("Waiting for your answer", ask),
            ("Permissions that were denied", denied), ("Finished Features to merge", merge),
            ("Suggested Tickets (nothing is built until you say yes)", faults), ("Kept out of the Queue", holds), (DEFAULTS, took)]
     return [(h, xs) for h, xs in out if xs]

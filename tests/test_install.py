@@ -202,7 +202,7 @@ class InstallTests(InstallCase):
         self.assertEqual({p.name for p in self.app.rglob("on_*.py")}, set(I.PARTS[system.NAME]))
         self.assertEqual({p.name for p in self.app.iterdir()}, {"skills", "LICENSE", "install.json"})
         self.assertIn("/weave <objective>", out)
-        self.assertIn("uninstall", out)
+        self.assertIn("update --remove", out)
 
     def test_nine_skills_are_linked(self):
         folders = (".claude/skills", ".agents/skills")
@@ -675,7 +675,7 @@ class RunTests(QueueCase):
         app = self.installed()
         self.assertTrue(self.timer())
         for args in (["update", "--from", "x.zip"], ["uninstall", "--go"]):
-            self.assertIn(f"an Unattended run goes on in {self.repo.resolve()}", self.loom(*args, ok=False))
+            self.assertIn(f"an autorun goes on in {self.repo.resolve()}", self.loom(*args, ok=False))
         self.assertTrue(app.is_dir() and self.timer())
         system.rmtree(self.repo / ".orchestrator")                   # the project is gone, and its timer was left behind
         (self.base / "x").mkdir()

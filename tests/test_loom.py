@@ -1568,7 +1568,6 @@ OWNED_PLAIN_MODULES = (
 
 # Short exception list for old command names in non-brief strings, with a reason for each.
 ALLOWED_OLD_COMMANDS = {
-    ("changes.py", "On the user's yes: loom treadle --add "): "tests/test_ask_once.py, which no Ticket on texts owns, expects this line word for word",
     ("areas.py", "`loom mend` writes this file."): "the head of a generated CHANGELOG.md, compared byte for byte, also by older versions",
 }
 

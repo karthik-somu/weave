@@ -126,7 +126,7 @@ class SuggestTests(LendCase):
         self.assertIn("mini", out)
         self.assertIn("80%", out)
         self.assertIn("faster", out.lower())
-        self.assertTrue(out.strip().splitlines()[-1].strip().endswith("loom lend --suggest --yes"), out)
+        self.assertTrue(out.strip().splitlines()[-1].strip().endswith("weave copies lend --suggest --yes"), out)
         # Asked the copy once with op_strength (plus initial look)
         ops = self.ssh_log.read_text().splitlines()
         self.assertEqual([x for x in ops if x != "look"], ["strength"], ops)         # Windows takes two looks

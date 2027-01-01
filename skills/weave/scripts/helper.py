@@ -922,7 +922,7 @@ def join(api, a) -> None:
         raise HelperError(f"the timer can't be started: {why}. Nothing was changed")
     print(f"Paired. Its timer is {system.timer_name('helper')}, and its log is {top() / 'helper.log'}")
     if note := system.timer_note():
-        print(note.replace("`loom treadle`", "`weave computers this`").replace("`weave autorun`", "`weave computers this`"))
+        print(note.replace("`weave autorun`", "`weave computers this`"))
     print("Now run `weave computers <name>` on your main computer, in the project")
 
 

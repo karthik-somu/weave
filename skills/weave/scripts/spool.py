@@ -1155,7 +1155,7 @@ def plan_far(loom, a, api) -> None:
         if got := rejoin.offer(loom, here, d):
             say(f"both copies changed since the Move they came from (here: {names(got[1])}; there: {names(got[2])}). Both choices above leave one side's work out. "
                 f"To join them instead, look at the plan first: {loom_cmd(loom, 'copies', 'join', '--to', a.to)}")
-    args = ["spool", "--to", a.to, *(["--volumes"] if a.volumes and not here.other else []), *[x for p in a.also for x in ("--also", p)], *([f"--{how}"] if how else []), "--go"]
+    args = ["copies", "join" if how == "rejoin" else "move", "--to", a.to, *(["--volumes"] if a.volumes and not here.other else []), *[x for p in a.also for x in ("--also", p)], *([f"--{how}"] if how and how != "rejoin" else []), "--go"]
     say("the user runs this in their own terminal, once everything above is settled:")
     say(f"  {loom_cmd(loom, *args)}")
 

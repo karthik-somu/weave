@@ -368,7 +368,7 @@ def plan(loom, a, api) -> None:
             say(f"  - {x}")
     say("This copy stays as it is until the joined one is built and tested; then it is kept beside it under a dated name. Nothing is pushed.")
     say("the user runs this in their own terminal, once everything above is settled:")
-    say(f"  {S.outside_cmd(loom, 'spool', '--to', a.to, '--rejoin', '--go')}")
+    say(f"  {S.outside_cmd(loom, 'copies', 'join', '--to', a.to, '--go')}")
 
 
 def cleaner(diff: D.Diff):

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from on_unix import alive, born, end_tree, let_go, lock, lock_file, program, python, shell, start, table, tools, zone  # noqa: F401  (system.py takes them from here)
 
-WHAT = {"queue": "Queue script, while an Unattended run goes on", "helper": "Helper, for your main computer",
+WHAT = {"queue": "Queue script, while an autorun goes on", "helper": "Helper, for your main computer",
         "secrets": "tests that need a project's secrets, outside your agents"}
 
 
@@ -42,7 +42,7 @@ def timer_name(which: str = "queue") -> str:
 
 
 def timer_note() -> str:
-    out = "There is no notification on Linux: `loom treadle` shows how the run goes."
+    out = "There is no notification on Linux: `weave autorun` shows how the run goes."
     if "microsoft" in platform.release().lower():
         out += " WSL can stop when no terminal of it is open, and weave can't prevent that: keep one open until the run is over."
     return out

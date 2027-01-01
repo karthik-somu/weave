@@ -126,7 +126,7 @@ def build(state: dict, facts: dict) -> str:
     out.append("")
 
     out += ["## Blockers and decisions", ""]
-    blk = [f"- {t['id']} {t['state'].lower()}: {t.get('snag') or 'see events'}" for t in tix.values()
+    blk = [f"- {t['id']} {t['state'].lower()}: {t.get('said') or t.get('snag') or 'see events'}" for t in tix.values()
            if t["state"] in ("BLOCKED", "PAUSED")]
     gates = [n for n in nxt if n.startswith("human:")]
     dec = state.get("waiting_decisions") or []
