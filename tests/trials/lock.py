@@ -1,4 +1,5 @@
-"""Spending lock trial: throwaway agent settings, a made-up key, and checking the init record.
+"""Spending lock trial: throwaway agent settings, a made-up key, and checking the init record. The other scripts take from here
+what keeps a real agent from costing money.
 
 Uses the plan: one tiny prompt when --real is given; none with --set-up-only or without --real.
 """
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
@@ -44,6 +46,45 @@ def with_home(home: Path, *, claude_dir: Path | None = None):
             else:
                 os.environ[k] = v
 
+
+# ---------------------------------------------------------------- before a real agent starts in the user's own sign-in
+
+def _strict(load):
+    """guard.py takes settings that it can't read for empty ones. Here they end the script."""
+    def read(p: Path) -> dict:
+        try:
+            d = load(p)
+        except (FileNotFoundError, NotADirectoryError):
+            return {}
+        except (OSError, ValueError) as exc:
+            raise common.TrialError(f"{p} can't be read ({type(exc).__name__})") from None
+        if not isinstance(d, dict) or not isinstance(d.get("env", {}), dict):
+            raise common.TrialError(f"{p} can't be read: it isn't laid out as settings are")
+        return d
+    return read
+
+
+def refuse_paid(agents: list[str], folders: list[Path], env: dict[str, str], *, own_threads: bool = False) -> None:
+    """Ends the script when one of these agents might cost money in `env`, by the user's real settings, which are only read.
+    To be called in the user's own home, before the first agent. A yes to paid use counts for other work, not for a trial.
+    `own_threads`: an app starts Claude Code itself, without weave's settings for one Session, so the lock has to be on."""
+    for agent in dict.fromkeys(agents):
+        if agent not in G.CHECKED:
+            raise common.TrialError(f"not started: weave can't tell whether {agent} might cost money")
+        try:
+            with mock.patch.object(G, "_json", _strict(T.load_json)), mock.patch.object(G, "_toml", _strict(T.load_toml)):
+                why = G.why_not(agent, folders, env) or "; ".join(G.found(agent, folders, env))
+                if not why and own_threads and agent == "claude-code" and G.lock_state() != "on":
+                    why = "this app needs weave's spending lock in your Claude Code settings (`weave settings spending on`)"
+        except (common.TrialError, G.GuardError) as exc:
+            why = str(exc)
+        except Exception as exc:        # whatever it is, nothing is known then
+            why = f"its settings can't be read ({type(exc).__name__})"
+        if why:
+            raise common.TrialError(f"not started, {agent}: {why}")
+
+
+# ---------------------------------------------------------------- the trial of the lock itself
 
 def setup(root: Path) -> tuple[Path, Path, Path]:
     """Create a throwaway project, home, and Claude settings folder with weave's spending lock on."""

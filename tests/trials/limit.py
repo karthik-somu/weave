@@ -18,6 +18,7 @@ import common  # noqa: E402
 import allowance as AL  # noqa: E402
 import harness as H  # noqa: E402
 import leftovers  # noqa: E402
+import lock  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
@@ -86,6 +87,9 @@ def _use_it_up(root: Path, repo: Path, agent: str, max_calls: int) -> int:
     if not exe:
         print(f"limit.py: `{known.get('bin') or agent}` is not on PATH", file=sys.stderr)
         return 2
+    # The same signed-in account that AL.read() checks, with paid API keys stripped.
+    env = AL.clean_env()
+    lock.refuse_paid([agent], [repo], env)
     print(f"Starting a real {agent} agent to use up the short window; this uses your plan.", flush=True)
     reading = AL.read(agent)
     _show_reading(reading)
@@ -95,8 +99,6 @@ def _use_it_up(root: Path, repo: Path, agent: str, max_calls: int) -> int:
     if _limit_reached(reading):
         print("Plan limit reached after 0 calls.", flush=True)
         return 0
-    # Use the same signed-in account environment that AL.read() checks, with paid API keys stripped.
-    env = AL.clean_env()
     noted_sessions: set[str] = set()
     unnoted_agy = False
     try:

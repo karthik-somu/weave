@@ -19,6 +19,9 @@ sys.path[:0] = [str(HERE)]
 
 import common  # noqa: E402
 import allowance as AL  # noqa: E402
+import harness as H  # noqa: E402
+import hidden  # noqa: E402
+import lock  # noqa: E402
 import probe  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
@@ -57,6 +60,11 @@ def _loom(repo: Path, env: dict[str, str], *args: str) -> subprocess.CompletedPr
         stdin=subprocess.DEVNULL,
         **T.TEXT,
     )
+
+
+def _asked(app: str) -> list[str]:
+    """The agents that `selvage --try` starts here."""
+    return [n for n in H.installed({}) if n in hidden.ABLE and (not app or n == H.canon(app))]
 
 
 def _judge_try_output(out: str, returncode: int) -> tuple[bool, str]:
@@ -173,8 +181,9 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
                 return 0
-            print("Starting a real agent via `weave settings secrets try`; this uses your plan.", flush=True)
             signed_env = AL.clean_env()
+            lock.refuse_paid(_asked(a.app), [repo], signed_env)
+            print("Starting a real agent via `weave settings secrets try`; this uses your plan.", flush=True)
             env = common.throwaway_env(home)
             cmd = _try_command(root, a.app, signed_env)
             rc, out = _run_selvage_try(cmd, root, repo, env, timeout=TRY_TIMEOUT)

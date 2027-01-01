@@ -431,12 +431,13 @@ def _run_real(
         )
         return 2
 
+    signed_env = AL.clean_env()
+    lock.refuse_paid([H.canon(builder), H.canon(reviewer)], [repo], signed_env, own_threads=app == "t3")
     print(
         f"Starting real agents ({H.canon(builder)} building, {H.canon(reviewer)} reviewing) "
         f"in app={app}; this uses your plan.",
         flush=True,
     )
-    signed_env = AL.clean_env()
     agent_env = _signed_agent_env(signed_env)
     env = common.throwaway_env(home)
     env["WEAVE_HOSTS"] = "" if app == "none" else app

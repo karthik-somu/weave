@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -21,6 +22,7 @@ import quick  # noqa: E402,F401  (an empty home for this process)
 import autorun  # noqa: E402
 import common  # noqa: E402
 import hubs  # noqa: E402
+import guard  # noqa: E402
 import leftovers  # noqa: E402
 import lock  # noqa: E402
 import secrets_trial  # noqa: E402
@@ -317,6 +319,61 @@ class RunsTests(unittest.TestCase):
                 res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code", extra_env={"TRIAL_LEAK": "1"})
                 self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_paid_use_is_refused(self):
+        """Whatever in the real settings could make an agent cost money ends each script before any agent is called."""
+        key = "sk-made-up-never-shown"
+        claude, codex, agy = ".claude/settings.json", ".codex/config.toml", ".gemini/antigravity-cli/settings.json"
+        homes = (
+            ("claude-helper", "claude-code", claude, '{"apiKeyHelper": "echo %s"}' % key, "apiKeyHelper"),
+            ("claude-env", "claude-code", claude, '{"env": {"ANTHROPIC_API_KEY": "%s"}}' % key, "ANTHROPIC_API_KEY"),
+            ("claude-broken", "claude-code", claude, '{"apiKeyHelper": "%s"' % key, "can't be read"),
+            ("claude-odd", "claude-code", claude, '["%s"]' % key, "can't be read"),
+            ("agy-credits", "antigravity", agy, '{"useG1Credits": true}', "useG1Credits"),
+            ("agy-provider", "antigravity", agy, '{"modelProvider": "gemini"}', "modelProvider"),
+            ("agy-broken", "antigravity", agy, '{"useG1Credits": true', "can't be read"),
+            ("codex-provider", "codex", codex, 'model_provider = "made-up"\n', "model_provider"),
+            ("codex-url", "codex", codex, 'openai_base_url = "https://%s.example"\n' % key, "openai_base_url"),
+            ("codex-broken", "codex", codex, 'openai_base_url = "%s' % key, "can't be read"),
+            ("guard-broken", "claude-code", ".weave/guard.json", '{"paid": ', "can't be read"),
+            ("allowed-before", "antigravity", agy, '{"useG1Credits": true}', "useG1Credits"),
+        )
+        runs = []
+        for label, agent, rel, text, said in homes:
+            f = self.top / "homes" / label / rel
+            f.parent.mkdir(parents=True)
+            f.write_text(text, encoding="utf-8")
+            home = self.top / "homes" / label
+            if label == "allowed-before":       # a yes for other work isn't one for a trial
+                (home / ".weave").mkdir()
+                (home / ".weave" / "guard.json").write_text('{"paid": {"antigravity": {"since": "2027-01-01"}}}', encoding="utf-8")
+            other = "antigravity" if agent == "claude-code" else "claude-code"
+            for args in (
+                ("autorun.py", "--real", "--tickets", "1", "--builder", agent, "--reviewer", other),
+                ("autorun.py", "--real", "--tickets", "1", "--builder", other, "--reviewer", agent),
+                ("secrets_trial.py", "--real"),
+                ("limit.py", "--real", "--use-it-up", "--agent", agent),
+            ):
+                runs.append((label, f, text, said, args, quick.home(home)))
+        # T3 Code starts its own threads, without weave's settings for one Session, so the lock has to be in the real settings
+        bare = self.top / "homes" / "no-lock"
+        bare.mkdir()
+        runs.append(("no-lock", None, "", "spending lock", ("autorun.py", "--real", "--tickets", "1", "--app", "t3"), quick.home(bare)))
+        # weave can't tell for this one
+        runs.append(("unchecked", None, "", "can't tell", ("autorun.py", "--real", "--tickets", "1", "--builder", "opencode"), quick.home(bare)))
+        with ThreadPoolExecutor(6) as pool:
+            done = list(pool.map(lambda r: self.run_script(*r[4], extra_env=r[5]), runs))
+        for (label, f, text, said, args, _), res in zip(runs, done):
+            with self.subTest(home=label, args=args):
+                out = res.stdout + res.stderr
+                self.assertEqual(res.returncode, 2, out)
+                self.assertIn(said, res.stderr)
+                self.assertNotIn(key, out)
+                self.assertNotIn("Starting", res.stdout)
+                if f:
+                    self.assertEqual(f.read_text(encoding="utf-8"), text, "the user's own settings were changed")
+        self.assertFalse(self.calls.exists(), f"an agent was called: {self.calls.read_text() if self.calls.exists() else ''}")
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
     def test_autorun_options(self):
         cases = (
             ("T3 Code", ["t3"], "claude-code", "antigravity", 3),
@@ -386,6 +443,8 @@ class RunsTests(unittest.TestCase):
         # and passes the signed-in HOME while keeping T3CODE_HOME inside the throwaway workspace
         signed_home = os.path.realpath(str(Path.home()))
         with self.subTest(app="t3", mode="serve-fails-loudly"):
+            guard.lock(True)
+            self.addCleanup(guard.lock, False)
             t3_args = self.top / "t3-args.log"
             t3_env_log = self.top / "t3-env.txt"
             quick.fake_bin(
