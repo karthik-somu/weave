@@ -382,13 +382,17 @@ class RunsTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
                 self.assertIn("isolat", (res.stdout + res.stderr).lower())
 
-        # --app t3 --real fails loudly when t3 serve exits or fails to come up
+        # --app t3 --real fails loudly when t3 serve exits or fails to come up,
+        # and passes the signed-in HOME while keeping T3CODE_HOME inside the throwaway workspace
+        signed_home = os.path.realpath(str(Path.home()))
         with self.subTest(app="t3", mode="serve-fails-loudly"):
             t3_args = self.top / "t3-args.log"
+            t3_env_log = self.top / "t3-env.txt"
             quick.fake_bin(
                 self.bins,
                 "t3",
                 f'printf "%s\\n" "$*" >> {quick.slash(t3_args)}\n'
+                f'printf "%s|%s\\n" "$HOME" "${{T3CODE_HOME:-}}" > {quick.slash(t3_env_log)}\n'
                 'echo "t3 serve boom" >&2\n'
                 'exit 1\n',
             )
@@ -398,21 +402,35 @@ class RunsTests(unittest.TestCase):
             logged = t3_args.read_text(encoding="utf-8")
             self.assertIn("serve", logged)
             self.assertIn("--base-dir", logged)
+            t3_home_seen, t3_data_seen = t3_env_log.read_text(encoding="utf-8").strip().split("|", 1)
+            self.assertEqual(os.path.realpath(t3_home_seen), signed_home)
+            self.assertTrue(Path(os.path.realpath(t3_data_seen)).is_relative_to(os.path.realpath(str(self.tmp))))
 
-        # --real with stand-in agents: no real launchctl timer installed, steps until done, prints Passed (1/1): trial/01
+        # --real with stand-in agents: agents refuse unless they see the signed-in home, weave state stays isolated,
+        # no real launchctl timer is installed, Session records are noted and cleared, and prints Passed (1/1): trial/01
         with self.subTest(app="none", mode="real-end-to-end"):
             launchctl_log = self.top / "launchctl.log"
             launchctl_log.unlink(missing_ok=True)
+            self.calls.unlink(missing_ok=True)
+            agy_sid = "22222222-3333-4444-5555-666666666666"
             quick.fake_bin(
                 self.bins,
                 "launchctl",
                 f'printf "%s\\n" "$*" >> {quick.slash(launchctl_log)}\nexit 0\n',
             )
+            home_guard = (
+                f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; print(os.path.realpath(sys.argv[1]))" "$HOME")\n'
+                f'if [ "$REAL_H" != "{quick.slash(signed_home)}" ]; then\n'
+                '  printf "Error: not logged in (HOME=%s)\\n" "$HOME" >&2\n'
+                '  exit 1\n'
+                'fi\n'
+            )
             quick.fake_bin(
                 self.bins,
                 "claude",
                 f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
-                'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+                + home_guard
+                + 'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
                 '  printf "Current session: 10%% used · resets in 3h 0m\\nCurrent week (all models): 5%% used · resets in 4d 0h\\n"\n'
                 '  exit 0\n'
                 'fi\n'
@@ -432,15 +450,19 @@ class RunsTests(unittest.TestCase):
                 self.bins,
                 "agy",
                 f'printf "%s %s\\n" "agy" "$*" >> {quick.slash(self.calls)}\n'
-                'if [ "$1" = "usage" ]; then\n'
+                'if [ "$1" = "conversations" ]; then exit 0; fi\n'
+                + home_guard
+                + 'if [ "$1" = "usage" ]; then\n'
                 '  printf \'{"command":{"data":{"groups":[{"name":"all","buckets":[{"window":"5h","remaining_fraction":0.9},{"window":"weekly","remaining_fraction":0.9}]}]}}}\\n\'\n'
                 '  exit 0\n'
                 'fi\n'
                 'mkdir -p .weave\n'
                 'printf "Reviewed.\\n\\nVERDICT: pass\\n" > .weave/review.md\n'
-                'printf "VERDICT: pass\\n"\n'
+                f'printf "conversation_id: %s\\nVERDICT: pass\\n" "{agy_sid}"\n'
                 'exit 0\n',
             )
+            real_queue = Path.home() / ".weave" / "queue.json"
+            self.assertFalse(real_queue.exists())
             res = self.run_script(
                 "autorun.py", "--real", "--app", "none",
                 "--builder", "claude-code", "--reviewer", "antigravity",
@@ -448,6 +470,12 @@ class RunsTests(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Passed (1/1): trial/01", res.stdout)
+            self.assertFalse(real_queue.exists(), "autorun.py must keep queue.json out of the real home")
+            logged_calls = self.calls.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(
+                any(line.strip() == f"agy conversations clean --yes {agy_sid}" for line in logged_calls),
+                f"expected leftovers cleanup of noted Antigravity session, got: {logged_calls}",
+            )
             if launchctl_log.exists():
                 lc = launchctl_log.read_text(encoding="utf-8")
                 self.assertNotIn("bootout", lc, f"trial must not bootout real timer: {lc}")
