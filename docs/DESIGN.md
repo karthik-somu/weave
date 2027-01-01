@@ -1,12 +1,12 @@
 # weave — design
 
-v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map and live dashboard (v0.2) in a second one on 2026-11-27, and External plans and the progress digest (v0.3) in a third the same day, and many Harnesses from one repo (v0.13) and Hosts carrying Sessions (v0.15) in grilling sessions on 2026-12-13, and Component Types and the Deployment picture (v0.16–v0.18) in one on 2026-12-15, and token modes and the pre-written welcome (v0.19, ADR-0021–0022) in one on 2026-12-18, and a safe pause, the status file, runtime isolation and the multi-repo layout (v0.20, ADR-0024–0026) in one on 2026-12-20. Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
+v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map and live dashboard (v0.2) in a second one on 2026-11-27, and External plans and the progress digest (v0.3) in a third the same day, and many Harnesses from one repo (v0.13) and Hosts carrying Sessions (v0.15) in grilling sessions on 2026-12-13, and Component Types and the Deployment picture (v0.16–v0.18) in one on 2026-12-15, and token modes and the pre-written welcome (v0.19, ADR-0021–0022) in one on 2026-12-18, and a safe pause, the status file, runtime isolation and the multi-repo layout (v0.20, ADR-0024–0026) in one on 2026-12-20, and v0.34 in two rounds on 2026-12-31 ([proposals/v0-34.md](proposals/v0-34.md); what changed for a user: [what-changed-in-v0-34.md](what-changed-in-v0-34.md)). Vocabulary: [GLOSSARY.md](../GLOSSARY.md). Rationale for hard-to-reverse choices: [adr/](adr/).
 
 ## Shape
 
 - Harness-agnostic Agent Skills (`SKILL.md` format). Built first for Claude Code; from v0.13 one repo routes work to every installed Harness (Codex, OpenCode, Antigravity, Hermes, …) natively, through a running Host, over ACP, or by a pasted brief (ADR-0018).
 - No background process: every invocation rebuilds its picture from the repo, does bounded work, writes back (ADR-0001).
-- Five thin skills, each `disable-model-invocation: true` (zero context until typed); `/weave-help` (v0.19) only runs `loom welcome`, and `/weave-pause` (v0.20) only runs `loom tie`. Shared phase files and the `loom` script live once in the repo; skills read them on demand.
+- Nine thin skills, each `disable-model-invocation: true` (zero context until typed); `/weave-help` (v0.19) only runs `loom welcome`, and `/weave-pause` (v0.20) only runs `loom tie`. Shared phase files and the `loom` script live once in the repo; skills read them on demand.
 - `loom` — Python 3 stdlib-only CLI. The only thing that changes state (ADR-0003).
 
 ## Slash commands
@@ -17,10 +17,15 @@ v1 was settled through a `grill-with-docs` session on 2026-11-25, the Weave map 
 | `/weave-run` | `loom rethread`, then act: approve plans, handle blocks, dispatch the frontier, verify (`inspect`) and integrate (`bind`). |
 | `/weave-pause ["reason"]` | `loom tie`: a `pause` event; no new Sessions start, running ones are listed, never stopped (v0.20, ADR-0024). |
 | `/weave-move [app \| computer]` | `loom spool`: a Move note for another app; for another computer, a free plan and one command the user runs in their own terminal (v0.25, ADR-0031). |
+| `/weave-autorun [now \| week \| add \| stop]` | Works the queue with nobody there (v0.34). |
+| `/weave-map [standard \| full]` | Shows the Features and the code as a map: refreshed by code, or drawn again by a model (v0.34). |
+| `/weave-settings [topic]` | Shows every setting with its value and changes one on the user's word (v0.34). |
 | `/weave-help [topic]` | `loom welcome [topic]`: opens the pre-written Start here page in the browser at the current Harness's section or the topic's (v0.19, ADR-0022). |
 | `/unravel [target] [level]` | Read-only. Offer one first pass if there is no Weave map, open the dashboard, then explain the repo at the depth asked: Overview, a Component (`glance` free; `guide`, `detail`), a Flow, or `all`. Replaces `/weave-status` (ADR-0008). |
 
 ## `loom` commands
+
+From v0.34 users type `weave` with plain names (see [Plain names](#plain-names-v034)). The names below are the ones inside, and they go on working.
 
 `treadle [--attack [features…] | --start now|week [--only HARNESS] [--spend USD] | --add … [--next] | --timer | --step | --stop | --rule KEY=VALUE]` (an Unattended run and its Queue script; v0.29, the plan attack v0.30, the rest v0.32) · `guard [--on | --off | --paid H | --unpaid H]` (what keeps this computer within the subscription; v0.32) · `watch [TICKET]` and `heddle --watch` (a Session live; v0.32) · `motif [FEATURE]` (Features and their Changes; v0.32) · `creel` (the Task list; v0.32) · `thread --suggested [S1 [--done WHY]]` (faults Reviewers found outside their Tickets; v0.30) · `update [--from FILE]` and `uninstall [--go]` (the installed copy; v0.30) · `skein` (what each subscription has left; v0.29) · `warp [--repo NAME=FOLDER]` (init; `--repo` makes a hub, ADR-0011) · `warp --token-mode low|high` (the token mode, v0.19) · `welcome [topic] [--first]` (the Start here page; `--first` once per computer) · `adopt <repo> [--clean]` (an older Hub: move a child's own weave state into it) · `braid [<task>]` (a Hub task: one Feature per repo, in order; v0.27) · `lead [<REPO[/AREA]>] [--tickets N --about FILE | --start | --close | --join | --leave | --done] [--note FILE]` (an Orchestrator for larger work in one place; v0.27) · `seat [<AREA>] [--take | --leave]` (the one managing Session per repo or Area, v0.27) · `workspace records [--apply]` (give each repo of an older Hub its own record, v0.27) · `pattern` (text status) · `tapestry` (HTML dashboard) · `collect [<ID>…]` (record workers' Notes, v0.15) · `shuttle <ID> [--no-launch]` (dispatch: print the brief, or start it in a Host / over ACP) · `pick <ID> [--beat]` (Claim + heartbeat; briefs before v0.15) · `knot <ID>` (Checkpoint; briefs before v0.15) · `splice <ID>` (Handover; briefs before v0.15) · `inspect <ID>` (Orchestrator verification + Reviewer) · `darn <ID>` (rework) · `bind <ID>` (integrate) · `rethread` (recovery + rebuild; migrates and refreshes Harness profiles; settles verdicts recorded by remote Reviewers) · `host [orca --allow]` (Harness profiles and Hosts / set Orca up after the user agreed) · `frame <machine>` (check a computer herdr reaches and write its `[machine.<name>]` entry, v0.21) · `wait <ID…>` (block until a Ticket reports through loom, no tokens) · `draft [--progress]` (validate the Weave map or progress digest, redraw the diagram, print the outline a mapper reads) · `fibre <skill> | --pack DIR` (fetch an outside skill / build a Skill pack) · `thread <slug> --proofs` (Proof offers with costs) · `inspect <ID> --proof [--brief]` (Prover brief / run the Proof) · `inspect --feature <slug> [--brief]` (Feature re-run / journey Prover) · `compare` (numbers within a tolerance) · `unravel impact <C|file>` (what a change reaches) · `checklist <slug>` (Release checklist from a Feature's diff) · `pipeline [--decide …|--template]` (the CI/CD offer) · `draft --labels | --routing` (links needing words and generic labels to relabel / the routing rules alone) · `draft --nodes | --node FILE` (the opt-in Terraform, Helm and Kubernetes pass: its brief / check and keep its rows) · `selvage [--write]` (Claude Code settings that block reading `.env` files) · `tie [--reason R] [--checkpoint]` (pause, v0.20) · `rethread --resume` (end a pause, after free checks) · `bind --remove-volumes <project>` (remove a bound Ticket's Compose volumes after a yes) · `workspace plan [<repo>…] [--parent DIR] [--apply]` (the one-folder layout) · `spool [--to COMPUTER[:FOLDER]] [--volumes] [--also PATH] [--note F]` (plan a Move, save its note, v0.25) · `spool … --go | --unpack | --unlock` (copy, check and lock / put Carried secrets back / unlock; refuse without a terminal). `loom help` shows plain meanings.
 
@@ -102,6 +107,54 @@ Orchestrator writes Test contract at planning → Implementer writes tests first
 - **Timers** (v0.30, ADR-0041): `system.py` asks `on_mac.py`, `on_linux.py` or `on_windows.py`.
 - **A step** (`loom treadle --step`) ends at once when another step runs, the run is over, weave is paused, or an Orchestrator worked here in the last 15 minutes. Else it repeats collect → check → merge → finished Features → reviews and builds until nothing moves. It calls the same functions `/weave-run` does, in its own process, with `loom.queue` set; without that, `decide`, `choose`, `frontier` and `plan_dispatch` work as before.
 - **A Session** runs under a helper (`harness.py headless`) that takes API keys (unless the run may pay) and the parent Session's marks out of the environment, writes the log and an exit file, ends what the Session left running, and starts the next step. A limit is read from the end of the log, and isn't counted as a crash. Three Sessions in a row that end without finishing Park the Ticket; after each one, another Harness or model goes first.
+
+## v0.34: joined up and explained
+
+Each part is a module of its own in `skills/weave/scripts/`, standard library only.
+
+### Plain names (v0.34)
+
+`names.py` holds the one table of commands: new words, the old command they stand for, the layer (chat, terminal, agents and scripts) and whether only the user may run it. It turns new words into the old command before loom's parser and guards see them, so there is one name inside (ADR-0050, ADR-0100). A module with commands of its own (`settings`, `phone`, `leftovers`, `learn_show`, `fastest`, `far_tests`, `backup`) has `ROWS` and `command(loom, args)`, and is picked up when its file is there.
+
+- `settings.py` is the one list of settings, each with its value, default, meaning and level. A switch with a command of its own is changed through that command, so that its guard decides (ADR-0054). `settings_page.py` shows the same list on the dashboard, for viewing only.
+- `features_view.py` draws the map's first view, the Features and what builds on or shares code with what, from weave's records and with no model.
+
+### News and orders on the phone (ADR-0101)
+
+- `phone.py` keeps the token of the user's own Telegram bot (Keychain, Credential Manager, else a private file) and sends and reads. Only the main computer does either.
+- `news.py` works out which messages are due: when weave needs the user, has stopped, or is finished. Messages close together are joined, and quiet hours hold them back.
+- `phone_orders.py` links the user's account with a one-time code and takes four orders: answer, pause, resume and status. Each message counts once.
+- The autorun's script (`treadle.py`) looks for answers, within a minute while a question waits and otherwise every 10 minutes, with no model (ADR-0082).
+
+### Backup (ADR-0102)
+
+- `backup.py` writes one backup of what GitHub doesn't have: each content once under its fingerprint, a git bundle of what no remote is known to have, and a list of what was left out. Files that git ignores (weave's records apart) and anything that looks secret are left out unless the user adds the file. Only its `drop` deletes one.
+- `backup_far.py` does the same to another computer over ssh. `backup_when.py` decides when one is due (an autorun's end, a pause, at most once an hour of work) and keeps the newest seven. `backup_restore.py` restores into a new folder as a Test copy.
+
+### Clean-up (ADR-0103)
+
+`leftovers.py` writes down each folder, process and app Session made for a test before it is made, and removes only what is on that list. `weave settings leftovers` shows what is left.
+
+### Learning and speed
+
+- `learn.py` keeps numbers about finished Tickets and about how long each kind of work took on each computer, in `~/.weave/learn`. `learn_show.py` shows them and suggests another model after 10 Tickets of a kind; the user decides.
+- `fastest.py` picks a computer for a kind of work from the user's ranking and the measured times, and says why. Only the user changes the ranking.
+- `far_tests.py` runs the full tests on another of the user's computers. Only a pass of exactly the same code, started by this module and answered to it, counts (ADR-0085).
+
+### What weave can't protect against
+
+weave is a set of scripts that run as the user. Whatever else runs as the user, an agent with full access included, can reach what weave can reach. The guards stop mistakes and an agent that follows its instructions; they are not a boundary against a program that sets out to get round them.
+
+| Protection | What it does | What it can't stop |
+|---|---|---|
+| The Telegram token is in the system's password store or a private file, and no text of weave's says it | Keeps it out of the project, logs, messages and an agent's output | A program that runs as the user can ask the store for the token, or read the file, and then send and read as the bot |
+| Only the linked account gives orders, and only four | Strangers who find the bot get no reply | Whoever holds the unlocked phone or the Telegram account can give those four. A program running as the user can change the files that say which account is linked |
+| A message holds no code, file contents or secrets | Limits what leaves the computer | Telegram can read what a bot sends, and a lock screen shows it. A Ticket's title goes as approved, unfiltered, so a secret written into a title is sent. `phone.short` sends only counts, with no names or titles |
+| A backup leaves out ignored files and what looks secret | Names the files it left out | It knows secrets by name and shape, so one written another way gets in. The backup isn't encrypted: whoever can read the folder reads the code and any file the user added, secrets too. On a disk that can't restrict a file to one account, others there can read it |
+| A backup's files have fingerprints | Finds damage | Whoever can write to the place can change a backup and its fingerprints. Work done after the newest backup, and any ignored file that wasn't added, is lost with the computer |
+| Only what weave wrote down is removed | Other projects' files stay | What was made without being noted stays. A program running as the user can change the list |
+| A full test run elsewhere counts only when signed or received over the user's ssh | A result that was merely written down doesn't count | The paired computer is trusted: if it is compromised, it can report a pass. The key that signs the record here is readable by the user's programs |
+| Some commands are for the user only | An agent's Session is refused | A program that makes its own terminal and sheds every sign of the agent's Session would pass |
 
 ## Human gates (`config.toml`)
 
@@ -209,6 +262,7 @@ There is no server (ADR-0006).
 - **v0.31 (ADR-0043):** another computer is worked by weave's own Helper (`loom heddle`, `helper.py`), through T3 Code, Orca or herdr there. The main computer pairs with it by a code (`loom frame <name> --pair`), sends signed jobs through a shared folder, the project's private GitHub repo or herdr (`mail.py`, `outpost.py`), checks each result again and merges. Tickets on a computer that is away are Parked after two hours. Computers reached through herdr without weave work as before. Results of the tests with real agents: `docs/proposals/v0-31-tested.md`.
 - **v0.32 (ADR-0044 to ADR-0046):** nothing is spent beyond a subscription unless the user allows it: a lock in the user's own Claude Code settings and a check before each Session (`guard.py`, `loom guard`), and paid use with an amount for a run (`--spend`). Unattended work shows in the app the run was started from, here and on a Helper: T3 Code, Orca, herdr or Claude Code's background sessions (`shown.py`), with `loom watch` to follow any Session. Features last, and each round of work is a Change with its own branch and pull request, one at a time in a repo (`changes.py`, `motif.py`, `loom motif`). One Task list (`creel.py`, `loom creel`, `/weave tasks`). `system.timer_state` asks the scheduler, while `timer_there` goes by the file. A `limit-lifted` event ends a Harness's `limit` before the time it named. Results of the tests with real agents: `docs/proposals/v0-32-tested.md`.
 - **v0.33, section 3 (ADR-0016, amended):** a project's secrets are kept from agents in the Live copy too. `loom selvage --on | --off | --approve | --try` (`selvage.py`): a Secrets list the user approves (`hidden.py`), the block in each app's settings and on the command line of unattended Sessions (`blocks.py`), a Secret trial per app, version and computer (`probe.py`), and Errands, approved tests that a third timer runs outside the agent (`errand.py`; `python3 errand.py run <checkout> <command>` for scripts and over ssh).
+- **v0.34 (ADR-0099 to ADR-0103):** plain names in three layers over the old ones; news and four orders through the user's own Telegram bot; a backup of what GitHub doesn't have; removal of only what weave wrote down; what past work shows, the fastest computer and full test runs that count elsewhere; a Features view, a settings page and seven plainer words. Details: [What weave can't protect against](#what-weave-cant-protect-against) and `docs/proposals/v0-34.md`.
 - **v2:** keeping formal models current (`maintain-formal-verification-skill`), `statechart`, API/SDK execution, hybrid mode.
 
 ## Done when

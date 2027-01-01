@@ -447,7 +447,7 @@ Code from commits that explicitly say an AI tool helped write them, by a co-auth
 _Avoid_: AI-written, AI-generated, machine code
 
 **Backup**:
-One copy, made by a script, of what a project has only on this computer: commits that weren't pushed, uncommitted edits, worktrees, weave's records and the files git ignores. It goes to a folder or another computer the user chose (its place), and the last seven are kept. Secrets are left out and listed by name unless the user adds a file. Restoring one makes a Test copy in a new folder. New in v0.34.
+One copy, made by a script, of what a project has only on this computer: commits that weren't pushed, uncommitted and untracked files, worktrees and weave's records. It goes to a folder or another computer the user chose (its place), and the last seven are kept. Files that git ignores and anything that looks secret are left out and listed by name, unless the user adds a file. Restoring one makes a Test copy in a new folder. New in v0.34.
 _Avoid_: mirror, sync, Test copy (that is a working copy), Split record
 
 **Leftovers**:
