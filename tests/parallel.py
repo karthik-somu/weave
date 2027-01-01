@@ -68,11 +68,11 @@ def _install(run):
 _here = os.path.dirname(os.path.abspath(__file__))
 _install(os.path.dirname(_here))
 sys.path[:] = [p for p in sys.path if os.path.abspath(p) != _here]
-del sys.modules["sitecustomize"]        # this system's own one, which this file stands in front of
+_this = sys.modules.pop("sitecustomize")      # then this system's own one, which this file stands in front of
 try:
     import sitecustomize
 except ImportError:
-    pass
+    sys.modules["sitecustomize"] = _this       # it has none, and Python expects to find the one it is loading
 """
 
 
@@ -119,14 +119,31 @@ def _read_of(argv: list[str]) -> str:
         return ""
 
 
-def _unix_processes(run: str, workers: set[int]) -> dict[int, tuple[str, str]]:
-    """pid → (its command, the number of the test's folder or "") of each process that the run `run` started: one in a worker's
-    group, one that has the run's name in its environment, its command or its folder, and all that these started."""
+def _unix_table() -> dict[int, tuple[int, int, str]]:
+    """pid → (its parent, its group, its command) of each process that is still running. Linux says so in /proc; a small
+    image there has no `ps`."""
     rows = {}
+    if os.path.isdir("/proc/self"):
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            with contextlib.suppress(OSError):              # it ended meanwhile
+                state, parent, group = Path(f"/proc/{d}/stat").read_text(errors="replace").rpartition(")")[2].split()[:3]
+                command = Path(f"/proc/{d}/cmdline").read_bytes().decode("utf-8", "replace")
+                if state != "Z":
+                    rows[int(d)] = (int(parent), int(group), command.replace("\0", " ").replace("\n", " ").strip())
+        return rows
     for line in _read_of(["ps", "-axww", "-o", "pid=,ppid=,pgid=,stat=,command="]).splitlines():
         f = line.split(None, 4)
         if len(f) == 5 and f[0].isdigit() and not f[3].startswith("Z"):
             rows[int(f[0])] = (int(f[1]), int(f[2]), f[4])
+    return rows
+
+
+def _unix_processes(run: str, workers: set[int]) -> dict[int, tuple[str, str]]:
+    """pid → (its command, the number of the test's folder or "") of each process that the run `run` started: one in a worker's
+    group, one that has the run's name in its environment, its command or its folder, and all that these started."""
+    rows = _unix_table()
     where: dict[int, str] = {}              # what else tells of the run: the environment and the current folder
     if os.path.isdir("/proc/self"):
         for pid in rows:

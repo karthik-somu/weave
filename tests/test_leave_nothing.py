@@ -96,6 +96,28 @@ class LeftTests(Base):
         self.assertTrue(self.gone(self.noted("child")), "the run ends what it names")
         self.assertEqual(list(self.tmp.glob("*")), [], "and removes its own folders")
 
+    @unittest.skipUnless(os.path.isdir("/proc/self"), "Linux tells of its processes in /proc")
+    def test_a_left_process_is_found_without_ps(self):
+        self.env["PATH"] = str(self.notes)                  # a small Linux image has no `ps`
+        self.sample("""
+            def test_leaves(self):
+                note('child', sleeper(start_new_session=True).pid)
+            """)
+        r = self.run_tests()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertRegex(r.stdout, rf"process {self.noted('child')} .*time\.sleep.*test_sample\.T\.test_leaves")
+
+    def test_a_python_with_no_sitecustomize_of_its_own_starts_quietly(self):
+        self.sample("""
+            def test_starts_one(self):
+                code = ("import os, sys; sys.path[:] = [os.environ['PYTHONPATH'].split(os.pathsep)[0]] + "
+                        "[p for p in sys.path if not os.path.exists(os.path.join(p, 'sitecustomize.py'))]; import sitecustomize")
+                r = subprocess.run([sys.executable, '-S', '-c', code], capture_output=True, text=True)
+                self.assertEqual((r.returncode, r.stderr), (0, ''))
+            """)
+        r = self.run_tests()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_a_folder_made_elsewhere_is_named_too(self):
         elsewhere = self.dir / "elsewhere"
         elsewhere.mkdir()
