@@ -229,7 +229,13 @@ def command(loom, args):
 class ModuleTests(NamesCase):
     def test_a_module_brings_its_own_commands(self):
         scripts = self.base / "app" / "skills" / "weave" / "scripts"
-        shutil.copytree(LOOM.parent, scripts, ignore=shutil.ignore_patterns("__pycache__", *(f"{m}.py" for m in N.MODULES if m != "leftovers")))      # weave's own steps need that one
+        needed, look = set(), ["loom"]          # the modules that weave can't start without stay: what loom.py imports in its first lines, and so on
+        while look:
+            m = look.pop()
+            if m not in needed and (LOOM.parent / f"{m}.py").exists():
+                needed.add(m)
+                look += re.findall(r"(?m)^import (\w+)", (LOOM.parent / f"{m}.py").read_text(encoding="utf-8"))
+        shutil.copytree(LOOM.parent, scripts, ignore=shutil.ignore_patterns("__pycache__", *(f"{m}.py" for m in N.MODULES if m not in needed)))
         own = {"script": scripts / "loom.py"}
         before = self.run_("help", "--all", **own)
         self.assertEqual(before.returncode, 0, before.stderr)
