@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 import quick  # noqa: F401  first: it decides where compiled files go
-from quick import system, told_by_sh  # noqa: E402
+from quick import in_sh, system  # noqa: E402
 from test_harness import fake_bin, wait_for
 from test_hubs import HubCase
 from test_workspace import RUN_LOOM, commit, sh
@@ -93,7 +93,7 @@ class StartTests(LeadCase):
         r = subprocess.run(system.shell(line), env=self.env, cwd="/", capture_output=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
         got = seen.read_text().splitlines()
-        self.assertEqual(got[0], told_by_sh(self.infra.resolve()))
+        self.assertRegex(got[0], rf"\A{in_sh(self.infra.resolve())}\Z")
         brief = Path(got[-1].removeprefix("Read ").removesuffix(" and follow it."))
         text = brief.read_text()
         self.assertIn("loom lead infra --join", text)
