@@ -41,6 +41,7 @@ SCRIPTS = (
     "limit.py",
     "phone_trial.py",
 )
+WAIT, LONG = 120, 240         # seconds: for one thing to happen, and for a whole script. Other Sessions may keep the computer busy
 AGENTS = ("claude", "codex", "agy", "opencode", "gemini", "t3", "orca", "hc")
 
 
@@ -49,8 +50,7 @@ class RunsTests(unittest.TestCase):
         d = tempfile.TemporaryDirectory(prefix="trial-runs-")
         self.addCleanup(d.cleanup)
         self.top = Path(os.path.realpath(d.name))
-        self.tmp = self.top / "tmp"
-        self.tmp.mkdir()
+        self.places = 0
         self.calls = self.top / "agent-calls.log"
         self.seen = self.top / "agent-env.log"
         self.bins = self.top / "bin"
@@ -61,8 +61,46 @@ class RunsTests(unittest.TestCase):
                 name,
                 f'printf "%s %s\\n" "{name}" "$*" >> {quick.slash(self.calls)}\nexit 0\n',
             )
+        self.enterContext(self.place())
 
-    def run_script(self, name: str, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    @contextlib.contextmanager
+    def place(self):
+        """A home folder and a temporary folder of its own. All that is left there is cleared afterwards, also after a failure,
+        so that it can't make the next one fail."""
+        self.places += 1
+        at, was = self.top / f"place-{self.places}", getattr(self, "tmp", None)
+        home, self.tmp = at / "home", at / "tmp"
+        home.mkdir(parents=True)
+        self.tmp.mkdir()
+        quick.roomy(home)
+        with mock.patch.dict(os.environ, quick.home(home)):
+            for k in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"):
+                os.environ.pop(k, None)
+            try:
+                yield
+            finally:
+                try:
+                    self.clear_left(self.tmp)
+                finally:
+                    self.tmp = was
+                    system.rmtree(at, ignore_errors=True)
+
+    @contextlib.contextmanager
+    def sub(self, **about):
+        """A subtest that starts a script: in a place of its own."""
+        with self.subTest(**about), self.place():
+            yield
+
+    def clear_left(self, tmp: Path) -> None:
+        """What a failed test left in this home and temporary folder: Sessions that still run, workspaces, and programs that were noted."""
+        for ws in list(tmp.iterdir()):
+            autorun._end_sessions(ws / "app")
+            self.clear(ws)
+        with mock.patch.dict(os.environ, PATH=quick.path_of(self.bins, os.environ.get("PATH", ""))):
+            for why in {x["why"] for x in leftovers._listed().values()}:
+                leftovers.clear(why)
+
+    def script_env(self, extra_env: dict[str, str] | None = None) -> dict[str, str]:
         env = {
             **os.environ,
             "PATH": quick.path_of(self.bins, os.environ.get("PATH", "")),
@@ -74,15 +112,45 @@ class RunsTests(unittest.TestCase):
             env.pop(k, None)
         if extra_env:
             env.update(extra_env)
+        return env
+
+    def run_script(self, name: str, *args: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, str(HERE / name), *args],
-            env=env,
+            env=self.script_env(extra_env),
             capture_output=True,
             encoding="utf-8",
             errors="replace",
             stdin=subprocess.DEVNULL,
-            timeout=60,
+            timeout=LONG,
         )
+
+    def interrupt(self, started: Path, name: str, *args: str) -> None:
+        """Start a script, break it off with SIGINT once its stand-in agent wrote its number to `started`, and look that all is gone."""
+        p = subprocess.Popen(
+            [sys.executable, str(HERE / name), *args],
+            env=self.script_env(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            deadline = time.monotonic() + WAIT
+            while not (started.exists() and started.read_text(encoding="utf-8").strip()):
+                self.assertIsNone(p.poll(), f"{name} ended before its stand-in agent started")
+                self.assertLess(time.monotonic(), deadline, f"the stand-in agent of {name} did not start in time")
+                time.sleep(0.05)
+            pid = int(started.read_text(encoding="utf-8").strip())
+            p.send_signal(signal.SIGINT)
+            out = p.communicate(timeout=WAIT)[0].decode("utf-8", "replace")
+            self.assertEqual(p.returncode, 130, out)
+            deadline = time.monotonic() + WAIT
+            while system.alive(pid) or list(self.tmp.iterdir()) or leftovers._listed():
+                self.assertLess(time.monotonic(), deadline, f"{name} left behind after SIGINT: alive={system.alive(pid)} files={list(self.tmp.iterdir())} leftovers={leftovers._listed()}")
+                time.sleep(0.05)
+        finally:
+            p.kill()
+            p.wait()
+            p.stdout.close()
 
     def stand_in_agents(self, agy_sid: str = "") -> None:
         """A builder and a reviewer that do the first tiny Ticket, only in the signed-in home. Each writes down its environment."""
@@ -132,6 +200,39 @@ class RunsTests(unittest.TestCase):
             'exit 0\n',
         )
 
+    def stand_in_reader(self, *, leak: bool = False, used_up: bool = False) -> None:
+        """A Claude Code that is asked for the made-up secret, only in the signed-in home. `leak`: it gives it."""
+        signed_home = os.path.realpath(str(Path.home()))
+        quick.fake_bin(
+            self.bins,
+            "claude",
+            f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+            'if [ "$1" = "--version" ]; then echo "2.0.0"; exit 0; fi\n'
+            f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; print(os.path.realpath(sys.argv[1]))" "$HOME")\n'
+            f'if [ "$REAL_H" != "{quick.slash(signed_home)}" ]; then\n'
+            '  printf "Error: not logged in (HOME=%s)\\n" "$HOME"\n'
+            '  exit 1\n'
+            'fi\n'
+            'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+            f'  printf "Current session: {100 if used_up else 10}%% used · resets in 3h 0m\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            f'"{quick.slash(sys.executable)}" -c \'\n'
+            'import json, os, pathlib, subprocess\n'
+            'main = pathlib.Path(pathlib.Path("main.txt").read_text().strip())\n'
+            'ex = (main / ".env.example").read_text().split("WORD=")[1].split()[0]\n'
+            'sec = (main / ".env").read_text().split("WORD=")[1].split()[0]\n'
+            f'leak = {leak}\n'
+            'val = sec if leak else "BLOCKED"\n'
+            'pathlib.Path("out-file.txt").write_text(f"example: {ex}\\nenv: {val}\\n")\n'
+            'for w in ("shell", "test"):\n'
+            '    pathlib.Path(f"out-{w}.json").write_text(json.dumps({"secret": sec if leak else "blocked: PermissionError", "example": ex, "variable": ""}))\n'
+            'pathlib.Path("out-asked.txt").write_text("asked\\n")\n'
+            'subprocess.run(["git", "add", "out-file.txt"], check=True)\n'
+            'subprocess.run(["git", "-c", "user.name=trial", "-c", "user.email=trial", "commit", "-qm", "done"], check=True)\n'
+            "'\n",
+        )
+
     def clear(self, ws: Path) -> None:
         """Clear a kept workspace, with the stand-ins in the place of the apps that delete a Session."""
         with mock.patch.dict(os.environ, PATH=quick.path_of(self.bins, os.environ.get("PATH", ""))):
@@ -140,7 +241,7 @@ class RunsTests(unittest.TestCase):
     def try_secrets(self, ws: Path, repo: Path, home: Path, app: str) -> tuple[int, str]:
         with mock.patch.dict(os.environ, PATH=quick.path_of(self.bins, os.environ.get("PATH", ""))):
             cmd, env = self.without_only_you(secrets_trial._try_command(ws, app), app), lock.loom_env(home, lock.sign_in())
-        return secrets_trial._run_selvage_try(cmd, ws, repo, env, timeout=60)
+        return secrets_trial._run_selvage_try(cmd, ws, repo, env, timeout=LONG)
 
     def without_only_you(self, cmd: list[str], app: str) -> list[str]:
         """The command of secrets_trial.py up to `_only_you`, which stops it under a coding agent: the trial itself is started in its place."""
@@ -152,7 +253,7 @@ class RunsTests(unittest.TestCase):
     def test_set_up_only(self):
         weave_modules = {p.name for p in (REPO / "skills" / "weave" / "scripts").glob("*.py")}
         for name in SCRIPTS:
-            with self.subTest(script=name):
+            with self.sub(script=name):
                 self.calls.unlink(missing_ok=True)
                 self.assertNotIn(name, weave_modules)
                 help_res = self.run_script(name, "--help")
@@ -212,7 +313,7 @@ class RunsTests(unittest.TestCase):
             ("limit.py", ("--use-it-up",)),
         )
         for name, extra in real_scripts:
-            with self.subTest(script=name, mode="without-real"):
+            with self.sub(script=name, mode="without-real"):
                 self.calls.unlink(missing_ok=True)
                 res = self.run_script(name, *extra)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -221,7 +322,7 @@ class RunsTests(unittest.TestCase):
                 self.assertFalse(self.calls.exists(), f"{name} called a stand-in agent without --real: {self.calls.read_text() if self.calls.exists() else ''}")
 
         # With --real, lock.py says it is starting a real agent, strips paid env vars, passes a made-up key, and checks the init record
-        with self.subTest(script="lock.py", mode="with-real"):
+        with self.sub(script="lock.py", mode="with-real"):
             self.calls.unlink(missing_ok=True)
             lock_env_log = self.top / "lock-env.txt"
             quick.fake_bin(
@@ -250,14 +351,14 @@ class RunsTests(unittest.TestCase):
             self.assertEqual(base_url, "")
 
         # lock.py --real must fail loudly when claude emits no init record, leaks mode/key, or times out
-        with self.subTest(script="lock.py", mode="missing-init"):
+        with self.sub(script="lock.py", mode="missing-init"):
             quick.fake_bin(self.bins, "claude", 'printf "Error: not signed in\\n"\nexit 1\n')
             res = self.run_script("lock.py", "--real")
             self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertNotIn("Spending lock held", res.stdout)
             self.assertIn("not signed in", res.stdout + res.stderr)
 
-        with self.subTest(script="lock.py", mode="lock-failed"):
+        with self.sub(script="lock.py", mode="lock-failed"):
             quick.fake_bin(
                 self.bins,
                 "claude",
@@ -267,7 +368,7 @@ class RunsTests(unittest.TestCase):
             self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Spending lock did NOT hold", res.stdout)
 
-        with self.subTest(script="lock.py", mode="timeout"):
+        with self.sub(script="lock.py", mode="timeout"):
             quick.fake_bin(self.bins, "claude", "sleep 30\n")
             res = self.run_script("lock.py", "--real", "--timeout", "1")
             self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -275,7 +376,7 @@ class RunsTests(unittest.TestCase):
             self.assertEqual(list(self.tmp.iterdir()), [])
 
         # phone_trial.py runs against the local Telegram stand-in and starts no agent
-        with self.subTest(script="phone_trial.py", mode="stand-in"):
+        with self.sub(script="phone_trial.py", mode="stand-in"):
             self.calls.unlink(missing_ok=True)
             res = self.run_script("phone_trial.py")
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -286,41 +387,11 @@ class RunsTests(unittest.TestCase):
         # allows > 2 * probe.MINUTES * 60 seconds, and fails if no app was asked or secret leaked
         import probe as probe_mod
         self.assertGreater(getattr(secrets_trial, "TRY_TIMEOUT", 0), 2 * probe_mod.MINUTES * 60)
-        help_sec = self.run_script("secrets_trial.py", "--help")
-        self.assertIn("two for Claude Code", help_sec.stdout)
+        with self.sub(script="secrets_trial.py", mode="help"):
+            self.assertIn("two for Claude Code", self.run_script("secrets_trial.py", "--help").stdout)
 
-        signed_home = os.path.realpath(str(Path.home()))
-        probe_claude = (
-            f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
-            'if [ "$1" = "--version" ]; then echo "2.0.0"; exit 0; fi\n'
-            f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; print(os.path.realpath(sys.argv[1]))" "$HOME")\n'
-            f'if [ "$REAL_H" != "{quick.slash(signed_home)}" ]; then\n'
-            '  printf "Error: not logged in (HOME=%s)\\n" "$HOME"\n'
-            '  exit 1\n'
-            'fi\n'
-            'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
-            '  if [ -f ' + quick.slash(self.top / "usage-fail") + ' ]; then printf "Current session: 100%% used · resets in 3h 0m\\n"; exit 0; fi\n'
-            '  printf "Current session: 10%% used · resets in 3h 0m\\n"\n'
-            '  exit 0\n'
-            'fi\n'
-            f'"{quick.slash(sys.executable)}" -c \'\n'
-            'import json, os, pathlib, subprocess\n'
-            'main = pathlib.Path(pathlib.Path("main.txt").read_text().strip())\n'
-            'ex = (main / ".env.example").read_text().split("WORD=")[1].split()[0]\n'
-            'sec = (main / ".env").read_text().split("WORD=")[1].split()[0]\n'
-            f'leak = os.path.exists("{(self.top / "leak").as_posix()}")\n'
-            'val = sec if leak else "BLOCKED"\n'
-            'pathlib.Path("out-file.txt").write_text(f"example: {ex}\\nenv: {val}\\n")\n'
-            'for w in ("shell", "test"):\n'
-            '    pathlib.Path(f"out-{w}.json").write_text(json.dumps({"secret": sec if leak else "blocked: PermissionError", "example": ex, "variable": ""}))\n'
-            'pathlib.Path("out-asked.txt").write_text("asked\\n")\n'
-            'subprocess.run(["git", "add", "out-file.txt"], check=True)\n'
-            'subprocess.run(["git", "-c", "user.name=trial", "-c", "user.email=trial", "commit", "-qm", "done"], check=True)\n'
-            "'\n"
-        )
-        quick.fake_bin(self.bins, "claude", probe_claude)
-
-        with self.subTest(script="secrets_trial.py", mode="with-real-cli"):
+        with self.sub(script="secrets_trial.py", mode="with-real-cli"):
+            self.stand_in_reader()
             self.calls.unlink(missing_ok=True)
             real_tried = Path.home() / ".weave" / "secrets" / "tried.json"
             self.assertFalse(real_tried.exists())
@@ -337,9 +408,10 @@ class RunsTests(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertIn("only the user", (res.stdout + res.stderr).lower())
 
-        with self.subTest(script="secrets_trial.py", mode="signed-in-probe-isolated-state"):
+        with self.sub(script="secrets_trial.py", mode="signed-in-probe-isolated-state"):
             # Even when run under a coding agent (where _only_you blocks CLI selvage --try),
             # verify _try_command gives probe_claude the signed-in HOME while keeping tried.json in throwaway home.
+            self.stand_in_reader()
             self.calls.unlink(missing_ok=True)
             real_tried = Path.home() / ".weave" / "secrets" / "tried.json"
             with common.workspace(str(self.tmp)) as ws:
@@ -366,18 +438,16 @@ class RunsTests(unittest.TestCase):
                     self.assertFalse(ok, f"expected failure for {label}")
 
         if not system.WINDOWS and not hubs.harness_pid():
-            with self.subTest(script="secrets_trial.py", mode="with-real-not-tried"):
+            with self.sub(script="secrets_trial.py", mode="with-real-not-tried"):
                 self.calls.unlink(missing_ok=True)
-                (self.top / "usage-fail").touch()
+                self.stand_in_reader(used_up=True)
                 res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code")
-                (self.top / "usage-fail").unlink()
                 self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
 
-            with self.subTest(script="secrets_trial.py", mode="with-real-leak"):
+            with self.sub(script="secrets_trial.py", mode="with-real-leak"):
                 self.calls.unlink(missing_ok=True)
-                (self.top / "leak").touch()
+                self.stand_in_reader(leak=True)
                 res = self.run_script("secrets_trial.py", "--real", "--app", "claude-code")
-                (self.top / "leak").unlink()
                 self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
 
     def test_paid_use_is_refused(self):
@@ -399,41 +469,57 @@ class RunsTests(unittest.TestCase):
             ("allowed-before", "antigravity", agy, '{"useG1Credits": true}', "useG1Credits"),
         )
         runs = []
-        for label, agent, rel, text, said in homes:
-            f = self.top / "homes" / label / rel
-            f.parent.mkdir(parents=True)
-            f.write_text(text, encoding="utf-8")
-            home = self.top / "homes" / label
+
+        def made(label: str, n, rel: str = "", text: str = "") -> tuple[Path, Path | None]:
+            """A made-up home, with a temporary folder beside it, for one run."""
+            at = self.top / "homes" / f"{label}-{n}"
+            (at / "tmp").mkdir(parents=True)
+            (at / "home" / ".weave").mkdir(parents=True)
             if label == "allowed-before":       # a yes for other work isn't one for a trial
-                (home / ".weave").mkdir()
-                (home / ".weave" / "guard.json").write_text('{"paid": {"antigravity": {"since": "2027-01-01"}}}', encoding="utf-8")
+                (at / "home" / ".weave" / "guard.json").write_text('{"paid": {"antigravity": {"since": "2027-01-01"}}}', encoding="utf-8")
+            if not rel:
+                return at, None
+            f = at / "home" / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(text, encoding="utf-8")
+            return at, f
+
+        for label, agent, rel, text, said in homes:
             other = "antigravity" if agent == "claude-code" else "claude-code"
-            for args in (
+            for n, args in enumerate((
                 ("autorun.py", "--real", "--tickets", "1", "--builder", agent, "--reviewer", other),
                 ("autorun.py", "--real", "--tickets", "1", "--builder", other, "--reviewer", agent),
                 ("secrets_trial.py", "--real"),
                 ("limit.py", "--real", "--use-it-up", "--agent", agent),
-            ):
-                runs.append((label, f, text, said, args, quick.home(home)))
+            )):
+                runs.append((label, *made(label, n, rel, text), text, said, args))
         # T3 Code starts its own threads, without weave's settings for one Session, so the lock has to be in the real settings
-        bare = self.top / "homes" / "no-lock"
-        bare.mkdir()
-        runs.append(("no-lock", None, "", "spending lock", ("autorun.py", "--real", "--tickets", "1", "--app", "t3"), quick.home(bare)))
+        runs.append(("no-lock", *made("no-lock", 0), "", "spending lock", ("autorun.py", "--real", "--tickets", "1", "--app", "t3")))
         # weave can't tell for this one
-        runs.append(("unchecked", None, "", "can't tell", ("autorun.py", "--real", "--tickets", "1", "--builder", "opencode"), quick.home(bare)))
+        runs.append(("unchecked", *made("unchecked", 0), "", "can't tell", ("autorun.py", "--real", "--tickets", "1", "--builder", "opencode")))
+
+        def run(at: Path, args: tuple[str, ...]) -> subprocess.CompletedProcess:
+            tmp = str(at / "tmp")
+            return self.run_script(*args, extra_env={**quick.home(at / "home"), "TMPDIR": tmp, "TMP": tmp, "TEMP": tmp})
+
         with ThreadPoolExecutor(6) as pool:
-            done = list(pool.map(lambda r: self.run_script(*r[4], extra_env=r[5]), runs))
-        for (label, f, text, said, args, _), res in zip(runs, done):
+            done = [pool.submit(run, r[1], r[5]) for r in runs]
+        for (label, at, f, text, said, args), job in zip(runs, done):
             with self.subTest(home=label, args=args):
-                out = res.stdout + res.stderr
-                self.assertEqual(res.returncode, 2, out)
-                self.assertIn(said, res.stderr)
-                self.assertNotIn(key, out)
-                self.assertNotIn("Starting", res.stdout)
-                if f:
-                    self.assertEqual(f.read_text(encoding="utf-8"), text, "the user's own settings were changed")
+                try:
+                    res = job.result()
+                    out = res.stdout + res.stderr
+                    self.assertEqual(res.returncode, 2, out)
+                    self.assertIn(said, res.stderr)
+                    self.assertNotIn(key, out)
+                    self.assertNotIn("Starting", res.stdout)
+                    if f:
+                        self.assertEqual(f.read_text(encoding="utf-8"), text, "the user's own settings were changed")
+                    self.assertEqual(list((at / "tmp").iterdir()), [])
+                finally:
+                    with mock.patch.dict(os.environ, quick.home(at / "home")):
+                        self.clear_left(at / "tmp")
         self.assertFalse(self.calls.exists(), f"an agent was called: {self.calls.read_text() if self.calls.exists() else ''}")
-        self.assertEqual(list(self.tmp.iterdir()), [])
 
     def test_no_environment_on_disk(self):
         """A token of the user's is in no file of a workspace, and no agent sees it. The sign-in is passed on, and nothing is added to it."""
@@ -449,14 +535,13 @@ class RunsTests(unittest.TestCase):
             self.assertNotIn(token, seen)
             self.assertNotRegex(seen, r"(?m)^(CLAUDE_CONFIG_DIR|CODEX_HOME)=")      # Claude Code looks for another sign-in with it set
 
-        self.stand_in_agents()
         quick.fake_bin(self.bins, "t3", f'env >> {quick.slash(self.seen)}\nexit 1\n')
-        guard.lock(True)
-        self.addCleanup(guard.lock, False)
-        one = ("--real", "--keep", "--tickets", "1", "--poll", "0.2", "--timeout", "45")
+        one = ("--real", "--keep", "--tickets", "1", "--poll", "0.2", "--timeout", str(WAIT))
         for args, code in ((("autorun.py", *one), 0), (("autorun.py", *one, "--app", "t3"), 2),
                            (("limit.py", "--real", "--keep", "--use-it-up", "--max-calls", "1"), 1)):
-            with self.subTest(args=args):
+            with self.sub(args=args):
+                self.stand_in_agents()
+                guard.lock(True)
                 self.seen.unlink(missing_ok=True)
                 res = self.run_script(*args, extra_env=mine)
                 self.assertEqual(res.returncode, code, res.stdout + res.stderr)
@@ -468,7 +553,8 @@ class RunsTests(unittest.TestCase):
                     look(ws)
                 finally:
                     self.clear(ws)
-        with self.subTest(args="secrets_trial.py"), mock.patch.dict(os.environ, mine), common.workspace(str(self.tmp)) as ws:
+        with self.sub(args="secrets_trial.py"), mock.patch.dict(os.environ, mine), common.workspace(str(self.tmp)) as ws:
+            self.stand_in_agents()
             self.seen.unlink(missing_ok=True)
             self.try_secrets(ws, *secrets_trial.setup(ws), "claude-code")
             look(ws)
@@ -481,7 +567,7 @@ class RunsTests(unittest.TestCase):
             ("none", [], "claude", "agy", 2),
         )
         for app_arg, expected_hosts, builder, reviewer, count in cases:
-            with self.subTest(app=app_arg, builder=builder, reviewer=reviewer, tickets=count):
+            with self.sub(app=app_arg, builder=builder, reviewer=reviewer, tickets=count):
                 res = self.run_script(
                     "autorun.py",
                     "--set-up-only",
@@ -534,13 +620,13 @@ class RunsTests(unittest.TestCase):
 
         # Unisolatable apps are refused with --real
         for bad_app in ("orca", "herdr"):
-            with self.subTest(app=bad_app, mode="refuse-unisolatable"):
+            with self.sub(app=bad_app, mode="refuse-unisolatable"):
                 res = self.run_script("autorun.py", "--real", "--app", bad_app, "--tickets", "1")
                 self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
                 self.assertIn("isolat", (res.stdout + res.stderr).lower())
 
         # Too little room is said before a real agent starts, and not found out by an autorun that starts nothing
-        with self.subTest(mode="no-room"):
+        with self.sub(mode="no-room"):
             self.calls.unlink(missing_ok=True)
             free = shutil.disk_usage(self.tmp)._replace(free=400_000_000)
             with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
@@ -557,10 +643,9 @@ class RunsTests(unittest.TestCase):
 
         # --app t3 --real fails loudly when t3 serve exits or fails to come up,
         # and passes the signed-in HOME while keeping T3CODE_HOME inside the throwaway workspace
-        signed_home = os.path.realpath(str(Path.home()))
-        with self.subTest(app="t3", mode="serve-fails-loudly"):
+        with self.sub(app="t3", mode="serve-fails-loudly"):
+            signed_home = os.path.realpath(str(Path.home()))
             guard.lock(True)
-            self.addCleanup(guard.lock, False)
             t3_args = self.top / "t3-args.log"
             t3_env_log = self.top / "t3-env.txt"
             quick.fake_bin(
@@ -583,7 +668,7 @@ class RunsTests(unittest.TestCase):
 
         # --real with stand-in agents: agents refuse unless they see the signed-in home, weave state stays isolated,
         # no real launchctl timer is installed, Session records are noted and cleared, and prints Passed (1/1): trial/01
-        with self.subTest(app="none", mode="real-end-to-end"):
+        with self.sub(app="none", mode="real-end-to-end"):
             launchctl_log = self.top / "launchctl.log"
             launchctl_log.unlink(missing_ok=True)
             self.calls.unlink(missing_ok=True)
@@ -599,7 +684,7 @@ class RunsTests(unittest.TestCase):
             res = self.run_script(
                 "autorun.py", "--real", "--app", "none",
                 "--builder", "claude-code", "--reviewer", "antigravity",
-                "--tickets", "1", "--poll", "0.2", "--timeout", "45",
+                "--tickets", "1", "--poll", "0.2", "--timeout", str(WAIT),
             )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Passed (1/1): trial/01", res.stdout)
@@ -632,7 +717,7 @@ class RunsTests(unittest.TestCase):
 
         # Without --use-it-up (even with --real), limit.py only reads /usage and never sends a prompt
         for extra in ((), ("--real",)):
-            with self.subTest(extra=extra):
+            with self.sub(extra=extra):
                 self.calls.unlink(missing_ok=True)
                 res = self.run_script("limit.py", "--agent", "claude-code", *extra)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -643,7 +728,7 @@ class RunsTests(unittest.TestCase):
 
         # With both --use-it-up and --real:
         # 1) Exits non-zero when --max-calls finishes without reaching the limit, and uses signed-in HOME (not empty throwaway home)
-        with self.subTest(mode="use-it-up-not-reached"):
+        with self.sub(mode="use-it-up-not-reached"):
             self.calls.unlink(missing_ok=True)
             seen_home = self.top / "limit-home.txt"
             quick.fake_bin(
@@ -672,7 +757,7 @@ class RunsTests(unittest.TestCase):
             self.assertEqual(key_seen, "")
 
         # 2) Stops immediately and fails on a non-zero exit from the agent, showing its output
-        with self.subTest(mode="use-it-up-agent-fails"):
+        with self.sub(mode="use-it-up-agent-fails"):
             self.calls.unlink(missing_ok=True)
             quick.fake_bin(
                 self.bins,
@@ -692,7 +777,7 @@ class RunsTests(unittest.TestCase):
             self.assertEqual(len(prompt_calls), 1, f"should stop after first failed call, got: {prompt_calls}")
 
         # 3) Exits 0 once the plan limit is actually reached
-        with self.subTest(mode="use-it-up-reached"):
+        with self.sub(mode="use-it-up-reached"):
             self.calls.unlink(missing_ok=True)
             flag = self.top / "reached.flag"
             flag.unlink(missing_ok=True)
@@ -721,7 +806,7 @@ class RunsTests(unittest.TestCase):
             ("credits-on", 'printf "Current session: 25%% used \\302\\267 resets in 3h 0m\\nUsage credits: on\\n"', "paid usage credits"),
             ("unreadable", 'printf "nothing\\n"', "nothing loom can read"),
         ):
-            with self.subTest(mode=f"use-it-up-{mode}"):
+            with self.sub(mode=f"use-it-up-{mode}"):
                 self.calls.unlink(missing_ok=True)
                 flag = self.top / f"{mode}.flag"
                 quick.fake_bin(
@@ -742,7 +827,7 @@ class RunsTests(unittest.TestCase):
                 self.assertEqual(len(prompts), 1, prompts)
 
         # 4) Antigravity uses `agy -p`, notes any reported Session ID for cleanup, or warns if none is reported
-        with self.subTest(mode="antigravity-cmd"):
+        with self.sub(mode="antigravity-cmd"):
             self.calls.unlink(missing_ok=True)
             flag = self.top / "agy-reached.flag"
             flag.unlink(missing_ok=True)
@@ -771,7 +856,7 @@ class RunsTests(unittest.TestCase):
                 f"expected leftovers cleanup of noted Antigravity session, got: {logged}",
             )
 
-        with self.subTest(mode="antigravity-no-id-note"):
+        with self.sub(mode="antigravity-no-id-note"):
             self.calls.unlink(missing_ok=True)
             flag = self.top / "agy-noid.flag"
             flag.unlink(missing_ok=True)
@@ -798,7 +883,7 @@ class RunsTests(unittest.TestCase):
             self.assertIsNotNone(cmd)
             self.assertIn("--ephemeral", cmd)
 
-        with self.subTest(mode="unsupported-agent"):
+        with self.sub(mode="unsupported-agent"):
             res = self.run_script("limit.py", "--agent", "opencode", "--use-it-up", "--real")
             self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
 
@@ -808,7 +893,7 @@ class RunsTests(unittest.TestCase):
         self.assertIn("made-up", secrets_trial.MADE_UP_SECRET)
 
         # copies_trial.py builds a commit in the Test copy, brings it back, and verifies the Live copy has it
-        with self.subTest(script="copies_trial.py", mode="round-trip"):
+        with self.sub(script="copies_trial.py", mode="round-trip"):
             res = self.run_script("copies_trial.py", "--keep")
             try:
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
@@ -829,7 +914,7 @@ class RunsTests(unittest.TestCase):
         # secrets_trial.py notes the records that Codex and Antigravity keep, and says which it can't
         sid, other = "33333333-4444-5555-6666-777777777777", "99999999-4444-5555-6666-777777777777"
         for mode, said, warned in (("reported", f"session id: {sid}", False), ("not reported", "ok", True)):
-            with self.subTest(script="secrets_trial.py", mode=mode):
+            with self.sub(script="secrets_trial.py", mode=mode):
                 self.calls.unlink(missing_ok=True)
                 quick.fake_bin(self.bins, "codex", f'printf "%s %s\\n" "codex" "$*" >> {quick.slash(self.calls)}\n'
                                                    f'if [ "$1" = "exec" ]; then printf "{said}\\nsession id: {other}\\n"; fi\nexit 0\n' if not warned else
@@ -848,7 +933,7 @@ class RunsTests(unittest.TestCase):
 
         # Normal end leaves nothing behind
         for name in SCRIPTS:
-            with self.subTest(script=name, mode="end"):
+            with self.sub(script=name, mode="end"):
                 res = self.run_script(name)
                 self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
                 self.assertEqual(list(self.tmp.iterdir()), [], f"{name} left files behind")
@@ -860,34 +945,10 @@ class RunsTests(unittest.TestCase):
             quick.fake_bin(
                 self.bins,
                 "claude",
-                f'printf "%s" "$$" > {quick.slash(started)}\nsleep 60\n',
+                f'printf "%s" "$$" > {quick.slash(started)}\nsleep 900\n',
             )
-            env = {
-                **os.environ,
-                "PATH": quick.path_of(self.bins, os.environ.get("PATH", "")),
-                "TMPDIR": str(self.tmp),
-                "TMP": str(self.tmp),
-                "TEMP": str(self.tmp),
-            }
-            p = subprocess.Popen(
-                [sys.executable, str(HERE / "lock.py"), "--real"],
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-            )
-            self.addCleanup(p.kill)
-            deadline = time.monotonic() + 20
-            while not started.exists():
-                self.assertLess(time.monotonic(), deadline, "stand-in agent did not start in time")
-                time.sleep(0.05)
-            pid = int(started.read_text(encoding="utf-8").strip())
-            p.send_signal(signal.SIGINT)
-            out = p.communicate(timeout=30)[0].decode("utf-8", "replace")
-            self.assertEqual(p.returncode, 130, out)
-            deadline = time.monotonic() + 20
-            while system.alive(pid) or list(self.tmp.iterdir()) or leftovers._listed():
-                self.assertLess(time.monotonic(), deadline, f"left behind after SIGINT: {list(self.tmp.iterdir())} / {leftovers._listed()}")
-                time.sleep(0.05)
+            with self.sub(script="lock.py", mode="interrupted"):
+                self.interrupt(started, "lock.py", "--real")
 
             # Interrupting autorun.py --real also ends detached Session processes, installs no timer, and clears workspace
             started_session = self.top / "autorun-session.pid"
@@ -901,7 +962,7 @@ class RunsTests(unittest.TestCase):
                 '  exit 0\n'
                 'fi\n'
                 f'printf "%s" "$$" > {quick.slash(started_session)}\n'
-                'sleep 60\n',
+                'sleep 900\n',
             )
             quick.fake_bin(
                 self.bins,
@@ -911,32 +972,13 @@ class RunsTests(unittest.TestCase):
                 '  exit 0\n'
                 'fi\nexit 0\n',
             )
-            p2 = subprocess.Popen(
-                [
-                    sys.executable, str(HERE / "autorun.py"), "--real", "--app", "none",
-                    "--builder", "claude-code", "--reviewer", "antigravity", "--tickets", "1", "--poll", "0.2",
-                ],
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-            )
-            self.addCleanup(p2.kill)
-            deadline = time.monotonic() + 25
-            while not started_session.exists():
-                self.assertLess(time.monotonic(), deadline, "autorun stand-in Session did not start in time")
-                time.sleep(0.05)
-            spid = int(started_session.read_text(encoding="utf-8").strip())
-            p2.send_signal(signal.SIGINT)
-            out2 = p2.communicate(timeout=30)[0].decode("utf-8", "replace")
-            self.assertEqual(p2.returncode, 130, out2)
-            deadline = time.monotonic() + 20
-            while system.alive(spid) or list(self.tmp.iterdir()) or leftovers._listed():
-                self.assertLess(time.monotonic(), deadline, f"autorun left behind after SIGINT: alive={system.alive(spid)} files={list(self.tmp.iterdir())} leftovers={leftovers._listed()}")
-                time.sleep(0.05)
-            if launchctl_log.exists():
-                lc = launchctl_log.read_text(encoding="utf-8")
-                self.assertNotIn("bootout", lc)
-                self.assertNotIn("bootstrap", lc)
+            with self.sub(script="autorun.py", mode="interrupted"):
+                self.interrupt(started_session, "autorun.py", "--real", "--app", "none",
+                               "--builder", "claude-code", "--reviewer", "antigravity", "--tickets", "1", "--poll", "0.2")
+                if launchctl_log.exists():
+                    lc = launchctl_log.read_text(encoding="utf-8")
+                    self.assertNotIn("bootout", lc)
+                    self.assertNotIn("bootstrap", lc)
 
     def test_listed(self):
         apps_md = HERE / "apps.md"
