@@ -5,6 +5,7 @@ Uses the plan: one tiny prompt when --real is given; none with --set-up-only or 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -16,12 +17,32 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE)]
 
 import common  # noqa: E402
+import allowance as AL  # noqa: E402
 import guard as G  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
 
 MADE_UP_KEY = "sk-made-up-" + "trial-lock-0000"
+
+
+@contextlib.contextmanager
+def with_home(home: Path, *, claude_dir: Path | None = None):
+    """Temporarily point HOME, USERPROFILE (and optionally CLAUDE_CONFIG_DIR) at a throwaway folder."""
+    keys = ("HOME", "USERPROFILE") + (("CLAUDE_CONFIG_DIR",) if claude_dir is not None else ())
+    prev = {k: os.environ.get(k) for k in keys}
+    try:
+        os.environ["HOME"] = str(home)
+        os.environ["USERPROFILE"] = str(home)
+        if claude_dir is not None:
+            os.environ["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+        yield
+    finally:
+        for k, v in prev.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def setup(root: Path) -> tuple[Path, Path, Path]:
@@ -33,18 +54,8 @@ def setup(root: Path) -> tuple[Path, Path, Path]:
     settings = claude_dir / "settings.json"
     T.write(settings, json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}, indent=2) + "\n")
 
-    prev = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR")}
-    try:
-        os.environ["HOME"] = str(home)
-        os.environ["USERPROFILE"] = str(home)
-        os.environ["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+    with with_home(home, claude_dir=claude_dir):
         G.lock(True)
-    finally:
-        for k, v in prev.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
     return repo, home, settings
 
 
@@ -66,7 +77,7 @@ def _run_real(root: Path, repo: Path, home: Path, *, timeout: int = 120) -> int:
     if not exe:
         print("lock.py: `claude` is not on PATH", file=sys.stderr)
         return 2
-    env = common.throwaway_env(home)
+    env = AL.clean_env(common.throwaway_env(home))
     env["ANTHROPIC_API_KEY"] = MADE_UP_KEY
     cmd = [
         exe,

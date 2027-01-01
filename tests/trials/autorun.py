@@ -22,6 +22,7 @@ sys.path[:0] = [str(HERE)]
 import common  # noqa: E402
 import guard as G  # noqa: E402
 import harness as H  # noqa: E402
+import lock  # noqa: E402
 import projects  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
@@ -219,18 +220,8 @@ def _lock_in_home(home: Path) -> None:
     """Turn weave's spending lock on inside the throwaway home so T3 Code accepts auto threads."""
     claude_dir = home / ".claude"
     claude_dir.mkdir(parents=True, exist_ok=True)
-    prev = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR")}
-    try:
-        os.environ["HOME"] = str(home)
-        os.environ["USERPROFILE"] = str(home)
-        os.environ["CLAUDE_CONFIG_DIR"] = str(claude_dir)
+    with lock.with_home(home, claude_dir=claude_dir):
         G.lock(True)
-    finally:
-        for k, v in prev.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
 
 
 def _start_run_no_timer(repo: Path, env: dict[str, str]) -> subprocess.CompletedProcess:

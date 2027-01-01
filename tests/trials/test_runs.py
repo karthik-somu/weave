@@ -146,21 +146,34 @@ class RunsTests(unittest.TestCase):
                 self.assertIn("real", res.stdout.lower())
                 self.assertFalse(self.calls.exists(), f"{name} called a stand-in agent without --real: {self.calls.read_text() if self.calls.exists() else ''}")
 
-        # With --real, lock.py says it is starting a real agent, passes a made-up key, and checks the init record
+        # With --real, lock.py says it is starting a real agent, strips paid env vars, passes a made-up key, and checks the init record
         with self.subTest(script="lock.py", mode="with-real"):
             self.calls.unlink(missing_ok=True)
+            lock_env_log = self.top / "lock-env.txt"
             quick.fake_bin(
                 self.bins,
                 "claude",
                 f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+                f'printf "%s|%s|%s\\n" "${{ANTHROPIC_API_KEY:-}}" "${{ANTHROPIC_AUTH_TOKEN:-}}" "${{ANTHROPIC_BASE_URL:-}}" > {quick.slash(lock_env_log)}\n'
                 'printf \'{"type":"system","subtype":"init","permissionMode":"auto","apiKeySource":"none"}\\n\'\n'
                 "exit 0\n",
             )
-            res = self.run_script("lock.py", "--real")
+            res = self.run_script(
+                "lock.py",
+                "--real",
+                extra_env={
+                    "ANTHROPIC_AUTH_TOKEN": "tok-should-be-stripped",
+                    "ANTHROPIC_BASE_URL": "https://made-up.example",
+                },
+            )
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
             self.assertIn("Starting a real", res.stdout)
             self.assertIn("Spending lock held", res.stdout)
             self.assertTrue(self.calls.exists(), "lock.py --real did not call the stand-in agent")
+            api_key, auth_token, base_url = lock_env_log.read_text(encoding="utf-8").strip().split("|")
+            self.assertEqual(api_key, lock.MADE_UP_KEY)
+            self.assertEqual(auth_token, "")
+            self.assertEqual(base_url, "")
 
         # lock.py --real must fail loudly when claude emits no init record, leaks mode/key, or times out
         with self.subTest(script="lock.py", mode="missing-init"):

@@ -5,7 +5,6 @@ Uses the plan: none (runs no agent; uses a local loopback stand-in for Telegram)
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from pathlib import Path
 from unittest import mock
@@ -14,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 
 import common  # noqa: E402
+import lock  # noqa: E402
 import phone  # noqa: E402
 import projects  # noqa: E402
 from stand_in_telegram import BOT, TOKEN, USER, StandIn  # noqa: E402
@@ -28,34 +28,25 @@ def setup(root: Path) -> tuple[Path, Path]:
 
 
 def _run_stand_in(home: Path) -> int:
-    prev = {k: os.environ.get(k) for k in ("HOME", "USERPROFILE")}
-    try:
-        os.environ["HOME"] = str(home)
-        os.environ["USERPROFILE"] = str(home)
-        with (
-            mock.patch.object(phone, "_store_put", lambda _token: False),
-            mock.patch.object(phone, "_store_get", lambda _timeout: ""),
-            mock.patch.object(phone, "_store_drop", lambda: True),
-            StandIn() as telegram,
-        ):
-            phone._keep(TOKEN, BOT["username"])
-            err = phone.send(USER, "trial-app: finished 1/1 Tickets.", address=telegram.address)
-            if err:
-                print(f"phone_trial.py: send failed: {err}", file=sys.stderr)
-                return 1
-            telegram.write("status")
-            updates, err = phone.read(address=telegram.address)
-            if err:
-                print(f"phone_trial.py: read failed: {err}", file=sys.stderr)
-                return 1
-            print(f"Sent {len(telegram.sent)} message(s) and received {len(updates)} update(s) via stand-in.", flush=True)
-            return 0
-    finally:
-        for k, v in prev.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
+    with (
+        lock.with_home(home),
+        mock.patch.object(phone, "_store_put", lambda _token: False),
+        mock.patch.object(phone, "_store_get", lambda _timeout: ""),
+        mock.patch.object(phone, "_store_drop", lambda: True),
+        StandIn() as telegram,
+    ):
+        phone._keep(TOKEN, BOT["username"])
+        err = phone.send(USER, "trial-app: finished 1/1 Tickets.", address=telegram.address)
+        if err:
+            print(f"phone_trial.py: send failed: {err}", file=sys.stderr)
+            return 1
+        telegram.write("status")
+        updates, err = phone.read(address=telegram.address)
+        if err:
+            print(f"phone_trial.py: read failed: {err}", file=sys.stderr)
+            return 1
+        print(f"Sent {len(telegram.sent)} message(s) and received {len(updates)} update(s) via stand-in.", flush=True)
+        return 0
 
 
 def main(argv: list[str] | None = None) -> int:
