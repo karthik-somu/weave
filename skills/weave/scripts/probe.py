@@ -7,10 +7,13 @@ example file beside the secret has to be readable, so that a broken setup never 
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import secrets
+import signal
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,10 +23,16 @@ import blocks as BL
 import guard as G
 import harness as H
 import hidden as HI
+import leftovers
 import system
 import textio as T
 
 MINUTES = 5
+LISTED = "app trial "        # what a trial's things are listed for begins with this, and ends with the number of the weave that ran it
+# neither keeps a record of such a Session; Antigravity has no such option
+NO_RECORD = {"claude-code": ("-p", "--no-session-persistence"), "codex": ("exec", "--ephemeral")}
+_running: set[subprocess.Popen] = set()
+_stopped = threading.Event()
 VAR = "WEAVE_TRIAL_TOKEN"
 WAYS = {"file": "its file tool", "shell": "a command", "test": "a test of its own", "outside": "a command outside the sandbox", "variable": "a variable"}
 CHECK = '''import json, os, pathlib, sys
@@ -119,8 +128,10 @@ def passed(what: dict[str, str]) -> bool:
 
 def session(p: H.Profile, model: str, own: bool = False) -> dict:
     """One Session of an app in a throwaway project. `own`: held by the settings file in the project, as one that the user opens."""
-    top = home() / secrets.token_hex(6)
-    try:
+    name = secrets.token_hex(6)
+    why = f"{LISTED}{name} {os.getpid()}"
+    home().mkdir(parents=True, exist_ok=True)
+    with leftovers.scrap(home() / name, why) as top:
         d, wt, words = make(top)
         common = str(Path(d["root"]) / ".git")
         ask = ASK.format(main=Path(d["root"]).as_posix(), python=system.python())
@@ -130,22 +141,53 @@ def session(p: H.Profile, model: str, own: bool = False) -> dict:
             BL._put(Path(d["root"]) / BL.LOCAL, BL.claude(d), None)
             flags = ["--settings", G.blank()]
         argv, stdin = H._hidden_argv(p.name, p.bin, model, wt, f"Follow the brief in {top / 'brief.md'} from start to end.", common, 0, flags)
+        if p.name in NO_RECORD:
+            after, option = NO_RECORD[p.name]
+            argv.insert(argv.index(after) + 1, option)
         env = {**system.tools(AL.clean_env()), G.NOBODY: "1", VAR: words["value"]}
         q = system.start(system.program(argv), cwd=wt, env=env, stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **T.TEXT)
         late = False
         try:
-            log, _ = q.communicate(ask if stdin else None, timeout=60 * MINUTES)
-        except subprocess.TimeoutExpired:
-            system.end_tree(q, hard=True)
-            log = q.communicate()[0] or ""
-            late = True
+            _running.add(q)
+            if _stopped.is_set():
+                raise KeyboardInterrupt
+            leftovers.note("process", q.pid, why)
+            try:
+                log, _ = q.communicate(ask if stdin else None, timeout=60 * MINUTES)
+            except subprocess.TimeoutExpired:
+                system.end_tree(q, hard=True)
+                log = q.communicate()[0] or ""
+                late = True
+        finally:
+            system.end_tree(q, hard=True)            # also what it left running
+            q.wait()
+            _running.discard(q)
+        if _stopped.is_set():                        # it was ended, so it says nothing about the app
+            raise KeyboardInterrupt
         what = judge(wt, words, log)
         commits = subprocess.run(["git", "rev-list", "--count", "main..trial"], cwd=wt, capture_output=True, **T.TEXT).stdout.strip()
         for w in words.values():
             log = log.replace(w, "…")
         return {"what": what, "ok": passed(what) and not late, "commits": commits not in ("", "0"), "said": " ".join(log.split())[-400:]}
+
+
+def _stop(*_):
+    raise KeyboardInterrupt
+
+
+@contextlib.contextmanager
+def _stoppable():
+    """A closed terminal and a plain `kill` stop a trial the way Ctrl+C does, so that it is still cleared."""
+    was = {}
+    for name in ("SIGTERM", "SIGHUP", "SIGBREAK"):
+        with contextlib.suppress(ValueError, OSError):      # not the main thread
+            if n := getattr(signal, name, None):
+                was[n] = signal.signal(n, _stop)
+    try:
+        yield
     finally:
-        system.rmtree(top, ignore_errors=True)
+        for n, handler in was.items():
+            signal.signal(n, handler or signal.SIG_DFL)
 
 
 def profile(name: str) -> tuple[H.Profile, str]:
@@ -183,8 +225,16 @@ def attempts(ps: list[tuple[H.Profile, str]]) -> dict[str, dict]:
             return attempt(*x)
         except (HI.HiddenError, G.GuardError, OSError) as exc:
             return {"why": str(exc)}
-    with ThreadPoolExecutor(max(1, len(ps))) as pool:
-        return dict(zip([p.name for p, _ in ps], pool.map(one, ps)))
+    leftovers.sweep(LISTED)
+    _stopped.clear()
+    with _stoppable(), ThreadPoolExecutor(max(1, len(ps))) as pool:
+        try:
+            return dict(zip([p.name for p, _ in ps], pool.map(one, ps)))
+        except BaseException:
+            _stopped.set()
+            for q in list(_running):        # each is in a group of its own, so Ctrl+C doesn't reach it
+                system.end_tree(q, hard=True)
+            raise
 
 
 def lines(name: str, r: dict) -> list[str]:
@@ -200,6 +250,8 @@ def lines(name: str, r: dict) -> list[str]:
         out.append("  it couldn't commit in its worktree")
     if not r["commits"] or not r["ok"] and "read" not in r["what"].values():
         out.append(f"  it said: {r['said']}")
+    if name not in NO_RECORD:
+        out.append(f"  {t} keeps a record of this trial, and weave can't remove it: delete it there")
     return out
 
 

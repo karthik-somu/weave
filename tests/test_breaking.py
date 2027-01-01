@@ -3,8 +3,9 @@ Run: python3 -m unittest discover -s tests"""
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 
-from quick import fake_bin
+from quick import fake_bin, slash
 from test_loom import LoomTestCase, sh
 from test_treadle import QueueCase
 from test_unattended import RunCase
@@ -258,6 +259,23 @@ class AttackTests(QueueCase):
         self.lm().ticket("auth/02").set_field("Owns", "src/other.py")
         self.loom("thread", "auth", "--approve")
         self.assertIn("changed since: auth/02", self.start())
+
+    def test_it_leaves_no_folder_or_record(self):
+        """v0.34, section 6: neither app keeps the Session, and the folder made for it is listed while it is there and gone after."""
+        listed = self.home / ".weave" / "leftovers" / "list.jsonl"
+        self.answers("codex", "", code=1)
+        self.answers("claude", self.FOUND)
+        old = (self.bin / "claude").read_text(encoding="utf-8").split("\n", 2)[2]
+        fake_bin(self.bin, "claude", f'case " $* " in *" --settings "*) cp "{slash(listed)}" "{slash(self.ctl)}/listed";; esac\n{old}')
+        self.plan("Login form")
+        self.assertIn(self.FOUND, self.loom("treadle", "--attack", "auth"))
+        self.assertIn("--ephemeral", (self.ctl / "argv.codex").read_text(encoding="utf-8"))
+        argv = (self.ctl / "argv.claude").read_text(encoding="utf-8").split()
+        self.assertIn("--no-session-persistence", argv)
+        scratch = Path(argv[argv.index("--settings") + 1]).parent
+        self.assertIn(scratch.name, (self.ctl / "listed").read_text(encoding="utf-8"))
+        self.assertFalse(scratch.exists())
+        self.assertEqual(listed.read_text(encoding="utf-8").strip(), "")
 
     def test_a_run_without_one_doesnt_start(self):
         self.plan("Login form")

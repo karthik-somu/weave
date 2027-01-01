@@ -217,6 +217,8 @@ class PhoneTests(unittest.TestCase):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.project)
         self._phone = None
+        was = sys.modules.get("phone")          # the one that other test files hold, which comes back after each test
+        self.addCleanup(lambda: sys.modules.pop("phone", None) if was is None else sys.modules.update(phone=was))
 
     @property
     def phone(self):
