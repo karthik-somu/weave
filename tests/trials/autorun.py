@@ -165,13 +165,27 @@ def _app_server_cmd(app: str, data_dir: Path, repo: Path, port: int) -> list[str
     return None
 
 
-def _wait_for_t3(proc: subprocess.Popen, exe: str, env: dict[str, str], log_path: Path, timeout: float = 15.0) -> str:
+def _wait_for_t3(
+    proc: subprocess.Popen,
+    exe: str,
+    env: dict[str, str],
+    log_path: Path,
+    port: int = 0,
+    timeout: float = 15.0,
+) -> str:
     """Wait until the isolated T3 Code server answers, or return an error message with its log."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             log = T.read(log_path, "replace").strip()[-400:] if log_path.exists() else ""
             return f"t3 serve exited early (code {proc.returncode})" + (f":\n{log}" if log else "")
+        if port > 0:
+            try:
+                with socket.create_connection((LOOPBACK, port), timeout=0.2):
+                    pass
+            except OSError:
+                time.sleep(0.05)
+                continue
         try:
             r = subprocess.run(
                 [exe, "thread", "list", "--json"],
@@ -184,8 +198,16 @@ def _wait_for_t3(proc: subprocess.Popen, exe: str, env: dict[str, str], log_path
             if proc.poll() is not None:
                 log = T.read(log_path, "replace").strip()[-400:] if log_path.exists() else ""
                 return f"t3 serve exited early (code {proc.returncode})" + (f":\n{log}" if log else "")
-            if r.returncode == 0 or "No running T3 Code server" not in (r.stdout + r.stderr):
+            if r.returncode == 0:
                 return ""
+            if "No running T3 Code server" not in (r.stdout + r.stderr):
+                if port > 0:
+                    return ""
+                time.sleep(0.1)
+                if proc.poll() is None:
+                    return ""
+                log = T.read(log_path, "replace").strip()[-400:] if log_path.exists() else ""
+                return f"t3 serve exited early (code {proc.returncode})" + (f":\n{log}" if log else "")
         except (OSError, subprocess.TimeoutExpired):
             pass
         time.sleep(0.2)
@@ -392,7 +414,7 @@ def _run_real(
         log_path = root / "t3-server.log"
         with open(log_path, "wb") as log_fh:
             with common.running(cmd, root, cwd=repo, env=env, stdout=log_fh, stderr=subprocess.STDOUT) as server:
-                err = _wait_for_t3(server, exe, env, log_path)
+                err = _wait_for_t3(server, exe, env, log_path, port=port)
                 if err:
                     print(f"autorun.py: {err}", file=sys.stderr)
                     return 2

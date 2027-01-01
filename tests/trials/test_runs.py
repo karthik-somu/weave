@@ -161,7 +161,7 @@ class RunsTests(unittest.TestCase):
             f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
             'if [ "$1" = "--version" ]; then echo "2.0.0"; exit 0; fi\n'
             'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
-            '  if [ "${TRIAL_USAGE_FAIL:-0}" = "1" ]; then echo "not signed in"; exit 1; fi\n'
+            '  if [ "${TRIAL_USAGE_FAIL:-0}" = "1" ]; then printf "Current session: 100%% used · resets in 3h 0m\\n"; exit 0; fi\n'
             '  printf "Current session: 10%% used · resets in 3h 0m\\n"\n'
             '  exit 0\n'
             'fi\n'
