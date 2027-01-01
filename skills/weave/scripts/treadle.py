@@ -1209,6 +1209,7 @@ def moment(text: str) -> float:
 
 
 def begin(loom, api, a) -> None:
+    import share_out                # not at the top: far_tests, which it needs, can't load as early as this file does
     now = time.time()
     if r := U.active(loom):
         raise api.LoomError(f"a run already goes on here since {r['at'][:16].replace('T', ' ')} UTC; `weave autorun` shows it, `weave autorun stop` ends it")
@@ -1218,7 +1219,7 @@ def begin(loom, api, a) -> None:
     if p := loom.paused():
         raise api.LoomError(f"{api.pause_line(p)} `/weave-run` resumes it first")
     spool.refuse_if_carried(loom)
-    tickets, out_of, feats, cmds = {}, [], [], []
+    tickets, out_of, feats, cmds, work = {}, [], [], [], []
     for rec in loom.every_record():
         ok, no_yes = rec.approved_features(), rec.waits_for_yes()
         tix = rec.tickets()
@@ -1229,6 +1230,7 @@ def begin(loom, api, a) -> None:
         tickets |= {rec.mark(i): t.scope for i, t in open_.items() if i not in kept}
         out_of += [f"{rec.mark(i)}: {why}" for i, why in kept.items()]
         cmds += [c for i, t in open_.items() if i not in kept for c in (*t.verify, *rec.suite_of(rec.repo_of(t)))]
+        work += [(rec, t) for i, t in open_.items() if i not in kept]
         feats += sorted({rec.mark(t.feature) for i, t in open_.items() if i not in kept})
     if not tickets:
         raise api.LoomError("no approved Ticket can go into the Queue" + (":\n  " + "\n  ".join(out_of) if out_of else "; plan one with /weave"))
@@ -1248,6 +1250,10 @@ def begin(loom, api, a) -> None:
         raise api.LoomError(f"--spend takes an amount in dollars, at least {LEAST:g}")
     if a.spend and not (paid := [n for n in G.MEASURED if G.allowed(n)]):
         raise api.LoomError(f"paid use isn't allowed on this computer for {', '.join(G.MEASURED)}, the only one whose cost weave can measure: `weave settings spending allow {G.MEASURED[0]}` first")
+    try:
+        on = share_out.choices(loom, a.on, work)
+    except spool.SpoolError as exc:
+        raise api.LoomError(f"{exc}. Nothing has started") from None
     if a.only and a.only not in loom.profiles:
         raise api.LoomError(f"no agent called {a.only}; there are {', '.join(loom.profiles)}")
     good, why, seen = usable(loom, now, a.spend or 0, a.only)
@@ -1302,6 +1308,8 @@ def begin(loom, api, a) -> None:
     if x := system.timer_note():
         print(x)
     print("\n".join(U.rule_lines(rules)))
+    print("\n".join(share_out.breakdown(loom, work, on, a.start)))
+    chosen = "".join(f" --on {system.quote(f'{k}={share_out.word(v)}')}" for k, v in on.items())
     said, ready = B.attack_lines(loom, tickets)
     print("\n".join(said) if said else "", end="\n" if said else "")
     if not ready:
@@ -1315,9 +1323,9 @@ def begin(loom, api, a) -> None:
     if not a.yes:
         creel.before_a_run(loom, tickets)
         return print(f"\nNothing has started. On the user's yes: weave autorun {a.start}" + (f" --until {system.quote(a.until)}" if a.until else "") + (f" --only {a.only}" if a.only else "") + (f" --spend {a.spend:g}" if a.spend else "")
-                     + "".join(f" {f}" for f in a.features) + " --yes")
+                     + chosen + "".join(f" {f}" for f in a.features) + " --yes")
     with loom.lock():
-        loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}))
+        loom.event("queue-start", None, tickets=tickets, features=feats, starts=0, until=until, mode=a.start, harness=loom.harness, rules=rules, app=app, **({"spend": a.spend} if a.spend else {}), **({"on": on} if on else {}))
         loom.rebuild(promote=False)
     for rec in loom.every_record():        # the Session that planned this hands the repos over
         m = hubs.me(rec)
@@ -1330,6 +1338,8 @@ def begin(loom, api, a) -> None:
             loom.event("queue-end", None, reason="its timer couldn't be installed")
         claim_path().unlink(missing_ok=True)
         raise api.LoomError(f"nothing started: the timer couldn't be installed ({why_not})")
+    if on:
+        print(f"Your choices are kept with the run: {share_out.said(on)}.")
     print("\nThe run has begun." + (f" Its timer is {system.timer_name()} and removes itself at the end; its log is {home() / 'queue.log'}." if not no_timer else "")
           + " `weave autorun` shows how it goes, `weave autorun stop` ends it, and /weave-pause holds it.")
 
@@ -1368,6 +1378,9 @@ def show(loom, api) -> None:
     print("timer: " + system.timer_said("queue", f"{EVERY // 60} minutes", "weave autorun timer"))
     if p := loom.paused():
         print(f"{api.pause_line(p)} The Queue script does nothing until `/weave-run` resumes.")
+    if run.get("on"):
+        import share_out
+        print(f"your choices: {share_out.said(run['on'])}")
     print("\n".join(U.rule_lines(run["rules"])))
     try:
         now = U.configured(loom)
@@ -1457,6 +1470,8 @@ def run_command(loom, a, api) -> None:
         raise api.LoomError("`--next` goes with `weave autorun add`")
     if a.attack:
         return B.attack(loom, api, a.features)
+    if a.on and not a.start:
+        raise api.LoomError("these go with `weave autorun now` or `weave autorun week`")
     if a.start:
         try:
             return begin(loom, api, a)

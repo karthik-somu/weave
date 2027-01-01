@@ -3,23 +3,36 @@
 Reads planned Changes across the repo (or every repo of a Hub), asks each eligible Test copy once for its strength and last-read
 Allowances (`spool_far.op_strength`), applies lend.py's own rules (`planned`, `clash`, `inside`), and prints a split or lends
 each Change through `lend.give`. Uses no model.
+
+Before an autorun (v0.34, section 4) `breakdown` says what runs where, about how long and why, from `fastest` and `learn`.
+What the user changes with `--on` (`choices`) is kept with the run, and `pinned`, `check_there` and `full_suite` follow it.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
 import platform
+import statistics
 import time
 from dataclasses import dataclass, field
 
 import allowance as AL
 import changes as CH
 import copies as C
+import far_tests
+import fastest
+import hidden
 import hubs
+import learn
 import lend
+import machines as MA
+import mail
+import outpost
 import spool as S
 import spool_far as F
 import switch as W
+import system
+import unattended as U
 from spool import SpoolError, many, names, say
 
 SIZE_WEIGHT = {"XS": 1, "S": 2, "M": 3, "L": 4}
@@ -61,6 +74,7 @@ class CopyInfo:
     allowances: dict
     names: set[str]
     labels: set[str]
+    place: int | None = None          # in the user's ranking, 0 the fastest; None: they didn't rank it
 
     @property
     def free(self) -> int:
@@ -68,7 +82,8 @@ class CopyInfo:
 
     @property
     def rank(self) -> tuple:
-        return self.free > 0, self.free, self.limit, self.cpus, self.memory_gb or 0
+        # as `fastest` does it: the user's order first, and a busy one gives way to the next
+        return self.free > 0, -(10**6 if self.place is None else self.place), self.free, self.limit, self.cpus, self.memory_gb or 0
 
 
 @dataclass
@@ -282,6 +297,8 @@ def _assign_why(ch: ChangeInfo, cp: CopyInfo, first: bool) -> str:
         lead = "all Sessions busy now"
     else:
         lead = "strongest free copy" if first else "free copy"
+        if cp.place is not None:
+            lead = "the first in your ranking" if cp.place == 0 else "the next in your ranking"
     return f"{lead} ({hw})"
 
 
@@ -346,6 +363,10 @@ def suggest(top) -> Plan:
     if not copies:
         return Plan(active_here=active_here, left_out=left_out, one_line="No Test copy is free to lend to. Make another: weave copies test --to COMPUTER")
 
+    order = [n.lower() for n in fastest.ranking()]
+    for cp in copies:
+        cp.place = min((order.index(n) for n in cp.names if n in order), default=None)
+
     live_names, live_labels = _live_caps(top)
     stay: ChangeInfo | None = None
     stay_why = ""
@@ -377,6 +398,254 @@ def suggest(top) -> Plan:
         active_here=active_here, stay=stay, stay_why=stay_why, assigns=assigns, waits=waits,
         left_out=left_out, copies=copies, local_allowances=local_allowances(),
     )
+
+
+# ---------------------------------------------------------------- before an autorun: what runs where (v0.34, section 4)
+
+KINDS = ("check", "full", "build")      # what `--on` takes besides a Change; setting up a worktree goes where the build goes
+
+
+def _computers(loom) -> dict:
+    """`fastest`'s computers, and the Helper computers that config.toml names."""
+    out = fastest._computers(loom)
+    for name, m in _workers(loom).items():
+        out.setdefault(name, fastest._Computer(name, MA.WINDOWS if m.windows else "", m.labels, machine=m))
+    return out
+
+
+def _workers(loom) -> dict:
+    """The other computers that get builds and checks in an autorun: those with a Helper (ADR-0043), never one for `hc`."""
+    return {name: m for name, m in loom.machines.items() if m.helper}
+
+
+def word(name: str) -> str:
+    """What the user types for a computer."""
+    return "here" if name == MA.MAIN else name
+
+
+def said(on: dict[str, str]) -> str:
+    return ", ".join(f"{what} on {fastest.say(name)}" for what, name in on.items())
+
+
+def _fits(loom, name: str, needs, secrets: bool = False) -> bool:
+    every = _computers(loom)
+    return name in every and fastest._can(every[name], list(needs), secrets, bool(loom.machines))
+
+
+def _can_build(loom, name: str, needs) -> bool:
+    """Has this computer the system and the labels a Ticket asks for? A screen and the user's eyes are `place`'s to judge."""
+    c = _computers(loom).get(name)
+    if not c or MA.WINDOWS in needs and not (c.os == MA.WINDOWS):
+        return False
+    return name == MA.MAIN or all(n in c.labels for n in needs if n not in (MA.WINDOWS, MA.LOOK, MA.SCREEN))
+
+
+def _needs_secrets(loom, cmds) -> bool:
+    return bool(set((hidden.of(loom.top.root) or {}).get("commands", [])) & set(cmds))
+
+
+def choices(loom, words: list[str], work: list) -> dict[str, str]:
+    """`--on KIND|CHANGE=COMPUTER`, each as {what: computer}. `work`: (record, Ticket) of the run. SpoolError says what is
+    wrong, with the names weave knows."""
+    changes: dict[str, list] = {}
+    for rec, t in work:
+        changes.setdefault(rec.mark(t.change), []).append((rec, t))
+    every = _computers(loom)
+    out: dict[str, str] = {}
+    for item in words:
+        what, sep, name = (x.strip() for x in item.partition("="))
+        if not sep or not what or not name:
+            raise SpoolError(f"write it as `--on WHAT=COMPUTER`, not `--on {item}`")
+        if what == "setup":
+            raise SpoolError("setup has no computer of its own, since setting up a worktree goes where the build goes: use `--on build=COMPUTER`")
+        if what not in KINDS and what not in changes:
+            raise SpoolError(f"weave knows no kind of work or Change called {what}. It knows: {', '.join([*KINDS, *sorted(changes)])}")
+        target = MA.MAIN if name in fastest.HERE else name
+        if target not in every and target not in loom.machines:
+            raise SpoolError(f"weave knows no computer called {name}. It knows: {', '.join(map(word, every))}")
+        mine = changes.get(what, work)
+        if target != MA.MAIN:
+            if what == "full":
+                if target not in far_tests._others(loom):
+                    raise SpoolError(f"weave can't run the full tests on {name}: pair it first, or make a Test copy there")
+                if C.test_copy(loom.top):
+                    raise SpoolError("this is a Test copy, so its full tests run here")
+            elif target not in _workers(loom):
+                raise SpoolError(f"weave can't put {what} on {name}: an autorun's builds and checks go only to this computer "
+                                 "and to paired Helper computers in config.toml")
+            cmds = [c for rec, t in mine for c in (rec.suite_of(rec.repo_of(t)) if what == "full" else t.verify)]
+            holds = what == "full" and (every[target].copy or {}).get("secrets")
+            if what in ("full", "check") and _needs_secrets(loom, cmds) and not holds:
+                raise SpoolError(f"{what} needs this project's secrets, which aren't on {name}")
+        if what in changes or what == "build":
+            if not any(_can_build(loom, target, t.needs) for _, t in mine):
+                raise SpoolError(f"{name} has not got what {what} needs: {', '.join(sorted({n for _, t in mine for n in t.needs}))}")
+        out[what] = target
+    return out
+
+
+def _time(seconds: float | None) -> str:
+    if seconds is None:
+        return "time unknown"
+    if seconds < 90:
+        return f"about {round(seconds)} s"
+    if seconds < 5400:
+        return f"about {round(seconds / 60)} min"
+    return f"about {seconds / 3600:.1f} h"
+
+
+def _took(times: dict, name: str, kind: str) -> str:
+    got = times.get(name, {}).get(kind)
+    return _time(statistics.median(got) if got else None)
+
+
+def _system(loom, c) -> str:
+    """"Linux", "Windows" or "Mac"; "" while it hasn't said."""
+    if c.os == MA.WINDOWS:
+        return "Windows"
+    said = (c.copy or {}).get("system", "")
+    if c.name == MA.MAIN:
+        said = system.NAME
+    elif pair := outpost.paired().get(c.name):
+        with contextlib.suppress(mail.MailError, OSError, ValueError, KeyError, TypeError):
+            said = mail.load(outpost.cache(mail.Keys(pair["code"]).pair) / "state.json").get("system", "")
+    return far_tests.SYSTEMS.get(str(said).lower(), "")
+
+
+def _build_at(loom, rec, tickets: list, on: str) -> tuple[list[str], str]:
+    """(the computers that build a Change, why)."""
+    if on:
+        return [on], "your choice"
+    if not _workers(loom):
+        return [MA.MAIN], "no other computer is set up to build"
+    names, whys = [], []
+    for t in tickets:
+        got = rec.place(t, "implementer", planning=True, autorun=True)
+        if not got.machine:
+            return [], "; ".join(got.skipped)
+        why = {"pinned": "its Ticket names it", "headless, default": "the default placement"}.get(got.why, got.why)
+        names.append(got.machine.name)
+        whys.append(why)
+    return list(dict.fromkeys(names)), ", ".join(dict.fromkeys(whys))
+
+
+def breakdown(loom, work: list, on: dict[str, str], mode: str = "now") -> list[str]:
+    """What `weave autorun now` shows before the yes. `work`: (record, Ticket) of the run; `on`: what the user chose."""
+    times = learn.times()
+    every = _computers(loom)
+    changes: dict[str, list] = {}
+    for rec, t in work:
+        changes.setdefault(rec.mark(t.change), []).append((rec, t))
+    suites = [(rec, t, rec.suite_of(rec.repo_of(t))) for rec, t in work]
+    cmds = list(dict.fromkeys(c for _, _, s in suites for c in s))
+
+    if len(every) == 1:
+        full = f"full tests {_took(times, MA.MAIN, 'full')}" if cmds else "no full test run is named"
+        return [f"All on this computer: {full}, a Ticket's checks {_took(times, MA.MAIN, 'check')}, "
+                f"building a Ticket {_took(times, MA.MAIN, 'build')}.",
+                "Order: only each Ticket's own tests while building" + (", then the full tests." if cmds else ".")]
+
+    say_ = fastest.say
+    lines = ["What runs where, and about how long:"]
+    full_on, notes = "", []
+    if not cmds:
+        lines.append("  full tests: none are named, so each Ticket's own checks run once more after merging")
+    else:
+        rec, t, _ = next(x for x in suites if x[2])
+        needs = set.intersection(*(set(t.needs) for _, t, s in suites if s))
+        if "full" in on:
+            full_on, why = on["full"], "your choice"
+        elif C.test_copy(loom.top):
+            full_on, why = MA.MAIN, "a Test copy runs its own"
+        else:
+            a = fastest.choose(loom, "full", sorted(needs), cmds, rec.repo_of(t))
+            full_on, why, notes = a.computer or "", a.why, a.notes
+            why = why.removeprefix(f"{say_(full_on)}: ")
+        where = f"{say_(full_on)}, {_took(times, full_on, 'full')}" if full_on else "nowhere"
+        lines.append(f"  full tests: {where}. Why: {why}")
+
+    windows = [name for name, m in _workers(loom).items() if m.windows]    # as `loom.checker` picks one
+    if "check" in on:
+        lines.append(f"  a Ticket's checks: {say_(on['check'])}, {_took(times, on['check'], 'check')}. Why: your choice")
+    else:
+        lines.append(f"  a Ticket's checks: this computer, {_took(times, MA.MAIN, 'check')}. Why: checks run where weave runs")
+    if windows and any(MA.WINDOWS in t.needs for _, t in work):
+        lines.append(f"  checks of Tickets that need Windows: {say_(windows[0])}, {_took(times, windows[0], 'check')}. Why: only Windows can")
+
+    for mark, mine in sorted(changes.items()):
+        rec = mine[0][0]
+        names_, why = _build_at(loom, rec, [t for _, t in mine], on.get(mark) or on.get("build", ""))
+        if len(names_) == 1:
+            where = f"{say_(names_[0])}, {_took(times, names_[0], 'build')} a Ticket"
+        else:
+            where = " and ".join(f"{say_(n)} ({_took(times, n, 'build')} a Ticket)" for n in names_) or "nowhere"
+        lines.append(f"  {mark} ({many(len(mine), 'Ticket')}): {where}. Why: {why}")
+    lines += [f"  {x}" for x in notes]
+
+    order = "Order: only each Ticket's own tests while building"
+    if cmds and full_on:
+        order += f"; the full tests on {say_(full_on)}"
+        order_of = fastest.ranking()
+        others: dict[str, str] = {}
+        main_system = _system(loom, every[full_on])
+        for name in sorted(every, key=lambda n: order_of.index(n) if n in order_of else len(order_of)):
+            if (s := _system(loom, every[name])) and s != main_system and (name == MA.MAIN or name in far_tests._others(loom)):
+                others.setdefault(s, name)
+        if others:
+            order += ("; then each other system once near the end: " + ", ".join(f"{s} ({say_(n)})" for s, n in others.items())
+                      + ", with `weave check full FEATURE COMPUTER`")
+    lines.append(order + ".")
+    lines.append(f"To change one: weave autorun {mode} --on WHAT=COMPUTER (WHAT: {', '.join([*KINDS, *sorted(changes)])}; "
+                 f"COMPUTER: {', '.join(map(word, every))})")
+    return lines
+
+
+# ---------------------------------------------------------------- the run follows what the user chose
+
+def _chosen(loom, t, *kinds: str) -> str:
+    """The computer the user chose for this Ticket in the run that goes on; the first of `kinds` wins. "" when none."""
+    run = U.active(loom)
+    if not run or loom.mark(t.id) not in run["tickets"]:
+        return ""
+    on = run.get("on") or {}
+    return next((on[k] for k in kinds if k in on), "")
+
+
+def pinned(loom, t, role: str) -> str:
+    """The computer that builds `t` because the user said so for this run, or ""."""
+    if role not in ("implementer", "test-author"):
+        return ""
+    name = _chosen(loom, t, loom.mark(t.change), "build")
+    return name if name and _can_build(loom, name, t.needs) else ""        # what the Ticket needs comes first
+
+
+def check_there(loom, t) -> MA.Machine | None:
+    """The other computer that checks `t` because the user said so for this run, or None."""
+    name = _chosen(loom, t, "check")
+    m = loom.machines.get(name) if name and name != MA.MAIN else None
+    return m if m and (MA.WINDOWS not in t.needs or m.windows) else None
+
+
+def full_suite(loom, repo, wt, cmds: list[str], t):
+    """The full tests after merging `t`, as `far_tests.suite`, on the computer the user chose for this run."""
+    on = _chosen(loom, t, "full")
+    if not on or not _fits(loom, on, t.needs, _needs_secrets(loom, cmds)):
+        return far_tests.suite(loom, repo, wt, cmds, t.id, t.needs)
+    if on != MA.MAIN:
+        try:
+            if not (state := far_tests._state(wt)):
+                why = f"{wt.name} has files that aren't in the commit"
+            else:
+                far_tests.say(loom, f"the full tests run on {on}: your choice for this run")
+                run, why = far_tests.run_on(loom, repo, wt, cmds, on, far_tests._commit(wt, state), state)
+                if run.ok and far_tests._state(wt) != state:
+                    why = f"the files in {wt.name} changed meanwhile"
+                if not why:
+                    return run, None
+        except far_tests.PROBLEMS as exc:
+            why = str(exc)
+        far_tests.say(loom, f"the run on {on} doesn't count: {why}. The full tests run here now")
+    return far_tests.here(loom, repo, wt, cmds, t.id)
 
 
 # ---------------------------------------------------------------- formatting and command

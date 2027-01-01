@@ -68,6 +68,7 @@ import unattended as U  # noqa: E402  (sibling module: the record of an Unattend
 import pulls  # noqa: E402  (sibling module: pull requests, and the merge switch, ADR-0040)
 import changes as CH  # noqa: E402  (sibling module: the Changes of a Feature, one at a time in a repo, ADR-0045)
 import motif  # noqa: E402  (sibling module: Features that last, and their pages, ADR-0045)
+import share_out  # noqa: E402  (sibling module: what runs where, before and in an autorun, v0.34)
 import treadle  # noqa: E402  (sibling module: the Queue script and its timer, ADR-0038)
 import system  # noqa: E402  (sibling module: what differs between a Mac, Windows and Linux, ADR-0041)
 import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is said about a file loom can't use)
@@ -186,7 +187,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   spool --undo-rejoin          go back to this copy as it was before the Rejoin (the user, in a terminal)
   treadle                      the Unattended run: its Queue, rules, timer and last step (ADR-0037 to ADR-0040)
   treadle --attack [features…] one Session of another agent looks for what would make the run fail, before the user says yes
-  treadle --start now|week [features…] [--until TIME] [--only HARNESS] [--spend USD]   what a run would do, or with --yes start it: a script works the
+  treadle --start now|week [features…] [--until TIME] [--only HARNESS] [--spend USD] [--on WHAT=COMPUTER]   what a run would do, or with --yes start it: a script works the
                                Queue and a timer keeps it going; week: at the latest useful start of each subscription
   treadle --add FEATURE|ID... [--next]   approved Tickets join the run that goes on, at the end or next; with --yes
   treadle --rule KEY=VALUE     the exact change to a rule, or with --yes make it
@@ -1110,9 +1111,10 @@ class Loom:
         return ""
 
     def place(self, t: "Ticket", role: str, avoid: tuple[str, str] = ("", ""), extra: dict[str, int] | None = None,
-              screens: set[str] = frozenset(), planning: bool = False) -> MA.Place:
+              screens: set[str] = frozenset(), planning: bool = False, autorun: bool = False) -> MA.Place:
         """Where one Session of `t` runs: a pin, then [placement], then the defaults. `extra` and `screens`: what this
-        frontier has already given out. `planning`: ignore what is busy or offline right now."""
+        frontier has already given out. `planning`: ignore what is busy or offline right now. `autorun`: as an
+        Unattended run would, which has no `hc` machine."""
         load: dict[str, int] = dict(extra or {})
         if not planning:
             for x in self.working(skip=(t.id, role)):
@@ -1141,7 +1143,11 @@ class Loom:
         last = s.get("machine", "")   # resume where its files are: a worker it ran on, or here if work is uncommitted here
         if last == MA.MAIN and (planning or t.state not in {"PAUSED", "REWORK"} or not unsaved(self, t)):
             last = ""
-        return MA.place(self.machines, rules, role, t.needs, t.get("machine").strip("` "), free,
+        pin = share_out.pinned(self, t, role) or t.get("machine").strip("` ")
+        ms = self.machines
+        if autorun:
+            ms = {n: m for n, m in ms.items() if m.main or m.helper}
+        return MA.place(ms, rules, role, t.needs, pin, free,
                         lambda m, screen: self.choose(t, role, avoid, m, screen), lambda m: load.get(m.name, 0),
                         avoid[0] if role == "reviewer" else "", last)
 
@@ -6453,7 +6459,7 @@ def cmd_bind(loom: Loom, a) -> None:
         again = [c for c in U.recheck(loom, t) if c not in suite]    # a fix: what was built on the rejected work
         ran = failed = None
         if repo_suite:
-            ran, failed = far_tests.suite(loom, repo, iw, repo_suite, t.id, t.needs)
+            ran, failed = share_out.full_suite(loom, repo, iw, repo_suite, t)
         if not failed:
             for cmd in [*([] if repo_suite else suite), *again]:
                 rc, out = (far[cmd]["rc"], far[cmd]["tail"]) if cmd in far else loom.sh(cmd, iw, repo)[:2]
@@ -7605,7 +7611,12 @@ def run_cmds(loom: Loom, cmds: list[str], cwd: Path, repo: Repo) -> list[dict]:
 
 def checker(loom: Loom, t: Ticket) -> MA.Machine | None:
     """The Windows worker that checks a Ticket that needs Windows (ADR-0033), or None: this machine checks it. The one
-    the Ticket names, then the one it ran on, then the first that is connected."""
+    the Ticket names, then the one it ran on, then the first that is connected. In a run for which the user chose another
+    computer for checks: that one."""
+    if m := share_out.check_there(loom, t):
+        if why := MA.offline(m, loom.hc_lines()):
+            raise LoomError(f"{t.id}: you chose {m.name} for its checks, and {why}. Nothing was recorded: run the same command once it is connected")
+        return m
     pcs = [m for m in loom.machines.values() if m.windows] if MA.WINDOWS in t.needs else []
     if not pcs:
         return None
@@ -9588,6 +9599,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--until", metavar="TIME"); p.add_argument("--yes", action="store_true")
     p.add_argument("--only", default="", metavar="AGENT", help="with --start: the run uses this one alone")
     p.add_argument("--spend", type=float, metavar="USD", help="with --start: what the run may cost at most, once the subscriptions are used up")
+    p.add_argument("--on", action="append", default=[], metavar="WHAT=COMPUTER", help="with --start: another computer for a kind of work or a Change")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan", "records"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
     p.add_argument("--records", action="append", metavar="NAME=commit|private", help="with `records`: the user's answer for a public or shared repo")
