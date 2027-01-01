@@ -10,7 +10,7 @@ a Python process of the run makes elsewhere is written down as it is made. The s
 which carry the run's name, and for the records Claude Code keeps of a folder. What a failed test made is copied to
 `weave-failed-tests` in the folder for temporary files, and goes once that test passes. A run that is stopped ends all
 it started and removes its folder, also one that is killed: each worker then does that itself (on Windows the workers end
-with the runner, so the folder of a killed run stays).
+with the runner, so the folder of a killed run stays; so does that of a run killed before its first worker is there).
 
 A process is the run's by its environment, its group or its parents, never by its folder or its command alone: someone
 else may have gone there to look. So on a Mac, which hides the environment of the system's own programs, one of those
@@ -361,7 +361,8 @@ def worker(folder: str, tests: Path) -> int:
     sys.path.insert(0, str(tests))
     if (tests / "quick.py").is_file():
         import quick  # noqa: F401  (its folder for the whole process is made here, not in one test's folder)
-    print(json.dumps({"pid": os.getpid()}), file=answers, flush=True)
+    with contextlib.suppress(OSError):                   # no runner: stay until `listen` has removed the folder
+        print(json.dumps({"pid": os.getpid()}), file=answers, flush=True)
     base = tempfile.gettempdir()
     while "id" in (order := asked.get()):
         slot = os.path.join(folder, str(order["slot"]))
@@ -373,7 +374,7 @@ def worker(folder: str, tests: Path) -> int:
         except Exception:
             r = {"id": order["id"], "ran": 0, "bad": [("ERROR", order["id"], traceback.format_exc())], "skipped": [], "seconds": 0.0, "kept": ""}
         use_tmp(base)
-        with contextlib.suppress(OSError):               # no runner: stay until `listen` has removed the folder
+        with contextlib.suppress(OSError):               # the same
             print(json.dumps(r), file=answers, flush=True)
     return 0
 

@@ -269,6 +269,27 @@ class StopTests(Base):
                 for d in left + list(self.tmp.glob("weave-failed-tests")):
                     system.rmtree(d, ignore_errors=True)
 
+    @unittest.skipIf(system.WINDOWS, "Windows ends the workers with the runner: none is left to tidy")
+    def test_a_run_killed_as_its_workers_start_leaves_no_folder(self):
+        """Each worker finds the runner gone only when it says that it is there."""
+        (self.tests / "quick.py").write_text("import os, pathlib, time\nrunner = os.getppid()\n"
+                                             "pathlib.Path(os.environ['NOTES'], f'starts-{os.getpid()}').write_text(str(os.getpid()))\n"
+                                             "while os.getppid() == runner: time.sleep(0.001)\n", encoding="utf-8")
+        self.sample("def test_one(self): pass\ndef test_two(self): pass\n")
+        p = subprocess.Popen(self.command(), env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        end = time.time() + 60
+        while len(workers := [f for f in self.notes.glob("starts-*") if f.read_text()]) < 2:
+            self.assertLess(time.time(), end, "the workers didn't start")
+            time.sleep(0.05)
+        began = time.time()
+        p.kill()
+        p.wait()
+        for f in workers:
+            self.assertTrue(self.gone(int(f.read_text()), max(0.0, began + 10 - time.time())))
+        self.assertEqual(list(self.tmp.glob("weave-run-*")), [])
+
 
 class FailedTests(Base):
     def test_failed_tests_files_stay(self):
