@@ -4,24 +4,26 @@ A harness-agnostic skill that turns high-level objectives into verified code thr
 
 ## Language
 
+v0.34 gave seven words a plainer one: agent, app, group of repos, autorun, waiting for your review, waiting for your answer and plan limit. The old word stands at each below. Names in the code, config keys, event names and stored fields keep the old words.
+
 **Orchestrator**:
 The role that plans, dispatches, verifies and integrates Tickets. It is the only role that may mark a Ticket verified or integrated.
 _Avoid_: manager, main agent
 
 **Coordinator**:
-The Orchestrator of a Hub. It keeps the Hub's own tasks, knows where each Child repo's are, starts Leads, and is who the user normally talks to.
+The Orchestrator of a group of repos. It keeps the group's own tasks, knows where each Child repo's are, starts Leads, and is who the user normally talks to.
 _Avoid_: chief of staff, manager, lead agent
 
 **Lead**:
-The Orchestrator of one repo or Area under a Hub, started when a piece of work needs several Tickets and is likely to outlast one Session. It runs only the Tickets there. It can stop and be resumed.
+The Orchestrator of one repo or Area in a group of repos, started when a piece of work needs several Tickets and is likely to outlast one Session. It runs only the Tickets there. It can stop and be resumed.
 _Avoid_: team lead, sub-orchestrator, department agent
 
 **Specialty**:
 A folder's short instructions for its field of work (how it works, skills, preferred Tier, what a reviewer checks), given to every Ticket there whether or not a Lead is running.
-_Avoid_: persona, role, profile (that is a Harness's)
+_Avoid_: persona, role, profile (that is an agent's)
 
 **Shared context**:
-What every worker under a Hub should know: a few common facts, and where the Hub keeps material such as branding, research and figures.
+What every worker in a group of repos should know: a few common facts, and where the group keeps material such as branding, research and figures.
 _Avoid_: global context, memory, wiki
 
 **Ticket**:
@@ -29,24 +31,24 @@ One independently executable and verifiable unit of work, sized to fit one Sessi
 _Avoid_: task, work unit, job, issue
 
 **Session**:
-One bounded run of one agent in one harness. It starts and ends; it holds no state that isn't written back to the repo.
+One bounded run of one agent. It starts and ends; it holds no state that isn't written back to the repo.
 _Avoid_: conversation, chat, run
 
-**Harness**:
-The agent environment a Session runs in (Claude Code, Codex, Cursor, OpenCode, Antigravity, Hermes, Grok Build, Pi).
-_Avoid_: provider, platform, environment, IDE
+**Agent**:
+The AI that does the work, such as Claude Code, Codex or Antigravity (also Cursor, OpenCode, Hermes, Grok Build and Pi): the environment a Session runs in. Before v0.34: Harness, still the name in code and config.
+_Avoid_: Harness (in text a user reads), provider, platform, environment, IDE
 
-**Harness profile**:
-One `[harness.<name>]` table in `config.toml` saying what a Harness can do and how to reach it: its models per Tier, its context window, its own overhead, the roles it may take.
+**Agent profile**:
+One `[harness.<name>]` table in `config.toml` saying what an agent can do and how to reach it: its models per Tier, its context window, its own overhead, the roles it may take. Before v0.34: Harness profile.
 _Avoid_: provider config, model map
 
-**Home Harness**:
-The Harness the Orchestrator's own Session runs in. Only it can dispatch to native sub-agents.
+**Home agent**:
+The agent the Orchestrator's own Session runs in. Only it can dispatch to native sub-agents. Before v0.34: Home Harness.
 _Avoid_: main harness, primary provider
 
-**Host**:
-An app the user has open that can run Sessions in many Harnesses and show them, such as T3 Code, Orca, herdr or Hermes's kanban board. A Host carries, shows and wakes Sessions; it never records whether work passed. weave uses one only while it is running, and always with weave's own worktree.
-_Avoid_: provider, multiplexer, IDE (on its own)
+**App**:
+The window you see agents work in, such as T3 Code, Orca, herdr or Hermes's kanban board. It can run Sessions of many agents; it carries, shows and wakes them, and never records whether work passed. weave uses one only while it is running, and always with weave's own worktree. Before v0.34: Host, still the name in code and config.
+_Avoid_: Host (in text a user reads), provider, multiplexer, IDE (on its own)
 
 **Machine**:
 A computer weave can run Sessions on: the main machine, where `/weave-run` runs and all state lives, or a worker, which is worked by its own Helper or reached through herdr. A Windows PC is a worker that takes only Tickets chosen for it. The user adds workers; loom only uses them.
@@ -57,8 +59,8 @@ weave running on another computer without a model. It does the jobs its one pair
 _Avoid_: agent, worker script, daemon
 
 **Session limit**:
-How many Sessions run at once on one computer, all projects and a Helper's jobs together. weave sets it from the processors and memory, and the user can change it (`loom limits`, v0.33).
-_Avoid_: cap (a Machine's, for one project), concurrency (a project's), Allowance (what a subscription has left)
+How many Sessions run at once on one computer, all projects and a Helper's jobs together. weave sets it from the processors and memory, and the user can change it (`weave settings limits`, v0.33).
+_Avoid_: cap (a Machine's, for one project), concurrency (a project's), plan limit (what a subscription has left)
 
 **Needs**:
 What a Ticket's work needs of the Machine it runs on: `computer-use` (a screen to control), `you-look` (the user's eyes), `windows` (it is then checked there too), or another label.
@@ -66,7 +68,7 @@ _Avoid_: requirements, capabilities
 
 **Placement**:
 Which Machine a Session runs on: the Ticket's pin, then the user's rules, then the defaults. It never changes which Ticket starts next.
-_Avoid_: scheduling, routing (that picks the Harness)
+_Avoid_: scheduling, routing (that picks the agent)
 
 **Computer-use lock**:
 The record that one Session controls a Machine's screen. It is released once that Session's terminal is closed.
@@ -97,7 +99,7 @@ What only the user can do in a task that was turned into Tickets, such as a sign
 _Avoid_: blocker, manual step
 
 **Claim**:
-The record that a Session is working a Ticket right now. loom writes it when it dispatches the Ticket. It lives until the Session finishes its note, its Host says it ended, or it goes quiet for `session_timeout`. Before v0.15 a worker made it with `pick` and kept it fresh by heartbeats. A Claim is a fact about a Session, not a Ticket state.
+The record that a Session is working a Ticket right now. loom writes it when it dispatches the Ticket. It lives until the Session finishes its note, its app says it ended, or it goes quiet for `session_timeout`. Before v0.15 a worker made it with `pick` and kept it fresh by heartbeats. A Claim is a fact about a Session, not a Ticket state.
 _Avoid_: assignment, dispatch, lock
 
 **Checkpoint**:
@@ -113,7 +115,7 @@ The one file a worker writes in its worktree's `.weave/` folder instead of runni
 _Avoid_: report file, status file
 
 **Collect**:
-loom reading Notes and turning them into Handovers, Checkpoints, verdicts and Proofs, and moving the Ticket (`loom collect`, also run by `wait` and `rethread`).
+loom reading Notes and turning them into Handovers, Checkpoints, verdicts and Proofs, and moving the Ticket (`weave collect`, also run by `weave wait` and `weave recover`).
 _Avoid_: sync, ingest
 
 **Test contract**:
@@ -129,27 +131,27 @@ For a high-risk Ticket, the agent who writes the Test contract's tests before an
 _Avoid_: tester, QA agent
 
 **Tier**:
-An abstract model strength (`deep`, `standard`, `fast`) that a Harness maps to a concrete model.
+An abstract model strength (`deep`, `standard`, `fast`) that an agent maps to a concrete model.
 _Avoid_: model, model class
 
 **Implementer**:
 The sub-agent that carries out one Ticket inside its own Session.
 _Avoid_: worker, sub-agent (as a role name), coder
 
-**Hub**:
-A git repo that holds other repos in its folder and declares them in `[workspace]`. Its own record has its own Tickets, its Hub tasks and where each Child repo is. A Hub from before v0.27 that hasn't moved holds every Child repo's records too.
-_Avoid_: monorepo, umbrella repo, parent repo
+**Group of repos**:
+One folder over several git repos that belong together: a git repo that holds the others and declares them in `[workspace]`. Its own record has its own Tickets, its group tasks and where each Child repo is. One from before v0.27 that hasn't moved holds every Child repo's records too. Before v0.34: Hub, still the name in code.
+_Avoid_: Hub (in text a user reads), monorepo, umbrella repo, parent repo
 
 **Child repo**:
-A separate git repo inside a Hub's folder, with its own `origin`, base branch, suite, record and Weave map.
+A separate git repo inside the folder of a group of repos, with its own `origin`, base branch, suite, record and Weave map.
 _Avoid_: submodule, sub-repo, package
 
 **Record**:
 A repo's `.orchestrator/`: its Tickets, history, Weave map and settings.
 _Avoid_: state folder, database
 
-**Hub task**:
-A piece of work that spans repos, kept in the Hub: one part per repo, each a Feature or a Change to one there, and which part waits for which. A part is finished once it is merged into its repo's base branch. The user closes the task.
+**Group task**:
+A piece of work that spans repos, kept in the group of repos: one part per repo, each a Feature or a Change to one there, and which part waits for which. A part is finished once it is merged into its repo's base branch. The user closes the task. Before v0.34: Hub task.
 _Avoid_: epic, cross-repo Feature, parent Ticket
 
 **Seat**:
@@ -157,35 +159,35 @@ The claim of the one Session that manages a repo or Area at a time. Others can l
 _Avoid_: lock, owner
 
 **Pause**:
-A deliberate stopping point (`/weave-pause`, `loom tie`): a `pause` event after which no new Session starts until `/weave-run` resumes. Running Sessions are never stopped, and the user's own changes are never touched. Not a Ticket's `PAUSED` state, which means its Session ended without finishing.
+A deliberate stopping point (`/weave-pause`, `weave pause`): a `pause` event after which no new Session starts until `/weave-run` resumes. Running Sessions are never stopped, and the user's own changes are never touched. Not a Ticket's `PAUSED` state, which means its Session ended without finishing.
 _Avoid_: stop, suspend, freeze
 
-**Unattended run**:
-Work on an approved plan that goes on without the user, within limits they agreed beforehand, across as many Sessions and resets as it needs.
-_Avoid_: autonomous mode (that is a setting), overnight run, batch
+**Autorun**:
+weave works through approved work with nobody there, within limits the user agreed beforehand, across as many Sessions and resets as it needs. Before v0.34: Unattended run.
+_Avoid_: Unattended run (in text a user reads), autonomous mode (that is a setting), overnight run, batch
 
 **Queue**:
-The approved Tickets an Unattended run may work on. What can start next follows from their order, what blocks them and what would overlap.
+The approved Tickets an autorun may work on. What can start next follows from their order, what blocks them and what would overlap.
 _Avoid_: backlog, task list
 
 **Queue script**:
-The script that does the Orchestrator's loop in an Unattended run, without a model. It keeps nothing between starts.
+The script that does the Orchestrator's loop in an autorun, without a model. It keeps nothing between starts.
 _Avoid_: runner (Matt Pocock's word for the machine a run executes on), daemon, taskmaster, scheduler (that is the computer's own)
 
-**Provisional**:
-Said of a Ticket that is merged into its Feature branch while the user's review of it is still waiting. It passed every check and an independent review. It is not accepted, and its Feature can't be called ready.
-_Avoid_: tentative, unverified, draft
+**Waiting for your review**:
+Said of a Ticket that is merged into its Feature branch already, and that the user can still reject. It passed every check and an independent review. It is not accepted, and its Feature can't be called ready. Before v0.34: Provisional, still the name of the stored field.
+_Avoid_: Provisional (in text a user reads), tentative, unverified, draft
 
-**Parked**:
-Said of a Ticket set aside with a question only the user can answer, while other Tickets go on. Not a Pause, which stops every new Session.
-_Avoid_: paused, stuck, on hold
+**Waiting for your answer**:
+Said of a Ticket stopped at a question only the user can answer, while the rest goes on. Not a Pause, which stops every new Session. Before v0.34: Parked, still what the Ticket's `Snag` says.
+_Avoid_: Parked (in text a user reads), paused, stuck, on hold
 
-**Allowance**:
-What a subscription lets the user use before it resets. One subscription can have several at once, such as a 5-hour and a weekly one.
-_Avoid_: budget, quota, tokens, Token mode (that is how much detail weave pays for)
+**Plan limit**:
+What is left of the user's subscription until it resets. One subscription can have several at once, such as a 5-hour and a weekly one. Before v0.34: Allowance.
+_Avoid_: Allowance (in text a user reads), budget, quota, tokens, Token mode (that is how much detail weave pays for)
 
 **Paid use**:
-Use of a Harness that costs money beyond its subscription, through an API key or through credits. Off unless the user allows it for that Harness; an Unattended run also needs its own yes and an amount.
+Use of an agent that costs money beyond its subscription, through an API key or through credits. Off unless the user allows it for that agent; an autorun also needs its own yes and an amount.
 _Avoid_: overage, extra usage, API usage
 
 **Lock**:
@@ -197,11 +199,11 @@ The part of a high-risk Ticket's review that tries to make the work fail. A prob
 _Avoid_: adversarial agent, red team, attack
 
 **Plan attack**:
-One agent's search, before the user approves an Unattended run, for what would make its plan fail: missing cases, a wrong order, a criterion that reads two ways.
+One agent's search, before the user approves an autorun, for what would make its plan fail: missing cases, a wrong order, a criterion that reads two ways.
 _Avoid_: plan review (that is the user's), breaking review
 
 **Move**:
-Taking a project's work in progress to another Harness on the same computer, or to a second computer (`/weave-move`, `loom spool`). To a second computer it copies the whole project and makes the new copy the live one; the old one becomes a Test copy. Moving an Area to another hub is a different thing, and so are a decisions migration's Move Ticket and Move stub.
+Taking a project's work in progress to another agent or app on the same computer, or to a second computer (`/weave-move`, `weave copies move`). To a second computer it copies the whole project and makes the new copy the live one; the old one becomes a Test copy. Moving an Area to another group of repos is a different thing, and so are a decisions migration's Move Ticket and Move stub.
 _Avoid_: migrate, transfer, sync, handoff
 
 **Move note**:
@@ -221,7 +223,7 @@ A copy of a project on another computer, or in another folder of this one, for t
 _Avoid_: backup, mirror, clone, Locked copy (that one refuses to work)
 
 **Switch**:
-Making another copy the Live copy: the work of both is joined and checked there first, and nothing is pushed (`loom spool --live`).
+Making another copy the Live copy: the work of both is joined and checked there first, and nothing is pushed (`weave copies live`).
 _Avoid_: Move (that makes the copy too), sync, failover
 
 **Refresh**:
@@ -229,7 +231,7 @@ Making a Test copy the same as the Live copy again. What was changed there is sh
 _Avoid_: sync, pull
 
 **Lent Change**:
-A Change that the user gave to a Test copy to plan and build there (`loom lend`). The Live copy doesn't work on it, and keeps its files free, until it is brought back or taken back (v0.33).
+A Change that the user gave to a Test copy to plan and build there (`weave copies lend`). The Live copy doesn't work on it, and keeps its files free, until it is brought back or taken back (v0.33).
 _Avoid_: remote feature, delegated Ticket (a Helper gets single Tickets), fork
 
 **Live mark**:
@@ -249,7 +251,7 @@ Files from outside the project folder, such as `~/.aws`, that the user chose to 
 _Avoid_: credentials bundle, vault, `.env` (that is inside the project)
 
 **Secrets list**:
-The names of the files and shell variables that the user approved as secret in one project, on one computer. Never a value. The switch (`loom selvage --on`) keeps what is on it from agents.
+The names of the files and shell variables that the user approved as secret in one project, on one computer. Never a value. The switch (`weave settings secrets on`) keeps what is on it from agents.
 _Avoid_: vault, secret store, Carried secrets (those come from outside the project)
 
 **Secret trial**:
@@ -281,7 +283,7 @@ The name Docker Compose prefixes a stack's containers, volumes and networks with
 _Avoid_: stack name, environment
 
 **Sibling repo**:
-A git repo outside the current one that its files point at with `../` paths. A sign the two belong in one Hub folder.
+A git repo outside the current one that its files point at with `../` paths. A sign the two belong in one group of repos.
 _Avoid_: neighbour repo, linked repo
 
 **Proof**:
@@ -333,7 +335,7 @@ The table in the Weave map that lists every Context file with its purpose and fr
 _Avoid_: table of contents, manifest, file map
 
 **Shared facts**:
-`SHARED.md` at the top of a Hub: what every worker in every repo should know, and where the Hub's shared material is. The user writes one part, loom the other (`loom ply`).
+`SHARED.md` at the top of a group of repos: what every worker in every repo should know, and where the group's shared material is. The user writes one part, loom the other (`weave share-fact`).
 _Avoid_: shared memory, global context, knowledge base
 
 **Specialty**:
@@ -365,7 +367,7 @@ The picture of one environment's Nodes, nested inside one another, with the Comp
 _Avoid_: infra diagram, deployment view, infra map, topology
 
 **Hygiene finding**:
-One place where a tracker or a hub doc in `docs/agents/` has drifted, found from files and git alone, such as a ticket number used on two branches. Weave describes it and never fixes it.
+One place where a tracker or a group's doc in `docs/agents/` has drifted, found from files and git alone, such as a ticket number used on two branches. Weave describes it and never fixes it.
 _Avoid_: lint error, violation, audit
 
 **External plan**:
@@ -381,7 +383,7 @@ One choice the project made, with one home: an entry in its Area's `DECISIONS.md
 _Avoid_: ruling, resolution, ADR (for a business Decision; it's the same thing, use Decision)
 
 **Area**:
-A folder that holds one feature, product or study topic, and is declared by an `INDEX.md` with a `code:`. It holds its own output, Decisions and finished Tickets, and can move to another hub. On the Weave map it is a Component of Type `area`.
+A folder that holds one feature, product or study topic, and is declared by an `INDEX.md` with a `code:`. It holds its own output, Decisions and finished Tickets, and can move to another group of repos. On the Weave map it is a Component of Type `area`.
 _Avoid_: unit, module, topic, folder (on its own)
 
 **Area code**:
@@ -397,7 +399,7 @@ A Decision's id written beside a restated value, as in `US$5k (PRC-07)`. It is t
 _Avoid_: reference, citation (a Cited link is a different thing), footnote
 
 **Decisions block**:
-A fenced ` ```decisions ` block that ends a grill round, a ticket resolution or a Session, listing Decisions made, replaced, retired or left open. `loom weft` reads it and writes the entries.
+A fenced ` ```decisions ` block that ends a grill round, a ticket resolution or a Session, listing Decisions made, replaced, retired or left open. `weave review decisions` reads it and writes the entries.
 _Avoid_: decision log, summary, minutes
 
 **Move stub**:
@@ -405,7 +407,7 @@ A one-line file, "Moved to `<new path>`", left at a file's old path when migrati
 _Avoid_: redirect, tombstone, placeholder
 
 **Move list**:
-The file `loom migrate` writes before anything moves: the Areas proposed, and for each document outside one, where it would go and why. A person edits and approves it.
+The file `weave migrate` writes before anything moves: the Areas proposed, and for each document outside one, where it would go and why. A person edits and approves it.
 _Avoid_: mapping, manifest, migration script
 
 **Token mode**:
@@ -443,3 +445,15 @@ _Avoid_: QA list, test plan, sign-off
 **AI-assisted**:
 Code from commits that explicitly say an AI tool helped write them, by a co-author trailer or a weave integration. Nothing else is inferred, and it is a statement of origin, not of quality.
 _Avoid_: AI-written, AI-generated, machine code
+
+**Backup**:
+One copy, made by a script, of what a project has only on this computer: commits that weren't pushed, uncommitted edits, worktrees, weave's records and the files git ignores. It goes to a folder or another computer the user chose (its place), and the last seven are kept. Secrets are left out and listed by name unless the user adds a file. Restoring one makes a Test copy in a new folder. New in v0.34.
+_Avoid_: mirror, sync, Test copy (that is a working copy), Split record
+
+**Leftovers**:
+What weave made only to build or test something and is still on the computer. weave writes each thing down before it makes it, and removes nothing that isn't on that list (`weave settings leftovers`). New in v0.34.
+_Avoid_: junk, cache, temp files (a name or an age decides nothing)
+
+**Ranking**:
+The user's order of their computers, the fastest first (`weave computers rank`). weave uses it to choose where work runs, says when measured times disagree, and never changes it itself. New in v0.34.
+_Avoid_: priority, Placement (that is where one Session runs)

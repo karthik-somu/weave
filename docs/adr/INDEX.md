@@ -106,6 +106,11 @@ generated: weave
 | 0096-stored-fields-keep-their-old-words-and-are-reworded-only.md | Stored fields keep their old words and are reworded only where shown | human | proposed |
 | 0097-weave-reads-its-own-second-run-by-the-place-of.md | weave reads its own second run by the place of each word, in the new names | human | proposed |
 | 0098-an-autorun-keeps-this-computer-s-queue-until-its-last.md | An autorun keeps this computer's queue until its last backup is done | human | proposed |
+| 0099-sessions-on-other-computers-show-through-the-app.md | Sessions on other computers show through the app's own remote feature, while weave keeps the checks and merging | human | proposed |
+| 0100-plain-names-stand-over-the-old-ones.md | Plain names stand over the old ones, which go on working | human | proposed |
+| 0101-news-and-orders-go-through-the-users-own-telegram.md | News and orders go through the user's own Telegram bot | human | proposed |
+| 0102-a-backup-holds-what-github-lacks.md | A backup holds what GitHub doesn't have | human | proposed |
+| 0103-weave-removes-only-what-it-wrote-down.md | weave removes only what it wrote down | human | proposed |
 
 ## Current decisions
 - ADR-0001 The Orchestrator is a chain of resumable Sessions, not a background process
@@ -206,3 +211,8 @@ generated: weave
 - ADR-0096 Stored fields keep their old words and are reworded only where shown (proposed)
 - ADR-0097 weave reads its own second run by the place of each word, in the new names (proposed)
 - ADR-0098 An autorun keeps this computer's queue until its last backup is done (proposed)
+- ADR-0099 Sessions on other computers show through the app's own remote feature, while weave keeps the checks and merging (proposed)
+- ADR-0100 Plain names stand over the old ones, which go on working (proposed)
+- ADR-0101 News and orders go through the user's own Telegram bot (proposed)
+- ADR-0102 A backup holds what GitHub doesn't have (proposed)
+- ADR-0103 weave removes only what it wrote down (proposed)
