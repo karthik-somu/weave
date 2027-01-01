@@ -329,11 +329,14 @@ def decide(
     questions: dict[int, object] | None = None,
     project: str | None = None,
     titles: dict[object, str] | None = None,
+    most: int | None = None,
 ) -> tuple[list[str], dict]:
     """Work out which Telegram messages to send now from recorded run events.
 
     Returns the messages and the state for the next call. News that waits is in `state["pending"]`: held for the quiet hours
     or for what may join it, or because one message had no room for it. Go on calling until that list is empty.
+    `most` is how many messages to give at once; the rest waits. Who sends them one by one keeps each state only once its
+    message has arrived, so that nothing is lost while Telegram is away.
 
     `project` is for events that don't name theirs. `questions` ({number: target}), `titles` ({target: title}) and `settled`
     (targets) point at a Ticket as `(project, ticket)`. A bare Ticket id does where only one project has it.
@@ -413,6 +416,9 @@ def decide(
     left: list[dict] = []
 
     def _tell(items: list[dict]) -> None:
+        if most is not None and len(messages) >= most:
+            left.extend(items)
+            return
         text, count = _compose(items, short=short)
         messages.append(text)
         for item in items[:count]:

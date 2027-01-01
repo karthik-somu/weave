@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import json
 import math
@@ -33,6 +34,7 @@ import hidden
 import lend
 import hubs
 import machines as MA
+import news
 import pulls
 import runtime
 import shown
@@ -54,6 +56,7 @@ LEAST = 0.5                # dollars: a paid Session isn't started with less
 FRESH = 240                 # seconds a reading of an Allowance is good for
 ROUNDS = 30                 # passes over the record in one start, far more than any real step needs
 JUDGE_SECONDS = 300
+LOOK = 25                   # seconds between two looks for an answer: with one that hangs in between, still within a minute
 
 
 # ---------------------------------------------------------------- one queue per computer
@@ -837,6 +840,143 @@ def orchestrator_active(loom) -> str:
     return ""
 
 
+# ---------------------------------------------------------------- the user's phone (v0.34)
+# A step reads what was written to the bot before it takes its lock. All else is done by a program of its own, `watch`, which holds no
+# lock that a step, a build or a check waits for: the scheduler starts no step while the one before still runs.
+# The two modules are loaded where they are used, since every command loads this file (names.py: weave works without phone.py).
+
+def reaches_phone(loom) -> bool:
+    """Without a set-up this looks at one file in the home folder and no more."""
+    import phone
+    import phone_orders as PO
+    return bool(phone._bot(phone._state())) and PO.account() is not None and not phone.why_not(loom)
+
+
+@contextlib.contextmanager
+def spared(loom):
+    """What goes wrong with the phone never stops a step."""
+    try:
+        yield
+    except Exception as exc:        # noqa: BLE001
+        print(loom.clean(f"the phone was left out this time: {type(exc).__name__}: {exc}"))
+
+
+def take_orders(loom, api, now=time.time) -> None:
+    import phone_orders as PO
+    if reaches_phone(loom) and U.active(loom) and not other_project(loom) and (why := PO.take(loom, api, now=now)):
+        print(f"nothing was read from your phone: {why}")
+
+
+def asking(loom) -> dict:
+    """The questions that an answer is looked for now: {number: Ticket}."""
+    import phone_orders as PO
+    return PO.questions(loom) if U.active(loom) and not other_project(loom) else {}
+
+
+def _mine(loom, name: str) -> str:
+    """The name of this project's own file beside the bot's token."""
+    return name.format(hashlib.sha256(str(loom.root).encode()).hexdigest()[:16])
+
+
+def news_now(loom, now: float, most: int) -> tuple[list[str], dict]:
+    """(at most so many messages that are due, the state once they are sent). What is told comes from the record, so nothing that
+    happened while no program of weave's ran is missed."""
+    import phone
+    import phone_orders as PO
+    run, project = U.state(loom), loom.root.name
+    events, settled = [], []
+    for rec in loom.every_record():
+        tix = rec.tickets()
+        settled += [(project, rec.mark(i)) for i, t in tix.items() if t.state != "BLOCKED"]
+        for e in rec.events()[0] if run else []:
+            if e["ts"] >= run["at"] and e.get("ev") in ("transition", "queue-end"):
+                t = tix.get(e.get("ticket") or "")
+                events.append({**e, "ticket": rec.mark(t.id) if t else "", "title": t.title if t else ""})
+    c = claimed()
+    if U.active(loom) and c.get("root") == str(loom.root):      # what a step only tells this computer
+        if c.get("idle") and not c.get("asks"):
+            events.append({"kind": "needs_you", "id": f"idle {run['at']} " + hashlib.sha256(json.dumps(c.get("needs")).encode()).hexdigest()[:16]})
+        if c.get("faults", 0) >= FAULTS:
+            events.append({"kind": "stopped", "id": f"faults {run['at']}"})
+    try:
+        had = T.load_json(phone._folder() / _mine(loom, "news-{}.json"))
+    except T.BAD_FILE:
+        had = {}
+    choices = phone.choices()
+    return news.decide(events, now, state=had, short=choices["phone.short"], quiet=choices["phone.quiet"], settled=settled, project=project,
+                       questions={n: (project, i) for n, i in PO.questions(loom).items()}, most=most)
+
+
+def tell(loom, now: float) -> None:
+    """Send the news that is due. What doesn't arrive is kept for the next time."""
+    import phone
+    import phone_orders as PO
+    more = True
+    while more:
+        texts, state = news_now(loom, now, 1)
+        if texts and ((to := PO.account()) is None or phone.send(to, texts[0], phone.ADDRESS)):
+            texts, state = news_now(loom, now, 0)
+        workspace.put(phone._folder() / _mine(loom, "news-{}.json"), json.dumps(state) + "\n")
+        more = bool(texts)
+
+
+def phone_waits(loom, now: float) -> bool:
+    """Whether there is an answer to look for, or news that isn't told yet."""
+    return reaches_phone(loom) and bool(asking(loom) or news_now(loom, now, 0)[1]["pending"])
+
+
+def nudge() -> bool:
+    """Start the next step now, if none is at work. Whether it was started, or there is no timer that could."""
+    with alone() as free:
+        pass
+    if free and system.timer_there():
+        system.timer_start()
+    return free
+
+
+def watch(loom, api, now=time.time, sleep=time.sleep) -> None:
+    """Look for answers while a question waits and the run goes on, and tell the news when it is due, which can be after the run's end and
+    the quiet hours. One program does this for a project. It asks no model."""
+    import phone_orders as PO
+    more = reaches_phone(loom)
+    while more:
+        try:
+            with PO._lock(_mine(loom, ".watch-{}.lock"), False):
+                owed = False                        # an answer or a resume has freed work that no step has seen yet
+                while True:
+                    workspace.forget()
+                    hidden.forget()
+                    loom = type(loom)(root=loom.root)
+                    if not reaches_phone(loom):
+                        return
+                    if had := asking(loom):
+                        held = loom.paused()
+                        PO.take(loom, api, now=now)
+                        owed |= bool(set(had) - set(PO.questions(loom)) or held and not loom.paused())
+                    owed = owed and bool(U.active(loom)) and not nudge()
+                    tell(loom, now())
+                    if not owed and not phone_waits(loom, now()):
+                        break
+                    sleep(LOOK)
+        except PO._Busy:
+            return
+        more = phone_waits(loom, now())             # a step may have left something after the last look, and found this one at work
+
+
+def start_watch(loom) -> None:
+    with open(home() / "queue.log", "ab") as log:
+        system.start([sys.executable, str(Path(__file__).resolve()), str(loom.root)], apart=True, cwd=Path.home(), stdin=subprocess.DEVNULL,
+                     stdout=log, stderr=subprocess.STDOUT)
+
+
+def after_step(loom) -> None:
+    with spared(loom):
+        if phone_waits(loom, time.time()):
+            start_watch(loom)
+
+
+# ---------------------------------------------------------------- a step, and the end of a run
+
 def finish(loom, reason: str, last: list[str]) -> None:
     """The run is over: say so once, and take the timer away."""
     with loom.lock():
@@ -847,6 +987,7 @@ def finish(loom, reason: str, last: list[str]) -> None:
     n = U.waiting(loom)
     system.notify("weave: the run is over", f"{loom.root.name}: {reason}. " + (f"{n} thing{'s wait' if n != 1 else ' waits'} for you." if n else "Nothing waits for you."))
     claim_path().unlink(missing_ok=True)
+    after_step(loom)                # before the timer goes, since that can end this program
     system.timer_remove()
     import spool                    # it uses this module
     for line in spool.switch.keep_up(loom, spool.switch.api_of()):
@@ -875,6 +1016,16 @@ def step(loom, api) -> None:
     """One start of the Queue script."""
     loom = loom.top
     os.environ["GIT_OPTIONAL_LOCKS"] = "0"        # a look at a worktree never locks it, so a Session's commit there can't fail on that
+    with spared(loom):
+        take_orders(loom, api)
+    try:
+        work(loom, api)
+    finally:
+        if U.active(loom):
+            after_step(loom)
+
+
+def work(loom, api) -> None:
     with alone() as mine:
         if not mine:
             return print("another start of the Queue script is still at work")
@@ -1273,3 +1424,9 @@ def run_command(loom, a, api) -> None:
     if a.features or a.until or a.yes or a.only or a.spend is not None:
         raise api.LoomError("these go with `weave autorun now` or `weave autorun week`")
     show(loom, api)
+
+
+if __name__ == "__main__":      # what `start_watch` starts: python3 treadle.py PROJECT
+    import loom as api
+    api.T.std()
+    api.treadle.watch(api.Loom(root=Path(sys.argv[1])), api)

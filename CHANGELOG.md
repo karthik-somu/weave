@@ -38,6 +38,8 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0078 An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders · proposed
 - ADR-0079 /weave-map full states its estimate as a rough range in the skill · proposed
 - ADR-0081 A challenge or proof the user asks for changes no Ticket · proposed
+- ADR-0082 A program beside the step looks for answers and tells the news · proposed
+- ADR-0083 The choices about phone messages belong to the computer, not to the project · proposed
 
 ## 2026-12-31
 

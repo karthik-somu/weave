@@ -23,6 +23,7 @@ import hidden
 import limits
 import mail
 import names as N
+import phone
 import pulls
 import redact
 import switch
@@ -199,6 +200,11 @@ SETTINGS = [
     # autorun
     Spec("queue.pull_requests", "autorun", True, "bool", "Whether an autorun opens one pull request for each Ticket."),
     Spec("queue.clean_test_data", "autorun", True, "bool", "Whether an autorun deletes the test data it made once a Ticket is merged."),
+    # phone: this computer, since one bot serves all projects
+    Spec("phone.short", "phone", False, "bool", "Whether a message to your phone gives only numbers, without the project's name and the Tickets' titles.", COMMON,
+         lambda api, loom: phone.choices()["phone.short"]),
+    Spec("phone.quiet", "phone", "22:00-07:00", "quiet", "The hours in which nothing is sent to your phone; what happens then is told after them.", COMMON,
+         lambda api, loom: phone.choices()["phone.quiet"]),
     # pages
     Spec("dashboard.open", "pages", True, "bool", "Whether the dashboard opens in your browser by itself."),
     Spec("dashboard.check_seconds", "pages", 30, ("int", 1), "How many seconds an open dashboard waits between looks for news."),
@@ -278,15 +284,15 @@ def _plain(s: Spec) -> str:
     kind = s.kind
     takes = ("on|off" if kind == "bool" else "|".join(kind[1]) if isinstance(kind, tuple) and kind[0] == "choice"
              else "NUMBER" if isinstance(kind, tuple) and kind[0] == "int" or kind in ("number", "reserve")
-             else "A,B" if isinstance(kind, tuple) or kind == "agents" else "VALUE")
+             else "A,B" if isinstance(kind, tuple) or kind == "agents" else "HH:MM-HH:MM|off" if kind == "quiet" else "VALUE")
     return f"weave settings {s.key} {takes}"
 
 
-def every(loom=None) -> list[Setting]:
-    """Each setting with what it is now. Outside a project, the project's ones show their defaults."""
+def every(loom=None, topic: str = "") -> list[Setting]:
+    """Each setting, or those of one topic, with what it is now. Outside a project, the project's ones show their defaults."""
     api = _api(loom)
     loom = loom or _project(api)
-    return [Setting(s.key, s.topic, _value(api, loom, s), _default(api, loom, s), s.meaning, s.level, _how(s)) for s in SETTINGS]
+    return [Setting(s.key, s.topic, _value(api, loom, s), _default(api, loom, s), s.meaning, s.level, _how(s)) for s in SETTINGS if topic in ("", s.topic)]
 
 
 # ---------------------------------------------------------------- showing
@@ -376,6 +382,11 @@ def _checked(api, loom, s: Spec, value: str):
             return U.check(s.key.partition(".")[2], value)
         except ValueError:
             no("a number from 0 to 100" if kind == "reserve" else "a number, 0 or more")
+    if kind == "quiet":
+        try:
+            return phone.checked(s.key, value)
+        except ValueError:
+            no("hours such as 22:00-07:00, or off")
     if kind in ("agent", "agents"):
         known = list(dict.fromkeys([*api.H.KNOWN, *(loom.profiles if loom else ())]))
         if kind == "agent":
@@ -526,6 +537,11 @@ def change(key: str, value: str, loom=None, more: tuple = ()) -> None:
         return _call(api, ["settings", "limits", "sessions", word])
     if s.words:
         return _call(api, [*(x.format(word) for x in s.words), *more])
+    if s.topic == "phone":
+        if why := G.refuse_here():
+            raise api.LoomError(why)
+        phone.choose(key, got)
+        return print(f"{key} = {_shown(got)}")
     if not loom:
         raise N.Problem(f"{key} belongs to a project; run this in one that weave is set up in. Nothing was changed")
     if key == "orca.allowed":

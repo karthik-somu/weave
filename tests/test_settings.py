@@ -34,7 +34,7 @@ def template_keys() -> set[str]:
 
 # the switches of "Where every command of v0.33 goes" (docs/proposals/v0-34.md) that are settings, with those of this computer
 SWITCHES = ("lock", "paid.claude-code", "paid.codex", "paid.antigravity", "secrets.hidden", "secrets.names", "secrets.tests", "sessions", "base_merge",
-            "token_mode", "orca.allowed", "repos.names", "computers.names", "computer.work", "computer.app", "tasks.in_git",
+            "token_mode", "phone.short", "phone.quiet", "orca.allowed", "repos.names", "computers.names", "computer.work", "computer.app", "tasks.in_git",
             "copies.default", "copies.auto", "copies.main", "copies.folders")
 
 
@@ -172,6 +172,7 @@ class ChangeTests(SettingsCase):
                 ("run.hosts", "t3,emacs", "t3, orca, herdr, hermes"), ("run.home", "nobody", "claude-code"), ("run.room", "XL=1", "XS=12000"),
                 ("queue.reserve", "200", "0 to 100"), ("sessions", "-1", "auto"), ("lock", "perhaps", "on or off"),
                 ("base_merge", "1", "on or off"), ("unravel.ai_patterns", "(", "regular expressions"), ("copies.default", "both", "test or move"),
+                ("phone.quiet", "late", "22:00-07:00"), ("phone.quiet", "25:00-07:00", "22:00-07:00"), ("phone.short", "maybe", "on or off"),
                 ("queue.prefer.code", "nonsense", "claude-code"), ("run.prefer", "claude-code,nonsense", "codex"), ("git.base", " ", "name of a branch"),
                 ("secrets.names", "X", "weave settings secrets on")):
             with self.subTest(key=key, value=value):
@@ -200,6 +201,19 @@ class ChangeTests(SettingsCase):
                 self.assertEqual((new.returncode, was.returncode), (2, 2), new.stdout + new.stderr)
                 self.assertEqual(new.stderr, was.stderr)
         self.assertEqual(self.files(), before)
+
+    def test_the_phones_choices_hold_for_this_computer(self):
+        before = self.cfg.read_bytes()
+        for key, value, kept in (("phone.short", "on", True), ("phone.quiet", " 23:30-06:00 ", "23:30-06:00"), ("phone.quiet", "off", "off")):
+            r = self.person("settings", key, value)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.every()[key].value, kept)
+        self.assertEqual(self.cfg.read_bytes(), before)             # not in the project, which others may share
+        self.assertIn("phone.short = on (default: off)", self.run_("settings", cwd=self.base).stdout)
+        self.assertEqual(self.run_("settings", "phone.quiet", "21:00-08:00", cwd=self.base).returncode, 0)
+        for env in ({"WEAVE_UNATTENDED": "1"}, {"WEAVE_ROLE": "implementer"}):
+            self.assertEqual(self.run_("settings", "phone.quiet", "off", **env).returncode, 2)
+        self.assertEqual(self.every()["phone.quiet"].value, "21:00-08:00")
 
     def test_queue_and_gates_stay_the_users(self):
         """Rules of an autorun and the approvals, with no run active: an agent that nobody watches, and a worker's folder."""
