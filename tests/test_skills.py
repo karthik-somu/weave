@@ -68,6 +68,16 @@ class SkillTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(len(re.findall(r"`loom[^`]*` works as well", text(f"{name}/SKILL.md"))), 1)
 
+    def test_the_backup_is_told_where_settings_and_copies_are(self):
+        readme, start = (SKILLS.parent / "README.md").read_text(encoding="utf-8"), text("weave/reference/welcome/weave.md")
+        for where, body, commands in (("weave-settings", text("weave-settings/SKILL.md"), ("weave settings backup", "weave settings backup add")),
+                                      ("copies.md", text("weave/reference/copies.md"), ("weave copies restore",)),
+                                      ("README", readme, ("weave settings backup", "weave settings backup add", "weave copies restore")),
+                                      ("Start here", start, ("weave settings backup", "weave copies restore"))):
+            for command in commands:
+                with self.subTest(where, command=command):
+                    self.assertRegex(body, rf"`{command}[ `]")
+
     def test_plain_requests(self):
         skill = text("weave/SKILL.md")
         for request, command in (("what's left on my plan?", "weave status usage"), ("work on this tonight", "weave autorun now"),

@@ -316,6 +316,7 @@ Agents set up only the worktrees they make themselves, so weave reads the same f
 - **Every copy holds a note,** `.orchestrator/COPY.md`, that tells a Session which kind it is in. git ignores it.
 - **Refresh:** weave says how old each copy is when you pause and when a run ends. `weave copies auto on` refreshes this project's copies then. It never replaces something you changed there without asking.
 - **Keep the Live copy on the computer you mainly use,** so that it is never out of reach. If it is lost, `weave copies live --lost` makes a Test copy the live one, after telling you how old it is. When the other computer comes back, its copy becomes a Test copy, and `weave copies bring NAME` brings in what was only there.
+- **Backup (v0.34).** `weave settings backup PLACE` chooses a folder on another disk, or `COMPUTER:FOLDER`. From then on weave saves there what GitHub doesn't have: commits that weren't pushed, uncommitted files, the worktrees and its own records. It does so at each pause, at the end of an autorun and at most once an hour while one works, and keeps the last seven. Files that git ignores and files that look secret are left out and listed by name; `weave settings backup add FILE` takes one along, and only you can run it. A secret inside a commit goes along with the commit. `weave copies restore PLACE` lists the backups, and with a number it puts that one in a new folder as a Test copy.
 - **A hidden mark in the repo** (`refs/weave/live/…`) holds random ids and a number, so that a copy which was away notices before its next push that another one is live. A private repo gets it by itself. For any other, weave asks first.
 - **Several copies** can be on one computer, each with its own Docker setup: `--to here:FOLDER`. Put them in different parent folders.
 
@@ -543,6 +544,7 @@ Weave tries to keep model context small. Recurring work is done by `weave`, whic
 | `host.orca.allowed` | unset | Set by `weave settings apps orca --allow` after you agree |
 | `git.base` | your branch at setup | Branch that feature branches start from and PRs target |
 | `git.worktree_dir` | `"../<repo>.weave"` | Where Ticket worktrees go |
+| `backup.place` | none | Where what GitHub doesn't have is backed up: a folder, or `computer:folder` (set by `weave settings backup PLACE`) |
 | `verify.suite` | detected | Full test suite, run after every merge into the feature branch |
 | `verify.test_globs` | common test paths | Files that count as tests (deleting one fails verification) |
 | `tasks.in_git` | `false` | Whether the tasks you add go into git. Only you change it, with `weave tasks in-git on` |

@@ -1215,8 +1215,9 @@ def differ(a: dict, b: dict) -> list[str]:
     return sorted(k for k in set(a) | set(b) if not same(a.get(k), b.get(k)))
 
 
-def with_extras(man: dict, extras: list[dict], mid: str) -> tuple[dict, dict[str, str]]:
-    """The listing plus Carried secrets, which go straight into the new copy: this computer never holds a second one."""
+def with_extras(man: dict, extras: list[dict], mid: str, tmp: str) -> tuple[dict, dict[str, str]]:
+    """The listing plus Carried secrets, which go straight into the new copy: this computer never holds a second one.
+    `tmp`: a folder of the caller's for the list of their names, there until all is sent."""
     if not extras:
         return man, {}
     man, where = dict(man), {}
@@ -1229,12 +1230,12 @@ def with_extras(man: dict, extras: list[dict], mid: str) -> tuple[dict, dict[str
         rows.append({"n": i, "path": x["path"], "mode": x["mode"], "answer": None})
     for p in (base, f"{base}/files"):
         man[p] = {"p": p, "k": "d", "m": 0o700, "s": 0, "t": now, "l": "", "h": ""}
-    fd, tmp = tempfile.mkstemp()       # names only
-    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+    listed = os.path.join(tmp, "carried.json")       # names only
+    with open(listed, "w", encoding="utf-8", newline="\n") as fh:
         json.dump({"id": mid, "files": rows}, fh)
     p = f"{base}.json"
-    man[p] = {"p": p, "k": "f", "m": 0o600, "s": os.path.getsize(tmp), "t": now, "l": "", "h": F.digest(tmp)}
-    where[p] = tmp
+    man[p] = {"p": p, "k": "f", "m": 0o600, "s": os.path.getsize(listed), "t": now, "l": "", "h": F.digest(listed)}
+    where[p] = listed
     return man, where
 
 
@@ -1392,7 +1393,8 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
     old = switch.own(loom)
     known = [*switch.live.moved(switch.listed(loom), ssh.target, ""), switch.as_test(loom, here, old, mid)]
     switch.mark.make(loom, copy, old, quiet=True)
-    got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed, known=known)
+    with tempfile.TemporaryDirectory(prefix="weave-move-") as tmp:
+        got = deliver(loom, here, ssh, d, mid, how, copy, extras, no_snap, vols, placed, known=known, tmp=tmp)
     # only now is this the old copy
     lock(loom, here, mid, to, folder, names_, got["ends"], copy)
     ssh.call("unblock", folder=folder, blocked=F.op_blocked({"folder": str(loom.root)}, None)["blocked"])
@@ -1407,11 +1409,12 @@ def carry(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, extras: list[
 
 
 def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict, extras: list[dict] = (), no_snap: set[str] = frozenset(),
-            vols: dict | None = None, placed_=lambda before, finish: None, whole: bool | None = None, ends: list[str] | None = None, known: list | None = None, tidy: str = "") -> dict:
+            vols: dict | None = None, placed_=lambda before, finish: None, whole: bool | None = None, ends: list[str] | None = None, known: list | None = None, tidy: str = "", tmp: str = "") -> dict:
     """Put this project's files there, checked one by one, and say in that copy what it is (`copy`). Until the last step nothing there
     is replaced, and a break leaves both copies as they were. For a Test copy the work here goes on, so later changes are no fault.
     `whole`: it takes everything, to become the Live copy. `ends`: the Split record is written already, for these two folders.
-    `known`: the Test copies the new copy knows of. `tidy`: the Split record of what is replaced, which goes if it had no work of its own."""
+    `known`: the Test copies the new copy knows of. `tidy`: the Split record of what is replaced, which goes if it had no work of its own.
+    `tmp`: a folder for what `extras` needs on the way; without extras none is used."""
     copy.setdefault("family", switch.own(loom)["family"])
     folder, tops, live = d["folder"], d["tops"], copy["kind"] == copies.LIVE if whole is None else whole
     staging = F.staging_of(folder, mid)
@@ -1425,7 +1428,7 @@ def deliver(loom, here: Here, ssh: Ssh, d: dict, mid: str, how: str, copy: dict,
         say(f"  {many(len(got['files']), 'file')} from the last try are already there")
     sent = {k: [*v, man.get(k, {}).get("m")] for k, v in got["files"].items()}
     dirs = set(got["dirs"])
-    full, where = with_extras(man, extras, mid)
+    full, where = with_extras(man, extras, mid, tmp)
     say(f"copying {many(sum(1 for e in full.values() if e['k'] == 'f'), 'file')}, {size(sum(e['s'] for e in full.values()))} …")
     send(ssh, here, staging, full, sent, dirs, where)
     for _ in range(ROUNDS - 1):
