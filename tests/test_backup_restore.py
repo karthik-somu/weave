@@ -247,7 +247,7 @@ class BackupRestoreTests(LoomTestCase):
         text = self.restore_mod.report(res)
 
         # The one command to go live is shown
-        self.assertEqual(res.live_command, "weave copies --live --lost")
+        self.assertEqual(res.live_command, "weave copies live --lost")
         self.assertIn(res.live_command, text)
         self.assertIn("only you", text.lower())
 
