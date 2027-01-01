@@ -945,7 +945,7 @@ class RunsTests(unittest.TestCase):
             quick.fake_bin(
                 self.bins,
                 "claude",
-                f'printf "%s" "$$" > {quick.slash(started)}\nsleep 900\n',
+                f'printf "%s" "$$" > {quick.slash(started)}\nexec sleep 900\n',
             )
             with self.sub(script="lock.py", mode="interrupted"):
                 self.interrupt(started, "lock.py", "--real")
@@ -962,7 +962,7 @@ class RunsTests(unittest.TestCase):
                 '  exit 0\n'
                 'fi\n'
                 f'printf "%s" "$$" > {quick.slash(started_session)}\n'
-                'sleep 900\n',
+                'exec sleep 900\n',
             )
             quick.fake_bin(
                 self.bins,
