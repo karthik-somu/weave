@@ -1,4 +1,4 @@
 - **Call the skills:** type the skill as a slash command: `{{w}} <objective>`, `{{wr}}`, `{{u}}`, `{{wh}}`. Grok Build reads user skills from `~/.agents/skills`, where the installer links them.
 - **Kept out of context:** `disable-model-invocation: true` is honoured: the skill loads only when you type it.
-- **Dispatch from here:** native sub-agents, on the model you're using until you list `models` in its profile; a running Host (Orca, herdr); ACP with `grok agent stdio`; or a pasted brief.
-- **Coming from Cursor:** Cursor's docs now point to Grok Build and call `cursor-agent` the legacy CLI. weave treats the two as separate Harnesses, so either works, and a repo planned in one carries on in the other.
+- **Dispatch from here:** native sub-agents, on the model you're using until you list `models` in its profile; a running app (Orca, herdr); ACP with `grok agent stdio`; or a pasted brief.
+- **Coming from Cursor:** Cursor's docs now point to Grok Build and call `cursor-agent` the legacy CLI. weave treats the two as separate agents, so either works, and a repo planned in one carries on in the other.
