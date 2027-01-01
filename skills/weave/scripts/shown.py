@@ -81,6 +81,30 @@ def each(app: str, harness: str, paid: bool, folder: Path) -> str:
     return f"{harness}: its Sessions run in the background: {builds}"
 
 
+CONNECT = {"t3": "To connect it yourself, run `t3 pair` there and enter what it shows in T3 Code here.",
+           "orca": "To connect it yourself, add that computer in Orca's Settings here.",
+           "herdr": "To connect it yourself, run `hc machine add` here with what ssh takes for that computer."}
+
+
+def connected(app: str, called: list[str]) -> str:
+    """One line on whether this computer's app is connected to another one, which goes by the names in `called`. An app that lists its
+    computers is believed; with one that doesn't, nothing is claimed."""
+    name, rows = TITLES[app], H.linked(app)
+    if rows is None:
+        return f"weave can't see whether {name} here is connected to {called[0]}. {CONNECT[app]}"
+    want = {_plain(x) for x in called} - {""}
+    hit = next((x for x in rows if want & {_plain(str(x.get(k) or "")) for k in ("name", "label", "title", "machineName", "host", "target")}), None)
+    if hit is None:
+        return f"{name} here isn't connected to {called[0]}: it lists {', '.join(map(H.linked_name, rows)) or 'no other computer'}. {CONNECT[app]}"
+    state = str(hit.get("state") or "connected") if app == "herdr" else "not connected" if hit.get("connected") is False else "connected"
+    return f"{name} here lists {called[0]}, " + ("so look for its Sessions there." if state == "connected" else f"but isn't connected to it now ({state}).")
+
+
+def _plain(name: str) -> str:
+    """A computer's name as apps and ssh write it differently: `me@Mini.local` and `mini` are one."""
+    return re.sub(r"[^a-z0-9]", "", re.sub(r"\.(local|lan)$", "", name.lower().rpartition("@")[2]))
+
+
 def _lock() -> str:
     try:
         return G.lock_state()

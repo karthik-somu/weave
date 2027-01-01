@@ -1352,6 +1352,23 @@ def begin(loom, api, a) -> None:
           + " `weave autorun` shows how it goes, `weave autorun stop` ends it, and /weave-pause holds it.")
 
 
+def where(loom, run: dict) -> list[str]:
+    """Where this run's Sessions show, and why some went to the background: as their own files say it, which git ignores."""
+    if "app" not in run:
+        return []
+    if not run["app"]:
+        return ["Its Sessions run in the background: `weave status watch` shows one live."]
+    away = {}
+    for rec in loom.every_record():
+        for f in (rec.orch / "features").glob("*/sessions/*.json"):
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                s, tid = T.load_json(f), rec.mark(f"{f.parent.parent.name}/{f.name.split('-')[0]}")
+                if s.get("why") and not s.get("show") and tid in run["tickets"] and s.get("started", "")[:19] >= run["at"][:19]:
+                    away[s["why"]] = max(away.get(s["why"], ("",)), (s["started"], tid, s.get("role", "")))
+    return [f"Its Sessions show in {shown.TITLES[run['app']]}" + (", but not all of them:" if away else ".")] + \
+        [f"  {tid} ({role}) ran in the background, or still does: {why}" for why, (_, tid, role) in sorted(away.items(), key=lambda x: x[1])]
+
+
 def show(loom, api) -> None:
     run = U.active(loom)
     if not run:
@@ -1370,6 +1387,8 @@ def show(loom, api) -> None:
     if run.get("spend"):
         cost, held, _ = Turn.spent(argparse.Namespace(loom=loom, run=run))
         print(f"paid use: ${cost:.2f} of ${run['spend']:g} spent" + (f", ${held:.2f} held for Sessions at work" if held else ""))
+    for x in where(loom, run):
+        print(loom.clean(x))
     for i in run["tickets"]:
         print(f"  {i}: {rows.get(i, 'its file is gone')}")
     c = claimed()

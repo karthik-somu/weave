@@ -47,6 +47,9 @@ def work(name, brief, wt):
     kept.write_text(json.dumps(seen))
     return ref
 v = argv[:2]
+if v in (["environment", "list"], ["host", "list"], ["machine", "ls"]) and (ctl / f"{app}-linked").exists():
+    print((ctl / f"{app}-linked").read_text())
+    sys.exit()
 if app == "claude":
     if argv[0] == "--bg":
         if (ctl / "untrusted").exists():
@@ -67,6 +70,8 @@ elif app == "t3":
 elif app == "orca":
     if v == ["worktree", "ps"]:
         print(json.dumps({"result": {"worktrees": [{"path": str(p)} for p in (Path(os.environ["WEAVE_TEST_BASE"])).glob("*") if p.is_dir()]}}))
+    elif v == ["repo", "list"] and (ctl / "orca-repos").exists():
+        print(json.dumps({"result": {"repos": json.loads((ctl / "orca-repos").read_text())}}))
     elif v == ["terminal", "create"]:
         c = at("--command")
         subprocess.Popen(c if os.name == "nt" else shlex.split(c), cwd=at("--worktree").removeprefix("path:"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
@@ -230,7 +235,7 @@ class NamedTests(Shown):
         """What a start that doesn't happen says; nothing of it may be left."""
         out = self.loom("treadle", "--start", "now", *more, ok=False)
         self.assertFalse(self.timer())
-        self.assertIn("no autorun goes on here", self.loom("treadle"))
+        self.assertRegex(self.loom("treadle"), "^no autorun .*goes on here")
         return out
 
     def test_named_app_wins(self):
@@ -251,6 +256,74 @@ class NamedTests(Shown):
         self.assertNotIn("show in T3 Code", self.steps())
         self.plan("Cart page", feature="cart")
         self.assertIn("show in T3 Code, where you start it", self.begin("t3"))
+
+    def test_background_only_when_asked(self):
+        self.plan("Login form")
+        auto = self.home / ".t3/userdata/settings.json"
+        for app, broken, mended, words in (
+                ("t3", lambda: (self.ctl / "t3-closed").touch(), lambda: (self.ctl / "t3-closed").unlink(), ("T3 Code isn't open. Open it, then start again", "--in background")),
+                ("t3", lambda: auto.write_text("{}"), lambda: auto.write_text('{"defaultRuntimeMode": "auto"}'), ("is full-access, not Auto. Set it to Auto in T3 Code's Settings",)),
+                ("orca", lambda: self.lock(False), self.lock, ("Orca needs weave's lock", "weave settings spending on")),
+                ("orca", lambda: (self.ctl / "orca-repos").write_text("[]"), lambda: (self.ctl / "orca-repos").unlink(), ("Orca doesn't have this project", "weave settings apps orca --allow")),
+                ("herdr", lambda: (self.ctl / "hc-closed").touch(), lambda: (self.ctl / "hc-closed").unlink(), ("herdr isn't open",))):
+            with self.subTest(words[0]):
+                broken()
+                for more in ((), ("--yes",)):
+                    out = self.refused("--in", app, *more)
+                    for w in ("nothing has started", *words):
+                        self.assertIn(w, out)
+                mended()
+        for f in self.bin.glob("orca*"):
+            f.unlink()
+        with mock.patch.object(H, "HOSTS", {**H.HOSTS, "orca": {**H.HOSTS["orca"], "bundle": [], "bundle_windows": []}}), \
+                mock.patch.dict(os.environ, {**self.env, "PATH": str(self.bin)}, clear=True):
+            self.assertEqual(S.unready("orca", self.repo), ("Orca isn't installed", "Install it and open it"))
+
+        (self.ctl / "t3-closed").touch()
+        self.assertIn("Its Sessions run in the background", self.start("--in", "background"))
+        out = self.steps()
+        self.assertEqual(self.state("auth/01")["state"], "INTEGRATED", out)
+        self.assertEqual(self.apps("thread", "start"), [])
+
+    def test_app_closes_during_a_run(self):
+        self.plan("Login form", "Session cookie", blocked={2: "01"})
+        self.start("--in", "t3")
+        self.step()
+        self.assertEqual(len(self.apps("thread", "start")), 1)
+        said = self.loom("treadle")
+        self.assertIn("Its Sessions show in T3 Code", said)
+        self.assertNotIn("isn't open", said)
+        (self.ctl / "t3-closed").touch()
+        self.step()                                 # the review goes to the background
+        said = self.loom("treadle")
+        self.assertRegex(said, r"auth/01 \(reviewer\) ran in the background, or still does: T3 Code isn't open")
+        self.assertIn("is over: every Ticket in the Queue is done", self.steps())
+        self.assertEqual([self.state(f"auth/0{n}")["state"] for n in (1, 2)], ["INTEGRATED"] * 2)
+
+    def test_connected_or_not_known(self):
+        rows = {"t3": lambda *names: [{"id": "e1", "name": n} for n in names],          # the shapes of `orca` and `hc`: read from the real ones, 2027-01-01
+                "orca": lambda *names: {"result": {"hosts": [{"kind": "ssh", "name": n, "id": "h1", "selector": "ssh:h1", "platform": "linux"} for n in names]}},
+                "herdr": lambda *names: {"machines": [{"name": n, "target": f"me@{n}", "state": "connected", "via": False} for n in names]}}
+        for app, how in (("t3", "t3 pair"), ("orca", "Orca's Settings"), ("herdr", "hc machine add")):
+            with self.subTest(app), mock.patch.dict(os.environ, self.env, clear=True):
+                f, title = self.ctl / f"{'hc' if app == 'herdr' else app}-linked", H.HOSTS[app]["title"]
+                f.write_text(json.dumps(rows[app]("studio", "Mini.local")))
+                self.assertEqual(S.connected(app, ["mini", "box-7"]), f"{title} here lists mini, so look for its Sessions there.")
+                f.write_text(json.dumps(rows[app]("studio", "minister")))
+                said = S.connected(app, ["mini", "box-7"])
+                self.assertIn(f"{title} here isn't connected to mini: it lists studio, minister.", said)
+                self.assertIn(how, said)
+                f.write_text(json.dumps(rows[app]()))
+                self.assertIn("isn't connected to mini: it lists no other computer.", S.connected(app, ["mini"]))
+                for broken in ("no such command", "{}"):
+                    f.write_text(broken)
+                    said = S.connected(app, ["mini"])
+                    self.assertIn(f"weave can't see whether {title} here is connected to mini.", said)
+                    self.assertIn(how, said)
+                    self.assertNotIn("\n", said)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            (self.ctl / "hc-linked").write_text(json.dumps({"machines": [{"name": "mini", "state": "needs_login"}]}))
+            self.assertIn("herdr here lists mini, but isn't connected to it now (needs_login)", S.connected("herdr", ["mini"]))
 
 
 class LookTests(unittest.TestCase):

@@ -524,19 +524,32 @@ def detach(cmd: list[str], cwd: Path, log: Path, stdin_file: Path | None = None,
     return proc.pid
 
 
+# how each app lists the computers it is connected to, and where in the answer they are. Only asked: adding one is the user's
+LINKED = {"t3": (["environment", "list", "--json"], lambda d: d), "orca": (["host", "list", "--json"], lambda d: d["result"]["hosts"]),
+          "herdr": (["machine", "ls", "--json"], lambda d: d["machines"])}
+
+
+def linked(app: str) -> list[dict] | None:
+    """The computers this app is connected to, in its own words, or None when it doesn't say."""
+    args, rows = LINKED[app]
+    if not (exe := host_bin(app)):
+        return None
+    try:
+        r = subprocess.run([exe, *args], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
+        got = rows(json.loads(r.stdout)) if r.returncode == 0 else None
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        return None
+    return [x for x in got if isinstance(x, dict)] if isinstance(got, list) else None
+
+
+def linked_name(x: dict) -> str:
+    return str(next((x[k] for k in ("name", "label", "title", "id") if x.get(k)), "one without a name"))
+
+
 def t3_environments() -> list[str]:
     """Computers linked in T3 Code, by name. Only listed: `t3 thread start` has no option that picks one (v0.1.15), so weave has
     no way to give one work. Tried only with none linked, so the names of the fields are a guess."""
-    exe = host_bin("t3")
-    if not exe:
-        return []
-    try:
-        r = subprocess.run([exe, "environment", "list", "--json"], capture_output=True, **T.TEXT, timeout=PROBE_TIMEOUT)
-        rows = json.loads(r.stdout) if r.returncode == 0 else []
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return []
-    rows = rows if isinstance(rows, list) else []
-    return [str(next((x[k] for k in ("name", "label", "title", "id") if x.get(k)), "one without a name")) for x in rows if isinstance(x, dict)]
+    return [linked_name(x) for x in linked("t3") or []]
 
 
 def launch_t3(p: Profile, model: str, wt: Path, brief: str, title: str = "") -> dict:
