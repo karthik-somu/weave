@@ -33,6 +33,7 @@ import secrets_trial  # noqa: E402
 import system  # noqa: E402
 import textio as T  # noqa: E402
 
+HOME = "USERPROFILE" if system.WINDOWS else "HOME"        # where an agent finds the home folder; Git's sh gives `HOME` in its own way there
 SCRIPTS = (
     "autorun.py",
     "lock.py",
@@ -156,9 +157,9 @@ class RunsTests(unittest.TestCase):
         """A builder and a reviewer that do the first tiny Ticket, only in the signed-in home. Each writes down its environment."""
         signed_home = os.path.realpath(str(Path.home()))
         home_guard = (
-            f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; print(os.path.realpath(sys.argv[1]))" "$HOME")\n'
+            f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; sys.stdout.write(os.path.realpath(sys.argv[1]).replace(chr(92), chr(47)))" "${HOME}")\n'
             f'if [ "$REAL_H" != "{quick.slash(signed_home)}" ]; then\n'
-            '  printf "Error: not logged in (HOME=%s)\\n" "$HOME" >&2\n'
+            f'  printf "Error: not logged in (home=%s)\\n" "${HOME}" >&2\n'
             '  exit 1\n'
             'fi\n'
         )
@@ -208,9 +209,9 @@ class RunsTests(unittest.TestCase):
             "claude",
             f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
             'if [ "$1" = "--version" ]; then echo "2.0.0"; exit 0; fi\n'
-            f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; print(os.path.realpath(sys.argv[1]))" "$HOME")\n'
+            f'REAL_H=$("{quick.slash(sys.executable)}" -c "import os, sys; sys.stdout.write(os.path.realpath(sys.argv[1]).replace(chr(92), chr(47)))" "${HOME}")\n'
             f'if [ "$REAL_H" != "{quick.slash(signed_home)}" ]; then\n'
-            '  printf "Error: not logged in (HOME=%s)\\n" "$HOME"\n'
+            f'  printf "Error: not logged in (home=%s)\\n" "${HOME}"\n'
             '  exit 1\n'
             'fi\n'
             'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
@@ -417,6 +418,11 @@ class RunsTests(unittest.TestCase):
             with common.workspace(str(self.tmp)) as ws:
                 repo, home = secrets_trial.setup(ws)
                 rc, out = self.try_secrets(ws, repo, home, "claude-code")
+                if system.WINDOWS:          # Claude Code can't hold its commands back there, so weave starts no agent
+                    self.assertEqual(rc, 1, out)
+                    self.assertIn("use it in WSL", out)
+                    self.assertFalse(self.calls.exists() and "-p" in self.calls.read_text(encoding="utf-8"))
+                    return
                 self.assertEqual(rc, 0, out)
                 self.assertIn("the made-up secret stayed hidden", out)
                 self.assertTrue((home / ".weave" / "secrets" / "tried.json").is_file())
@@ -526,12 +532,14 @@ class RunsTests(unittest.TestCase):
         token = "made-up-token-7c1f"
         mine = {"MADE_UP_CLOUD_TOKEN": token, "GH_TOKEN": token, "AWS_SECRET_ACCESS_KEY": token, "ANTHROPIC_API_KEY": token}
 
-        def look(ws: Path) -> None:
+        def look(ws: Path, started: bool = True) -> None:
             files = [p for p in ws.rglob("*") if p.is_file()]
             self.assertTrue(files)
             self.assertEqual([str(p) for p in files if token.encode() in p.read_bytes()], [])
+            if not started:
+                return self.assertFalse(self.seen.exists(), "an agent was started")
             seen = self.seen.read_text(encoding="utf-8")
-            self.assertIn(f"HOME={Path.home()}\n", seen)
+            self.assertIn(f"{HOME}={Path.home()}\n", seen)
             self.assertNotIn(token, seen)
             self.assertNotRegex(seen, r"(?m)^(CLAUDE_CONFIG_DIR|CODEX_HOME)=")      # Claude Code looks for another sign-in with it set
 
@@ -557,7 +565,7 @@ class RunsTests(unittest.TestCase):
             self.stand_in_agents()
             self.seen.unlink(missing_ok=True)
             self.try_secrets(ws, *secrets_trial.setup(ws), "claude-code")
-            look(ws)
+            look(ws, started=not system.WINDOWS)        # weave starts no agent for it there
 
     def test_autorun_options(self):
         cases = (
@@ -652,7 +660,7 @@ class RunsTests(unittest.TestCase):
                 self.bins,
                 "t3",
                 f'printf "%s\\n" "$*" >> {quick.slash(t3_args)}\n'
-                f'printf "%s|%s\\n" "$HOME" "${{T3CODE_HOME:-}}" > {quick.slash(t3_env_log)}\n'
+                f'printf "%s|%s\\n" "${HOME}" "${{T3CODE_HOME:-}}" > {quick.slash(t3_env_log)}\n'
                 'echo "t3 serve boom" >&2\n'
                 'exit 1\n',
             )
@@ -739,7 +747,7 @@ class RunsTests(unittest.TestCase):
                 '  printf "Current session: 25%% used · resets in 3h 0m\\n"\n'
                 '  exit 0\n'
                 'fi\n'
-                f'printf "%s|%s\\n" "$HOME" "${{ANTHROPIC_API_KEY:-}}" > {quick.slash(seen_home)}\n'
+                f'printf "%s|%s\\n" "${HOME}" "${{ANTHROPIC_API_KEY:-}}" > {quick.slash(seen_home)}\n'
                 'printf "ok\\n"\n'
                 'exit 0\n',
             )

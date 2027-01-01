@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import unittest
@@ -44,7 +45,11 @@ SECOND_RUNS = {
     "update --remove": ([], "--go", "update --remove --go"),
 }
 ASKED = "[y/N]"
-JUNCTION = getattr(os.path, "isjunction", lambda p: False)
+def JUNCTION(p) -> bool:
+    """`os.path.isjunction`, which Python has from 3.12 on."""
+    return system.WINDOWS and os.lstat(p).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
+
+
 CHANGES = ((r"\d{4}-\d\d-\d\d(?:[T ]\d\d[:.]\d\d(?:[:.]\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?", "TIME"), (r"\b\d{10}(?:\.\d+)?\b", "TIME"), (r"\b\d\d:\d\d\b", "TIME"), (r"[0-9a-f]{12,64}", "ID"),
            (r'("(?:pid|took|seconds|free|used)": )[\d.]+', r"\1N"),
            (r"(?<=\\)tmp\w{8}\.xml", "tmpID.xml"),               # the file that Windows' scheduler gets a timer from
