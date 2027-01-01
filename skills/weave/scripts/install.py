@@ -37,7 +37,7 @@ GONE = ("weave-status",)       # replaced by /unravel and /weave-run in v0.5.0
 RECORD = "install.json"        # in the copy: its version, and where its links are
 PARTS = {"mac": ("on_unix.py", "on_mac.py"), "linux": ("on_unix.py", "on_linux.py"), "windows": ("on_windows.py",)}
 # What weave keeps in ~/.weave beside the copy. Anything else there is another computer's work (ADR-0023) and stays.
-STATE = ("allowances.json", "backup", "base-merge.json", "bin", "busy", "computer-id", "copies.json", "errands", "fastest.json", "full-runs", "learn", "leftovers", "limits.json", "locks",
+STATE = ("allowances.json", "backup", "backup-staging", "base-merge.json", "bin", "busy", "computer-id", "copies.json", "errands", "fastest.json", "full-runs", "learn", "leftovers", "limits.json", "locks",
          "helper", "helper-timer.json", "mail", "outposts", "paired.json", "phone", "queue-timer.json", "queue.json", "queue.lock",
          "queue.log", "secrets", "secrets-timer.json", "welcome.html", "welcomed")
 TIMERS = ("queue", "helper", "secrets")
@@ -489,6 +489,15 @@ def update(file: str) -> None:
             raise InstallError("the update didn't go through; the reason is above")
 
 
+def backups_stay() -> str:
+    """What `uninstall` says about the backups this computer made, which it never touches. '' when it made none."""
+    try:
+        places = T.load_json(base() / "backup" / "places.json")
+    except T.BAD_FILE:
+        return ""
+    return f"Backups of your projects stay where they are, in {', '.join(map(str, places))}." if isinstance(places, list) and places else ""
+
+
 def uninstall(go: bool) -> None:
     """`loom uninstall`: what it would remove, or with --go remove it."""
     was = record()
@@ -505,11 +514,12 @@ def uninstall(go: bool) -> None:
     import hidden
     import phone
     held = [d for d in hidden.projects() if d.get("put")]
+    backups = backups_stay()
     if not go:
         print("\n".join(["this removes weave from this computer:", f"  {app()} (weave {was['version']})", *(f"  {x}" for x in [*links, *programs]),
                          *(f"  {p}" + (", with the token of your Telegram bot" if p.name == "phone" else "") for p in state), *(f"  the timer {system.timer_name(w)}" for w in TIMERS if system.timer_there(w)),
                          *(f"  weave's settings in {d['root']}, so agents can read its secrets again" for d in held),
-                         "Your projects keep their .orchestrator/ folders.", *([stays] if stays else []),
+                         "Your projects keep their .orchestrator/ folders.", *filter(None, [backups, stays]),
                          f"To do it, run it yourself: {loom_line('update', '--remove', '--go')}"]))
         return
     refuse_if_busy("removed")
@@ -535,7 +545,7 @@ def uninstall(go: bool) -> None:
             p.unlink()
     if not rest:
         base().rmdir()
-    print("weave is removed from this computer. Your projects keep their .orchestrator/ folders." + "".join(f"\n{x}" for x in [*kept, *filter(None, [stays])]))
+    print("weave is removed from this computer. Your projects keep their .orchestrator/ folders." + "".join(f"\n{x}" for x in [*kept, *filter(None, [backups, stays])]))
 
 
 def main(argv: list[str] | None = None) -> int:

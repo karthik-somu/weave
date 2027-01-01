@@ -8704,6 +8704,7 @@ def start_pause(loom: Loom, reason: str) -> None:
     with loom.lock():
         loom.event("pause", None, reason=loom.clean(reason), tips=branch_tips(loom), dirty=dirty_counts(loom), sessions=sessions)
         loom.rebuild(promote=False)
+    treadle.back_up(loom, "pause")
 
 
 def session_closed(loom: Loom, x: dict) -> None:

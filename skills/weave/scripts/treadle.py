@@ -57,6 +57,8 @@ LEAST = 0.5                # dollars: a paid Session isn't started with less
 FRESH = 240                 # seconds a reading of an Allowance is good for
 ROUNDS = 30                 # passes over the record in one start, far more than any real step needs
 JUDGE_SECONDS = 300
+BACKUP_WAIT = 60      # seconds a step, a pause or the end waits for a backup; a longer one goes on by itself
+BACKUP_BUSY = 3600    # seconds a pause's or an end's backup waits for one that is being made
 LOOK = 25                   # seconds between two looks for an answer: with one that hangs in between, still within a minute
 
 
@@ -1013,6 +1015,75 @@ def after_step(loom) -> None:
             start_watch(loom)
 
 
+# ---------------------------------------------------------------- the backup (v0.34): a script of its own, with no model
+
+def backup_argv(loom, occasion: str) -> list[str]:
+    return [sys.executable, str(Path(__file__).resolve()), str(loom.root), "backup", occasion]
+
+
+def back_up(loom, occasion: str) -> None:
+    """Make a backup at "end", "pause" or "work" (backup_when says whether one is due), and wait for it no longer than
+    `BACKUP_WAIT`. Whatever goes wrong is said, and never stops what called this."""
+    try:
+        import backup_when as W
+        loom = loom.top
+        if not loom.c("backup", "place", "") or copies.test_copy(loom) or occasion == W.WORK and not W.due(loom, occasion):
+            return
+        log = W._state_dir() / "backup.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "ab") as out:
+            before = out.tell()
+            p = system.start(backup_argv(loom, occasion), apart=True, cwd=Path.home(), stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT)
+        try:
+            p.wait(BACKUP_WAIT)
+        except subprocess.TimeoutExpired:
+            return print("The backup is still being made. It goes on by itself.")
+        with open(log, "rb") as fh:
+            fh.seek(before)
+            if said := fh.read().decode("utf-8", "replace").strip():
+                print(loom.clean(said))
+    except Exception as exc:
+        print(f"The backup couldn't be started: {exc}")
+
+
+def backup_places() -> Path:
+    """The places that hold a backup from this computer, which `weave update --remove` names."""
+    return Path.home() / ".weave" / "backup" / "places.json"
+
+
+def remember_place(place: str) -> None:
+    p = backup_places()
+    try:
+        have = T.load_json(p) if p.exists() else []
+    except T.BAD_FILE:
+        have = []
+    if isinstance(have, list) and place not in have:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        T.write(p, json.dumps([*have, place]) + "\n")
+
+
+def backup_now(loom, occasion: str) -> None:
+    """What `back_up` starts: the backup itself, in a folder or on another computer."""
+    import backup_far as BF
+    import backup_when as W
+    place = str(loom.c("backup", "place", "")).strip()
+    if not place or copies.test_copy(loom):
+        return
+    end = time.time() + BACKUP_BUSY
+    while True:
+        got = W.run(loom, occasion, place=place, make=lambda lm, _: BF.make(lm, place), listed=lambda _: BF.listed(place),
+                    drop=lambda _, b: BF.drop(place, b))
+        # one that started earlier can't hold what changed since: a pause and an end wait for it, and then make their own
+        if got.status != "busy" or occasion == W.WORK or time.time() > end:
+            break
+        time.sleep(5)
+    if got.status in ("made", "unchanged"):
+        remember_place(place)
+    if got.note:
+        print(got.note)
+
+
 # ---------------------------------------------------------------- a step, and the end of a run
 
 def finish(loom, reason: str, last: list[str]) -> None:
@@ -1028,6 +1099,7 @@ def finish(loom, reason: str, last: list[str]) -> None:
     n = U.waiting(loom)
     system.notify("weave: the run is over", f"{loom.root.name}: {reason}. " + (f"{n} thing{'s wait' if n != 1 else ' waits'} for you." if n else "Nothing waits for you."))
     claim_path().unlink(missing_ok=True)
+    back_up(loom, "end")
     after_step(loom)                # before the timer goes, since that can end this program
     system.timer_remove()
     import spool                    # it uses this module
@@ -1042,6 +1114,7 @@ def stop(loom, reason: str) -> bool:
     with loom.lock():
         loom.event("queue-end", None, reason=reason)
         loom.rebuild(promote=False)
+    back_up(loom, "end")
     give_back(loom)
     return True
 
@@ -1063,6 +1136,7 @@ def step(loom, api) -> None:
         work(loom, api)
     finally:
         if U.active(loom):
+            back_up(loom, "work")
             after_step(loom)
 
 
@@ -1511,7 +1585,10 @@ def run_command(loom, a, api) -> None:
     show(loom, api)
 
 
-if __name__ == "__main__":      # what `start_watch` starts: python3 treadle.py PROJECT
+if __name__ == "__main__":      # what `start_watch` starts: python3 treadle.py PROJECT. `back_up`: PROJECT backup OCCASION
     import loom as api
     api.T.std()
-    api.treadle.watch(api.Loom(root=Path(sys.argv[1])), api)
+    if sys.argv[2:3] == ["backup"]:
+        api.treadle.backup_now(api.Loom(root=Path(sys.argv[1])).top, sys.argv[3])
+    else:
+        api.treadle.watch(api.Loom(root=Path(sys.argv[1])), api)
