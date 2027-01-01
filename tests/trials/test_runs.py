@@ -182,6 +182,39 @@ class RunsTests(unittest.TestCase):
                 self.assertEqual(list(self.tmp.iterdir()), [])
                 self.assertEqual(leftovers._listed(), {})
 
+    def test_limit_is_careful(self):
+        quick.fake_bin(
+            self.bins,
+            "claude",
+            f'printf "%s %s\\n" "claude" "$*" >> {quick.slash(self.calls)}\n'
+            'if [ "$1" = "-p" ] && [ "$2" = "/usage" ]; then\n'
+            '  printf "Current session: 25%% used · resets in 3h 0m\\nCurrent week (all models): 10%% used · resets in 4d 22h\\n"\n'
+            '  exit 0\n'
+            'fi\n'
+            'printf "ok\\n"\n'
+            'exit 0\n',
+        )
+
+        # Without --use-it-up (even with --real), limit.py only reads /usage and never sends a prompt
+        for extra in ((), ("--real",)):
+            with self.subTest(extra=extra):
+                self.calls.unlink(missing_ok=True)
+                res = self.run_script("limit.py", "--agent", "claude-code", *extra)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertIn("25.0% used", res.stdout)
+                logged = self.calls.read_text(encoding="utf-8").splitlines() if self.calls.exists() else []
+                self.assertTrue(logged, "limit.py did not read the plan limit")
+                self.assertTrue(all(line.strip().startswith("claude -p /usage") for line in logged), f"limit.py did more than read: {logged}")
+
+        # With both --use-it-up and --real, it announces and sends prompts
+        with self.subTest(mode="use-it-up"):
+            self.calls.unlink(missing_ok=True)
+            res = self.run_script("limit.py", "--agent", "claude-code", "--use-it-up", "--real", "--max-calls", "1")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("Starting a real", res.stdout)
+            logged = self.calls.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(any("Reply with the number 1." in line for line in logged), f"expected prompt call, got: {logged}")
+
 
 if __name__ == "__main__":
     unittest.main()
