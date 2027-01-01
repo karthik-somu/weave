@@ -1255,14 +1255,16 @@ def op_run(q, _):
 
 def op_autorun(q, _):
     """weave here says what a run of the Change that was lent to this copy would do, or starts it, as if that were typed here: each
-    check and refusal is its own, and what it prints holds no secret of the project."""
+    check and refusal is its own, and what it prints holds no secret of the project. Only `yes` starts it: the names stand behind
+    `--`, where none of them can pass for an option."""
     folder = the_folder(q["folder"])
     c = load(copy_file(folder))
     if c.get("id") != q["copy"] or c.get("kind") != "test":
         raise Far("the folder there isn't that Test copy any more")
     if (c.get("loan") or {}).get("id") != q["loan"]:
         raise Far("that copy doesn't hold the Change that the Live copy lent to it")
-    r = subprocess.run([sys.executable, q["weave"] or weave_versions()[q["version"]], "treadle", "--start", *q["words"]], cwd=folder, env=login_env(),
+    r = subprocess.run([sys.executable, q["weave"] or weave_versions()[q["version"]], "treadle", *q["options"],
+                        *(["--yes"] if q["yes"] else []), "--", *q["features"]], cwd=folder, env=login_env(),
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return {"code": r.returncode, "out": decode(r.stdout), "err": decode(r.stderr), "name": platform.node()}
 

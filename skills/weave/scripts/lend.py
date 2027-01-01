@@ -228,16 +228,19 @@ def start_there(loom, a, version: str) -> None:
     e = W.entry(top, a.copy)
     if not (loan := e.get("loan")):
         raise SpoolError(f"nothing is lent to {e['name']}, so no run can start there. First: weave copies lend CHANGE --to {e['name']}")
+    if bad := next((x for x in a.features if x.startswith("-")), ""):           # what follows `--`; there it could pass for the user's yes
+        raise SpoolError(f"'{bad}' is no Feature or Change. An option goes before the names, without `--` in front")
     app = a.app or shown.started_from(loom.harness)
     if app not in (*shown.APPS, shown.BACKGROUND):
         raise SpoolError(f"weave doesn't know in which app you want to see the Sessions of {e['name']}. Name it: --in {', '.join(shown.APPS)}. "
                          f"Or, to see them in none: --in {shown.BACKGROUND}")
-    chosen = ["--in", app, *(["--until", a.until] if a.until else []), *(["--only", a.only] if a.only else []),
-              *([f"--spend={a.spend:g}"] if a.spend is not None else []), *(x for w in a.on for x in ("--on", w)), *a.features]
+    # `=` keeps a value a value, whatever it starts with
+    options = ["--in", app, *([f"--until={a.until}"] if a.until else []), *([f"--only={a.only}"] if a.only else []),
+               *([f"--spend={a.spend:g}"] if a.spend is not None else []), *(f"--on={w}" for w in a.on)]
     with S.only_one(top), contextlib.closing(W.reach(e)) as ssh:
         ssh.find()
         got = ssh.call("autorun", folder=e["folder"], wts=e["wts"], copy=e["id"], loan=loan["id"], version=version, weave=W.same_weave(ssh, e, version, "loom.py"),
-                       words=[a.start, *chosen, *(["--yes"] if a.yes else [])])
+                       options=["--start", a.start, *options], features=a.features, yes=a.yes)
         if got["code"]:
             raise SpoolError(f"no run has started in {e['name']}. weave there says: {got['err'].strip().removeprefix('loom: ') or 'nothing'}")
         if a.yes:
@@ -248,7 +251,7 @@ def start_there(loom, a, version: str) -> None:
         say("\n" + ("That copy is on this computer, so the app here shows its Sessions." if e["to"] == S.HERE else
                     shown.connected(app, [e["name"], e["to"], got["name"]])))
     if not a.yes:
-        say(f"\n{ON_YES} weave autorun {a.start} --copy {e['name']} {' '.join(map(system.quote, chosen))} --yes" if offered else
+        say(f"\n{ON_YES} weave autorun {a.start} --copy {e['name']} {' '.join(map(system.quote, [*options, *a.features]))} --yes" if offered else
             f"\nNothing has started. What is named above is done in that copy first, in {e['folder']} on {W.place(e)}")
 
 

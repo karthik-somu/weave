@@ -300,7 +300,7 @@ class AfarCase(test_treadle.Fakes, LendCase):
         # a login shell would put the system's folders first, and with them the real programs for timers
         fake_bin(bin_of(self.env), "login-shell", 'printf "\\n%s" "$PATH"')
         self.env["SHELL"] = str(bin_of(self.env) / "login-shell")
-        mine = [v for h in H.HOSTS.values() for v in h["env"]] + ["T3CODE_HOME", "CLAUDECODE"]
+        mine = [v for h in H.HOSTS.values() for v in h["env"]] + ["T3CODE_HOME", "CLAUDECODE", G.NOBODY]
         for var in mine:
             self.env.pop(var, None)
         self.env["WEAVE_LOOK"] = "0.05"
@@ -404,6 +404,29 @@ class AfarTests(AfarCase):
         self.assertIn("pay/01", self.now("--in", "background", app=""))             # with all of it in order
         F.op_loan({"folder": str(self.test), "copy": self.copies()[0]["id"], "was": self.loan()["id"], "loan": None}, None)
         self.assertIn("doesn't hold the Change", self.refused())
+
+    def test_only_the_users_yes_starts_it_from_afar(self):
+        """What follows `--`, and the value of an option, never becomes an option there. Over ssh weave there can't see that a worker asks."""
+        self.lend()
+        with mock.patch.dict(self.env, {G.NOBODY: "1"}):
+            self.assertIn("only the user can", self.now("--yes", ok=False))
+            for more in (["--", "--yes"], ["--", "auth", "--yes"], ["--", "--spend=5"], ["--", "--in=background"], ["--", "-h"]):
+                with self.subTest(more):
+                    self.assertIn(f"'{more[-1]}' is no Feature or Change", self.now(*more, ok=False))
+                    self.untouched()
+            for more in ("--until=--yes", "--only=--yes", "--on=--yes"):
+                with self.subTest(more):
+                    self.assertIn("no run has started in mini. weave there says: ", said := self.now(more, ok=False))
+                    self.assertNotIn("expected one argument", said)         # it was read as a value, and refused as one
+                    self.untouched()
+        # weave there doesn't rely on the check here
+        q = {"folder": str(self.test), "copy": self.copies()[0]["id"], "loan": self.loan()["id"], "weave": L.__file__, "version": L.LOOM_VERSION,
+             "options": ["--start", "now", "--in", "background"], "yes": False}
+        with mock.patch.dict("os.environ", {**self.env, "HOME": str(self.far)}):
+            self.assertNotEqual(F.op_autorun({**q, "features": ["--yes"]}, None)["code"], 0)
+            self.untouched()
+            self.assertEqual(F.op_autorun({**q, "features": ["auth"]}, None)["code"], 0)
+        self.untouched()
 
     def test_app_setup_is_the_users(self):
         self.ticket("auth", 1, "Login form", owns="`src/login_*.py`")          # room for one more Ticket in each app
