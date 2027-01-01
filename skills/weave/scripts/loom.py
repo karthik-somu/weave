@@ -68,6 +68,7 @@ import unattended as U  # noqa: E402  (sibling module: the record of an Unattend
 import pulls  # noqa: E402  (sibling module: pull requests, and the merge switch, ADR-0040)
 import changes as CH  # noqa: E402  (sibling module: the Changes of a Feature, one at a time in a repo, ADR-0045)
 import motif  # noqa: E402  (sibling module: Features that last, and their pages, ADR-0045)
+import share_out  # noqa: E402  (sibling module: what runs where, before and in an autorun, v0.34)
 import treadle  # noqa: E402  (sibling module: the Queue script and its timer, ADR-0038)
 import system  # noqa: E402  (sibling module: what differs between a Mac, Windows and Linux, ADR-0041)
 import textio as T  # noqa: E402  (sibling module: UTF-8 everywhere, and what is said about a file loom can't use)
@@ -77,6 +78,7 @@ import creel  # noqa: E402  (sibling module: the Task list, v0.32)
 import hidden  # noqa: E402  (sibling module: what agents may not read, ADR-0016)
 import errand  # noqa: E402  (sibling module: tests that need secrets, outside the agent, ADR-0016)
 import selvage  # noqa: E402  (sibling module: the switch that hides a project's secrets, ADR-0016)
+import far_tests  # noqa: E402  (sibling module: a full test run on another computer counts, v0.34)
 import names as NM  # noqa: E402  (sibling module: the plain name of every command, v0.34)
 from workspace import HUB, Repo, WorkspaceError  # noqa: E402
 SKILL_DIR = LOOM_PATH.parent.parent
@@ -185,7 +187,7 @@ loom: weave's state engine. Verbs are weaving terms; plain meaning on the right.
   spool --undo-rejoin          go back to this copy as it was before the Rejoin (the user, in a terminal)
   treadle                      the Unattended run: its Queue, rules, timer and last step (ADR-0037 to ADR-0040)
   treadle --attack [features…] one Session of another agent looks for what would make the run fail, before the user says yes
-  treadle --start now|week [features…] [--until TIME] [--only HARNESS] [--spend USD]   what a run would do, or with --yes start it: a script works the
+  treadle --start now|week [features…] [--until TIME] [--only HARNESS] [--spend USD] [--on WHAT=COMPUTER]   what a run would do, or with --yes start it: a script works the
                                Queue and a timer keeps it going; week: at the latest useful start of each subscription
   treadle --add FEATURE|ID... [--next]   approved Tickets join the run that goes on, at the end or next; with --yes
   treadle --rule KEY=VALUE     the exact change to a rule, or with --yes make it
@@ -727,6 +729,7 @@ class Loom:
         self._secrets: list[tuple[str, str]] | None = None
         self._redactor: redact.Redactor | None = None
         self._cf: dict[str, dict] = {}
+        self.checked: list[float] = []      # seconds of each command run here that is none of the full tests
         self._hc: dict | None = None            # {"lines": …}: `hc machine ls`, asked once per command or poll
         self._posts: dict[str, outpost.Outpost] = {}      # a Machine's name → its Helper, as this computer knows it (ADR-0043)
         self.waiting: dict[str, str] = {}       # Tickets the last frontier held back for a Machine, and why
@@ -1108,9 +1111,10 @@ class Loom:
         return ""
 
     def place(self, t: "Ticket", role: str, avoid: tuple[str, str] = ("", ""), extra: dict[str, int] | None = None,
-              screens: set[str] = frozenset(), planning: bool = False) -> MA.Place:
+              screens: set[str] = frozenset(), planning: bool = False, autorun: bool = False) -> MA.Place:
         """Where one Session of `t` runs: a pin, then [placement], then the defaults. `extra` and `screens`: what this
-        frontier has already given out. `planning`: ignore what is busy or offline right now."""
+        frontier has already given out. `planning`: ignore what is busy or offline right now. `autorun`: as an
+        Unattended run would, which has no `hc` machine."""
         load: dict[str, int] = dict(extra or {})
         if not planning:
             for x in self.working(skip=(t.id, role)):
@@ -1139,7 +1143,11 @@ class Loom:
         last = s.get("machine", "")   # resume where its files are: a worker it ran on, or here if work is uncommitted here
         if last == MA.MAIN and (planning or t.state not in {"PAUSED", "REWORK"} or not unsaved(self, t)):
             last = ""
-        return MA.place(self.machines, rules, role, t.needs, t.get("machine").strip("` "), free,
+        pin = share_out.pinned(self, t, role) or t.get("machine").strip("` ")
+        ms = self.machines
+        if autorun:
+            ms = {n: m for n, m in ms.items() if m.main or m.helper}
+        return MA.place(ms, rules, role, t.needs, pin, free,
                         lambda m, screen: self.choose(t, role, avoid, m, screen), lambda m: load.get(m.name, 0),
                         avoid[0] if role == "reviewer" else "", last)
 
@@ -1567,10 +1575,23 @@ class Loom:
             return
         if to not in TRANSITIONS.get(frm, set()):
             raise LoomError(f"{t.id}: {frm} → {to} is not a legal transition")
+        if frm == "IN_PROGRESS":
+            self.note_build(t, to)
         t.set_field("State", to)
         self.event("transition", t.id, frm=frm, to=to, reason=reason, **data)
         if to == "VERIFIED" and (U.covers(self, t) or t.get("provisional")):
             U.settle(self, sys.modules[__name__], t)
+
+    def note_build(self, t: Ticket, to: str) -> None:
+        """How long its build took, for `learn.py`. One that was stopped, or went on with an earlier one, says nothing of the time."""
+        with contextlib.suppress(Exception):        # a time that can't be told stops nothing
+            c = self.claim(t.id) or {}
+            if c.get("role") != "implementer":
+                return
+            began = next(e for e in reversed(self.events()[0]) if e.get("ev") == "transition" and e.get("ticket") == t.id
+                         and (e.get("data") or {}).get("to") == "IN_PROGRESS")
+            limits.took("build", (now() - parse_iso(began["ts"])).total_seconds(),
+                        to == "AWAITING_VERIFICATION" and began["data"].get("frm") == "READY", c.get("machine") or "")
 
     # -- claims
     def claim_path(self, tid: str) -> Path:
@@ -1630,13 +1651,13 @@ class Loom:
             self.setup_worktree(path, repo)  # an earlier attempt may have been cut off before it finished
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        cwd = repo.path
+        cwd, began = repo.path, time.monotonic()
         if self.branch_exists(branch, repo):
             git(cwd, "worktree", "add", str(path), branch)
         else:
             git(cwd, "worktree", "add", "-b", branch, str(path), start or "HEAD")
         try:
-            self.setup_worktree(path, repo)
+            self.setup_worktree(path, repo, began)
         except BaseException:  # never leave a half-set-up worktree behind; its branch keeps any commits
             self.drop_worktree(path, repo)
             raise
@@ -1658,21 +1679,31 @@ class Loom:
         system.rmtree(path, ignore_errors=True)
         git(repo.path, "worktree", "prune", check=False)
 
-    def setup_worktree(self, wt: Path, repo: Repo) -> None:
-        """Copy what .worktreeinclude lists and run t3.json's worktree scripts, unless that is done (ADR-0016)."""
+    def setup_worktree(self, wt: Path, repo: Repo, began: float | None = None) -> None:
+        """Make a worktree ready, and note how long that took; with `began`, from when it was first made."""
+        since, did, ok = began or time.monotonic(), True, False
+        try:
+            did, ok = self._set_up(wt, repo) or began is not None, True
+        finally:
+            if did:
+                limits.took("setup", time.monotonic() - since, ok)
+
+    def _set_up(self, wt: Path, repo: Repo) -> bool:
+        """Copy what .worktreeinclude lists and run t3.json's worktree scripts, unless that is done (ADR-0016). Whether it did."""
         if not self.rset(repo, "worktree", "setup", True):
-            return
+            return False
         say = lambda msg: print(self.clean(msg), file=sys.stderr)  # noqa: E731
         base = self.base_of(repo)
         try:
             plan = wtsetup.load(repo.path, base, say)
             if not plan or wtsetup.is_ready(wt):
-                return
+                return False
             files = wtsetup.included(repo.path, plan)
             if d := hidden.on(repo.path):        # only the private copy that tests run in gets those
                 files = [f for f in files if f not in errand.hidden_in(d, errand.repo_of(d, repo.path))]
             self.warn_secret_files(repo, wtsetup.secret_names(files))
             wtsetup.apply(plan, files, repo.path, base, wt, lambda cmd: self.sh(cmd, wt, repo, setup=True)[:2], say)
+            return True
         except (wtsetup.SetupError, hidden.HiddenError) as exc:
             raise LoomError(self.clean(
                 f"worktree setup failed in {wt}: {exc}\nFix it and run the same loom command again "
@@ -1829,6 +1860,16 @@ class Loom:
 
     def sh(self, cmd: str, cwd: Path, repo: Repo | None = None, setup: bool = False) -> tuple[int, str, list[str]]:
         """Run one of the project's commands: exit code (-1: timed out), redacted output, what was redacted."""
+        began = time.monotonic()
+        got = self._sh(cmd, cwd, repo, setup)
+        took = time.monotonic() - began
+        if not setup and cmd in (suite := self.suite_of(repo)):
+            limits.ran(cmd, took, got[0] == 0, len(set(suite)))
+        elif not setup:
+            self.checked.append(took)
+        return got
+
+    def _sh(self, cmd: str, cwd: Path, repo: Repo | None, setup: bool) -> tuple[int, str, list[str]]:
         timeout = self.c("run", "command_timeout", 900)
         env = self.cmd_env(repo, cwd)
         if d := hidden.on(cwd):          # agents may not read its secrets, so neither may what they start (ADR-0016)
@@ -3703,10 +3744,11 @@ def cmd_checklist(loom: Loom, a) -> None:
     flows = (loom.unravel_state(None) or {}).get("flows", [])
     path = loom.orch / "features" / CH.feature_of(f) / "release-checklist.md"
     loom.ensure_gitignore()
-    T.write(path, lenses.checklist_md(title, imp, m, flows, a.base or "base", "+".join(heads)))
+    ran = far_tests.for_pull(loom, f)            # the user may put this file in a pull request
+    T.write(path, lenses.checklist_md(title, imp, m, flows, a.base or "base", "+".join(heads)) + (f"\n## Full tests\n\n{ran}\n" if ran else ""))
     if loom.warped:
         loom.event("checklist", None, feature=f, must=len(imp["must"]), should=len(imp["should"]), fyi=len(imp["fyi"]))
-    print(f"checklist {path}\n  {len(changed)} changed files · {lenses.summary(imp)}")
+    print("\n  ".join([f"checklist {path}", f"{len(changed)} changed files · {lenses.summary(imp)}", *far_tests.said(loom, f)]))
 
 
 CI_FILES = (".github/workflows", ".gitlab-ci.yml", ".circleci", "azure-pipelines.yml", "Jenkinsfile", "bitbucket-pipelines.yml")
@@ -6032,7 +6074,8 @@ def cmd_inspect(loom: Loom, a) -> None:
     t = loom.ticket(a.id)
     if a.undo and not (a.human == "fail"):
         raise LoomError("--undo goes with --human fail: the user rejects the whole approach")
-    if a.human and t.get("provisional") and t.state in {"VERIFIED", "INTEGRATED"}:
+    later = a.undo and t.state == "INTEGRATED" and t.get("rejected").startswith("fixed by")      # it can still be taken out
+    if a.human and (t.get("provisional") or later) and t.state in {"VERIFIED", "INTEGRATED"}:
         return answer_provisional(loom, t, a)
     if t.state != "AWAITING_VERIFICATION" or a.undo:
         raise LoomError(f"{t.id} is {t.state}" + ("; inspect needs AWAITING_VERIFICATION" if not a.undo else " and not waiting for your review, so there is nothing to take out"))
@@ -6099,7 +6142,12 @@ def cmd_inspect(loom: Loom, a) -> None:
             # a test that showed a problem in an earlier round has to be in the work now, and pass
             held = B.earlier(loom, t)
             not_added = [f for f, _, code in held if not B.holds(wt, f, code)]
+            began = time.monotonic()
+            loom.checked.clear()
             checks = run_checks(loom, t, list(dict.fromkeys([*t.verify, *(c for f, c, _ in held if f not in not_added)])), wt, loom.repo_of(t))
+            far = next((c["on"] for c in checks if c.get("on")), "")
+            if far or loom.checked:                 # the full tests among them are noted as such
+                limits.took("check", time.monotonic() - began if far else sum(loom.checked), all(c["rc"] == 0 for c in checks), far)
             built = session_of(loom, t, "implementer")      # what failed for its Helper counts too, when it is this very commit
             if built.get("checks") and built.get("head") == git(wt, "rev-parse", "HEAD"):
                 checks += [c for c in built["checks"] if c["rc"] != 0]
@@ -6153,7 +6201,19 @@ def answer_provisional(loom: Loom, t: Ticket, a) -> None:
     note = loom.clean(read_note(a.note)) if a.note else ""
     if a.human == "fail" and not note.strip():
         raise LoomError("say what is wrong: --note F (or '-' for stdin); it becomes the fix Ticket's first criterion")
-    api, out = sys.modules[__name__], []
+    api, out, offer = sys.modules[__name__], [], ""
+    if a.human == "fail" and t.state == "INTEGRATED":      # merged already: say what would go with it, and ask
+        tix = loom.tickets()
+        on = sorted(i for i in U.behind(tix, {t.id}) if tix[i].state != "CANCELLED")
+        what = f"{t.id} is merged into the Feature branch already. Taking it back out also takes out what rests on it: {', '.join(on) or 'nothing'}."
+        if creel.is_person():
+            print(what)
+            if NM.clear_yes("Take it back out of the Feature branch?"):
+                a.undo = True
+            elif a.undo:
+                return print("Nothing was changed.")
+        elif not a.undo:
+            offer = f"{what} To take it back out, only on the user's yes: weave review reject {t.id} --note F --undo"
     with loom.lock():
         if a.human == "pass":
             out.append(U.accept(loom, api, t, note, loom.agent))
@@ -6178,7 +6238,7 @@ def answer_provisional(loom: Loom, t: Ticket, a) -> None:
             return cmd_darn(loom, a)
         finally:
             Path(a.note).unlink()
-    print("\n".join(out))
+    print("\n".join([*out, *([offer] if offer else [])]))
 
 
 PERF_RE = re.compile(r"\b(p50|p9\d|latency|throughput|faster|slower|speed-?up|regression)\b"
@@ -6397,10 +6457,11 @@ def cmd_bind(loom: Loom, a) -> None:
             run(["git", "merge", "--abort"], iw, check=False)
             raise
         again = [c for c in U.recheck(loom, t) if c not in suite]    # a fix: what was built on the rejected work
-        turn = loom.suite_turn(repo, t.id, on=bool(repo_suite))
-        failed = None
-        with turn:
-            for cmd in [*suite, *again]:
+        ran = failed = None
+        if repo_suite:
+            ran, failed = share_out.full_suite(loom, repo, iw, repo_suite, t)
+        if not failed:
+            for cmd in [*([] if repo_suite else suite), *again]:
                 rc, out = (far[cmd]["rc"], far[cmd]["tail"]) if cmd in far else loom.sh(cmd, iw, repo)[:2]
                 if rc != 0:
                     failed = (cmd, out)
@@ -6419,6 +6480,7 @@ def cmd_bind(loom: Loom, a) -> None:
         r = run(["git", "commit", "--no-verify", "-m", msg], iw, check=False)
         if r.returncode != 0 and "nothing to commit" not in (r.stdout + r.stderr):
             raise LoomError(r.stderr or r.stdout)
+        far_tests.keep(loom, repo, git(iw, "rev-parse", "HEAD"), ran)
         sha = git(iw, "rev-parse", "--short", "HEAD")
         where = f" in {repo.name}" if loom.ws else ""
         loom.move(t, "INTEGRATED", f"merged into {loom.feature_branch(t.change)}{where} @ {sha}", commit=sha)
@@ -6433,6 +6495,8 @@ def cmd_bind(loom: Loom, a) -> None:
         after += file_tickets(loom, t.change)
         loom.rebuild()
     print(f"{t.id} INTEGRATED into {loom.feature_branch(t.change)}{where} @ {sha}")
+    if ran and ran.on != MA.MAIN:
+        print(f"  its full tests {far_tests.line(ran)}")
     for n in after:
         print(f"  {n}")
 
@@ -7547,7 +7611,12 @@ def run_cmds(loom: Loom, cmds: list[str], cwd: Path, repo: Repo) -> list[dict]:
 
 def checker(loom: Loom, t: Ticket) -> MA.Machine | None:
     """The Windows worker that checks a Ticket that needs Windows (ADR-0033), or None: this machine checks it. The one
-    the Ticket names, then the one it ran on, then the first that is connected."""
+    the Ticket names, then the one it ran on, then the first that is connected. In a run for which the user chose another
+    computer for checks: that one."""
+    if m := share_out.check_there(loom, t):
+        if why := MA.offline(m, loom.hc_lines()):
+            raise LoomError(f"{t.id}: you chose {m.name} for its checks, and {why}. Nothing was recorded: run the same command once it is connected")
+        return m
     pcs = [m for m in loom.machines.values() if m.windows] if MA.WINDOWS in t.needs else []
     if not pcs:
         return None
@@ -9530,6 +9599,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--until", metavar="TIME"); p.add_argument("--yes", action="store_true")
     p.add_argument("--only", default="", metavar="HARNESS", help="with --start: the run uses this one alone")
     p.add_argument("--spend", type=float, metavar="USD", help="with --start: what the run may cost at most, once the subscriptions are used up")
+    p.add_argument("--on", action="append", default=[], metavar="WHAT=COMPUTER", help="with --start: another computer for a kind of work or a Change")
     p = sp.add_parser("workspace"); p.add_argument("action", choices=["plan", "records"]); p.add_argument("repos", nargs="*")
     p.add_argument("--parent"); p.add_argument("--apply", action="store_true")
     p.add_argument("--records", action="append", metavar="NAME=commit|private", help="with `records`: the user's answer for a public or shared repo")
@@ -9603,7 +9673,8 @@ def show_review(loom: Loom) -> None:
     out = []
     for r in loom.every_record():
         got = [x for x in creel.rows(r, sys.modules[__name__]) if x["owner"] != "agent" and x["kind"] != "task"]
-        out += ([f"{r.name or r.root.name}:"] if got and len(loom.every_record()) > 1 else []) + [f"  {creel.line(x)}" for x in got]
+        out += ([f"{r.name or r.root.name}:"] if got and len(loom.every_record()) > 1 else []) + \
+            [y for x in got for y in (f"  {creel.line(x)}", *(f"      {z}" for z in (far_tests.said(r, x["id"]) if x["kind"] == "merge" else ())))]
     print("\n".join(loom.clean(x) for x in ["Waiting for you:", *out]) if out else "Nothing waits for you.")
 
 

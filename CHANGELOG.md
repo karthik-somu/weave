@@ -37,6 +37,15 @@ Every Decision in this repo by date, newest first. `loom mend` writes this file.
 - ADR-0077 A line that weave itself reads keeps the old command name · proposed
 - ADR-0078 An order from the phone is written down before it is carried out, and only the one linked Telegram account gives orders · proposed
 - ADR-0079 /weave-map full states its estimate as a rough range in the skill · proposed
+- ADR-0081 A challenge or proof the user asks for changes no Ticket · proposed
+- ADR-0082 A program beside the step looks for answers and tells the news · proposed
+- ADR-0083 The choices about phone messages belong to the computer, not to the project · proposed
+- ADR-0085 A full test run on another computer counts only when weave itself received a pass of the same tree and parents · proposed
+- ADR-0086 A pull request names the system that the full tests ran on, never the computer · proposed
+- ADR-0087 The end of a build clears only what was noted from its own finished worktrees · proposed
+- ADR-0088 A folder made for weave's own trial goes with the uncommitted work in it · proposed
+- ADR-0089 What the user changes with --on is kept with the run and followed by it alone · proposed
+- ADR-0090 A trial with a real agent is refused when it might cost money, also where paid use is allowed · proposed
 
 ## 2026-12-31
 

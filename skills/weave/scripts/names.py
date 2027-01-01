@@ -56,6 +56,13 @@ _CHAT = [
     ("/weave-pause", "", "Starts nothing new"),
     ("/weave-move", "", "Another app or computer: test there, lend a Change, or go on there"),
     ("/unravel", "", "Explains how the code is built"),
+    ("/unravel impact", "PART", "What a change to it could break"),
+    ("/weave-run challenge", "FEATURE|TICKET", "Looks for the weak points of a plan, or tries to break a built Ticket"),
+    ("/weave-run prove", "TICKET|FEATURE", "Runs the product and checks that it works"),
+    ("/weave-run release", "FEATURE", "Makes the release checklist"),
+    ("/weave pipeline", "", "A pipeline that runs the tests on GitHub"),
+    ("/weave decisions", "", "Moves decisions into one place, with a home for each topic"),
+    ("/weave remember", '"FACT"', "A fact that every agent should know"),
     ("/weave-map", "[standard|full]", "Shows the Features and the code as a map"),
     ("/weave-settings", "[TOPIC]", "Shows every setting with its value and changes it"),
     ("/weave-help", "", "Opens the Start here page"),
@@ -165,6 +172,7 @@ _ROWS = [
     ("--until", "TIME", "when it ends at the latest"),
     ("--only", "AGENT", "use this agent alone"),
     ("--spend", "USD", "what it may cost at most, once the plan limits are used up"),
+    ("--on", "WHAT=COMPUTER", "another computer for one kind of work or Change"),
     ("--yes", "", "do it"),
     ("autorun week", "treadle --start week", "[FEATURE...]", "the same, late enough to leave you room before the plan limit resets"),
     ("autorun add", "treadle --add", "FEATURE|ID...", "approved Tickets join the run that goes on; with --yes"),
@@ -368,6 +376,12 @@ _ROWS = [
     ("--leave", "", "none"),
 ]
 
+# New in v0.34, with no old command: breaking.py has them
+_NEW = [
+    ("challenge", "FEATURE|TICKET", "look for the weak points of a plan, or try to break a built Ticket; changes nothing"),
+    ("prove", "TICKET|FEATURE", "run the product on a copy of built work and check that it works; changes nothing"),
+]
+
 # What a person is asked in place of a second run with `--yes` or `--go`, by the old command of the row
 _QUESTIONS = {
     "treadle --start now": "Start this run?",
@@ -410,6 +424,7 @@ def _table() -> list[Row]:
             out.append(Row("settings", "", "", _TERMINAL["settings"], TERMINAL))
         top = Row(x[0], x[1], x[2], x[3] or _TERMINAL[x[0]], layer, USER in x[4:])
         out.append(top)
+    out += [Row(w, "", args, text, MORE, module="breaking") for w, args, text in _NEW]
     return [r._replace(question=_QUESTIONS.get(r.old, "")) for r in out] + [Row("", old, args, text, SCRIPTS) for old, args, text in _SCRIPTS]
 
 

@@ -43,7 +43,8 @@ SECOND_RUNS = {
 }
 ASKED = "[y/N]"
 CHANGES = ((r"\d{4}-\d\d-\d\d(?:[T ]\d\d[:.]\d\d(?:[:.]\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?", "TIME"), (r"\b\d{10}(?:\.\d+)?\b", "TIME"), (r"\b\d\d:\d\d\b", "TIME"), (r"[0-9a-f]{12,64}", "ID"),
-           (r'("(?:pid|took|seconds|free|used)": )[\d.]+', r"\1N"))
+           (r'("(?:pid|took|seconds|free|used)": )[\d.]+', r"\1N"),
+           (r"\[\d+\.\d+, (true|false)\]", r"[N, \1]"))          # learn.py's measured times: how long, and whether it went through
 
 
 def plain(text: str) -> str:

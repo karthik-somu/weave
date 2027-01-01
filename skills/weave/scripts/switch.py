@@ -383,7 +383,7 @@ def remove(loom, a, api) -> None:
     with contextlib.closing(reach(e, a.to)) as ssh:
         _, changed = looked_at(ssh, e)
         tops = F.the_tops(str(loom.root), e["wts"])
-        changed += [S.far_label(k) for k, h in ssh.call("own", folder=e["folder"], wts=e["wts"])["files"].items()
+        changed += [S.far_label(k) for k, h in ssh.call("own", id=e["base"], folder=e["folder"], wts=e["wts"])["files"].items()
                     if S.far_label(k) not in changed and not (h and os.path.isfile(F.at(tops, k)) and F.digest(F.at(tops, k)) == h)]
         if changed:
             say(f"changed in {e['name']} since {e['refreshed']}, and only there: {names(changed, 12)}")
@@ -497,7 +497,7 @@ def run(loom, a, api) -> None:
         if not own_ and api.version not in have:
             raise SpoolError(f"{e['to']} has weave {', '.join(sorted(have)) or '(none)'} and this computer has {api.version}; make them the same")
         say(f"testing in {e['name']}, as it was refreshed on {e['refreshed']} …")
-        got = ssh.call("run", folder=e["folder"], commands=cmds, timeout=RUN_TIME, version=api.version, errand=own_)["results"]
+        got = ssh.call("run", id=e["base"], folder=e["folder"], wts=e["wts"], commands=cmds, timeout=RUN_TIME, version=api.version, errand=own_)["results"]
     for (at, c), r in zip(cmds, got):
         say(f"  {'✓' if r['rc'] == 0 else '✗'} {c}" + (f"  ({at})" if at != "." else "") + ("" if r["rc"] == 0 else f"  (exit {r['rc']})"))
         if r["rc"] or a.command or len(cmds) == 1:

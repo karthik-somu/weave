@@ -19,7 +19,8 @@ import names as N  # noqa: E402  (test_loom put the scripts folder on sys.path)
 
 V033 = json.loads((Path(__file__).resolve().parent / "v033-commands.json").read_text(encoding="utf-8"))["commands"]
 SPEC = {c["command"]: c for c in V033}
-OLD_ROWS = [r for r in N.TABLE if r.old]
+NEW_OPTIONS = {"treadle --start now --on": ["build=mini"]}       # v0.33 had the command without this option: what to type after it
+OLD_ROWS = [r for r in N.TABLE if r.old and r.old not in NEW_OPTIONS]
 
 
 class TableTests(unittest.TestCase):
@@ -92,6 +93,13 @@ class CallTests(unittest.TestCase):
     def parsed(self, argv: list[str] | None) -> dict:
         self.assertIsNotNone(argv)
         return vars(L.build_parser().parse_args(argv))
+
+    def test_an_option_that_v034_added_has_both_names_too(self):
+        rows = {r.old: r for r in N.TABLE}
+        for old, args in NEW_OPTIONS.items():
+            new = self.parsed(N.read([*rows[old].words.split(), *args]).argv)
+            self.assertEqual(new, self.parsed([*old.split(), *args]))
+            self.assertNotEqual(new, self.parsed(old.split()[:-1]))
 
     def test_both_names_reach_the_same_call(self):
         for r in OLD_ROWS:
@@ -229,7 +237,13 @@ def command(loom, args):
 class ModuleTests(NamesCase):
     def test_a_module_brings_its_own_commands(self):
         scripts = self.base / "app" / "skills" / "weave" / "scripts"
-        shutil.copytree(LOOM.parent, scripts, ignore=shutil.ignore_patterns("__pycache__", *(f"{m}.py" for m in N.MODULES)))
+        needed, look = set(), ["loom"]          # the modules that weave can't start without stay: what loom.py imports in its first lines, and so on
+        while look:
+            m = look.pop()
+            if m not in needed and (LOOM.parent / f"{m}.py").exists():
+                needed.add(m)
+                look += re.findall(r"(?m)^import (\w+)", (LOOM.parent / f"{m}.py").read_text(encoding="utf-8"))
+        shutil.copytree(LOOM.parent, scripts, ignore=shutil.ignore_patterns("__pycache__", *(f"{m}.py" for m in N.MODULES if m not in needed)))
         own = {"script": scripts / "loom.py"}
         before = self.run_("help", "--all", **own)
         self.assertEqual(before.returncode, 0, before.stderr)

@@ -223,6 +223,7 @@ def feature(loom, api, f: dict, on: bool) -> tuple[list[str], str, bool]:
     Returns (what to say, what a later step waits for, whether anything changed)."""
     said, waits, did = [], "", False
     import changes as CH
+    import far_tests as FT              # it uses this module
     tix = [t for i in f["tickets"] if (t := loom.ticket(i)).state == "INTEGRATED"]
     for repo in loom.feature_repos(tix):
         branch, base = loom.feature_branch(f["slug"]), loom.base_of(repo)
@@ -231,10 +232,12 @@ def feature(loom, api, f: dict, on: bool) -> tuple[list[str], str, bool]:
         mine = [t for t in tix if loom.repo_of(t).name == repo.name]
         push(loom, repo, branch)
         title = mine[0].title if len(mine) == 1 else (hubs_title(loom, f["slug"]) or f["title"])
-        url, new = open_one(loom, repo, branch, base, title, CH.first_text(loom, f["slug"], repo) + feature_body(loom, f["slug"], mine), of=f["slug"])
+        ran = FT.for_pull(loom, f["slug"], repo)
+        url, new = open_one(loom, repo, branch, base, title, CH.first_text(loom, f["slug"], repo) + (f"{ran}\n\n" if ran else "") + feature_body(loom, f["slug"], mine), of=f["slug"])
         if new:
             did = True
             said.append(f"'{loom.mark(f['slug'])}' is complete: pull request {url}")
+            said += FT.said(loom, f["slug"])
         if allowed(repo) and (under := CH.first(loom, f["slug"], repo)):
             line = f"{url} isn't merged: {under[0][1]} comes first"
             said.append(line)
@@ -270,6 +273,7 @@ def not_reviewed(loom, tix: list) -> list[str]:
 
 def into_base(loom, api, slug: str, repo, branch: str, base: str, url: str, tix: list) -> tuple[str, str, bool]:
     """Merge the last pull request when all of ADR-0040's conditions hold. (what to say, what a later step waits for, done)."""
+    import far_tests as FT
     if left := not_reviewed(loom, tix):
         return f"{url} isn't merged: no passed review is on record for {', '.join(left)}, or it waits for you", "", False
     call(["git", "fetch", "--quiet", "origin", base], repo.path)
@@ -286,8 +290,11 @@ def into_base(loom, api, slug: str, repo, branch: str, base: str, url: str, tix:
             return f"{url} isn't merged: it conflicts with {base}", "", False
         repo_suite = loom.suite_of(repo)
         suite = repo_suite or list(dict.fromkeys(c for t in tix for c in t.verify))
-        turn = loom.suite_turn(repo, slug, on=bool(repo_suite))
-        with turn:
+        run = None
+        if repo_suite:
+            run, failed = FT.suite(loom, repo, iw, repo_suite, slug, sorted({n for t in tix for n in t.needs}))
+            bad = failed[0] if failed else ""
+        else:
             bad = next((c for c in suite if loom.sh(c, iw, repo)[0] != 0), "")
         loom.stack_down(iw, repo, slug)
         if bad:
@@ -296,6 +303,7 @@ def into_base(loom, api, slug: str, repo, branch: str, base: str, url: str, tix:
         if sha(iw, "MERGE_HEAD"):
             call(["git", "commit", "--no-verify", "-m", f"weave: {base} into {branch}"], iw)
         head = sha(iw, "HEAD")
+        FT.keep(loom, repo, head, run)
         loom.event("base-tested", None, repo=repo.name, branch=branch, head=head, suite=suite)
         push(loom, repo, branch)
     pr = gh_json(repo.path, "pr", "view", url, "--json", "state,headRefOid,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup")
