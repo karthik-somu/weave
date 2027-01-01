@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path, PurePosixPath
 
 import allowance as AL
@@ -26,6 +27,7 @@ import copies
 import guard as G
 import harness as H
 import hidden
+import leftovers
 import machines as MA
 import names
 import rehome
@@ -39,6 +41,7 @@ CANT_RUN = (126, 127)    # the shell's own words for a command it couldn't start
 NO_TEST = re.compile(r"Failed to import test module|NO TESTS RAN|no tests ran|No tests? (?:files? )?found|must contain at least one test|errors? during collection"
                      r"|\[(?:build|setup) failed\]|could not compile|Test suite failed to run")
 ATTACK_SECONDS = 900
+LISTED = "plan check "   # what its folder is listed for begins with this, and ends with the number of the weave that ran it
 MOST = 8000              # characters of a problem, or of a plan attack's answer, that are kept
 
 
@@ -413,9 +416,9 @@ def argv_for(p, model: str, root: Path | str, settings: Path | None = None, cwd:
         return [p.bin, "-p", "--model", model, "--tools", "Read,Grep,Glob" if settings else "", "--settings", str(settings) if settings else G.blank(),
                 "--strict-mcp-config", "--no-session-persistence"]
     if d := hidden.on(root):        # `--sandbox` would switch the profile off that hides the secrets
-        return [p.bin, "exec", "-m", model, "-C", str(cwd or root), "--ignore-user-config", "--ignore-rules", *(x for c in blocks.codex_args(d, read_only=True) for x in ("-c", c)),
+        return [p.bin, "exec", "--ephemeral", "-m", model, "-C", str(cwd or root), "--ignore-user-config", "--ignore-rules", *(x for c in blocks.codex_args(d, read_only=True) for x in ("-c", c)),
                 "--skip-git-repo-check", "-"]
-    return [p.bin, "exec", "-m", model, "-C", str(cwd or root), "--sandbox", "read-only", "--skip-git-repo-check", "-"]
+    return [p.bin, "exec", "--ephemeral", "-m", model, "-C", str(cwd or root), "--sandbox", "read-only", "--skip-git-repo-check", "-"]
 
 
 def attack(loom, api, features: list[str], asked: bool = False) -> None:
@@ -444,6 +447,7 @@ def one_session(loom, api, cwd: Path, prompt: str, last: str) -> tuple[dict | No
     """One Session that changes nothing, in `cwd`: ({"harness", "model", "text"}, "") or (None, why none answered).
     `last` is the agent that made what is looked at: another one goes first, the same one when there is no other."""
     why, now = [], time.time()
+    leftovers.sweep(LISTED)
     for p in sorted(loom.profiles.values(), key=lambda p: (p.name == last, p.name != "codex")):
         model = H.flag_model(p.model("standard") or p.model("deep") or "")
         if p.name not in ("claude-code", "codex") or not p.installed or not model:
@@ -452,8 +456,9 @@ def one_session(loom, api, cwd: Path, prompt: str, last: str) -> tuple[dict | No
         if x := r.charges or G.why_not(p.name, [loom.root], {}) or hidden.why_not(p.name, [loom.root], p.bin):       # nothing asks for paid use here, also when it is allowed
             why.append(f"{p.name}: {x}")
             continue
-        with tempfile.TemporaryDirectory() as d:
-            s = Path(d) / "settings.json"
+        name = uuid.uuid4().hex[:12]
+        with leftovers.scrap(Path(tempfile.gettempdir()) / f"weave-check-{name}", f"{LISTED}{name} {os.getpid()}") as d:
+            s = d / "settings.json"
             T.write(s, json.dumps({**json.loads(G.blank()), "permissions": (blocks.claude(held) if (held := hidden.on(loom.root)) else api.claude_settings(loom))["permissions"]}))
             try:
                 q = subprocess.run(system.program(argv_for(p, model, loom.root, s, cwd)), input=prompt, cwd=cwd, env=AL.clean_env(),
