@@ -241,7 +241,7 @@ def start_there(loom, a, version: str) -> None:
         if a.yes:
             W.keep(top, {**e, "loan": {**loan, "app": app}})
     told, offered, _ = got["out"].partition(ON_YES)
-    say(f"In {e['name']}, where '{loan['mark']}' was lent to:\n" + "\n".join(f"  {x}" if x else "" for x in told.rstrip().splitlines()))
+    say(f"In {e['name']}, which builds '{loan['mark']}':\n" + "\n".join(f"  {x}" if x else "" for x in told.rstrip().splitlines()))
     if app != shown.BACKGROUND:
         say("\n" + ("That copy is on this computer, so the app here shows its Sessions." if e["to"] == S.HERE else
                     shown.connected(app, [e["name"], e["to"], got["name"]])))

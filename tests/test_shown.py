@@ -40,7 +40,7 @@ at = lambda k: argv[argv.index(k) + 1]
 kept = ctl / f"{app}.json"
 seen = json.loads(kept.read_text()) if kept.exists() else {}
 def work(name, brief, wt):
-    r = subprocess.run([*agent, name, "-p"], cwd=wt, input=brief, capture_output=True, encoding="utf-8")
+    r = subprocess.run([*agent, name, "exec" if name == "codex" else "-p"], cwd=wt, input=brief, capture_output=True, encoding="utf-8")
     ref = f"abcdef{len(seen):02d}"
     last = r.stdout.strip().splitlines()[-1]
     seen[ref] = {"cwd": str(wt), "rc": r.returncode, "said": json.loads(last)["result"] if name == "claude" else last}
