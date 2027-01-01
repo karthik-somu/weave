@@ -96,8 +96,8 @@ def connected(app: str, called: list[str]) -> str:
     hit = next((x for x in rows if want & {_plain(str(x.get(k) or "")) for k in ("name", "label", "title", "machineName", "host", "target")}), None)
     if hit is None:
         return f"{name} here isn't connected to {called[0]}: it lists {', '.join(map(H.linked_name, rows)) or 'no other computer'}. {CONNECT[app]}"
-    state = str(hit.get("state") or "connected") if app == "herdr" else "not connected" if hit.get("connected") is False else "connected"
-    return f"{name} here lists {called[0]}, " + ("so look for its Sessions there." if state == "connected" else f"but isn't connected to it now ({state}).")
+    state = str(hit.get({"t3": "status", "herdr": "state"}.get(app, "")) or ("not connected" if hit.get("connected") is False else "connected"))
+    return f"{name} here lists {called[0]}, " + ("so look for its Sessions there." if state in ("connected", "reachable") else f"but isn't connected to it now ({state}).")
 
 
 def _plain(name: str) -> str:

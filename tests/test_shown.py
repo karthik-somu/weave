@@ -305,6 +305,23 @@ class NamedTests(Shown):
         self.assertIn("is over: every Ticket in the Queue is done", self.steps())
         self.assertEqual([self.state(f"auth/0{n}")["state"] for n in (1, 2)], ["INTEGRATED"] * 2)
 
+    def test_a_session_file_without_its_start_doesnt_stop_the_state(self):
+        self.plan("Login form")
+        self.start("--in", "t3")
+        d = self.repo / ".orchestrator/features/auth/sessions"
+        d.mkdir(exist_ok=True)
+        (d / "01-reviewer.json").write_text(json.dumps({"role": "reviewer", "why": "T3 Code isn't open", "started": None}))
+        self.assertIn("Its Sessions show in T3 Code.", self.loom("treadle"))
+
+    def test_an_app_or_a_copy_goes_only_with_a_start(self):
+        self.plan("Login form")
+        self.start("--in", "t3")
+        for what in (["--stop"], ["--timer"], ["--attack"], ["--add"], ["--rule", "pull_requests=true"]):
+            for more in (["--copy", "mini"], ["--in", "t3"]):
+                with self.subTest(what + more):
+                    self.assertIn("these go with `weave autorun now`", self.loom("treadle", *what, *more, ok=False))
+        self.assertRegex(self.loom("treadle"), "^autorun .*since ")           # and the run here goes on
+
     def test_connected_or_not_known(self):
         rows = {"t3": lambda *names: [{"id": "e1", "name": n} for n in names],          # the shapes of `orca` and `hc`: read from the real ones, 2027-01-01
                 "orca": lambda *names: {"result": {"hosts": [{"kind": "local", "name": "this machine", "id": "h0"}] + [{"kind": "ssh", "name": n, "id": "h1", "selector": "ssh:h1", "platform": "linux"} for n in names]}},
@@ -329,6 +346,11 @@ class NamedTests(Shown):
         with mock.patch.dict(os.environ, self.env, clear=True):
             (self.ctl / "hc-linked").write_text(json.dumps({"machines": [{"name": "mini", "state": "needs_login"}]}))
             self.assertIn("herdr here lists mini, but isn't connected to it now (needs_login)", S.connected("herdr", ["mini"]))
+            row = {"environmentId": "e1", "label": "mini", "urls": [], "access": "full", "lastError": None}           # as the real `t3` has it, 2027-01-01
+            for status, said in (("reachable", "T3 Code here lists mini, so look for its Sessions there."),
+                                 ("unreachable", "T3 Code here lists mini, but isn't connected to it now (unreachable).")):
+                (self.ctl / "t3-linked").write_text(json.dumps([{**row, "status": status}]))
+                self.assertEqual(S.connected("t3", ["mini"]), said)
 
 
 class LookTests(unittest.TestCase):

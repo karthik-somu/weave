@@ -102,6 +102,8 @@ def refuse(loom, a) -> None:
     n, lent = held(loom), away(loom)
     if not n and not lent or a.cmd in ("lend", "spool") or C.only_shows(a):
         return
+    if a.cmd == "treadle" and a.start and a.copy:               # the run is another copy's, and weave there checks the names
+        return
     if n and a.cmd == "creel":
         raise SpoolError("the Task list is changed in the Live copy only, or the two would drift apart")
     if n and a.cmd not in WORK:

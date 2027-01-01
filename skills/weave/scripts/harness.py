@@ -548,7 +548,7 @@ def linked_name(x: dict) -> str:
 
 def t3_environments() -> list[str]:
     """Computers linked in T3 Code, by name. Only listed: `t3 thread start` has no option that picks one (v0.1.15), so weave has
-    no way to give one work. Tried only with none linked, so the names of the fields are a guess."""
+    no way to give one work. Each has a `label`, and a `status` that is `reachable` when it answers (read from a real list, 2027-01-01)."""
     return [linked_name(x) for x in linked("t3") or []]
 
 

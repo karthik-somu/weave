@@ -1363,7 +1363,7 @@ def where(loom, run: dict) -> list[str]:
         for f in (rec.orch / "features").glob("*/sessions/*.json"):
             with contextlib.suppress(OSError, ValueError, AttributeError):
                 s, tid = T.load_json(f), rec.mark(f"{f.parent.parent.name}/{f.name.split('-')[0]}")
-                if s.get("why") and not s.get("show") and tid in run["tickets"] and s.get("started", "")[:19] >= run["at"][:19]:
+                if s.get("why") and not s.get("show") and tid in run["tickets"] and (s.get("started") or "")[:19] >= run["at"][:19]:
                     away[s["why"]] = max(away.get(s["why"], ("",)), (s["started"], tid, s.get("role", "")))
     return [f"Its Sessions show in {shown.TITLES[run['app']]}" + (", but not all of them:" if away else ".")] + \
         [f"  {tid} ({role}) ran in the background, or still does: {why}" for why, (_, tid, role) in sorted(away.items(), key=lambda x: x[1])]
@@ -1473,6 +1473,8 @@ def run_command(loom, a, api) -> None:
     loom = loom.top
     if (a.stop or a.yes and (a.start or a.rule or a.add)) and (why := G.refuse_here()):
         raise api.LoomError(why)
+    if (a.on or a.app or a.copy) and not a.start:           # before all else: `stop --copy` would end the run here
+        raise api.LoomError("`--on`, `--in` and `--copy`: these go with `weave autorun now` or `weave autorun week`")
     if a.step:
         try:
             step(loom, api)
@@ -1497,8 +1499,6 @@ def run_command(loom, a, api) -> None:
         raise api.LoomError("`--next` goes with `weave autorun add`")
     if a.attack:
         return B.attack(loom, api, a.features)
-    if (a.on or a.app or a.copy) and not a.start:
-        raise api.LoomError("these go with `weave autorun now` or `weave autorun week`")
     if a.start:
         if a.copy:
             return lend.start_there(loom, a, api.LOOM_VERSION)

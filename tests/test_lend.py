@@ -355,6 +355,18 @@ class AfarTests(AfarCase):
         start = next(x for x in self.asked() if x[:2] == ["thread", "start"])
         self.assertTrue(any(str(self.far) in x for x in start), start)
 
+    def test_the_lent_change_can_be_named(self):
+        self.lend()
+        said = self.now("auth")
+        self.assertIn("2 Tickets for the Queue: auth/01, auth/02", said)
+        self.assertIn("On the user's yes: weave autorun now --copy mini --in t3 auth --yes", said)
+        self.untouched()
+        self.assertIn("weave there says: 'shop' wasn't lent to this copy", self.refused("shop"))
+        self.assertIn("'auth' is lent to mini, and this copy leaves it alone", self.loom("treadle", "--start", "now", "auth", ok=False))
+        self.assertIn("The run has begun", self.now("auth", "--yes"))
+        self.assertEqual([sorted(r["tickets"]) for r in self.began(self.test)], [["auth/01", "auth/02"]])
+        self.assertEqual(self.began(self.repo), [])
+
     def refused(self, *more, app="t3"):
         """What both the first run and the one with `--yes` say, when nothing may start."""
         out = [self.now(*more, *yes, app=app, ok=False) for yes in ((), ("--yes",))]
