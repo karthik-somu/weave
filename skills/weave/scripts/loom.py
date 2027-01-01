@@ -728,6 +728,7 @@ class Loom:
         self._secrets: list[tuple[str, str]] | None = None
         self._redactor: redact.Redactor | None = None
         self._cf: dict[str, dict] = {}
+        self.checked: list[float] = []      # seconds of each command run here that is none of the full tests
         self._hc: dict | None = None            # {"lines": …}: `hc machine ls`, asked once per command or poll
         self._posts: dict[str, outpost.Outpost] = {}      # a Machine's name → its Helper, as this computer knows it (ADR-0043)
         self.waiting: dict[str, str] = {}       # Tickets the last frontier held back for a Machine, and why
@@ -1568,10 +1569,23 @@ class Loom:
             return
         if to not in TRANSITIONS.get(frm, set()):
             raise LoomError(f"{t.id}: {frm} → {to} is not a legal transition")
+        if frm == "IN_PROGRESS":
+            self.note_build(t, to)
         t.set_field("State", to)
         self.event("transition", t.id, frm=frm, to=to, reason=reason, **data)
         if to == "VERIFIED" and (U.covers(self, t) or t.get("provisional")):
             U.settle(self, sys.modules[__name__], t)
+
+    def note_build(self, t: Ticket, to: str) -> None:
+        """How long its build took, for `learn.py`. One that was stopped, or went on with an earlier one, says nothing of the time."""
+        with contextlib.suppress(Exception):        # a time that can't be told stops nothing
+            c = self.claim(t.id) or {}
+            if c.get("role") != "implementer":
+                return
+            began = next(e for e in reversed(self.events()[0]) if e.get("ev") == "transition" and e.get("ticket") == t.id
+                         and (e.get("data") or {}).get("to") == "IN_PROGRESS")
+            limits.took("build", (now() - parse_iso(began["ts"])).total_seconds(),
+                        to == "AWAITING_VERIFICATION" and began["data"].get("frm") == "READY", c.get("machine") or "")
 
     # -- claims
     def claim_path(self, tid: str) -> Path:
@@ -1631,13 +1645,13 @@ class Loom:
             self.setup_worktree(path, repo)  # an earlier attempt may have been cut off before it finished
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        cwd = repo.path
+        cwd, began = repo.path, time.monotonic()
         if self.branch_exists(branch, repo):
             git(cwd, "worktree", "add", str(path), branch)
         else:
             git(cwd, "worktree", "add", "-b", branch, str(path), start or "HEAD")
         try:
-            self.setup_worktree(path, repo)
+            self.setup_worktree(path, repo, began)
         except BaseException:  # never leave a half-set-up worktree behind; its branch keeps any commits
             self.drop_worktree(path, repo)
             raise
@@ -1659,21 +1673,31 @@ class Loom:
         system.rmtree(path, ignore_errors=True)
         git(repo.path, "worktree", "prune", check=False)
 
-    def setup_worktree(self, wt: Path, repo: Repo) -> None:
-        """Copy what .worktreeinclude lists and run t3.json's worktree scripts, unless that is done (ADR-0016)."""
+    def setup_worktree(self, wt: Path, repo: Repo, began: float | None = None) -> None:
+        """Make a worktree ready, and note how long that took; with `began`, from when it was first made."""
+        since, did, ok = began or time.monotonic(), True, False
+        try:
+            did, ok = self._set_up(wt, repo) or began is not None, True
+        finally:
+            if did:
+                limits.took("setup", time.monotonic() - since, ok)
+
+    def _set_up(self, wt: Path, repo: Repo) -> bool:
+        """Copy what .worktreeinclude lists and run t3.json's worktree scripts, unless that is done (ADR-0016). Whether it did."""
         if not self.rset(repo, "worktree", "setup", True):
-            return
+            return False
         say = lambda msg: print(self.clean(msg), file=sys.stderr)  # noqa: E731
         base = self.base_of(repo)
         try:
             plan = wtsetup.load(repo.path, base, say)
             if not plan or wtsetup.is_ready(wt):
-                return
+                return False
             files = wtsetup.included(repo.path, plan)
             if d := hidden.on(repo.path):        # only the private copy that tests run in gets those
                 files = [f for f in files if f not in errand.hidden_in(d, errand.repo_of(d, repo.path))]
             self.warn_secret_files(repo, wtsetup.secret_names(files))
             wtsetup.apply(plan, files, repo.path, base, wt, lambda cmd: self.sh(cmd, wt, repo, setup=True)[:2], say)
+            return True
         except (wtsetup.SetupError, hidden.HiddenError) as exc:
             raise LoomError(self.clean(
                 f"worktree setup failed in {wt}: {exc}\nFix it and run the same loom command again "
@@ -1832,8 +1856,11 @@ class Loom:
         """Run one of the project's commands: exit code (-1: timed out), redacted output, what was redacted."""
         began = time.monotonic()
         got = self._sh(cmd, cwd, repo, setup)
+        took = time.monotonic() - began
         if not setup and cmd in (suite := self.suite_of(repo)):
-            limits.ran(cmd, time.monotonic() - began, got[0] == 0, len(set(suite)))
+            limits.ran(cmd, took, got[0] == 0, len(set(suite)))
+        elif not setup:
+            self.checked.append(took)
         return got
 
     def _sh(self, cmd: str, cwd: Path, repo: Repo | None, setup: bool) -> tuple[int, str, list[str]]:
@@ -6108,7 +6135,12 @@ def cmd_inspect(loom: Loom, a) -> None:
             # a test that showed a problem in an earlier round has to be in the work now, and pass
             held = B.earlier(loom, t)
             not_added = [f for f, _, code in held if not B.holds(wt, f, code)]
+            began = time.monotonic()
+            loom.checked.clear()
             checks = run_checks(loom, t, list(dict.fromkeys([*t.verify, *(c for f, c, _ in held if f not in not_added)])), wt, loom.repo_of(t))
+            far = next((c["on"] for c in checks if c.get("on")), "")
+            if far or loom.checked:                 # the full tests among them are noted as such
+                limits.took("check", time.monotonic() - began if far else sum(loom.checked), all(c["rc"] == 0 for c in checks), far)
             built = session_of(loom, t, "implementer")      # what failed for its Helper counts too, when it is this very commit
             if built.get("checks") and built.get("head") == git(wt, "rev-parse", "HEAD"):
                 checks += [c for c in built["checks"] if c["rc"] != 0]

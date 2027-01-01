@@ -49,6 +49,7 @@ ROWS = [("check full", "FEATURE [here|COMPUTER]", "run a Feature's full tests on
 KEPT = 200                      # runs remembered
 SYSTEMS = {"mac": "Mac", "darwin": "Mac", "linux": "Linux", "windows": "Windows"}
 REFUSED = 5                     # looks at the same unsigned result before weave gives up on it: a synced folder may hold half a file for a moment
+UNTAKEN = 180                   # seconds until a computer that hasn't even taken the job is no longer waited for: it looks every minute
 PROBLEMS = (outpost.OutpostError, mail.MailError, MA.MachineError, spool.SpoolError, helper.HelperError, hidden.HiddenError, wtsetup.SetupError, F.Far,
             OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError)
 
@@ -296,7 +297,7 @@ def _by_helper(loom, repo, wt: Path, cmds: list[str], name: str, commit: str) ->
 
 def _wait(post, way, job: str, cmds: list[str], end: float) -> list[dict]:
     """The checks of this job, as its Helper signed them. Read where the Helper put them, never from a file kept here."""
-    name, bad = f"result-{job}", 0
+    name, bad, sent, taken = f"result-{job}", 0, time.time(), False
     poll = max(float(os.environ.get("WEAVE_WAIT_POLL", "5")), outpost.FRESH_SLOW if way.slow else 0)
     while time.time() < end:
         data = None
@@ -314,6 +315,11 @@ def _wait(post, way, job: str, cmds: list[str], end: float) -> list[dict]:
                 return got
         elif why := post.down():
             raise outpost.OutpostError(why)
+        elif not taken and time.time() - sent > UNTAKEN * (2 if way.slow else 1):
+            with contextlib.suppress(mail.MailError):
+                if f"job-{job}" in way.names(mail.JOBS):
+                    raise outpost.OutpostError(f"{post.m.name} didn't take the tests in time")
+                taken = True
         time.sleep(poll)
     raise outpost.OutpostError(f"{post.m.name} sent no result of the full tests in time")
 
@@ -458,7 +464,7 @@ def said(loom, slug: str) -> list[str]:
 
 def for_pull(loom, slug: str, repo=None) -> str:
     """The same for a pull request, which others read: the system, never the computer."""
-    return "\n".join(f"Full tests {'passed' if x.ok or x.but else 'failed'} on {x.system} on {time.strftime('%Y-%m-%d at %H:%M UTC', time.gmtime(x.at))}, in {took(x.seconds)}."
+    return "\n".join(f"Full tests {'passed' if x.ok or x.but else 'failed'} on {x.system} on {time.strftime('%Y-%m-%d at %H:%M UTC', time.gmtime(x.at))}, in {took(x.seconds)}{f', but {x.but}' if x.but else ''}."
                      for r, xs in _tested(loom, slug) for x in xs if repo is None or r.name == repo.name)
 
 
