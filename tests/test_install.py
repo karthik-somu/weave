@@ -202,7 +202,7 @@ class InstallTests(InstallCase):
         self.assertEqual({p.name for p in self.app.rglob("on_*.py")}, set(I.PARTS[system.NAME]))
         self.assertEqual({p.name for p in self.app.iterdir()}, {"skills", "LICENSE", "install.json"})
         self.assertIn("/weave <objective>", out)
-        self.assertIn("uninstall", out)
+        self.assertIn("update --remove", out)
 
     def test_nine_skills_are_linked(self):
         folders = (".claude/skills", ".agents/skills")

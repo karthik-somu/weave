@@ -39,7 +39,7 @@ SECOND_RUNS = {
     "copies test": (["--to", "mini:~/tests/second", "--name", "second"], "--go", "--name second --go"),
     "copies move": (["--to", "mini"], "--go", "copies move --to mini --go"),
     "copies join": (["--to", "mini"], "--go", "copies join --to mini --go"),
-    "update --remove": ([], "--go", "uninstall --go"),
+    "update --remove": ([], "--go", "update --remove --go"),
 }
 ASKED = "[y/N]"
 CHANGES = ((r"\d{4}-\d\d-\d\d(?:[T ]\d\d[:.]\d\d(?:[:.]\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?)?", "TIME"), (r"\b\d{10}(?:\.\d+)?\b", "TIME"), (r"\b\d\d:\d\d\b", "TIME"), (r"[0-9a-f]{12,64}", "ID"),

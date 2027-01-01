@@ -505,7 +505,7 @@ def uninstall(go: bool) -> None:
                          *(f"  {p}" for p in state), *(f"  the timer {system.timer_name(w)}" for w in TIMERS if system.timer_there(w)),
                          *(f"  weave's settings in {d['root']}, so agents can read its secrets again" for d in held),
                          "Your projects keep their .orchestrator/ folders.", *([stays] if stays else []),
-                         f"To do it, run it yourself: {loom_line('uninstall', '--go')}"]))
+                         f"To do it, run it yourself: {loom_line('update', '--remove', '--go')}"]))
         return
     refuse_if_busy("removed")
     for which in TIMERS:
@@ -563,7 +563,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\n{CALLS}")
         if not a.clone:
             name = next((n for n in PROGRAMS if (at := shutil.which(n)) and ours(at)), "")
-            update_, remove = (f"{name} update", f"{name} update --remove") if name else (loom_line("update"), loom_line("uninstall"))
+            update_, remove = (f"{name} update", f"{name} update --remove") if name else (loom_line("update"), loom_line("update", "--remove"))
             print(f"\nTo update:  {update_}\nTo remove:  {remove}")
     for x in missing():               # last, where it is seen
         print(f"\n{x}. weave is in place, but needs Git to work, and doesn't install it")
