@@ -9,6 +9,7 @@ import argparse
 import contextlib
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -29,6 +30,7 @@ import system  # noqa: E402
 import textio as T  # noqa: E402
 
 LOOPBACK = "127." + "0.0.1"
+MIN_FREE_GB = 1          # what the trial's own project keeps free; weave's 10 GB is more than a small temporary folder has
 APP_ALIASES = {
     "t3": "t3",
     "t3 code": "t3",
@@ -112,6 +114,8 @@ def setup(root: Path, *, app: str, builder: str, reviewer: str, tickets: int) ->
         f'suite = ["python3 -m unittest discover -s tests"]\n\n'
         f"[gates]\n"
         f"breaking_review = false\n\n"
+        f"[queue]\n"
+        f"min_free_gb = {MIN_FREE_GB}\n\n"
         f"[run]\n"
         f'home = "{b_name}"\n'
         f"hosts = {hosts_val}\n\n"
@@ -360,6 +364,10 @@ def _run_real(
         )
         return 2
 
+    free = shutil.disk_usage(root).free / 1e9
+    if free < MIN_FREE_GB:
+        raise common.TrialError(f"not started: {root.parent} has {free:.1f} GB of free disk space, and a real trial needs {MIN_FREE_GB} GB. "
+                                "Make room there, or set TMPDIR (on Windows TEMP) to a folder on a disk with more.")
     signed_env = lock.sign_in()
     lock.refuse_paid([H.canon(builder), H.canon(reviewer)], [repo], signed_env, own_threads=app == "t3")
     print(

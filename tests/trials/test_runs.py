@@ -7,6 +7,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -505,6 +506,7 @@ class RunsTests(unittest.TestCase):
                     want_reviewer = "antigravity" if reviewer == "agy" else reviewer
                     self.assertEqual(cfg["run"]["hosts"], expected_hosts)
                     self.assertEqual(cfg["run"]["home"], want_builder)
+                    self.assertEqual(cfg["queue"]["min_free_gb"], 1)        # the tiny project needs little room, and a small /tmp has no 10 GB
                     self.assertIn(want_builder, cfg["harness"])
                     self.assertIn(want_reviewer, cfg["harness"])
                     self.assertIn("implementer", cfg["harness"][want_builder]["roles"])
@@ -536,6 +538,22 @@ class RunsTests(unittest.TestCase):
                 res = self.run_script("autorun.py", "--real", "--app", bad_app, "--tickets", "1")
                 self.assertEqual(res.returncode, 2, res.stdout + res.stderr)
                 self.assertIn("isolat", (res.stdout + res.stderr).lower())
+
+        # Too little room is said before a real agent starts, and not found out by an autorun that starts nothing
+        with self.subTest(mode="no-room"):
+            self.calls.unlink(missing_ok=True)
+            free = shutil.disk_usage(self.tmp)._replace(free=400_000_000)
+            with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                with (mock.patch.dict(os.environ, PATH=quick.path_of(self.bins, os.environ.get("PATH", ""))),
+                      mock.patch.object(tempfile, "tempdir", str(self.tmp)), mock.patch.object(shutil, "disk_usage", lambda _path: free),
+                      mock.patch.object(common, "interruptible")):
+                    code = autorun.main(["--real", "--tickets", "1", "--timeout", "1"])
+            self.assertEqual(code, 2, out.getvalue() + err.getvalue())
+            self.assertIn("0.4 GB", err.getvalue())
+            self.assertIn("needs 1 GB", err.getvalue())
+            self.assertNotIn("Starting", out.getvalue())
+            self.assertFalse(self.calls.exists())
+            self.assertEqual(list(self.tmp.iterdir()), [])
 
         # --app t3 --real fails loudly when t3 serve exits or fails to come up,
         # and passes the signed-in HOME while keeping T3CODE_HOME inside the throwaway workspace

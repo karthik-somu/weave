@@ -21,7 +21,7 @@ The agents get only what tells them where your sign-in is, and what any program 
 
 ## App records and cleanup
 
-`autorun.py --real` never installs the computer-wide `com.weave.queue` timer; it drives `treadle --step` directly until the run ends or times out, and ends any detached Sessions when the trial finishes or breaks off.
+`autorun.py --real` never installs the computer-wide `com.weave.queue` timer; it drives `treadle --step` directly until the run ends or times out, and ends any detached Sessions when the trial finishes or breaks off. Its project keeps 1 GB of disk space free where weave's own default is 10 GB, and with less than 1 GB in the temporary folder no real agent starts.
 
 - **T3 Code (`--app t3`):** starts an isolated `t3 serve --mode desktop --host <loopback> --port <free> --base-dir <throwaway> --no-browser` server inside the workspace, fails loudly if it does not come up, and ends the server by its process number when the trial finishes or breaks off.
 - **Orca (`--app orca`) and herdr (`--app herdr`):** cannot be started in an isolated loopback server with a throwaway data folder (`orca` is a single-instance desktop app; `hc server start` takes no host or data-dir option and daemonizes). `autorun.py --real` refuses them rather than touching your live app; `--set-up-only` still builds their throwaway config and Tickets.
