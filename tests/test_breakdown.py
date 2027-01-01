@@ -12,6 +12,8 @@ import test_loom  # noqa: F401  (puts the scripts folder on sys.path)
 from test_fastest import Case
 from test_treadle import QueueCase
 
+import far_tests
+import loom as L
 import machines as MA
 import outpost
 import share_out
@@ -131,6 +133,30 @@ class Changed(QueueCase):
                 self.assertIn(x, out, word)
         self.assertEqual([], self.run_event())
         self.assertIn("go with", self.loom("treadle", "--on", "check=alpha", ok=False))
+
+    def test_the_run_follows_it(self):
+        self.plan("Login page")
+        self.pair("alpha")
+        self.set_config("helper = true\n", 'helper = true\nharnesses = ["claude-code"]\n')
+        self.loom("treadle", "--start", "now", "--on", "auth=alpha", "--on", "check=alpha", "--on", "full=here", "--yes")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            loom = L.Loom(self.repo)
+            t = loom.tickets()["auth/01"]
+            self.assertEqual("alpha", loom.place(t, "implementer", planning=True).machine.name)
+            self.assertEqual("main", loom.place(t, "prover", planning=True).machine.name)      # only builds were chosen
+            with self.assertRaisesRegex(L.LoomError, "you chose alpha"):                          # it hasn't been heard from
+                L.checker(loom, t)
+            ran = object()
+            with mock.patch.object(far_tests, "here", return_value=(ran, None)) as here, mock.patch.object(far_tests, "suite") as usual:
+                self.assertEqual((ran, None), share_out.full_suite(loom, loom.repo_of(t), self.repo, ["true"], t))
+            self.assertTrue(here.called)
+            self.assertFalse(usual.called)
+        self.loom("treadle", "--stop")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            loom = L.Loom(self.repo)
+            t = loom.tickets()["auth/01"]
+            self.assertIsNone(L.checker(loom, t))                   # a choice is for its run alone
+            self.assertEqual("", share_out.pinned(loom, t, "implementer"))
 
     def test_without_a_word_nothing_is_changed(self):
         self.plan("Login page")

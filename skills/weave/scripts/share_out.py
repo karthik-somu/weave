@@ -427,6 +427,14 @@ def _fits(loom, name: str, needs, secrets: bool = False) -> bool:
     return name in every and fastest._can(every[name], list(needs), secrets, bool(loom.machines))
 
 
+def _can_build(loom, name: str, needs) -> bool:
+    """Has this computer the system and the labels a Ticket asks for? A screen and the user's eyes are `place`'s to judge."""
+    c = _computers(loom).get(name)
+    if not c or MA.WINDOWS in needs and not (c.os == MA.WINDOWS):
+        return False
+    return name == MA.MAIN or all(n in c.labels for n in needs if n not in (MA.WINDOWS, MA.LOOK, MA.SCREEN))
+
+
 def _needs_secrets(loom, cmds) -> bool:
     return bool(set((hidden.of(loom.top.root) or {}).get("commands", [])) & set(cmds))
 
@@ -444,7 +452,7 @@ def choices(loom, words: list[str], work: list) -> dict[str, str]:
         if not sep or not what or not name:
             raise SpoolError(f"write it as `--on WHAT=COMPUTER`, not `--on {item}`")
         if what == "setup":
-            raise SpoolError("setting up a worktree goes where the build goes: use `--on build=COMPUTER`")
+            raise SpoolError("setup has no computer of its own, since setting up a worktree goes where the build goes: use `--on build=COMPUTER`")
         if what not in KINDS and what not in changes:
             raise SpoolError(f"weave knows no kind of work or Change called {what}. It knows: {', '.join([*KINDS, *sorted(changes)])}")
         target = MA.MAIN if name in fastest.HERE else name
@@ -464,7 +472,7 @@ def choices(loom, words: list[str], work: list) -> dict[str, str]:
             if what in ("full", "check") and _needs_secrets(loom, cmds) and not holds:
                 raise SpoolError(f"{what} needs this project's secrets, which aren't on {name}")
         if what in changes or what == "build":
-            if not any(_fits(loom, target, t.needs) for _, t in mine):
+            if not any(_can_build(loom, target, t.needs) for _, t in mine):
                 raise SpoolError(f"{name} has not got what {what} needs: {', '.join(sorted({n for _, t in mine for n in t.needs}))}")
         out[what] = target
     return out
@@ -602,7 +610,7 @@ def pinned(loom, t, role: str) -> str:
     if role not in ("implementer", "test-author"):
         return ""
     name = _chosen(loom, t, loom.mark(t.change), "build")
-    return name if name and _fits(loom, name, t.needs) else ""        # what the Ticket needs comes first
+    return name if name and _can_build(loom, name, t.needs) else ""        # what the Ticket needs comes first
 
 
 def check_there(loom, t) -> MA.Machine | None:
