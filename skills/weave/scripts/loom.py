@@ -6032,7 +6032,8 @@ def cmd_inspect(loom: Loom, a) -> None:
     t = loom.ticket(a.id)
     if a.undo and not (a.human == "fail"):
         raise LoomError("--undo goes with --human fail: the user rejects the whole approach")
-    if a.human and t.get("provisional") and t.state in {"VERIFIED", "INTEGRATED"}:
+    later = a.undo and t.state == "INTEGRATED" and t.get("rejected").startswith("fixed by")      # it can still be taken out
+    if a.human and (t.get("provisional") or later) and t.state in {"VERIFIED", "INTEGRATED"}:
         return answer_provisional(loom, t, a)
     if t.state != "AWAITING_VERIFICATION" or a.undo:
         raise LoomError(f"{t.id} is {t.state}" + ("; inspect needs AWAITING_VERIFICATION" if not a.undo else " and not waiting for your review, so there is nothing to take out"))
@@ -6153,7 +6154,19 @@ def answer_provisional(loom: Loom, t: Ticket, a) -> None:
     note = loom.clean(read_note(a.note)) if a.note else ""
     if a.human == "fail" and not note.strip():
         raise LoomError("say what is wrong: --note F (or '-' for stdin); it becomes the fix Ticket's first criterion")
-    api, out = sys.modules[__name__], []
+    api, out, offer = sys.modules[__name__], [], ""
+    if a.human == "fail" and t.state == "INTEGRATED":      # merged already: say what would go with it, and ask
+        tix = loom.tickets()
+        on = sorted(i for i in U.behind(tix, {t.id}) if tix[i].state != "CANCELLED")
+        what = f"{t.id} is merged into the Feature branch already. Taking it back out also takes out what rests on it: {', '.join(on) or 'nothing'}."
+        if creel.is_person():
+            print(what)
+            if NM.clear_yes("Take it back out of the Feature branch?"):
+                a.undo = True
+            elif a.undo:
+                return print("Nothing was changed.")
+        elif not a.undo:
+            offer = f"{what} To take it back out, only on the user's yes: weave review reject {t.id} --note F --undo"
     with loom.lock():
         if a.human == "pass":
             out.append(U.accept(loom, api, t, note, loom.agent))
@@ -6178,7 +6191,7 @@ def answer_provisional(loom: Loom, t: Ticket, a) -> None:
             return cmd_darn(loom, a)
         finally:
             Path(a.note).unlink()
-    print("\n".join(out))
+    print("\n".join([*out, *([offer] if offer else [])]))
 
 
 PERF_RE = re.compile(r"\b(p50|p9\d|latency|throughput|faster|slower|speed-?up|regression)\b"
