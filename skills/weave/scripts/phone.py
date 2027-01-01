@@ -2,7 +2,9 @@
 
   send(chat, text)       one message to a chat, by its number. "" when Telegram took it, else why not
   read(after=0)          ([update, …], why): the updates after the one with that number, as Telegram gives them
-  command(loom, args)    `weave settings phone`, `… on` and `… off`
+  command(loom, args)    `weave settings phone`, `… on`, `… test` and `… off`
+  choices(), choose()    how the news reads and when it comes, as the user set it
+  why_not(loom)          why nothing is sent or read here, such as in a Test copy
 
 send and read never raise, and end within `LIMIT` seconds whatever hangs. The token is kept in Keychain or Credential Manager, else in
 `~/.weave/phone/token`. Whoever changes this keeps to the following:
@@ -35,7 +37,8 @@ import textio as T
 import workspace
 
 ROWS = [("settings phone", "", "news on your phone through your own Telegram bot: is one set up, and which", N.MORE, False),
-        ("settings phone on", "", "set the bot up: you type its token, which isn't shown", N.MORE, True),
+        ("settings phone on", "", "set the bot up: you type its token, which isn't shown, and link your account", N.MORE, True),
+        ("settings phone test", "", "send one message to your phone, and say whether it arrived", N.MORE, True),
         ("settings phone off", "", "remove the bot's token from this computer", N.MORE, True)]
 
 ADDRESS = "https://api.telegram.org"
@@ -47,8 +50,12 @@ STEP, STORE_WAIT = 6, 6                 # seconds for one step of the connection
 PERSON_WAIT = 60                        # the same while the user sits there and may have to unlock the store
 MOST = 16 * 1024 * 1024                 # bytes of an answer
 TOKEN = re.compile(r"[0-9]{3,20}:[A-Za-z0-9_-]{20,200}")
-ON, OFF = "weave settings phone on", "weave settings phone off"
+ON, OFF, TEST = "weave settings phone on", "weave settings phone off", "weave settings phone test"
+AGAIN = f"to type it again: {ON}"        # ends every reason for which a new token helps
 LATE = "Telegram gave no answer in time"
+CONNECTED = """weave is connected. From here you can:
+- answer a question that waits: reply to its message, or put its number first, such as: #2 your answer
+- hold weave, go on, or ask how things stand: send pause, resume or status"""
 
 
 # ---------------------------------------------------------------- the system's own password store
@@ -220,7 +227,7 @@ def _token(timeout: float) -> tuple[str, str]:
         token, where = "", "its file"
     if TOKEN.fullmatch(token):
         return token, ""
-    return "", f"{where} didn't give the bot's token; to type it again: {ON}"
+    return "", f"{where} didn't give the bot's token; {AGAIN}"
 
 
 # ---------------------------------------------------------------- what the user chose, and where nothing is sent
@@ -284,7 +291,7 @@ class _Line:
 def _why(status: int) -> str:
     """What an error of Telegram's means. Its own words aren't shown: they may quote the address."""
     if status in (401, 404):
-        return f"Telegram doesn't know this token; to type it again: {ON}"
+        return f"Telegram doesn't know this token; {AGAIN}"
     if status == 403:
         return "Telegram doesn't let the bot write there; write to the bot first"
     if status == 409:
@@ -373,6 +380,7 @@ def _intro() -> str:
 
 1. In Telegram, write /newbot to @BotFather and answer its questions.
 2. It gives you a token, which is the bot's password. Type it here and nowhere else, also not in a chat with an agent.
+3. weave shows a code. Send it to the bot, so that weave knows which account is yours.
 
 Before you do:
 - Telegram can read everything the bot sends and everything you write to it.
@@ -380,7 +388,55 @@ Before you do:
 """
 
 
-def _on(address: str) -> None:
+def _on(address: str, link: bool) -> None:
+    if not (link and _has_token(address)):
+        _ask_token(address)
+    if link:
+        _link(address)
+
+
+def _has_token(address: str) -> bool:
+    """Whether a set-up that stopped before an account was linked can go on without the token being typed again."""
+    import phone_orders
+    if not (bot := _bot(_state())) or phone_orders.account() is not None:
+        return False
+    _, why = _call("getMe", {}, address)
+    if why.endswith(AGAIN):
+        return False
+    if why:
+        raise N.Problem(f"{why}. Nothing was changed")
+    print(f"The bot @{bot} is set up already, so its token isn't asked for again. To take another bot: {OFF}, then {ON}\n")
+    return True
+
+
+def _link(address: str) -> None:
+    import phone_orders
+    before = phone_orders.account()
+    print()
+    try:
+        why = phone_orders.link(address)
+    except KeyboardInterrupt:
+        why = "you stopped it"
+    if why:
+        raise N.Problem(f"{why}.\n" + ("The account that was linked before stays linked" if before is not None else "The bot is set up, but nothing can be answered from your phone yet")
+                        + f". To link an account: {ON}")
+    print("Your account is linked. weave takes orders from no other.")
+    if why := send(phone_orders.account(), CONNECTED, address):
+        print(f"The first message to you didn't arrive: {why}\nThe link stays. To try again: {TEST}")
+    else:
+        print("A first message to you has arrived in Telegram. It says what you can do from there.")
+
+
+def _test(address: str) -> None:
+    import phone_orders
+    if not _bot(_state()) or (to := phone_orders.account()) is None:
+        raise N.Problem(f"no account of yours is linked to a bot here, so nothing was sent. To set that up: {ON}")
+    if why := send(to, "weave: this is the test message you asked for.", address):
+        raise N.Problem(f"the message didn't arrive: {why}")
+    print("The message has arrived in Telegram.")
+
+
+def _ask_token(address: str) -> None:
     print(_intro())
     try:
         with warnings.catch_warnings():
@@ -414,26 +470,39 @@ def _off() -> None:
     print("There is no bot's token on this computer now. The bot itself is still in Telegram: @BotFather can delete it, or make its token invalid.")
 
 
-def _show() -> None:
+def _show(loom) -> None:
+    import phone_orders
+    import settings
     state = _state()
     if not (bot := _bot(state)):
         print(f"No Telegram bot is set up, so weave sends nothing to your phone. To set one up: {ON}")
         if state.get("store") is True:
             print(f"An older token may still be in {STORE}. To remove it: {OFF}")
-        return
-    since = state.get("since")
-    print(f"The Telegram bot @{bot} is set up" + (f", since {since}." if isinstance(since, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", since) else "."))
-    if why := _token(STORE_WAIT)[1]:
-        print(f"But it can't be used now: {why}")
-    print(f"To remove its token: {OFF}")
+    else:
+        since = state.get("since")
+        print(f"The Telegram bot @{bot} is set up" + (f", since {since}." if isinstance(since, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", since) else "."))
+        if why := _token(STORE_WAIT)[1]:
+            print(f"But it can't be used now: {why}")
+        elif phone_orders.account() is None:
+            print(f"No account is linked to it, so nothing is sent to your phone, and nothing can be answered from it yet. To go on: {ON}")
+        else:
+            print(f"Your account is linked: you can answer questions from your phone, and send pause, resume or status. To try it: {TEST}")
+        if why := why_not(loom):
+            print(f"Nothing is sent from here: {why}")
+        print(f"To remove its token: {OFF}")
+    print("\n" + settings.listing(settings.every(loom, "phone")))
 
 
-def command(loom, args: list[str], address: str = ADDRESS) -> None:
-    do = {(): _show, ("on",): lambda: _on(address), ("off",): _off}.get(tuple(args[2:]))
+def command(loom, args: list[str], address: str = "") -> None:
+    """Python code that gives an address sets up only the token with `on`, and links the account itself with phone_orders.link."""
+    to = address or ADDRESS
+    do = {(): lambda: _show(loom), ("on",): lambda: _on(to, not address), ("test",): lambda: _test(to), ("off",): _off}.get(tuple(args[2:]))
     if not do:
-        raise N.Problem("`weave settings phone` takes only `on` or `off` after it. The token is asked for, never typed in the command")
+        raise N.Problem("`weave settings phone` takes only `on`, `test` or `off` after it. The token is asked for, never typed in the command")
     if args[2:]:
         import creel
         if not creel.is_person():
             raise N.Problem(f"only the user does this, in a terminal of their own, and nothing was changed: weave {' '.join(args)}")
+        if args[2] != "off" and (why := why_not(loom)):
+            raise N.Problem(f"{why}. Nothing was sent or changed")
     do()

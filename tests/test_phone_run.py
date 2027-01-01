@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
 import time
 import unittest
@@ -24,7 +25,8 @@ from stand_in_telegram import BOT, TOKEN, USER, StandIn
 from test_loom import L
 from test_treadle import Q, QueueCase
 
-import hubs  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import helper  # noqa: E402  (test_loom put the scripts folder on sys.path)
+import hubs  # noqa: E402
 import phone  # noqa: E402
 import phone_orders as P  # noqa: E402
 import spool  # noqa: E402
@@ -38,7 +40,7 @@ MINUTE = 60
 class Clock:
     """Time that passes only while somebody sleeps. `plan`: (seconds from the start, what happens then)."""
 
-    def __init__(self, *plan, most=24 * 60 * MINUTE):
+    def __init__(self, *plan, most=60 * MINUTE):
         self.start = self.at = time.time()
         self.todo, self.most = sorted(plan, key=lambda x: x[0]), most
 
@@ -73,6 +75,18 @@ class PhoneRunCase(QueueCase):
             self.addCleanup(p.stop)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.repo)
+        found = socket.getaddrinfo
+
+        def here_only(host, *a, **kw):
+            if host != "127.0.0.1":
+                self.strayed.append(host)
+                raise socket.gaierror(8, "no network in a test")
+            return found(host, *a, **kw)
+        self.strayed: list[str] = []
+        p = mock.patch.object(socket, "getaddrinfo", here_only)
+        p.start()
+        self.addCleanup(lambda: self.assertEqual(self.strayed, [], "it looked for another address than the stand-in's"))
+        self.addCleanup(p.stop)
         self.telegram = self.enterContext(StandIn())
         p = mock.patch.object(phone, "ADDRESS", self.telegram.address)
         p.start()
@@ -276,11 +290,13 @@ class LimitTests(PhoneRunCase):
         self.telegram.write("pause")
         before = self.telegram.connections
         copy = self.repo / ".orchestrator" / "copy.json"
-        pair, mine = self.home / ".weave" / "pair.json", self.home / ".weave" / "copies.json"
+        pair, mine = helper.pair_file(), self.home / ".weave" / "copies.json"
 
         def nothing(name: str, *said):
             with self.subTest(name):
-                self.step()
+                with contextlib.redirect_stdout(io.StringIO()):
+                    Q.step(self.lm(), L)
+                self.sessions_over()
                 self.watch()
                 with contextlib.redirect_stdout(io.StringIO()):
                     Q.take_orders(self.lm(), L)
@@ -294,6 +310,7 @@ class LimitTests(PhoneRunCase):
         mine.write_text('{"main": "no"}')
         nothing("not the main computer", "isn't the computer you mainly use", "weave copies main yes")
         mine.unlink()
+        pair.parent.mkdir(parents=True, exist_ok=True)
         pair.write_text('{"id": "x", "main": "another"}')
         nothing("it works for another computer", "isn't the computer you mainly use")
         pair.unlink()
@@ -315,9 +332,9 @@ class LimitTests(PhoneRunCase):
         def back():
             self.assertGreater(self.asked("sendMessage"), 2)
             self.telegram.trouble = ""
-        clock = self.watch((3 * 60 * MINUTE, back))
+        clock = self.watch((20 * MINUTE, back))
         self.assertEqual(self.texts(), ["proj: finished"])
-        self.assertLess(clock.at - clock.start, 3 * 60 * MINUTE + MINUTE)
+        self.assertLess(clock.at - clock.start, 20 * MINUTE + MINUTE)
         self.watch()
         self.assertEqual(len(self.texts()), 1, "told once")
 

@@ -930,7 +930,7 @@ def nudge() -> bool:
 def watch(loom, api, now=time.time, sleep=time.sleep) -> None:
     """Look for answers while a question waits and the run goes on, and tell the news when it is due, which can be after the run's end and
     the quiet hours. One program does this for a project. It asks no model."""
-    more = True
+    more = reaches_phone(loom)
     while more:
         try:
             with PO._lock(_mine(loom, ".watch-{}.lock"), False):
