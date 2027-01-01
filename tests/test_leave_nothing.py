@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s tests -p "test_leave_nothing.py"
 from __future__ import annotations
 
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import time
 import unittest
 from pathlib import Path
 
+import parallel
 import quick
 import system
 
@@ -93,10 +95,18 @@ class LeftTests(Base):
         self.assertRegex(r.stdout, r"folder .*left-folder-.*test_sample\.T\.test_leaves")
         self.assertRegex(r.stdout, rf"process {self.noted('child')} .*time\.sleep.*test_sample\.T\.test_leaves")
         self.assertRegex(r.stdout, r"app record .*left-folder-")
-        self.assertRegex(r.stdout, r"app record .*weave-run-\w+-\d+  \(test_sample\.T\.test_leaves\)")
+        run = re.search(r"folder .*(weave-run-\w+)\W\d+\Wleft-folder-", r.stdout)[1]
+        self.assertRegex(r.stdout, rf"app record .*{run}-\d+  \(test_sample\.T\.test_leaves\)")     # the same name in both
         self.assertIn("FAILED", r.stdout)
         self.assertTrue(self.gone(self.noted("child")), "the run ends what it names")
         self.assertEqual(list(self.tmp.glob("*")), [], "and removes its own folders")
+
+    def test_a_run_has_a_name_that_a_record_spells_the_same(self):
+        """Claude Code writes a `-` for all but letters and digits, so a `_` in the name would read differently there."""
+        for _ in range(50):
+            run = parallel.Run(self.tests, 1)
+            self.addCleanup(system.rmtree, run.folder)
+            self.assertRegex(run.name, r"^weave-run-[a-z0-9]+$")
 
     @unittest.skipUnless(os.path.isdir("/proc/self"), "Linux tells of its processes in /proc")
     def test_a_left_process_is_found_without_ps(self):

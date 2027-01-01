@@ -24,6 +24,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import shutil
 import signal
 import stat
@@ -411,8 +412,9 @@ class Worker:
 class Run:
     def __init__(self, tests: Path, jobs: int):
         self.tests, self.jobs = tests, jobs
-        self.folder = tempfile.mkdtemp(prefix="weave-run-")
-        self.name = os.path.basename(self.folder)
+        self.name = f"weave-run-{secrets.token_hex(4)}"     # no `_`, as mkdtemp may give: an app record writes that as `-`
+        self.folder = os.path.join(os.path.abspath(tempfile.gettempdir()), self.name)
+        os.mkdir(self.folder, 0o700)
         os.mkdir(os.path.join(self.folder, "hook"))
         Path(self.folder, "hook", "sitecustomize.py").write_text(NOTE, encoding="utf-8")
         self.workers: list[Worker] = []
