@@ -211,6 +211,7 @@ class RunTests(PhoneRunCase):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
 
     def test_looking_blocks_nothing(self):
+        self.quiet()                     # or the news of the end waits for the morning, when this runs at night
         self.plan("Login form", "Session cookie")
         self.start()
         self.ask()
